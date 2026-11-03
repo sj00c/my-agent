@@ -533,6 +533,11 @@ body.desktop-body #root {
 .desktop-companion .approval-card > small { font-size: 12px; line-height: 17px; }
 .desktop-companion .approval-card > small:not(:nth-of-type(1)) { color: var(--dp-muted); font-size: 11px; line-height: 15px; }
 .desktop-companion .approval-card pre { max-height: 140px; overflow: auto; border-radius: 12px; background: var(--g-well); box-shadow: var(--g-well-shadow); font-size: 11px; }
+/* Editable draft fields sized to their content in the 400 px window (the main app's 88 px textarea minimum is for the full pane). */
+.desktop-companion .approval-draft { gap: 6px; padding: 8px 10px; }
+.desktop-companion .approval-field { gap: 4px; padding: 2px 4px; }
+.desktop-companion .gk .approval-field textarea { min-height: 0; resize: none; }
+.desktop-companion .gk .approval-field :is(input, textarea) { padding: 6px 10px; font-size: 12.5px; line-height: 18px; }
 .desktop-companion .approval-actions { gap: 6px; }
 .desktop-companion .gk .approval-actions > button { min-height: 30px; padding: 4px 12px; border-radius: 15px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-ink); font-size: 12px; }
 .desktop-companion .gk .approval-actions > button:nth-child(2) { background: var(--g-gem); box-shadow: var(--g-gem-shadow); color: #fff; text-shadow: 0 .5px 1px rgb(8 12 40 / .4); }
