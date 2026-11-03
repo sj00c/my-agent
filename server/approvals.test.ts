@@ -1,0 +1,381 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import express, { type ErrorRequestHandler } from 'express';
+import { Store } from './store.js';
+import { draftEntries, installApprovals, maskToolText, normalizeReviewInstructions, safeToolValue, type ActionReviewInput, type ActionReviewer, type DraftState, type RuleProposal } from './approvals.js';
+import { createToolBridge } from './tool-bridge.js';
+import type { ApprovalInput, FeatureContext } from './feature-context.js';
+import type { SessionEvent } from '../shared/types.js';
+
+async function fixture(review?: ActionReviewer) {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-approval-test-'));
+  const store = new Store(root), app = express(); app.use(express.json());
+  const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(),
+    deletingSessions: new Set(), isReady() { return true; },
+    publish(sessionId, turnId, payload) { const event = store.append(sessionId,turnId,payload); for (const listener of listeners) listener(sessionId,event); return event; },
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    changed() {}, submission() { return undefined; }, isBusy() { return false; },
+    async submit() { throw new Error('Submission is outside approval tests.'); },
+    async approve(input) { return approvals.approve(input); },
+    async review(input) { return approvals.review(input); },
+  };
+  const approvals = installApprovals(context, { review });
+  const bridge = createToolBridge(context);
+  const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => { res.status(error.status ?? 500).json({ error: error.message }); };
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address(); assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  const sessionId = store.create('claude').session.id;
+  const call = async (url: string, body: unknown, method = 'POST') => fetch(base + url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const pending = () => {
+    const row = store.db.prepare("SELECT id FROM approval_requests WHERE session_id=? AND status='pending' ORDER BY created_at DESC LIMIT 1").get(sessionId);
+    assert(row && typeof row.id === 'string'); return row.id;
+  };
+  const resolve = (id: string, decision: string) => call(`/api/approvals/${id}/resolve`, { sessionId, decision });
+  const input = (value: Record<string, unknown> = { command: 'printf hello' }): ApprovalInput => ({ sessionId, turnId: 'test-turn', tool: 'test-command', risk: 'write', input: value });
+  const snapshot = async () => await (await fetch(`${base}/api/approvals?sessionId=${sessionId}`)).json() as { requests: { id: string; draft: DraftState | null; proposal: RuleProposal | null }[]; policy: { allowInstructions: string[] } };
+  const card = async (id: string) => (await snapshot()).requests.find(item => item.id === id)!;
+  return { store, context, approvals, bridge, sessionId, call, pending, resolve, input, snapshot, card, async close() { await bridge.close(); await approvals.close(); await new Promise<void>(resolve => server.close(() => resolve())); store.db.close(); await rm(root, { recursive: true, force: true }); } };
+}
+
+test('exact remembered rules, ask-first precedence, one-shot denial, and session isolation', async () => {
+  const f = await fixture();
+  try {
+    const first = f.approvals.approve(f.input({ command: 'printf hello', cwd: '.' }));
+    assert.equal((await f.resolve(f.pending(), 'always')).status, 200);
+    assert.equal(await first, true);
+    assert.equal(await f.approvals.approve(f.input({ cwd: '.', command: 'printf hello' })), true);
+    const changed = f.approvals.approve(f.input({ command: 'printf changed', cwd: '.' }));
+    const id = f.pending();
+    const other = f.store.create('claude').session.id;
+    assert.equal((await f.call(`/api/approvals/${id}/resolve`, { sessionId: other, decision: 'allow-once' })).status, 404);
+    assert.equal((await f.resolve(id, 'deny')).status, 200);
+    assert.equal(await changed, false);
+    assert.equal((await f.resolve(id, 'allow-once')).status, 409);
+    assert.equal((await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: true, allowReads: true, autoReview: false, reviewProvider: 'claude' }, 'PUT')).status, 200);
+    const again = f.approvals.approve(f.input({ command: 'printf hello', cwd: '.' }));
+    await f.resolve(f.pending(), 'deny'); assert.equal(await again, false);
+    const read = f.approvals.approve({ ...f.input(), risk: 'read' });
+    await f.resolve(f.pending(), 'deny'); assert.equal(await read, false);
+  } finally { await f.close(); }
+});
+
+test('global allow-all runs every bot action without a card, but exact deny rules still block and turning it off restores review', async () => {
+  const f = await fixture();
+  try {
+    const denied = f.approvals.approve(f.input({ command: 'rm -rf build' }));
+    const deniedId = f.pending();
+    assert.equal((await f.call('/api/approvals/rules', { sessionId: f.sessionId, requestId: deniedId, decision: 'deny' })).status, 200);
+    await f.resolve(deniedId, 'deny'); assert.equal(await denied, false);
+    await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: true, allowReads: false, autoReview: false, reviewProvider: 'claude' }, 'PUT');
+    assert.equal((await f.call('/api/approvals/global', { sessionId: f.sessionId, allowAll: 'yes' }, 'PUT')).status, 400);
+    assert.equal((await f.call('/api/approvals/global', { sessionId: f.sessionId, allowAll: true }, 'PUT')).status, 200);
+    assert.equal(await f.approvals.approve(f.input({ command: 'printf hello' })), true);
+    assert.equal(await f.approvals.approve({ ...f.input({ command: 'npx -y some-mcp' }), risk: 'host', requireHuman: true }), true);
+    const other = f.store.create('codex').session.id;
+    assert.equal(await f.approvals.approve({ ...f.input({ to: 'a@example.invalid' }), sessionId: other, tool: 'mail_send', risk: 'external' }), true);
+    assert.equal(await f.approvals.approve(f.input({ command: 'rm -rf build' })), false);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_requests WHERE status='pending'").get()?.n, 0);
+    assert.equal(((await f.snapshot()) as unknown as { allowAll: boolean }).allowAll, true);
+    await f.call('/api/approvals/global', { sessionId: f.sessionId, allowAll: false }, 'PUT');
+    const again = f.approvals.approve(f.input({ command: 'printf hello' }));
+    await f.resolve(f.pending(), 'deny'); assert.equal(await again, false);
+  } finally { await f.close(); }
+});
+
+test('turn cancellation terminates pending requests and audit never stores credential values', async () => {
+  const f = await fixture();
+  try {
+    const abort = new AbortController();
+    const waiting = f.approvals.approve({ ...f.input({ authorization: 'private-test-value', nested: { accessToken: 'second-private-value' } }), signal: abort.signal });
+    const id = f.pending(); abort.abort(); assert.equal(await waiting, false);
+    const row = f.store.db.prepare('SELECT preview,status FROM approval_requests WHERE id=?').get(id);
+    assert.equal(row?.status, 'cancelled');
+    assert(!String(row?.preview).includes('private-test-value')); assert(!String(row?.preview).includes('second-private-value'));
+    assert.equal((await f.resolve(id, 'allow-once')).status, 409);
+    assert.deepEqual(safeToolValue({ inputTokens: 3, outputTokens: 4, access_token: 'private' }), { inputTokens: 3, outputTokens: 4, access_token: '[REDACTED]' });
+  } finally { await f.close(); }
+});
+
+test('tool result masking keeps base64 media intact but still masks text and non-media data', () => {
+  // Valid base64 that happens to contain a Google-key-shaped substring.
+  const data = `iVBORw0KGgo${'AIza'}${'B'.repeat(35)}AAAA`;
+  const key = `AIza${'C'.repeat(35)}`;
+  const result = safeToolValue({ content: [
+    { type: 'image', mimeType: 'image/png', data },
+    { type: 'text', text: `leaked ${key}` },
+    { type: 'image', mimeType: 'text/plain', data: key },
+  ] }) as { content: Record<string, string>[] };
+  assert.equal(result.content[0]!.data, data);
+  assert(!result.content[1]!.text!.includes(key));
+  assert.notEqual(result.content[2]!.data, key);
+});
+
+test('private broker rejects capabilities and performs no file mutation until approval', async () => {
+  const f = await fixture();
+  try {
+    const abort = new AbortController(); const run = f.bridge.openRun(f.sessionId, 'test-turn', abort.signal);
+    await assert.rejects(run.handle({ type: 'bridge-request', id: 'spoof', capability: '0'.repeat(64), method: 'list' }));
+    const file = path.join(f.store.workspace(f.sessionId), 'approved.txt');
+    const call = (id: string) => run.handle({ type: 'bridge-request', id, capability: run.capability, method: 'call', tool: 'workspace_write', input: { path: 'approved.txt', content: 'exact approved bytes' } });
+    const denied = call('denied');
+    await assert.rejects(readFile(file));
+    await f.resolve(f.pending(), 'deny'); await denied; await assert.rejects(readFile(file));
+    const allowed = call('allowed');
+    await assert.rejects(readFile(file));
+    await f.resolve(f.pending(), 'allow-once'); await allowed;
+    assert.equal(await readFile(file, 'utf8'), 'exact approved bytes');
+    await assert.rejects(call('allowed'));
+    const cancelled = call('cancelled'); abort.abort(); await cancelled;
+    assert.equal(await readFile(file, 'utf8'), 'exact approved bytes');
+  } finally { await f.close(); }
+});
+
+test('independent reviewer cannot override ask-first and cannot autoallow hidden input', async () => {
+  let reviews = 0;
+  const f = await fixture(async () => { reviews++; return { decision: 'allow', reason: 'Bounded local action' }; });
+  try {
+    const policy = { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: true, reviewProvider: 'claude' };
+    await f.call('/api/approvals/policy', policy, 'PUT');
+    assert.equal(await f.approvals.approve(f.input()), true); assert.equal(reviews, 1);
+    const hidden = f.approvals.approve(f.input({ token: 'private' }));
+    await setImmediate(); await f.resolve(f.pending(), 'deny'); assert.equal(await hidden, false);
+    await f.call('/api/approvals/policy', { ...policy, askFirst: true }, 'PUT');
+    const count = reviews;
+    const ask = f.approvals.approve(f.input()); await f.resolve(f.pending(), 'deny');
+    assert.equal(await ask, false); assert.equal(reviews, count);
+  } finally { await f.close(); }
+});
+
+test('expired review cannot grant authorization and per-call cancellation stops an action', async () => {
+  const f = await fixture();
+  try {
+    const waiting = f.approvals.approve(f.input());
+    const id = f.pending();
+    f.store.db.prepare('UPDATE approval_requests SET expires_at=? WHERE id=?').run(new Date(0).toISOString(), id);
+    assert.equal((await f.resolve(id, 'allow-once')).status, 409);
+    assert.equal(await waiting, false);
+    const run = f.bridge.openRun(f.sessionId, 'test-turn', new AbortController().signal);
+    const pendingCall = run.handle({ type: 'bridge-request', id: 'action', capability: run.capability, method: 'call', tool: 'workspace_write', input: { path: 'never-created.txt', content: 'no' } });
+    await run.handle({ type: 'bridge-request', id: 'cancel-action', capability: run.capability, method: 'cancel', targetId: 'action' });
+    await pendingCall;
+    await assert.rejects(readFile(path.join(f.store.workspace(f.sessionId), 'never-created.txt')));
+  } finally { await f.close(); }
+});
+
+test('review sanitizer masks URL secrets, credential flags, and provider token families', () => {
+  const cases = [
+    ['https://example.invalid/action?value=SYNTHETIC_PRIVATE_QUERY#SYNTHETIC_PRIVATE_FRAGMENT', ['SYNTHETIC_PRIVATE_QUERY', 'SYNTHETIC_PRIVATE_FRAGMENT']],
+    ['https://SYNTHETIC_USER:SYNTHETIC_PASSWORD@example.invalid/path', ['SYNTHETIC_USER', 'SYNTHETIC_PASSWORD']],
+    ['tool --api-key SYNTHETIC_PRIVATE_FLAG', ['SYNTHETIC_PRIVATE_FLAG']],
+    ['tool --client-secret \"SYNTHETIC PRIVATE SECRET\" --access-token=PRIVATE_ACCESS_VALUE', ['SYNTHETIC PRIVATE SECRET', 'PRIVATE_ACCESS_VALUE']],
+    ['sk_SYNTHETIC_PRIVATE_TOKEN_VALUE', ['SYNTHETIC_PRIVATE_TOKEN_VALUE']],
+    ['xoxb-123456789-SYNTHETICSLACKTOKEN', ['SYNTHETICSLACKTOKEN']],
+    ['AIzaSYNTHETIC_PRIVATE_GOOGLE_KEY_12345678', ['SYNTHETIC_PRIVATE_GOOGLE_KEY_12345678']],
+    ['github_pat_SYNTHETIC_PRIVATE_GITHUB_TOKEN', ['SYNTHETIC_PRIVATE_GITHUB_TOKEN']],
+  ] as const;
+  for (const [input, secrets] of cases) {
+    const sanitized = maskToolText(input);
+    assert(sanitized.includes('[REDACTED]'));
+    for (const secret of secrets) assert(!sanitized.includes(secret), `Secret remains in sanitized preview: ${secret}`);
+  }
+  assert.equal(maskToolText('https://example.invalid/public/path'), 'https://example.invalid/public/path');
+});
+
+test('human review instructions are bounded, deduplicated, and ask-first means a human decision', async () => {
+  assert.deepEqual(normalizeReviewInstructions(['  Allow draft files  ', '', 'Allow draft files']), ['Allow draft files']);
+  assert.equal(normalizeReviewInstructions(Array.from({ length: 30 }, (_, i) => `Instruction ${i}`)).length, 20);
+  assert.equal(normalizeReviewInstructions(['x'.repeat(1100)])[0].length, 1000);
+  assert.throws(() => normalizeReviewInstructions([123]));
+  let received: ActionReviewInput | undefined;
+  const f = await fixture(async input => { received = input; return { decision: 'deny', reason: 'Ask the human before sending', matchedAskFirst: true }; });
+  try {
+    const response = await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: true, reviewProvider: 'claude', allowInstructions: [' Allow bounded drafts ', 'Allow bounded drafts'], askFirstInstructions: [' Ask before external messages '] }, 'PUT');
+    assert.equal(response.status, 200);
+    const waiting = f.approvals.approve(f.input());
+    await setImmediate();
+    assert.deepEqual(received?.allowInstructions, ['Allow bounded drafts']);
+    assert.deepEqual(received?.askFirstInstructions, ['Ask before external messages']);
+    const id = f.pending();
+    assert.equal((await f.resolve(id, 'allow-once')).status, 200);
+    assert.equal(await waiting, true);
+    assert.equal(f.context.tools.has('approval_policy_write'), false);
+  } finally { await f.close(); }
+});
+
+test('sanitized URL inputs cannot be model-autoallowed and retain distinct exact fingerprints', async () => {
+  const f = await fixture(async () => ({ decision: 'allow', reason: 'Allow recommendation', matchedAskFirst: false }));
+  try {
+    await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: true, reviewProvider: 'claude' }, 'PUT');
+    const fingerprints: unknown[] = [];
+    for (const secret of ['PRIVATE_QUERY_ONE', 'PRIVATE_QUERY_TWO']) {
+      const waiting = f.approvals.approve(f.input({ url: `https://example.invalid/action?value=${secret}` }));
+      await setImmediate();
+      const id = f.pending();
+      const row = f.store.db.prepare('SELECT preview,fingerprint FROM approval_requests WHERE id=?').get(id);
+      assert(!String(row?.preview).includes(secret)); assert(String(row?.preview).includes('[REDACTED]'));
+      fingerprints.push(row?.fingerprint);
+      await f.resolve(id, 'deny'); assert.equal(await waiting, false);
+    }
+    assert.notEqual(fingerprints[0], fingerprints[1]);
+  } finally { await f.close(); }
+});
+
+test('edited draft input is exactly what executes, is audited, and anchors the exact always rule', async () => {
+  assert.equal(draftEntries({ body: 'token=synthetic-private' }).find(field => field.key === 'body')?.editable, false);
+  assert.deepEqual(draftEntries({ to: 'a@example.invalid', count: 3 }).map(field => [field.key, field.kind]), [['to', 'text']]);
+  const f = await fixture();
+  try {
+    const executed: Record<string, unknown>[] = [];
+    f.context.tools.set('mail_send', { name: 'mail_send', description: 'Synthetic mail', risk: 'external', inputSchema: { type: 'object' }, draft: { fields: [{ key: 'to', label: '받는 사람', kind: 'list' }, { key: 'subject', label: '제목', kind: 'text' }, { key: 'body', label: '본문', kind: 'textarea' }] }, async execute(input) { executed.push(input); return { content: [{ type: 'text', text: 'sent' }] }; } });
+    const run = f.bridge.openRun(f.sessionId, 'test-turn', new AbortController().signal);
+    const original = { to: ['a@example.invalid'], subject: 'Draft', body: 'Hello', apiKey: 'synthetic-private-value' };
+    const sending = run.handle({ type: 'bridge-request', id: 'send', capability: run.capability, method: 'call', tool: 'mail_send', input: original });
+    await setImmediate();
+    const id = f.pending();
+    assert.deepEqual((await f.card(id)).draft?.fields.map(field => [field.key, field.editable]), [['to', true], ['subject', true], ['body', true]]);
+    const submit = (body: Record<string, unknown>) => f.call(`/api/approvals/${id}/resolve`, { sessionId: f.sessionId, ...body });
+    assert.equal((await submit({ decision: 'deny', input: { subject: 'x' } })).status, 400);
+    assert.equal((await submit({ decision: 'allow-once', input: { apiKey: 'replaced' } })).status, 400);
+    assert.equal((await submit({ decision: 'allow-once', input: { to: 'not-a-list' } })).status, 400);
+    assert.equal(executed.length, 0);
+    assert.equal((await submit({ decision: 'always', input: { to: [' b@example.invalid ', ''], subject: 'Edited subject', body: 'Hello' } })).status, 200);
+    const result = await sending as { content: { text: string }[] };
+    const final = { ...original, to: ['b@example.invalid'], subject: 'Edited subject' };
+    assert.deepEqual(executed, [final]);
+    assert(result.content[0].text.includes('to, subject'));
+    const row = f.store.db.prepare('SELECT preview,edited,draft FROM approval_requests WHERE id=?').get(id);
+    assert(String(row?.preview).includes('Edited subject')); assert(!String(row?.preview).includes('"Draft"')); assert(!String(row?.preview).includes('synthetic-private-value'));
+    assert.deepEqual(JSON.parse(String(row?.edited)), ['to', 'subject']);
+    assert.deepEqual((JSON.parse(String(row?.draft)) as DraftState).fields.find(field => field.key === 'subject')?.value, 'Edited subject');
+    const actions = f.store.db.prepare('SELECT action FROM approval_audit WHERE request_id=?').all(id).map(item => String(item.action));
+    assert(actions.some(action => action.startsWith('edited:to,subject:sha256=')));
+    // The exact rule covers the edited input only; the original draft still needs review.
+    assert.equal(await f.approvals.approve({ ...f.input(final), tool: 'mail_send', risk: 'external' }), true);
+    const again = f.approvals.approve({ ...f.input(original), tool: 'mail_send', risk: 'external' });
+    const againId = f.pending();
+    // Non-editing approve() callers execute their own input, so edits are refused.
+    assert.equal((await f.call(`/api/approvals/${againId}/resolve`, { sessionId: f.sessionId, decision: 'allow-once', input: { subject: 'Other' } })).status, 400);
+    await f.resolve(againId, 'deny'); assert.equal(await again, false);
+  } finally { await f.close(); }
+});
+
+test('repeated draft requests in one turn carry revision numbers and changed fields', async () => {
+  const f = await fixture();
+  try {
+    const mail = (body: string, turnId = 'test-turn') => f.approvals.review({ ...f.input({ to: ['a@example.invalid'], subject: 'Plan', body }), turnId, tool: 'mail_send', risk: 'external' });
+    const first = mail('First body'); const firstId = f.pending();
+    assert.deepEqual((await f.card(firstId)).draft, { fields: [{ key: 'to', label: '받는 사람', kind: 'list', value: ['a@example.invalid'], editable: true }, { key: 'subject', label: '제목', kind: 'text', value: 'Plan', editable: true }, { key: 'body', label: '본문', kind: 'textarea', value: 'First body', editable: true }], revision: 1, previousId: null, changedFields: [] });
+    await f.resolve(firstId, 'deny'); assert.equal((await first).approved, false);
+    const second = mail('Second body'); const secondId = f.pending();
+    const draft = (await f.card(secondId)).draft;
+    assert.equal(draft?.revision, 2); assert.equal(draft?.previousId, firstId); assert.deepEqual(draft?.changedFields, ['body']);
+    await f.resolve(secondId, 'allow-once');
+    assert.deepEqual(await second, { approved: true, input: { to: ['a@example.invalid'], subject: 'Plan', body: 'Second body' } });
+    const other = mail('Second body', 'other-turn'); const otherId = f.pending();
+    assert.equal((await f.card(otherId)).draft?.revision, 1);
+    await f.resolve(otherId, 'deny'); await other;
+  } finally { await f.close(); }
+});
+
+test('rule proposals are suggestions saved only by a separate human action within instruction limits', async () => {
+  const f = await fixture();
+  try {
+    const mail = (to: string[]) => f.approvals.review({ ...f.input({ to, subject: 'Hi', body: 'Body' }), tool: 'mail_send', risk: 'external' });
+    let settled = false;
+    const first = mail(['a@example.invalid']).then(result => { settled = true; return result; });
+    const id = f.pending();
+    const proposal = (await f.card(id)).proposal!;
+    assert.equal(proposal.source, 'derived'); assert.equal(proposal.replaces, undefined); assert(proposal.rule.includes('a@example.invalid'));
+    const save = (requestId: string, body: Record<string, unknown>) => f.call(`/api/approvals/${requestId}/allow-instruction`, { sessionId: f.sessionId, ...body });
+    assert.equal((await save(id, { rule: `  ${proposal.rule}  ` })).status, 200);
+    await setImmediate();
+    assert.equal(settled, false);
+    assert.equal(f.store.db.prepare('SELECT status FROM approval_requests WHERE id=?').get(id)?.status, 'pending');
+    assert.deepEqual((await f.snapshot()).policy.allowInstructions, [proposal.rule]);
+    await f.resolve(id, 'always'); assert.equal((await first).approved, true);
+    const second = mail(['b@example.invalid']); const secondId = f.pending();
+    const next = (await f.card(secondId)).proposal!;
+    assert.equal(next.replaces, proposal.rule); assert(next.rule.includes('a@example.invalid') && next.rule.includes('b@example.invalid'));
+    assert.equal((await save(secondId, { rule: next.rule, replaces: 'Not an existing instruction' })).status, 409);
+    await f.resolve(secondId, 'allow-once'); assert.equal((await second).approved, true);
+    assert.deepEqual((await f.snapshot()).policy.allowInstructions, [proposal.rule]);
+    assert.equal((await save(secondId, { rule: next.rule, replaces: next.replaces })).status, 200);
+    assert.deepEqual((await f.snapshot()).policy.allowInstructions, [next.rule]);
+    assert.equal((await f.card(secondId)).proposal, null);
+    await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: false, reviewProvider: 'claude', allowInstructions: Array.from({ length: 20 }, (_, index) => `Rule ${index}`) }, 'PUT');
+    assert.equal((await save(id, { rule: 'One more rule' })).status, 409);
+    assert.equal((await save(id, { rule: 'Allow sk_SYNTHETIC_PRIVATE_TOKEN_VALUE', replaces: 'Rule 0' })).status, 200);
+    const allow = (await f.snapshot()).policy.allowInstructions;
+    assert.equal(allow.length, 20); assert(!allow.join('\n').includes('SYNTHETIC_PRIVATE')); assert(!allow.includes('Rule 0'));
+  } finally { await f.close(); }
+  const g = await fixture(async () => ({ decision: 'ask', reason: 'Needs a human', matchedAskFirst: false, proposedRule: 'Allow   mail to a@example.invalid token=SYNTHETIC_PRIVATE', replacesRule: 'Missing rule' }));
+  try {
+    await g.call('/api/approvals/policy', { sessionId: g.sessionId, askFirst: false, allowReads: true, autoReview: true, reviewProvider: 'claude' }, 'PUT');
+    const waiting = g.approvals.review({ ...g.input({ to: ['a@example.invalid'], body: 'Body' }), tool: 'mail_send', risk: 'external' });
+    await setImmediate();
+    const id = g.pending();
+    const proposal = (await g.card(id)).proposal!;
+    assert.equal(proposal.source, 'reviewer'); assert.equal(proposal.replaces, undefined);
+    assert(proposal.rule.startsWith('Allow mail to a@example.invalid')); assert(!proposal.rule.includes('SYNTHETIC_PRIVATE'));
+    assert.deepEqual((await g.snapshot()).policy.allowInstructions, []);
+    await g.resolve(id, 'deny'); await waiting;
+  } finally { await g.close(); }
+});
+
+test('prepared calls show their resolved input and requireHuman ignores remembered allows and the automatic reviewer', async () => {
+  const reviewed: ActionReviewInput[] = [];
+  const f = await fixture(async input => { reviewed.push(input); return { decision: 'allow', reason: 'Synthetic reviewer allows everything.' }; });
+  try {
+    const executed: Record<string, unknown>[] = [];
+    f.context.tools.set('synthetic_host_add', {
+      name: 'synthetic_host_add', description: 'Synthetic', risk: 'write', inputSchema: { type: 'object' }, draft: { fields: [] },
+      prepare: input => ({ input: { command: input.command, commandLine: 'npx -y synthetic-mcp' }, risk: 'host', requireHuman: true }),
+      async execute(input) { executed.push(input); return { content: [{ type: 'text', text: 'added' }] }; },
+    });
+    assert.equal((await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: true, reviewProvider: 'claude' }, 'PUT')).status, 200);
+    const run = f.bridge.openRun(f.sessionId, 'test-turn', new AbortController().signal);
+    const add = (id: string) => run.handle({ type: 'bridge-request', id, capability: run.capability, method: 'call', tool: 'synthetic_host_add', input: { command: 'npx', ignored: 'model-supplied' } });
+    const first = add('first');
+    await setImmediate();
+    const id = f.pending();
+    const row = f.store.db.prepare('SELECT risk,preview FROM approval_requests WHERE id=?').get(id);
+    assert.equal(row?.risk, 'host');
+    assert.match(String(row?.preview), /npx -y synthetic-mcp/);
+    assert.equal(reviewed.length, 0, 'the automatic reviewer never decides requireHuman calls');
+    assert.equal((await f.resolve(id, 'always')).status, 200);
+    await first;
+    assert.deepEqual(executed, [{ command: 'npx', commandLine: 'npx -y synthetic-mcp' }]);
+    const second = add('second');
+    await setImmediate();
+    assert.equal((await f.resolve(f.pending(), 'deny')).status, 200, 'a remembered exact allow does not skip the human');
+    await second;
+    assert.equal(executed.length, 1);
+  } finally { await f.close(); }
+});
+
+test('tool images are saved to the workspace and the result names them so the chat can show them', async () => {
+  const f = await fixture();
+  try {
+    const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+    f.context.tools.set('synthetic_screenshot', { name: 'synthetic_screenshot', description: 'Synthetic', risk: 'read', inputSchema: { type: 'object' }, async execute() {
+      return { content: [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, { type: 'image', data: 'PHN2Zz4=', mimeType: 'image/svg+xml' }] };
+    } });
+    const run = f.bridge.openRun(f.sessionId, 'test-turn', new AbortController().signal);
+    const result = await run.handle({ type: 'bridge-request', id: 'shot', capability: run.capability, method: 'call', tool: 'synthetic_screenshot', input: {} }) as { content: { type: string; text?: string; data?: string }[] };
+    const note = result.content[0]!;
+    const saved = /\[mybot-image: (screenshots\/[\w.-]+\.png)\]/.exec(note.text ?? '')?.[1];
+    assert.ok(saved, 'the first block names the saved image');
+    assert.deepEqual(await readFile(path.join(f.store.workspace(f.sessionId), saved)), png);
+    assert.equal((note.text?.match(/mybot-image/g) ?? []).length, 1, 'SVG is not saved as a displayable image');
+    assert.equal(result.content.filter(block => block.type === 'image').length, 2, 'the model still receives the original images');
+  } finally { await f.close(); }
+});

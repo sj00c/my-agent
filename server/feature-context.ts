@@ -1,0 +1,100 @@
+import type { Express, RequestHandler, Request, Response, NextFunction } from 'express';
+import type { Store } from './store.js';
+import type { EventPayload, SessionEvent } from '../shared/types.js';
+
+export interface ToolContext {
+  sessionId: string;
+  turnId: string;
+  signal: AbortSignal;
+}
+export interface ToolResult {
+  content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[];
+  isError?: boolean;
+}
+export interface LocalTool {
+  name: string;
+  /** Human-readable name for approval cards when `name` is an opaque ID (e.g. "GitHub · create_issue"). */
+  title?: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  risk: 'read' | 'write' | 'external' | 'host';
+  available?(sessionId: string): boolean;
+  /** Fields the human may edit on the approval card before execution (email/slack/calendar-like inputs). */
+  draft?: ToolDraft;
+  /**
+   * Validates and resolves the raw input before review. The approval card shows, and execute() receives, exactly the
+   * returned input; `risk` overrides the declared risk for this call. execute() must still validate its input.
+   */
+  prepare?(input: Record<string, unknown>, context: ToolContext): Promise<PreparedCall> | PreparedCall;
+  execute(input: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+export interface PreparedCall {
+  input: Record<string, unknown>;
+  risk?: LocalTool['risk'];
+  /** Only an explicit human decision approves this call: remembered allow rules, read auto-allow and automatic review are skipped. */
+  requireHuman?: boolean;
+}
+export interface DraftField {
+  key: string;
+  label: string;
+  kind: 'text' | 'textarea' | 'list';
+}
+export interface ToolDraft { fields: DraftField[] }
+export interface ReviewResult {
+  approved: boolean;
+  /** The exact input the human approved (possibly edited). Execute ONLY this value. */
+  input: Record<string, unknown>;
+}
+export interface SubmitOptions {
+  /** 'slack' and 'mail' are untrusted external messages: treated like autonomous sources, never as the user. */
+  source?: 'user' | 'routine' | 'handoff' | 'voice' | 'group' | 'slack' | 'mail';
+  replyTo?: number;
+  sourceSessionId?: string;
+  groupId?: string;
+  routineRunId?: string;
+  memoryImportId?: string;
+  modelInstructions?: string;
+  mode?: 'queue' | 'interrupt';
+  handoffDepth?: number;
+}
+export interface ApprovalInput {
+  sessionId: string;
+  turnId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  risk: LocalTool['risk'];
+  signal?: AbortSignal;
+  /** Declared editable fields; only honoured by review(). Common fields are detected heuristically when absent. */
+  draft?: ToolDraft;
+  /** See PreparedCall.requireHuman. */
+  requireHuman?: boolean;
+}
+export interface FeatureContext {
+  app: Express;
+  store: Store;
+  tools: Map<string, LocalTool>;
+  publish(sessionId: string, turnId: string, payload: EventPayload): SessionEvent;
+  promptTransforms: Set<(sessionId: string, text: string) => string | Promise<string>>;
+  onEvent(listener: (sessionId: string, event: SessionEvent) => void): () => void;
+  changed(topic: string, sessionId?: string): void;
+  submission(turnId: string): SubmitOptions | undefined;
+  beforeDeleteSession: Set<(sessionId: string) => void | Promise<void>>;
+  deletingSessions: Set<string>;
+  isReady(): boolean;
+  isBusy(sessionId: string): boolean;
+  submit(sessionId: string, text: string, options?: SubmitOptions): Promise<{ turnId: string; queued: boolean }>;
+  /** Approval without editing: the caller executes its original input. */
+  approve(input: ApprovalInput): Promise<boolean>;
+  /** Approval with editable draft fields: the caller executes the returned input, never the original. */
+  review(input: ApprovalInput): Promise<ReviewResult>;
+}
+export interface FeatureService { close(): Promise<void> | void }
+export const route = (handler: (req: Request, res: Response, next: NextFunction) => unknown): RequestHandler =>
+  (req, res, next) => { Promise.resolve().then(() => handler(req, res, next)).catch(next); };
+export class FeatureError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+export function requireSession(context: FeatureContext, id: string): void {
+  if (context.deletingSessions.has(id)) throw new FeatureError(409, '삭제 중인 대화는 변경할 수 없습니다.');
+  if (!context.store.get(id)) throw new FeatureError(404, '대화를 찾을 수 없습니다.');
+}

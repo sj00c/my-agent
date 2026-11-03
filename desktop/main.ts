@@ -1,0 +1,1121 @@
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, screen, session, shell, systemPreferences } from 'electron';
+import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Point, Rectangle, ShortcutDetails } from 'electron';
+import { spawn, execFile } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { access, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
+import { constants, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { desktopPanelMetrics, desktopSurfaces } from '../shared/desktop.js';
+import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
+import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences } from '../shared/preferences.js';
+import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
+import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
+import { DesktopTray, type TrayBot } from './tray.js';
+
+const root = path.resolve(__dirname, '../..');
+// A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app and keeps data in
+// the per-user app data folder. The macOS launcher .app instead loads this file from the repository (data stays in
+// <repo>/.agent-desk), and so does `electron dist/desktop/main.cjs`.
+const standalone = app.isPackaged && path.relative(process.resourcesPath, root) === 'app';
+const dataRoot = standalone ? path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('userData'), 'data')) : path.join(root, '.agent-desk');
+const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
+const origin = 'http://127.0.0.1:4318';
+const stateDirectory = path.join(dataRoot, 'desktop');
+const stateFile = path.join(stateDirectory, 'state.json');
+// Launch-time settings must be known before `ready`, when the server is not reachable yet.
+const launchFile = path.join(stateDirectory, 'launch.json');
+const preloadPath = path.join(__dirname, 'preload.cjs');
+// Must match appBundleId in desktop/package.mjs.
+const bundleId = 'local.my-bot.desktop';
+const deepLinkScheme = 'mybot';
+const templateLimit = 64 * 1024 * 1024;
+const exec = promisify(execFile);
+const state: DesktopState = { sessionId: null, surface: 'none', composerSide: 'left', menuSide: 'above', maxContentWidth: 0, maxContentHeight: 0, unread: 0 };
+let mainWindow: BrowserWindow | null = null;
+let panelWindow: BrowserWindow | null = null;
+let ownedServer: ChildProcess | null = null;
+let serverFailure = '';
+let serverOutput = '';
+let quitting = false;
+let initialized = false;
+let cleanupStarted = false;
+let cleanupComplete = false;
+let rendererReady = false;
+let pendingSession: string | null = null;
+let lastSession: string | null = null;
+/** Where the orb rests on one display: `x`/`y` from 0 to 1 across the usable range of orb centres (0 = left/top edge). */
+interface OrbAnchor { x: number; y: number }
+/** Remembered orb anchor per display id, so reconnecting a display puts the orb back where it was placed there. */
+const orbAnchors = new Map<string, OrbAnchor>();
+/** Display the user last placed the orb on; kept while it is disconnected. */
+let orbDisplayId: string | null = null;
+/** Orb centre while it is dragged or springs to an edge; null while it rests at its anchor. */
+let orbPoint: Point | null = null;
+let orbSpring: NodeJS.Timeout | undefined;
+let panelLayout: DesktopLayoutRequest = { surface: 'none', width: 0, height: 0 };
+/** Display the quick bar opened on (the one under the cursor when it was summoned). */
+let quickbarDisplay: Display | null = null;
+let panelInteractive = false;
+let moving: { cursor: Point; orb: Point } | null = null;
+let mountGeneration = 0;
+let persistedWrites: Promise<void> = Promise.resolve();
+let preferences: Preferences = structuredClone(defaultPreferences);
+let shortcut = '';
+let shortcutError = '';
+let captureShortcut = '';
+let captureShortcutError = '';
+let commandReady = false;
+let pendingCommand: DesktopCommand | null = null;
+let viewedSession: string | null = null;
+let activityCursor = '';
+const unread = new Map<string, number>();
+const activityController = new AbortController();
+let updateRestarting = false;
+let tray: DesktopTray | null = null;
+let trayTimer: NodeJS.Timeout | undefined;
+let notificationPermission: NotificationPermission = 'unknown';
+let soundPlayer: ChildProcess | null = null;
+let capturing = false;
+const pendingLinks: string[] = [];
+let drainingLinks = false;
+
+const hardwareAccelerationAtLaunch = (() => {
+  let saved: unknown;
+  try { saved = JSON.parse(readFileSync(launchFile, 'utf8')); } catch { return true; }
+  return !(saved && typeof saved === 'object' && 'hardwareAcceleration' in saved && saved.hardwareAcceleration === false);
+})();
+if (!hardwareAccelerationAtLaunch) app.disableHardwareAcceleration();
+
+async function probeNotificationPermission(): Promise<NotificationPermission> {
+  if (!Notification.isSupported()) return 'unsupported';
+  if (process.platform !== 'darwin') return 'unknown';
+  // Installed next to the app executable by desktop/package.mjs so it resolves to My-bot's bundle identity.
+  try {
+    const { stdout } = await exec(path.join(path.dirname(process.execPath), 'notification-status'), [], { timeout: 6000 });
+    const value = stdout.trim();
+    return ['granted', 'denied', 'not-determined', 'provisional'].includes(value) ? value as NotificationPermission : 'unknown';
+  } catch { return 'unknown'; }
+}
+
+async function nativeStatus(): Promise<DesktopNativeStatus> {
+  notificationPermission = await probeNotificationPermission();
+  const gpu = app.getGPUFeatureStatus();
+  return {
+    shortcut, shortcutError, captureShortcut, captureShortcutError,
+    notificationsSupported: Notification.isSupported(), notificationPermission, screenPermission: screenPermission(),
+    hardwareAcceleration: { requested: preferences.hardwareAcceleration, effective: hardwareAccelerationAtLaunch && !String(gpu.gpu_compositing).startsWith('disabled') },
+    spellCheck: preferences.spellCheck,
+    canRestart: !!ownedServer && !updateRestarting,
+  };
+}
+
+function updateBadge(): void {
+  const count = [...unread.values()].reduce((sum, value) => sum + value, 0);
+  app.dock?.setBadge(preferences.notifications.badge && count ? String(count) : '');
+  scheduleTray();
+  publishState();
+}
+
+function markRead(sessionId: string): void {
+  if (!unread.delete(sessionId)) return;
+  updateBadge();
+  void persistState().catch(() => undefined);
+}
+
+function dispatchCommand(command: DesktopCommand): void {
+  pendingCommand = command;
+  showMain();
+  if (commandReady && mainWindow) { mainWindow.webContents.send('desktop:command', command); pendingCommand = null; }
+}
+
+/** Shortcut: the quick bar on the active screen while a bot is mounted, otherwise the main window's composer. */
+function activateQuickChat(): void {
+  if (panelWindow && state.sessionId) focusPanel('quick-chat');
+  else dispatchCommand('quick-chat');
+}
+
+/** Opens the mounted bot's companion chat beside the orb (tray, finished capture). */
+function openCompanion(): void {
+  if (panelWindow && state.sessionId) focusPanel('companion');
+  else dispatchCommand('quick-chat');
+}
+
+function focusPanel(command: 'quick-chat' | 'companion'): void {
+  if (!panelWindow) return;
+  panelWindow.show(); panelWindow.focus(); panelWindow.setIgnoreMouseEvents(false);
+  panelWindow.webContents.send('desktop:command', command);
+}
+
+function syncCaptureShortcut(): void {
+  const wanted = state.sessionId && preferences.captureShortcut ? preferences.captureShortcut : '';
+  if (wanted === captureShortcut && !captureShortcutError) return;
+  if (captureShortcut) globalShortcut.unregister(captureShortcut);
+  captureShortcut = '';
+  captureShortcutError = '';
+  if (!wanted) return;
+  try {
+    if (shortcut && shortcutKey(shortcut) === shortcutKey(wanted)) throw new Error('The capture shortcut matches the quick-chat shortcut. Choose another combination.');
+    if (!globalShortcut.register(wanted, () => { void startCapture(); })) throw new Error('This capture shortcut is already in use or unavailable. Choose another combination.');
+    captureShortcut = wanted;
+  } catch (error) { captureShortcutError = error instanceof Error ? error.message : String(error); }
+}
+
+async function refreshPreferences(): Promise<void> {
+  const response = await fetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) throw new Error('Could not load desktop preferences.');
+  preferences = { ...defaultPreferences, ...await response.json() as Preferences };
+  nativeTheme.themeSource = preferences.theme;
+  session.defaultSession.setSpellCheckerEnabled(preferences.spellCheck);
+  const launch = JSON.stringify({ hardwareAcceleration: preferences.hardwareAcceleration });
+  if ((await readFile(launchFile, 'utf8').catch(() => '')) !== launch) {
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(`${launchFile}.tmp`, launch, { mode: 0o600 });
+    await rename(`${launchFile}.tmp`, launchFile);
+  }
+  // Release a capture binding that is about to change before the quick-chat binding may claim it.
+  if (captureShortcut && captureShortcut !== (state.sessionId ? preferences.captureShortcut : '')) { globalShortcut.unregister(captureShortcut); captureShortcut = ''; }
+  if (shortcut !== preferences.quickChatShortcut || shortcutError) {
+    const next = preferences.quickChatShortcut;
+    const previous = shortcut;
+    if (previous) globalShortcut.unregister(previous);
+    try {
+      if (next && captureShortcut && shortcutKey(next) === shortcutKey(captureShortcut)) throw new Error('The quick-chat shortcut matches the capture shortcut. Choose another combination.');
+      if (next && !globalShortcut.register(next, activateQuickChat)) throw new Error('This shortcut is already in use or unavailable. Choose another combination.');
+      shortcut = next; shortcutError = '';
+    } catch (error) {
+      shortcut = previous && globalShortcut.register(previous, activateQuickChat) ? previous : '';
+      shortcutError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  notificationPermission = await probeNotificationPermission();
+  updateMenu();
+  updateBadge();
+}
+
+/** Platforms that play the synthesized app tones: afplay on macOS, System.Media.SoundPlayer (PowerShell) on Windows. */
+const appTonePlatform = process.platform === 'darwin' || process.platform === 'win32';
+
+async function playTone(tone: SynthesizedTone): Promise<void> {
+  if (!appTonePlatform) return;
+  const directory = path.join(app.getPath('userData'), 'sounds');
+  const file = path.join(directory, `${tone}.wav`);
+  const wav = Buffer.from(synthesizeTone(tone));
+  // Regenerate when absent or changed by a newer synthesizer; content is deterministic.
+  if (!(await readFile(file).then(existing => existing.equals(wav)).catch(() => false))) {
+    await mkdir(directory, { recursive: true });
+    await writeFile(`${file}.tmp`, wav);
+    await rename(`${file}.tmp`, file);
+  }
+  soundPlayer?.kill();
+  // The path travels in the environment, never inside the PowerShell command text.
+  const player = process.platform === 'win32'
+    ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(New-Object System.Media.SoundPlayer $env:MYBOT_TONE_FILE).PlaySync()'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, MYBOT_TONE_FILE: file } })
+    : spawn('/usr/bin/afplay', [file], { stdio: 'ignore' });
+  soundPlayer = player;
+  player.on('error', () => undefined);
+  player.on('exit', () => { if (soundPlayer === player) soundPlayer = null; });
+}
+
+/** Shows one native notification with exactly one sound: OS sound for 'system', otherwise a silent notification plus the app tone. */
+function showNotification(body: string, onClick?: () => void): void {
+  const tone = preferences.sound.enabled ? preferences.sound.tone : null;
+  const appTone = appTonePlatform && tone && tone !== 'system' ? tone : null;
+  const notification = new Notification({ title: 'My-bot', body, silent: !tone || !!appTone });
+  if (onClick) notification.on('click', onClick);
+  notification.show();
+  if (appTone && notificationPermission !== 'denied') void playTone(appTone).catch(() => undefined);
+}
+
+async function notifyActivity(sessionId: string, kind: 'completed' | 'approval'): Promise<void> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
+  const visible = (mainWindow?.isFocused() && viewedSession === sessionId) || (panelWindow?.isFocused() && state.sessionId === sessionId);
+  if (visible) { markRead(sessionId); return; }
+  unread.set(sessionId, (unread.get(sessionId) || 0) + 1);
+  updateBadge();
+  await persistState();
+  if (mainWindow?.isFocused() || panelWindow?.isFocused() || !preferences.notifications.enabled || !preferences.notifications[kind] || !Notification.isSupported()) return;
+  const response = await fetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok || !(await response.json()).enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
+  const ko = preferences.locale === 'ko';
+  showNotification(kind === 'completed' ? (ko ? '작업이 완료되었습니다.' : 'Your task is complete.') : (ko ? '승인이 필요합니다.' : 'A task needs your approval.'), () => { markRead(sessionId); handoffSession(sessionId); });
+}
+
+async function consumeActivity(): Promise<void> {
+  while (!activityController.signal.aborted) {
+    try {
+      const response = await fetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
+      if (!response.ok || !response.body) throw new Error('Activity stream unavailable.');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (!activityController.signal.aborted) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, '\n');
+          if (buffer.length > 2_000_000) throw new Error('Activity frame too large.');
+          let boundary: number;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+            const lines = frame.split('\n');
+            const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+            if (!data) continue;
+            const type = lines.find(line => line.startsWith('event:'))?.slice(6).trim() || 'message';
+            const id = lines.find(line => line.startsWith('id:'))?.slice(3).trim();
+            try {
+              const payload = JSON.parse(data);
+              if (id && /^\d{1,20}$/.test(id)) activityCursor = id;
+              if (type === 'feature') {
+                if (payload.topic === 'preferences') await refreshPreferences();
+                scheduleTray();
+              } else if (typeof payload.sessionId === 'string' && payload.event) {
+                const event = payload.event;
+                if (event.type === 'status') scheduleTray();
+                if (event.type === 'status' && event.status === 'completed') await notifyActivity(payload.sessionId, 'completed');
+                if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval');
+              }
+            } catch { /* An individual malformed frame must not terminate native activity. */ }
+          }
+        }
+      } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    } catch { /* Reconnect while the app remains alive; no notification is fabricated. */ }
+    if (!activityController.signal.aborted) await delay(2000, undefined, { signal: activityController.signal }).catch(() => undefined);
+  }
+}
+
+async function restartForUpdate(): Promise<void> {
+  if (!ownedServer || ownedServer.exitCode !== null || updateRestarting) throw new Error('Restart is only available when this desktop owns its server. Stop an independently launched server yourself, then launch My-bot.');
+  updateRestarting = true;
+  const replacements = ['server.js', 'web', 'desktop', 'local-build.json'];
+  const moved: { name: string; old: boolean; installed: boolean }[] = [];
+  let staging: string | undefined;
+  try {
+    const response = await fetch(`${origin}/api/preferences/update/restart-lock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: '{}', signal: AbortSignal.timeout(10000), redirect: 'error' });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || 'Cannot restart while tasks are active.');
+    staging = await realpath(body.stagedDirectory);
+    const allowedParent = await realpath(path.join(root, '.agent-desk'));
+    if (path.dirname(staging) !== allowedParent || !path.basename(staging).startsWith('local-update-')) throw new Error('Invalid staged update directory.');
+    for (const name of replacements) await access(path.join(staging, 'dist', name));
+    await persistState();
+    await stopOwnedServer();
+    const backup = path.join(staging, 'previous');
+    await mkdir(backup);
+    for (const name of replacements) {
+      const record = { name, old: false, installed: false }; moved.push(record);
+      try { await rename(path.join(root, 'dist', name), path.join(backup, name)); record.old = true; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      await rename(path.join(staging, 'dist', name), path.join(root, 'dist', name));
+      record.installed = true;
+    }
+    app.relaunch();
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    app.quit();
+  } catch (error) {
+    if (staging) for (const item of moved.reverse()) {
+      if (item.installed) await rename(path.join(root, 'dist', item.name), path.join(staging, 'dist', item.name));
+      if (item.old) await rename(path.join(staging, 'previous', item.name), path.join(root, 'dist', item.name));
+    }
+    updateRestarting = false;
+    if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
+    throw error;
+  }
+}
+
+function scheduleTray(): void {
+  if (!tray) return;
+  clearTimeout(trayTimer);
+  trayTimer = setTimeout(() => { void refreshTray(); }, 300);
+}
+
+async function refreshTray(): Promise<void> {
+  if (!tray || quitting) return;
+  let bots: TrayBot[] = [];
+  try {
+    // Bot profiles carry pinned/hidden flags; fall back to plain sessions when the product service is absent.
+    const response = await fetch(`${origin}/api/product/bots`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const fallback = response.ok ? null : await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const body: unknown = await (fallback || response).json();
+    const list: unknown = body && typeof body === 'object' ? ('bots' in body ? body.bots : 'sessions' in body ? body.sessions : null) : null;
+    if (Array.isArray(list)) {
+      bots = list.flatMap((item: unknown): (TrayBot & { updatedAt: string })[] => {
+        if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string' || !('title' in item) || typeof item.title !== 'string') return [];
+        const profile = 'profile' in item && item.profile && typeof item.profile === 'object' ? item.profile : null;
+        if (profile && 'hidden' in profile && profile.hidden === true) return [];
+        return [{
+          id: item.id, title: item.title,
+          running: 'status' in item && item.status === 'running',
+          pinned: !!profile && 'pinned' in profile && profile.pinned === true,
+          unread: unread.get(item.id) || 0,
+          updatedAt: 'updatedAt' in item && typeof item.updatedAt === 'string' ? item.updatedAt : '',
+        }];
+      }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+    }
+  } catch { /* Keep a usable menu while the server is restarting; bot entries reappear on the next activity event. */ }
+  tray?.update({ locale: preferences.locale, bots, mountedId: state.sessionId, lastId: lastSession, canCapture: !!state.sessionId && !capturing });
+}
+
+async function relaunch(): Promise<void> {
+  if (updateRestarting) throw new Error('An update restart is already in progress.');
+  const response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const body: unknown = response.ok ? await response.json() : null;
+  const sessions: unknown = body && typeof body === 'object' && 'sessions' in body ? body.sessions : null;
+  if (!Array.isArray(sessions)) throw new Error('Could not confirm that no task is running.');
+  if (sessions.some((item: unknown) => item && typeof item === 'object' && 'status' in item && item.status === 'running')) {
+    throw new Error(preferences.locale === 'ko' ? '실행 중인 작업이 있어 재시작할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요.' : 'A task is running. Restart after it finishes.');
+  }
+  await persistState();
+  app.relaunch();
+  app.quit();
+}
+
+async function startCapture(): Promise<void> {
+  const sessionId = state.sessionId;
+  if (!sessionId || !panelWindow || capturing) return;
+  capturing = true;
+  scheduleTray();
+  const ko = preferences.locale === 'ko';
+  let result: DesktopCaptureResult;
+  try {
+    const image = await captureScreen({ locale: preferences.locale, preload: preloadPath, exclude: [panelWindow, mainWindow].filter((window): window is BrowserWindow => !!window) });
+    if (!image) result = { status: 'cancelled' };
+    else if (state.sessionId !== sessionId) result = { status: 'error', reason: 'failed', message: ko ? '캡처 중 고정된 봇이 바뀌어 캡처를 버렸습니다.' : 'The mounted bot changed during capture; the capture was discarded.' };
+    else {
+      const stamp = new Date().toLocaleString('sv-SE', { timeZone: resolveTimezone(preferences) }).replace(/[-:]/g, '').replace(' ', '-');
+      const mime = image.extension === 'png' ? 'image/png' : 'image/jpeg';
+      result = { status: 'captured', capture: { sessionId, name: `screen-capture-${stamp}.${image.extension}`, dataUrl: `data:${mime};base64,${image.data.toString('base64')}`, width: image.width, height: image.height, bytes: image.data.length } };
+    }
+  } catch (error) {
+    result = { status: 'error', reason: error instanceof CaptureError ? error.reason : 'failed', message: error instanceof Error ? error.message : String(error) };
+  } finally {
+    capturing = false;
+    scheduleTray();
+  }
+  if (!panelWindow || panelWindow.isDestroyed()) return;
+  panelWindow.webContents.send('desktop:capture', result);
+  if (result.status !== 'cancelled') openCompanion();
+}
+
+async function openSystemSettings(pane: SystemSettingsPane): Promise<void> {
+  const urls: Partial<Record<NodeJS.Platform, Record<SystemSettingsPane, string>>> = {
+    darwin: {
+      notifications: `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${bundleId}`,
+      'screen-recording': 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+    },
+    win32: { notifications: 'ms-settings:notifications', 'screen-recording': 'ms-settings:privacy' },
+  };
+  const url = urls[process.platform]?.[pane];
+  if (!url) throw new Error('System settings links are not available on this platform.');
+  await shell.openExternal(url);
+}
+
+function queueDeepLink(value: string): void {
+  if (!value.toLowerCase().startsWith(`${deepLinkScheme}:`) || value.length > 4096) return;
+  pendingLinks.push(value);
+  void drainDeepLinks();
+}
+
+async function drainDeepLinks(): Promise<void> {
+  if (drainingLinks || !initialized || quitting) return;
+  drainingLinks = true;
+  try {
+    for (let link = pendingLinks.shift(); link; link = pendingLinks.shift()) {
+      try { await openDeepLink(link); }
+      catch (error) { dialog.showErrorBox(preferences.locale === 'ko' ? 'My-bot 링크를 열 수 없습니다' : 'Could not open My-bot link', error instanceof Error ? error.message : String(error)); }
+    }
+  } finally { drainingLinks = false; }
+}
+
+/** Opens a mybot:// link. Links only navigate or stage content for explicit confirmation; they never send or execute anything. */
+async function openDeepLink(value: string): Promise<void> {
+  const ko = preferences.locale === 'ko';
+  const url = new URL(value);
+  if (url.protocol !== `${deepLinkScheme}:` || url.username || url.password || url.port || url.hash) throw new Error(ko ? '지원하지 않는 링크 형식입니다.' : 'Unsupported link format.');
+  if (url.hostname === 'session') {
+    const id = url.pathname.replace(/^\//, '');
+    if (url.search || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error(ko ? '올바른 대화 링크가 아닙니다.' : 'Invalid conversation link.');
+    const sessionId = await validateSession(id).catch(() => { throw new Error(ko ? '이 대화가 존재하지 않습니다. 삭제되었거나 다른 컴퓨터의 링크일 수 있습니다.' : 'This conversation does not exist. It may have been deleted or belong to another computer.'); });
+    markRead(sessionId);
+    handoffSession(sessionId);
+    return;
+  }
+  if (url.hostname === 'template-import' && (url.pathname === '' || url.pathname === '/')) {
+    const file = url.searchParams.get('file');
+    if (!file || [...url.searchParams.keys()].some(key => key !== 'file') || !path.isAbsolute(file)) throw new Error(ko ? '템플릿 링크에는 절대 경로 file 매개변수 하나만 필요합니다.' : 'A template link needs exactly one absolute file parameter.');
+    const resolved = await realpath(file);
+    if (path.extname(resolved).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
+    const handle = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let bytes: Buffer;
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > templateLimit) throw new Error(ko ? '템플릿은 64 MiB 이하의 일반 파일이어야 합니다.' : 'Templates must be regular files up to 64 MiB.');
+      bytes = await handle.readFile();
+    } finally { await handle.close(); }
+    if (bytes.length > templateLimit) throw new Error(ko ? '템플릿은 64 MiB 이하여야 합니다.' : 'Templates must be at most 64 MiB.');
+    // Staged only: the main window's import confirmation decides whether anything is added or created.
+    const response = await fetch(`${origin}/api/product/templates/staged`, {
+      method: 'POST', body: new Uint8Array(bytes), signal: AbortSignal.timeout(30000), redirect: 'error',
+      headers: { 'Content-Type': 'application/octet-stream', Origin: origin, 'X-Template-Name': encodeURIComponent(path.basename(resolved)) },
+    });
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => null);
+      throw new Error(body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : `Template import failed (${response.status}).`);
+    }
+    showMain();
+    return;
+  }
+  throw new Error(ko ? `지원하지 않는 My-bot 링크입니다: ${url.hostname}` : `Unsupported My-bot link: ${url.hostname}`);
+}
+
+app.setName('My-bot');
+
+function publishState(): void {
+  state.unread = state.sessionId ? unread.get(state.sessionId) || 0 : 0;
+  for (const window of [mainWindow, panelWindow]) {
+    if (window && !window.isDestroyed()) window.webContents.send('desktop:state', { ...state });
+  }
+}
+
+function persistState(): Promise<void> {
+  const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor });
+  persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
+    await mkdir(stateDirectory, { recursive: true });
+    await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
+    await rename(`${stateFile}.tmp`, stateFile);
+  });
+  return persistedWrites;
+}
+
+async function validateSession(value: unknown): Promise<string> {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new Error('Invalid session ID.');
+  const response = await fetch(`${origin}/api/sessions/${encodeURIComponent(value)}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) throw new Error('This session no longer exists. Open My-bot and choose another bot.');
+  const body = await response.json();
+  if (body?.session?.id !== value || !['claude', 'codex'].includes(body.session.provider) || !Array.isArray(body.events)) {
+    throw new Error('The server did not return a My-bot session.');
+  }
+  return value;
+}
+
+async function serverReady(): Promise<boolean> {
+  let response: Response;
+  try {
+    response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
+    throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+  }
+  const sessions = response.ok ? await response.json().catch(() => null) : null;
+  if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
+  const healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(12000), redirect: 'error' });
+  const health = healthResponse.ok ? await healthResponse.json().catch(() => null) : null;
+  if (typeof health?.docker?.available !== 'boolean' || typeof health?.docker?.imageReady !== 'boolean'
+    || !Array.isArray(health?.providers) || !['claude', 'codex'].every(id => health.providers.some((provider: { id?: string }) => provider?.id === id))) {
+    throw new Error(`The service at ${origin} does not expose the expected My-bot health API. Restart the My-bot server.`);
+  }
+  return true;
+}
+
+/** An installed Node.js ≥ 22.18 that is not Electron itself (repository launches). */
+async function systemNode(): Promise<string> {
+  const candidates = [process.env.npm_node_execpath, ...((process.env.PATH || '').split(path.delimiter).filter(Boolean).map(directory => path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node')))];
+  const electronBinary = await realpath(process.execPath);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      await access(candidate, constants.X_OK);
+      if (await realpath(candidate) === electronBinary) continue;
+      const { stdout } = await exec(candidate, ['-p', 'JSON.stringify({node:process.versions.node,electron:process.versions.electron})'], { timeout: 5000 });
+      const version = JSON.parse(stdout);
+      const [major, minor] = String(version.node).split('.').map(Number);
+      if (!version.electron && (major > 22 || (major === 22 && minor >= 18))) return candidate;
+    } catch { /* Try the next installed Node executable, never Electron itself. */ }
+  }
+  throw new Error('Install Node.js 22.18 or newer and launch with npm run desktop from the repository.');
+}
+
+async function ensureServer(): Promise<void> {
+  if (await serverReady()) return;
+  await access(path.join(root, 'dist', 'server.js'));
+  const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318' };
+  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN']) delete environment[name];
+  let node: string;
+  let cwd = root;
+  if (standalone) {
+    // The bundled Electron runs the server as plain Node (agent SDKs run inside Docker), so no Node.js install is
+    // needed. Its cwd is the writable data folder; read-only assets resolve through MYBOT_RESOURCES_DIR.
+    node = process.execPath;
+    environment.ELECTRON_RUN_AS_NODE = '1';
+    environment.MYBOT_RESOURCES_DIR = root;
+    environment.AGENT_DESK_DATA_DIR = dataRoot;
+    await mkdir(dataRoot, { recursive: true });
+    cwd = dataRoot;
+  } else node = await systemNode();
+  // Native helpers (e.g. computer use) ship inside the packaged bundle; the server falls back to dist/helpers otherwise.
+  if (app.isPackaged && process.platform === 'darwin') environment.MYBOT_HELPERS_DIR = path.resolve(path.dirname(process.execPath), '..', 'Helpers');
+  // Windows cannot deliver a catchable SIGTERM, so shutdown is requested over an IPC channel (see stopOwnedServer).
+  const ipc = process.platform === 'win32';
+  if (ipc) environment.MYBOT_IPC_SHUTDOWN = '1';
+  ownedServer = spawn(node, [path.join(root, 'dist', 'server.js')], { cwd, env: environment, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  ownedServer.stdout?.on('data', chunk => { serverOutput = (serverOutput + String(chunk)).slice(-16000); });
+  ownedServer.stderr?.on('data', chunk => { serverOutput = (serverOutput + String(chunk)).slice(-16000); });
+  ownedServer.on('error', error => { serverFailure = error.message; });
+  ownedServer.on('exit', (code, signal) => {
+    serverFailure = `My-bot server exited (${signal || code}).`;
+    if (!quitting && !updateRestarting && mainWindow) dialog.showErrorBox('My-bot server stopped', `${serverFailure}\n${restartHint}\n\n${serverOutput}`);
+  });
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
+    if (await serverReady()) {
+      if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
+      return;
+    }
+    await delay(200);
+  }
+  throw new Error(`My-bot did not become ready at ${origin} within 30 seconds. Check Docker and the server configuration.\n${serverOutput}`);
+}
+
+function secureWindow(window: BrowserWindow, panel: boolean): void {
+  const allowedURL = new URL(panel ? '/?desktop=panel' : '/', origin).href;
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    void openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== allowedURL) { event.preventDefault(); void openExternal(url); }
+  });
+  window.webContents.on('will-frame-navigate', event => {
+    if (event.isMainFrame) { if (event.url !== allowedURL) event.preventDefault(); return; }
+    // Subframes may only load sandboxed artifact previews served (with their own CSP) by this server.
+    try {
+      const url = new URL(event.url);
+      if (url.origin === origin && /^\/api\/artifacts\/[^/]+\/(content|visual)$/.test(url.pathname)) return;
+    } catch { /* Unparseable URLs are blocked below. */ }
+    event.preventDefault();
+  });
+  window.webContents.on('will-redirect', (event, url) => {
+    if (url !== allowedURL) event.preventDefault();
+  });
+  window.webContents.on('will-attach-webview', event => { event.preventDefault(); });
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable) return;
+    const ko = preferences.locale === 'ko';
+    const template: MenuItemConstructorOptions[] = [];
+    if (params.misspelledWord) {
+      for (const suggestion of params.dictionarySuggestions.slice(0, 6)) template.push({ label: suggestion, click: () => window.webContents.replaceMisspelling(suggestion) });
+      if (!params.dictionarySuggestions.length) template.push({ label: ko ? '추천 단어 없음' : 'No suggestions', enabled: false });
+      template.push({ label: ko ? '사전에 추가' : 'Add to dictionary', click: () => { window.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord); } }, { type: 'separator' });
+    }
+    template.push({ role: 'cut', enabled: params.editFlags.canCut }, { role: 'copy', enabled: params.editFlags.canCopy }, { role: 'paste', enabled: params.editFlags.canPaste }, { type: 'separator' }, { role: 'selectAll' });
+    Menu.buildFromTemplate(template).popup({ window });
+  });
+  const trusted = (contents: Electron.WebContents | null, requestingOrigin: string): boolean => {
+    if (!contents || (contents !== mainWindow?.webContents && contents !== panelWindow?.webContents)) return false;
+    try { return new URL(requestingOrigin).origin === origin && new URL(contents.getURL()).origin === origin; } catch { return false; }
+  };
+  window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (permission !== 'media' || !trusted(contents, details.requestingUrl) || !details.isMainFrame || !('mediaTypes' in details) || !details.mediaTypes?.length || details.mediaTypes.some(type => type !== 'audio')) { callback(false); return; }
+    if (process.platform === 'darwin') void systemPreferences.askForMediaAccess('microphone').then(callback).catch(() => callback(false));
+    else callback(true);
+  });
+  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    permission === 'media' && trusted(contents, requestingOrigin) && details.isMainFrame && details.mediaType === 'audio'
+      && (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted'));
+}
+
+async function openExternal(value: string): Promise<void> {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) await shell.openExternal(url.href);
+  } catch { /* Invalid or unsupported external URLs stay blocked. */ }
+}
+
+function showMain(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    rendererReady = false;
+    commandReady = false;
+    mainWindow = new BrowserWindow({
+      title: 'My-bot', icon: path.join(root, 'dist/web/my-bot.png'), width: 1220, height: 850, minWidth: 760, minHeight: 540, show: false,
+      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+      trafficLightPosition: { x: 18, y: 20 },
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
+      webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
+    });
+    const window = mainWindow;
+    secureWindow(window, false);
+    window.webContents.on('did-start-loading', () => { rendererReady = false; commandReady = false; });
+    window.webContents.once('did-finish-load', () => { console.log(`My-bot desktop ready pid=${process.pid} origin=${origin}`); });
+    window.once('ready-to-show', () => { if (!quitting) { window.show(); window.focus(); } });
+    window.on('focus', () => { if (viewedSession) markRead(viewedSession); });
+    window.on('close', event => {
+      if (!quitting && state.sessionId) { event.preventDefault(); window.hide(); }
+    });
+    // A main window hidden behind the mounted quick chat is destroyed after a while to free its renderer; showMain recreates it.
+    let release: NodeJS.Timeout | undefined;
+    window.on('hide', () => { clearTimeout(release); release = setTimeout(() => { if (!quitting && !window.isDestroyed() && !window.isVisible()) window.destroy(); }, 10 * 60_000); });
+    window.on('show', () => clearTimeout(release));
+    window.on('closed', () => { clearTimeout(release); if (mainWindow === window) { mainWindow = null; rendererReady = false; } });
+    void window.loadURL(origin).catch(error => {
+      if (!quitting) dialog.showErrorBox('My-bot could not open', `${error.message}\nCheck ${origin} and restart npm run desktop.`);
+    });
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+/** The orb's resting display: the one it was last placed on, else any connected display it has a remembered spot on, else the primary. */
+function restingDisplay(): Display {
+  const displays = screen.getAllDisplays();
+  return displays.find(display => String(display.id) === orbDisplayId) ?? displays.find(display => orbAnchors.has(String(display.id))) ?? screen.getPrimaryDisplay();
+}
+
+/** Range of orb centres inside a work area, edge margin included. */
+function orbRange(area: Rectangle): { left: number; right: number; top: number; bottom: number } {
+  const { orb, margin } = desktopPanelMetrics;
+  const left = area.x + margin + orb / 2;
+  const top = area.y + margin + orb / 2;
+  return { left, right: Math.max(left, area.x + area.width - margin - orb / 2), top, bottom: Math.max(top, area.y + area.height - margin - orb / 2) };
+}
+
+function anchorCentre(display: Display, anchor: OrbAnchor): Point {
+  const { left, right, top, bottom } = orbRange(display.workArea);
+  return { x: Math.round(left + (right - left) * anchor.x), y: Math.round(top + (bottom - top) * anchor.y) };
+}
+
+/** Distance within which a released orb is pulled flush to a screen edge. */
+const orbMagnet = 28;
+
+/** Anchor for a released orb: it stays where it was dropped, pulled flush to any screen edge it was dropped near. */
+function placeAnchor(point: Point): { display: Display; anchor: OrbAnchor } {
+  const display = screen.getDisplayNearestPoint({ x: Math.round(point.x), y: Math.round(point.y) });
+  const { left, right, top, bottom } = orbRange(display.workArea);
+  const fraction = (value: number, start: number, end: number) => {
+    if (end <= start) return 0.5;
+    if (value - start < orbMagnet) return 0;
+    if (end - value < orbMagnet) return 1;
+    return Math.max(0, Math.min(1, (value - start) / (end - start)));
+  };
+  return { display, anchor: { x: fraction(point.x, left, right), y: fraction(point.y, top, bottom) } };
+}
+
+/** Current orb centre and its display's work area. A dragged orb stays fully on its nearest display. */
+function orbCentre(): { centre: Point; area: Rectangle } {
+  const half = desktopPanelMetrics.orb / 2;
+  if (orbPoint) {
+    const area = screen.getDisplayNearestPoint({ x: Math.round(orbPoint.x), y: Math.round(orbPoint.y) }).workArea;
+    return { area, centre: { x: Math.max(area.x + half, Math.min(area.x + area.width - half, orbPoint.x)), y: Math.max(area.y + half, Math.min(area.y + area.height - half, orbPoint.y)) } };
+  }
+  const display = restingDisplay();
+  return { area: display.workArea, centre: anchorCentre(display, orbAnchors.get(String(display.id)) ?? { x: 1, y: 0.82 }) };
+}
+
+/**
+ * Sizes the transparent panel window around what it shows. Beside the orb, the requested surface opens toward the screen's
+ * interior and grows up from the orb's bottom edge (lower half) or down from its top edge (upper half); the renderer
+ * anchors the orb and surface to the same window edges, so growth never moves the orb. The quick bar is centred on the
+ * display it was summoned on, without the orb.
+ */
+function layoutPanel(): void {
+  const { orb, gap, pad, margin } = desktopPanelMetrics;
+  const request = panelLayout;
+  let bounds: Rectangle;
+  if (request.surface === 'quickbar') {
+    const area = (screen.getAllDisplays().find(display => display.id === quickbarDisplay?.id) ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea;
+    state.maxContentWidth = Math.max(0, area.width - 2 * pad);
+    state.maxContentHeight = Math.max(0, area.height - 2 * pad);
+    const width = Math.ceil(Math.min(request.width, state.maxContentWidth) + 2 * pad);
+    const height = Math.ceil(Math.min(request.height, state.maxContentHeight) + 2 * pad);
+    bounds = { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round(Math.min(area.height * 0.24, area.height - height)), width, height };
+  } else {
+    const { centre, area } = orbCentre();
+    const half = orb / 2;
+    state.composerSide = centre.x < area.x + area.width / 2 ? 'right' : 'left';
+    state.menuSide = centre.y > area.y + area.height / 2 ? 'above' : 'below';
+    state.maxContentWidth = Math.max(0, Math.floor(state.composerSide === 'right' ? area.x + area.width - margin - (centre.x + half + gap) : centre.x - half - gap - area.x - margin));
+    state.maxContentHeight = Math.max(orb, Math.floor(state.menuSide === 'above' ? centre.y + half - area.y - margin : area.y + area.height - margin - (centre.y - half)));
+    const content = request.surface === 'none' ? null : { width: Math.min(request.width, state.maxContentWidth), height: Math.min(request.height, state.maxContentHeight) };
+    const width = Math.ceil(2 * pad + orb + (content ? gap + content.width : 0));
+    const height = Math.ceil(2 * pad + Math.max(orb, content?.height ?? 0));
+    const x = state.composerSide === 'right' ? centre.x - half - pad : centre.x + half + pad - width;
+    const y = state.menuSide === 'above' ? centre.y + half + pad - height : centre.y - half - pad;
+    bounds = { x: Math.round(x), y: Math.round(y), width, height };
+  }
+  state.surface = request.surface;
+  if (panelWindow && !panelWindow.isDestroyed()) panelWindow.setBounds(bounds, false);
+  publishState();
+}
+
+/** Releases a dragged orb where it was dropped (pulled flush to a nearby edge) and remembers that spot for its display. */
+function settleOrb(): void {
+  if (!orbPoint) return;
+  const start = orbCentre().centre;
+  const { display, anchor } = placeAnchor(start);
+  orbAnchors.set(String(display.id), anchor);
+  orbDisplayId = String(display.id);
+  const target = anchorCentre(display, anchor);
+  clearInterval(orbSpring);
+  if (systemPreferences.getAnimationSettings().prefersReducedMotion) { orbPoint = null; layoutPanel(); return; }
+  // Slightly under-damped spring (ζ ≈ 0.75): a soft landing with a few pixels of overshoot in about 300 ms.
+  const stiffness = 420, damping = 31, step = 1 / 60;
+  const position = { ...start }, velocity = { x: 0, y: 0 };
+  orbSpring = setInterval(() => {
+    for (const axis of ['x', 'y'] as const) {
+      velocity[axis] += (stiffness * (target[axis] - position[axis]) - damping * velocity[axis]) * step;
+      position[axis] += velocity[axis] * step;
+    }
+    if (Math.hypot(target.x - position.x, target.y - position.y) < 0.5 && Math.hypot(velocity.x, velocity.y) < 8) {
+      clearInterval(orbSpring);
+      orbSpring = undefined;
+      orbPoint = null;
+    } else orbPoint = { ...position };
+    layoutPanel();
+  }, 16);
+}
+
+function resetPanelLayout(): void {
+  clearInterval(orbSpring);
+  orbSpring = undefined;
+  orbPoint = null;
+  moving = null;
+  panelLayout = { surface: 'none', width: 0, height: 0 };
+}
+
+async function mountSession(value: unknown): Promise<void> {
+  const generation = ++mountGeneration;
+  const sessionId = await validateSession(value);
+  if (generation !== mountGeneration || quitting) return;
+  state.sessionId = sessionId;
+  lastSession = sessionId;
+  if (!panelWindow || panelWindow.isDestroyed()) {
+    resetPanelLayout();
+    panelInteractive = false;
+    panelWindow = new BrowserWindow({
+      title: 'My-bot Quick Chat', width: 2 * desktopPanelMetrics.pad + desktopPanelMetrics.orb, height: 2 * desktopPanelMetrics.pad + desktopPanelMetrics.orb, type: 'panel',
+      frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false,
+      maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
+      backgroundColor: '#00000000',
+      webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
+    });
+    const window = panelWindow;
+    secureWindow(window, true);
+    window.setIgnoreMouseEvents(true, { forward: true });
+    window.setAlwaysOnTop(true, 'floating');
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    window.once('ready-to-show', () => { if (!quitting && panelWindow === window) window.showInactive(); });
+    window.on('focus', () => { if (state.sessionId) markRead(state.sessionId); });
+    window.on('closed', () => {
+      if (panelWindow !== window) return;
+      panelWindow = null;
+      if (!quitting) {
+        state.sessionId = null;
+        resetPanelLayout();
+        publishState();
+        updateMenu();
+        void persistState().catch(error => { dialog.showErrorBox('Desktop state could not be saved', String(error)); });
+      }
+    });
+    layoutPanel();
+    try { await window.loadURL(`${origin}/?desktop=panel`); }
+    catch (error) { unmountSession(); throw error; }
+  } else {
+    panelWindow.setIgnoreMouseEvents(!panelInteractive, { forward: true });
+    layoutPanel();
+    panelWindow.showInactive();
+  }
+  updateMenu();
+  await persistState();
+}
+
+function unmountSession(): void {
+  ++mountGeneration;
+  state.sessionId = null;
+  resetPanelLayout();
+  const window = panelWindow;
+  panelWindow = null;
+  window?.destroy();
+  publishState();
+  updateMenu();
+}
+
+/** Rebuilds mount-dependent native surfaces: app menu, capture shortcut (active only while mounted) and tray. */
+function updateMenu(): void {
+  syncCaptureShortcut();
+  scheduleTray();
+  const template: MenuItemConstructorOptions[] = [{
+    label: 'My-bot', submenu: [
+      { label: 'Open My-bot', click: () => { showMain(); } },
+      { label: 'New Conversation', accelerator: 'CmdOrCtrl+N', click: () => dispatchCommand('new-session') },
+      { label: 'Preferences…', accelerator: 'CmdOrCtrl+,', click: () => dispatchCommand('preferences') },
+      { label: 'Search Conversations', accelerator: 'CmdOrCtrl+K', click: () => dispatchCommand('search') },
+      { label: 'Open Mounted Conversation', enabled: !!state.sessionId, click: () => { if (state.sessionId) handoffSession(state.sessionId); } },
+      { type: 'separator' },
+      { label: 'Mount Last Bot', enabled: !state.sessionId && !!lastSession, click: () => { if (lastSession) void mountSession(lastSession).catch(error => { dialog.showErrorBox('Could not mount bot', String(error)); }); } },
+      { label: 'Capture Screen into Quick Chat…', enabled: !!state.sessionId, click: () => { void startCapture(); } },
+      { label: 'Unmount Bot', enabled: !!state.sessionId, click: () => { unmountSession(); void persistState().catch(error => { dialog.showErrorBox('Desktop state could not be saved', String(error)); }); } },
+      { type: 'separator' },
+      { label: 'Quit My-bot', accelerator: 'CmdOrCtrl+Q', click: () => { app.quit(); } },
+    ],
+  }, { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] }];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function handoffSession(sessionId: string): void {
+  pendingSession = sessionId;
+  showMain();
+  if (rendererReady && mainWindow) {
+    mainWindow.webContents.send('desktop:openSession', pendingSession);
+    pendingSession = null;
+  }
+}
+
+function authorize(event: IpcMainInvokeEvent | IpcMainEvent, capability: 'both' | 'main' | 'panel'): 'main' | 'panel' {
+  const window = event.sender === mainWindow?.webContents ? mainWindow : event.sender === panelWindow?.webContents ? panelWindow : null;
+  if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('Desktop IPC is only available to its trusted main frame.');
+  const role = window === mainWindow ? 'main' : 'panel';
+  const url = new URL(event.senderFrame.url);
+  if (url.origin !== origin || url.pathname !== '/' || url.hash || url.search !== (role === 'panel' ? '?desktop=panel' : '')) throw new Error('Untrusted desktop origin.');
+  if (capability !== 'both' && role !== capability) throw new Error('This desktop capability is not available in this window.');
+  return role;
+}
+
+function registerIPC(): void {
+  ipcMain.handle('desktop:readState', event => { authorize(event, 'both'); return { ...state }; });
+  ipcMain.handle('desktop:nativeStatus', event => { authorize(event, 'both'); return nativeStatus(); });
+  ipcMain.handle('desktop:refreshPreferences', async event => { authorize(event, 'both'); await refreshPreferences(); return nativeStatus(); });
+  ipcMain.handle('desktop:restartForUpdate', async event => { authorize(event, 'main'); await restartForUpdate(); });
+  ipcMain.handle('desktop:relaunch', async event => { authorize(event, 'main'); await relaunch(); });
+  ipcMain.handle('desktop:capture', event => {
+    authorize(event, 'panel');
+    // Runs in the background; the outcome arrives through desktop:capture so overlay selection never blocks IPC.
+    void startCapture();
+  });
+  ipcMain.handle('desktop:openSystemSettings', async (event, pane: unknown) => {
+    authorize(event, 'both');
+    if (pane !== 'notifications' && pane !== 'screen-recording') throw new Error('Unknown settings pane.');
+    await openSystemSettings(pane);
+  });
+  ipcMain.handle('desktop:testNotification', async event => {
+    authorize(event, 'main');
+    if (!Notification.isSupported()) throw new Error('This OS does not support native notifications.');
+    showNotification(preferences.locale === 'ko' ? '알림 테스트입니다. 대화 내용은 표시되지 않습니다.' : 'Test notification. Conversation content is never shown.');
+    return nativeStatus();
+  });
+  registerCaptureIPC();
+  ipcMain.handle('desktop:markRead', async (event, value: unknown) => {
+    const role = authorize(event, 'both');
+    if (role === 'panel' && value !== state.sessionId) throw new Error('The quick panel can only mark its mounted conversation read.');
+    const sessionId = await validateSession(value);
+    if (role === 'main') viewedSession = sessionId;
+    const window = role === 'main' ? mainWindow : panelWindow;
+    if (window?.isFocused()) markRead(sessionId);
+  });
+  ipcMain.on('desktop:commandListenerReady', event => {
+    try { authorize(event, 'main'); } catch { return; }
+    commandReady = true;
+    if (pendingCommand) { event.sender.send('desktop:command', pendingCommand); pendingCommand = null; }
+  });
+  ipcMain.handle('desktop:mount', async (event, sessionId: unknown) => { authorize(event, 'both'); await mountSession(sessionId); });
+  ipcMain.handle('desktop:unmount', async event => { authorize(event, 'both'); unmountSession(); await persistState(); });
+  ipcMain.handle('desktop:openSession', async (event, value: unknown) => {
+    const role = authorize(event, 'both');
+    if (role === 'panel' && value !== state.sessionId) throw new Error('The quick panel can only open its mounted conversation.');
+    const sessionId = await validateSession(value);
+    handoffSession(sessionId);
+  });
+  ipcMain.handle('desktop:setInteractive', (event, interactive: unknown) => {
+    authorize(event, 'panel');
+    if (typeof interactive !== 'boolean') throw new Error('Interactive must be boolean.');
+    panelInteractive = interactive;
+    panelWindow?.setIgnoreMouseEvents(!interactive && !moving, { forward: true });
+  });
+  ipcMain.handle('desktop:beginMove', event => {
+    authorize(event, 'panel');
+    if (!panelWindow) return;
+    clearInterval(orbSpring);
+    orbSpring = undefined;
+    moving = { cursor: screen.getCursorScreenPoint(), orb: orbCentre().centre };
+    panelWindow.setIgnoreMouseEvents(false);
+  });
+  ipcMain.handle('desktop:move', event => {
+    authorize(event, 'panel');
+    if (!moving) return;
+    const cursor = screen.getCursorScreenPoint();
+    orbPoint = { x: moving.orb.x + cursor.x - moving.cursor.x, y: moving.orb.y + cursor.y - moving.cursor.y };
+    layoutPanel();
+  });
+  ipcMain.handle('desktop:endMove', async event => {
+    authorize(event, 'panel');
+    if (moving) {
+      const cursor = screen.getCursorScreenPoint();
+      orbPoint = { x: moving.orb.x + cursor.x - moving.cursor.x, y: moving.orb.y + cursor.y - moving.cursor.y };
+      moving = null;
+      panelWindow?.setIgnoreMouseEvents(!panelInteractive, { forward: true });
+      settleOrb();
+      await persistState();
+    }
+  });
+  ipcMain.handle('desktop:setLayout', (event, value: unknown) => {
+    authorize(event, 'panel');
+    const request = value && typeof value === 'object' ? value as Partial<Record<keyof DesktopLayoutRequest, unknown>> : {};
+    const size = (dimension: unknown) => typeof dimension === 'number' && Number.isFinite(dimension) && dimension >= 0 && dimension <= 10000;
+    if (!desktopSurfaces.includes(request.surface as DesktopSurface) || !size(request.width) || !size(request.height)) throw new Error('Invalid panel layout.');
+    const surface = request.surface as DesktopSurface;
+    if (surface === 'quickbar' && panelLayout.surface !== 'quickbar') quickbarDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    panelLayout = { surface, width: Math.ceil(request.width as number), height: Math.ceil(request.height as number) };
+    layoutPanel();
+  });
+  ipcMain.on('desktop:sessionListenerReady', event => {
+    try { authorize(event, 'main'); } catch { return; }
+    rendererReady = true;
+    if (pendingSession) { event.sender.send('desktop:openSession', pendingSession); pendingSession = null; }
+  });
+}
+
+async function restoreState(): Promise<void> {
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown };
+  try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
+  catch { return; }
+  if (!saved || typeof saved !== 'object') return;
+  if (saved.unread && typeof saved.unread === 'object') for (const [id, count] of Object.entries(saved.unread)) {
+    if (/^[a-zA-Z0-9_-]{1,128}$/.test(id) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) unread.set(id, count);
+  }
+  if (typeof saved.activityCursor === 'string' && /^\d{1,20}$/.test(saved.activityCursor)) activityCursor = saved.activityCursor;
+  updateBadge();
+  if (saved.orb && typeof saved.orb === 'object') {
+    if (typeof saved.orb.display === 'string' && /^\d{1,20}$/.test(saved.orb.display)) orbDisplayId = saved.orb.display;
+    if (saved.orb.anchors && typeof saved.orb.anchors === 'object') for (const [id, value] of Object.entries(saved.orb.anchors)) {
+      const anchor = value as { x?: unknown; y?: unknown; edge?: unknown } | null;
+      const unit = (number: unknown): number is number => typeof number === 'number' && number >= 0 && number <= 1;
+      if (!/^\d{1,20}$/.test(id) || !anchor || !unit(anchor.y)) continue;
+      // Anchors saved while the orb snapped to side edges carry `edge` instead of `x`.
+      const x = unit(anchor.x) ? anchor.x : anchor.edge === 'left' ? 0 : anchor.edge === 'right' ? 1 : null;
+      if (x !== null) orbAnchors.set(id, { x, y: anchor.y });
+    }
+  } else if (typeof saved.avatar?.x === 'number' && Number.isFinite(saved.avatar.x) && typeof saved.avatar.y === 'number' && Number.isFinite(saved.avatar.y)) {
+    // Free position saved by the original avatar panel.
+    const { display, anchor } = placeAnchor({ x: saved.avatar.x, y: saved.avatar.y });
+    orbAnchors.set(String(display.id), anchor);
+    orbDisplayId = String(display.id);
+  }
+  layoutPanel();
+  if (typeof saved.sessionId !== 'string') return;
+  try {
+    lastSession = await validateSession(saved.sessionId);
+    if (saved.mounted === true) await mountSession(lastSession);
+  } catch {
+    lastSession = null;
+    unmountSession();
+    await persistState();
+  }
+  updateMenu();
+}
+
+async function stopOwnedServer(): Promise<void> {
+  const child = ownedServer;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>(resolve => { child.once('exit', () => { resolve(); }); });
+  // Windows: kill() would be TerminateProcess, so ask over IPC for the same graceful shutdown SIGTERM triggers elsewhere.
+  if (process.platform === 'win32' && child.connected) child.send('shutdown');
+  else child.kill('SIGTERM');
+  await Promise.race([exited, delay(5000)]);
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGKILL');
+    await Promise.race([exited, delay(1000)]);
+  }
+}
+
+/**
+ * Windows shows toasts only for an AppUserModelID backed by a Start-menu shortcut, which a folder app has no installer
+ * to create; the shortcut is (re)written to point at this executable.
+ */
+function registerWindowsShortcut(): void {
+  app.setAppUserModelId(bundleId);
+  const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'My-bot.lnk');
+  let current: ShortcutDetails | undefined;
+  try { current = shell.readShortcutLink(link); } catch { /* No shortcut yet. */ }
+  if (current?.target === process.execPath && current.appUserModelId === bundleId) return;
+  if (!shell.writeShortcutLink(link, current ? 'replace' : 'create', { target: process.execPath, appUserModelId: bundleId, description: 'My-bot', icon: process.execPath, iconIndex: 0 })) console.warn(`Could not write ${link}; notifications may not appear.`);
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('open-url', (event, url) => { event.preventDefault(); queueDeepLink(url); });
+  for (const argument of process.argv) queueDeepLink(argument);
+  app.on('second-instance', (_event, argv) => {
+    const links = argv.filter(argument => argument.toLowerCase().startsWith(`${deepLinkScheme}:`));
+    for (const link of links) queueDeepLink(link);
+    if (initialized && !quitting && !links.length) showMain();
+  });
+  app.on('activate', () => {
+    // Focusing the floating chat also activates the app; only explicit handoff opens its main window.
+    if (initialized && !quitting && !state.sessionId) showMain();
+  });
+  // The menu-bar tray keeps My-bot available after its windows close.
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !state.sessionId && !tray) app.quit(); });
+  app.on('before-quit', event => {
+    quitting = true;
+    activityController.abort();
+    globalShortcut.unregisterAll();
+    clearTimeout(trayTimer);
+    tray?.destroy();
+    tray = null;
+    soundPlayer?.kill();
+    if (cleanupComplete) return;
+    event.preventDefault();
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    void (async () => {
+      await persistState().catch(() => undefined);
+      await stopOwnedServer();
+      cleanupComplete = true;
+      app.quit();
+    })();
+  });
+  process.on('SIGINT', () => { app.quit(); });
+  process.on('SIGTERM', () => { app.quit(); });
+  void app.whenReady().then(async () => {
+    app.dock?.setIcon(path.join(root, 'dist/web/my-bot.png'));
+    if (standalone && process.platform === 'win32') registerWindowsShortcut();
+    registerIPC();
+    if (app.isPackaged && !app.isDefaultProtocolClient(deepLinkScheme)) app.setAsDefaultProtocolClient(deepLinkScheme);
+    await ensureServer();
+    if (quitting) return;
+    initialized = true;
+    tray = new DesktopTray({
+      openMain: showMain,
+      openSession: id => { void validateSession(id).then(sessionId => { markRead(sessionId); handoffSession(sessionId); }).catch(error => { dialog.showErrorBox('My-bot', error instanceof Error ? error.message : String(error)); }); },
+      mount: id => { void mountSession(id).catch(error => { dialog.showErrorBox('Could not mount bot', error instanceof Error ? error.message : String(error)); }); },
+      unmount: () => { unmountSession(); void persistState().catch(error => { dialog.showErrorBox('Desktop state could not be saved', String(error)); }); },
+      quickChat: openCompanion,
+      capture: () => { void startCapture(); },
+      preferences: () => dispatchCommand('preferences'),
+      quit: () => app.quit(),
+    }, path.join(root, process.platform === 'darwin' ? 'dist/web/my-bot-trayTemplate.png' : 'dist/web/my-bot.png'));
+    updateMenu();
+    showMain();
+    await restoreState();
+    await refreshPreferences();
+    void consumeActivity();
+    void drainDeepLinks();
+    const displayChanged = () => {
+      layoutPanel();
+      void persistState().catch(error => { dialog.showErrorBox('Desktop position could not be saved', String(error)); });
+    };
+    screen.on('display-added', displayChanged);
+    screen.on('display-removed', displayChanged);
+    screen.on('display-metrics-changed', displayChanged);
+  }).catch(error => {
+    if (quitting) return;
+    const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}.`;
+    dialog.showErrorBox('My-bot could not start', `${error instanceof Error ? error.message : String(error)}\n\n${hint} An already running server is never stopped by the desktop app.`);
+    app.quit();
+  });
+}

@@ -1,0 +1,176 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
+import { resolveSecret, redactSecrets } from './secrets.js';
+import { copyWorkspaceFileAtomic } from './files.js';
+import { isLocalUpdateBusy } from './preferences.js';
+
+const activeHosts = new WeakMap<FeatureContext, Map<AbortController, string>>();
+export function isHostBusy(context: FeatureContext, sessionId: string): boolean {
+  for (const id of activeHosts.get(context)?.values() || []) if (id === sessionId) return true;
+  return false;
+}
+
+const text = (value: unknown, name: string, max = 8192): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new FeatureError(400, `Invalid ${name}.`);
+  return value;
+};
+const integer = (value: unknown, fallback: number, min: number, max: number): number => {
+  const n = value === undefined ? fallback : value;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max) throw new FeatureError(400, `Limit must be an integer between ${min} and ${max}.`);
+  return n;
+};
+const inside = (root: string, value: string): boolean => value.startsWith(`${root}${path.sep}`);
+const scrub = (value: string, secrets: readonly string[] = []): string => redactSecrets(value, secrets)
+  .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)\s*[:=]\s*)([^\s,;]+)/gi, '$1[REDACTED]')
+  .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,})\b/g, '[REDACTED]');
+
+export function installHostTools(context: FeatureContext): FeatureService {
+  const controllers = new Map<AbortController, string>();
+  const pending = new Set<Promise<void>>();
+  let closing = false;
+  activeHosts.set(context, controllers);
+  const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
+  context.beforeDeleteSession.add(beforeDelete);
+  function commandInput(raw: Record<string, unknown>) {
+    if (process.platform === 'win32') throw new FeatureError(501, 'host_command runs /bin/sh and is available on macOS and Linux only. On Windows use host_transfer or workspace tools.');
+    const cwd = text(raw.cwd, 'absolute working directory', 4096);
+    if (!path.isAbsolute(cwd)) throw new FeatureError(400, 'Working directory must be absolute.');
+    const secretEnv: Record<string, string> = {};
+    if (raw.secretEnv !== undefined) {
+      if (!raw.secretEnv || typeof raw.secretEnv !== 'object' || Array.isArray(raw.secretEnv) || Object.keys(raw.secretEnv).length > 30) throw new FeatureError(400, 'Invalid secret environment mapping.');
+      for (const [name, id] of Object.entries(raw.secretEnv)) {
+        if (!/^[A-Z_][A-Z0-9_]{0,100}$/.test(name) || /^(?:PATH|HOME|SHELL|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|BASH_ENV|ENV|ZDOTDIR)$/.test(name)) throw new FeatureError(400, 'Unsafe secret environment variable name.');
+        secretEnv[name] = text(id, 'secret ID', 200);
+      }
+    }
+    return { command: text(raw.command, 'shell command'), cwd: path.resolve(cwd), shell: '/bin/sh', timeoutMs: integer(raw.timeoutMs, 30_000, 100, 120_000), outputLimit: integer(raw.outputLimit, 32_768, 1024, 262_144), secretEnv };
+  }
+  async function runCommand(raw: Record<string, unknown>, execution: ToolContext): Promise<ToolResult> {
+    if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+    requireSession(context, execution.sessionId);
+    const input = commandInput(raw);
+    const cwd = await realpath(input.cwd);
+    if (!(await stat(cwd)).isDirectory() || cwd === path.parse(cwd).root || cwd === await realpath(homedir())) throw new FeatureError(400, 'Choose a specific working directory, not the filesystem or home root.');
+    if (execution.signal.aborted) throw new FeatureError(409, 'Command cancelled.');
+    const secrets: string[] = [];
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', HOME: homedir() };
+    for (const [name, id] of Object.entries(input.secretEnv)) { const value = await resolveSecret(context, id, execution.sessionId); env[name] = value; secrets.push(value); }
+    if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+    requireSession(context, execution.sessionId);
+    if (execution.signal.aborted) throw new FeatureError(409, 'Command cancelled.');
+    const { promise, resolve, reject } = Promise.withResolvers<ToolResult>();
+    const child = spawn(input.shell, ['-c', input.command], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    let reason = '';
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const kill = (signal: NodeJS.Signals) => { try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { /* Already exited. */ } };
+    const stop = (message: string) => {
+      if (reason) return;
+      reason = message;
+      kill('SIGTERM');
+      escalation = setTimeout(() => {
+        kill('SIGKILL');
+        // A detached grandchild must not keep the request alive through inherited pipes.
+        child.stdout.destroy(); child.stderr.destroy();
+      }, 1500);
+    };
+    const abort = () => stop('Cancelled');
+    const timer = setTimeout(() => stop('Timeout exceeded'), input.timeoutMs);
+    execution.signal.addEventListener('abort', abort, { once: true });
+    if (execution.signal.aborted) abort();
+    const collect = (chunk: Buffer) => {
+      const available = input.outputLimit - bytes;
+      if (available > 0) { const part = chunk.subarray(0, available); chunks.push(part); bytes += part.length; }
+      if (chunk.length > available) stop('Output limit exceeded');
+    };
+    child.stdout.on('data', collect); child.stderr.on('data', collect);
+    const cleanup = () => { clearTimeout(timer); clearTimeout(escalation); execution.signal.removeEventListener('abort', abort); };
+    child.once('error', error => { cleanup(); reject(new FeatureError(500, scrub(error.message, secrets))); });
+    child.once('close', (code, signal) => {
+      cleanup();
+      let output = Buffer.concat(chunks).toString('utf8');
+      for (const secret of secrets) for (let length = Math.min(secret.length - 1, output.length); length >= 4; length--) {
+        if (output.endsWith(secret.slice(0, length))) { output = `${output.slice(0, -length)}[REDACTED]`; break; }
+      }
+      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}` }], isError: code !== 0 || !!reason });
+    });
+    return promise;
+  }
+  function transferInput(raw: Record<string, unknown>) {
+    if (raw.direction !== 'to-workspace' && raw.direction !== 'from-workspace') throw new FeatureError(400, 'Choose a transfer direction.');
+    const hostPath = text(raw.hostPath, 'absolute host file path', 4096);
+    const workspacePath = text(raw.workspacePath, 'workspace relative file path', 4096);
+    if (!path.isAbsolute(hostPath) || path.isAbsolute(workspacePath) || workspacePath.split(/[\\/]/).includes('..')) throw new FeatureError(400, 'Host path must be absolute; workspace path must stay inside the workspace.');
+    if (raw.overwrite !== undefined && typeof raw.overwrite !== 'boolean') throw new FeatureError(400, 'overwrite must be boolean.');
+    return { direction: raw.direction, hostPath: path.resolve(hostPath), workspacePath, overwrite: raw.overwrite === true };
+  }
+  async function transfer(raw: Record<string, unknown>, execution: ToolContext): Promise<ToolResult> {
+    if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+    requireSession(context, execution.sessionId);
+    const input = transferInput(raw);
+    const workspace = await realpath(context.store.workspace(execution.sessionId));
+    const workspaceFile = path.resolve(workspace, input.workspacePath);
+    if (!inside(workspace, workspaceFile)) throw new FeatureError(400, 'Workspace path escapes the workspace.');
+    const source = input.direction === 'to-workspace' ? input.hostPath : workspaceFile;
+    const target = input.direction === 'to-workspace' ? workspaceFile : input.hostPath;
+    const resolvedSource = await realpath(source);
+    const resolvedParent = await realpath(path.dirname(target));
+    if (input.direction === 'from-workspace' && !inside(workspace, resolvedSource)) throw new FeatureError(400, 'Source symlink escapes the workspace.');
+    if (input.direction === 'to-workspace' && resolvedParent !== workspace && !inside(workspace, resolvedParent)) throw new FeatureError(400, 'Destination symlink escapes the workspace.');
+    const resolvedTarget = path.join(resolvedParent, path.basename(target));
+    try { if (await realpath(resolvedTarget) !== resolvedTarget) throw new FeatureError(400, 'Destination must not be a symlink.'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (execution.signal.aborted) throw new FeatureError(409, 'Transfer cancelled.');
+    if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+    requireSession(context, execution.sessionId);
+    const sourceRoot = input.direction === 'from-workspace' ? workspace : path.parse(resolvedSource).root;
+    const targetRoot = input.direction === 'to-workspace' ? workspace : path.parse(resolvedTarget).root;
+    // files.ts takes '/'-separated workspace-relative paths on every platform.
+    const relative = (from: string, to: string) => path.relative(from, to).split(path.sep).join('/');
+    const bytes = copyWorkspaceFileAtomic(sourceRoot, relative(sourceRoot, resolvedSource), targetRoot, relative(targetRoot, resolvedTarget), { overwrite: input.overwrite, maxBytes: 100 * 1024 * 1024 });
+    return { content: [{ type: 'text', text: `Copied ${bytes} bytes from ${source} to ${target}.` }] };
+  }
+  const command: LocalTool = { name: 'host_command', risk: 'host', description: 'Execute the exact visible /bin/sh -c command on the host, only after host approval. Provide an absolute specific cwd (not home/root), timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. Host commands are NOT sandboxed; shell syntax can access the host.', inputSchema: { type: 'object', required: ['command', 'cwd'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } } } }, execute: runCommand };
+  const files: LocalTool = { name: 'host_transfer', risk: 'host', description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path, after approval. Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, execute: transfer };
+  context.tools.set(command.name, command); context.tools.set(files.name, files);
+  for (const [name, tool, normalize] of [['command', command, commandInput], ['transfer', files, transferInput]] as const) {
+    context.app.post(`/api/host/:sessionId/${name}`, route(async (req, res) => {
+      if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+      if (isLocalUpdateBusy(context)) throw new FeatureError(409, 'A local update is in progress. Wait for it to finish.');
+      const sessionId = req.params.sessionId;
+      requireSession(context, sessionId);
+      const input = normalize(req.body || {});
+      const turnId = randomUUID();
+      const controller = new AbortController(); controllers.set(controller, sessionId);
+      const completion = Promise.withResolvers<void>();
+      pending.add(completion.promise);
+      const cancel = () => { if (!res.writableEnded) controller.abort(); };
+      res.on('close', cancel);
+      try {
+        if (!await context.approve({ sessionId, turnId, tool: tool.name, input, risk: 'host', signal: controller.signal })) throw new FeatureError(403, 'Host request was not approved.');
+        if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
+        requireSession(context, sessionId);
+        res.json(await tool.execute(input, { sessionId, turnId, signal: controller.signal }));
+      } finally {
+        controllers.delete(controller); res.off('close', cancel);
+        try { if (!closing) context.changed('host', sessionId); }
+        finally { pending.delete(completion.promise); completion.resolve(); }
+      }
+    }));
+  }
+  return { async close() {
+    closing = true;
+    context.beforeDeleteSession.delete(beforeDelete);
+    context.tools.delete(command.name); context.tools.delete(files.name);
+    for (const controller of controllers.keys()) controller.abort();
+    const deadline = Promise.withResolvers<never>();
+    const timer = setTimeout(() => deadline.reject(new Error('Host commands did not settle within their maximum timeout during shutdown.')), 125_000);
+    try { await Promise.race([Promise.allSettled([...pending]), deadline.promise]); }
+    finally { clearTimeout(timer); }
+    activeHosts.delete(context);
+  } };
+}

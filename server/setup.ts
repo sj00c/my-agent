@@ -1,0 +1,778 @@
+// Readiness of the PC My-bot runs on: Docker Desktop (+ WSL 2 on Windows), the bot images, the Python document engine,
+// Hancom/Office automation and the Claude/Codex sign-in. Every fix starts from an explicit click in Settings → 준비 상태;
+// fixes that install software (winget, WSL) let Windows show its own administrator prompt — nothing is elevated silently.
+// Platform effects (processes, registry, files) go through SetupDeps so the logic is testable on any OS.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import type { ProviderReadiness } from '../shared/types.js';
+import { blockingItems, FIX_ALL_ORDER, SETUP_IDS, type SetupFix, type SetupId, type SetupItem, type SetupJob, type SetupRun, type SetupStatus } from '../shared/setup.js';
+import { FeatureError, route, type FeatureContext, type FeatureService } from './feature-context.js';
+import { DEFAULT_PYTHONS, PY_LAUNCHER, pythonEnv } from './hwp-report.js';
+import { resourcePath } from './resources.js';
+
+export interface RunResult {
+  /** Exit code; null when the program could not start or was killed (timeout, cancel). */
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+export interface RunOptions {
+  timeout?: number;
+  signal?: AbortSignal;
+  /** Receives each cleaned output line (stdout and stderr) while the program runs. */
+  onLine?: (line: string) => void;
+  env?: NodeJS.ProcessEnv;
+}
+export type ImageKind = 'runner' | 'computer';
+export interface SetupDeps {
+  platform: NodeJS.Platform;
+  /** Environment of this server process; PATH may be extended when Docker Desktop was installed after start-up. */
+  env: NodeJS.ProcessEnv;
+  /** Runs a program without a shell; never rejects. */
+  run(command: string, args: readonly string[], options?: RunOptions): Promise<RunResult>;
+  /** Starts a GUI program detached from this server (Docker Desktop). */
+  launch(command: string): void;
+  exists(file: string): boolean;
+  /** resourcePath(): bundled assets (python/, images/, docker-contexts/, or the repository in development). */
+  resources(...parts: string[]): string;
+  /** Interpreters tried in order (DEFAULT_PYTHONS: the bundled one first in a packaged Windows app). */
+  pythons: readonly string[];
+  /** The interpreter shipped with the app; it is repaired by reinstalling, never by pip. */
+  bundledPython?: string;
+  accounts(): Promise<ProviderReadiness[]>;
+  /** The login flow's own CLI discovery (auth.ts findAgentCli). */
+  findCli(name: 'claude'): Promise<string | undefined>;
+  images: Record<ImageKind, string>;
+  /** Windows file dialog for the Hancom security module DLL; undefined when the user cancels. */
+  pickFile(): Promise<string | undefined>;
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+export const DOCKER_DOWNLOAD_URL = 'https://www.docker.com/products/docker-desktop/';
+export const DOCKER_WINDOWS_URL = 'https://docs.docker.com/desktop/setup/install/windows-install/';
+export const WSL_URL = 'https://learn.microsoft.com/ko-kr/windows/wsl/install';
+export const PYTHON_URL = 'https://www.python.org/downloads/';
+/** Hancom's official HwpAutomation page (API manual and the file-path security module download). */
+export const HANCOM_DEVELOPER_URL = 'https://developer.hancom.com/hwpautomation';
+export const HWP_PROGID = 'HWPFrame.HwpObject';
+export const HWP_MODULES_KEY = 'HKCU\\Software\\HNC\\HwpAutomation\\Modules';
+/** The value name in Hancom's own registry sample; engine.py's pick_security_module prefers it. */
+export const SECURITY_MODULE_NAME = 'FilePathCheckerModuleExample';
+export const WINGET_DOCKER_ARGS = ['install', '-e', '--id', 'Docker.DockerDesktop', '--accept-package-agreements', '--accept-source-agreements'] as const;
+/** Anthropic's official WinGet package (per-user, no administrator rights): https://code.claude.com/docs/en/install */
+export const WINGET_CLAUDE_ARGS = ['install', '-e', '--id', 'Anthropic.ClaudeCode', '--accept-package-agreements', '--accept-source-agreements'] as const;
+export const CLAUDE_INSTALL_URL = 'https://code.claude.com/docs/en/install';
+/** winget results that leave the package installed: done, no applicable upgrade, already installed, reboot to finish. */
+const WINGET_INSTALLED = new Set([0, 0x8A15002B, 0x8A150061, 0x8A150109]);
+const DEFAULT_IMAGES: Record<ImageKind, string> = { runner: 'agent-desk-runner:local', computer: 'agent-desk-computer:local' };
+const IMAGE_NAMES: Record<ImageKind, string> = { runner: '봇 실행', computer: '컴퓨터 사용' };
+const DOCKER_START_WAIT_MS = 240_000;
+const DOCKER_POLL_MS = 3_000;
+const LOG_LINES = 200;
+
+/** Modules the office-form engine and the hwp_report builder import, with the pip distribution providing each. */
+export const ENGINE_MODULES: readonly { module: string; pip: string; windowsOnly?: true }[] = [
+  { module: 'hwpx', pip: 'python-hwpx' },
+  { module: 'hwp5', pip: 'pyhwp' },
+  { module: 'olefile', pip: 'olefile' },
+  { module: 'lxml', pip: 'lxml' },
+  { module: 'pptx', pip: 'python-pptx' },
+  { module: 'openpyxl', pip: 'openpyxl' },
+  { module: 'fontTools', pip: 'fonttools' },
+  { module: 'pypdfium2', pip: 'pypdfium2' },
+  { module: 'PIL', pip: 'pillow' },
+  { module: 'comtypes', pip: 'comtypes', windowsOnly: true },
+];
+const PYTHON_PROBE = [
+  'import importlib, json, sys',
+  'missing = []',
+  'for name in sys.argv[1:]:',
+  '    try: importlib.import_module(name)',
+  '    except Exception: missing.append(name)',
+  'print(json.dumps({"exe": sys.executable, "version": "%d.%d.%d" % sys.version_info[:3], "missing": missing}))',
+].join('\n');
+
+/** A fix that failed with a message for the user. */
+export class SetupFailure extends Error {}
+interface FixRun { signal: AbortSignal; log(line: string): void }
+export interface FixInput { path?: string }
+interface FixPlan {
+  run(fix: FixRun, input: FixInput): Promise<string>;
+  /** Rejects bad input with FeatureError(400) before the job starts. */
+  validate?(input: FixInput): void;
+  /** Appended to the message when the job is cancelled. */
+  cancelNote?: string;
+  /** Windows must restart or sign out before later steps can work ("한 번에 준비" stops after this step). */
+  restartAfter?: true;
+}
+interface Evaluated { items: SetupItem[]; plans: Partial<Record<SetupId, FixPlan>> }
+interface Checked { item: SetupItem; plan?: FixPlan }
+interface DockerProbe { cli: boolean; running: boolean; installed: boolean; version: string; app: string }
+
+const item = (id: SetupId, label: string, state: SetupItem['state'], detail: string, extra: { optional?: true; fix?: SetupFix } = {}): SetupItem =>
+  ({ id, label, state, detail, ...extra });
+
+function programFiles(env: NodeJS.ProcessEnv): string {
+  return env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
+}
+function dockerDesktopApp(deps: SetupDeps): string {
+  if (deps.platform === 'win32') return path.win32.join(programFiles(deps.env), 'Docker', 'Docker', 'Docker Desktop.exe');
+  return deps.platform === 'darwin' ? '/Applications/Docker.app' : '';
+}
+const dockerInfo = (deps: SetupDeps, signal?: AbortSignal) => deps.run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 10_000, signal });
+
+async function probeDocker(deps: SetupDeps): Promise<DockerProbe> {
+  let info = await dockerInfo(deps);
+  if (info.code === null && deps.platform === 'win32') {
+    // Installed after this server started (or PATH not refreshed yet): use Docker Desktop's own CLI folder.
+    const bin = path.win32.join(programFiles(deps.env), 'Docker', 'Docker', 'resources', 'bin');
+    if (deps.exists(path.win32.join(bin, 'docker.exe'))) {
+      deps.env.PATH = `${bin};${deps.env.PATH ?? ''}`;
+      info = await dockerInfo(deps);
+    }
+  }
+  const app = dockerDesktopApp(deps);
+  const version = info.stdout.trim();
+  return { cli: info.code !== null, running: info.code === 0 && Boolean(version), installed: info.code !== null || Boolean(app && deps.exists(app)), version, app };
+}
+
+function checkDocker(deps: SetupDeps, docker: DockerProbe, winget: () => Promise<boolean>): Promise<Checked> | Checked {
+  const label = 'Docker Desktop';
+  if (docker.running) return { item: item('docker', label, 'ok', `Docker 엔진 ${docker.version} 실행 중`) };
+  const windows = deps.platform === 'win32';
+  if (docker.installed) {
+    if (windows && deps.exists(docker.app)) return {
+      item: item('docker', label, 'action', 'Docker Desktop이 설치되어 있지만 실행 중이 아닙니다.', { fix: { kind: 'auto', label: 'Docker Desktop 시작' } }),
+      plan: { run: fix => startDocker(deps, docker.app, fix) },
+    };
+    return { item: item('docker', label, 'action', 'Docker Desktop이 설치되어 있지만 실행 중이 아닙니다. 응용 프로그램에서 Docker Desktop을 실행한 뒤 다시 확인하세요.', { fix: { kind: 'manual', label: 'Docker Desktop을 직접 실행' } }) };
+  }
+  const detail = 'Docker Desktop이 없습니다. 봇은 Docker 컨테이너 안에서 실행됩니다. Docker Desktop은 개인과 소규모 사업자(직원 250명 미만·연매출 1천만 달러 미만)에게 무료이며, 그 밖의 조직은 Docker 유료 구독이 필요합니다.';
+  if (!windows) return { item: item('docker', label, 'missing', detail, { fix: { kind: 'manual', label: '다운로드 페이지 열기', url: DOCKER_DOWNLOAD_URL } }) };
+  return winget().then(available => available
+    ? {
+      item: item('docker', label, 'missing', `${detail} 설치 중 Windows 관리자 권한 확인 창이 뜨면 "예"를 누르세요. 설치 후 PC를 다시 시작해야 할 수 있습니다.`, { fix: { kind: 'consent', label: 'Docker Desktop 설치 (winget)' } }),
+      plan: { run: fix => installDocker(deps, fix), cancelNote: ' 이미 시작된 설치 프로그램은 끝까지 진행될 수 있습니다.', restartAfter: true },
+    }
+    : { item: item('docker', label, 'missing', `${detail} 이 PC에는 winget(앱 설치 관리자)이 없어 공식 설치 파일로 설치해야 합니다.`, { fix: { kind: 'manual', label: '설치 안내 열기', url: DOCKER_WINDOWS_URL } }) });
+}
+
+async function startDocker(deps: SetupDeps, app: string, fix: FixRun): Promise<string> {
+  fix.log('Docker Desktop을 시작합니다.');
+  deps.launch(app);
+  for (let waited = DOCKER_POLL_MS; waited <= DOCKER_START_WAIT_MS; waited += DOCKER_POLL_MS) {
+    await deps.sleep(DOCKER_POLL_MS, fix.signal);
+    if ((await dockerInfo(deps, fix.signal)).code === 0) return 'Docker Desktop이 실행되었습니다.';
+    if (waited % 15_000 === 0) fix.log(`Docker 엔진을 기다리는 중… ${waited / 1000}초`);
+  }
+  throw new SetupFailure('4분 안에 Docker 엔진이 준비되지 않았습니다. Docker Desktop 창을 확인하세요: 처음 실행이면 서비스 약관 동의나 WSL 업데이트 안내가 나올 수 있습니다.');
+}
+
+async function installDocker(deps: SetupDeps, fix: FixRun): Promise<string> {
+  fix.log('winget으로 Docker Desktop을 설치합니다. 관리자 권한 확인 창이 뜨면 "예"를 누르세요.');
+  const result = await deps.run('winget', WINGET_DOCKER_ARGS, { signal: fix.signal, onLine: fix.log, timeout: 60 * 60_000 });
+  fix.signal.throwIfAborted();
+  // Windows exit codes are DWORDs; winget's HRESULTs arrive as large unsigned numbers.
+  const code = result.code === null ? null : result.code >>> 0;
+  if (code !== null && WINGET_INSTALLED.has(code)) {
+    return 'Docker Desktop을 설치했습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 Docker Desktop을 실행해 서비스 약관에 동의하세요. WSL 업데이트를 요구하면 안내대로 진행하고, 그다음 이 화면에서 "다시 확인"을 누르세요.';
+  }
+  throw new SetupFailure(code === null
+    ? 'winget을 실행하지 못했습니다. Microsoft Store에서 "앱 설치 관리자"를 업데이트하거나 Docker 공식 설치 파일을 사용하세요.'
+    : `Docker Desktop 설치에 실패했습니다 (winget 코드 0x${code.toString(16).toUpperCase()}). 관리자 권한 확인 창에서 "예"를 눌렀는지 확인하고 다시 시도하세요.`);
+}
+
+async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> {
+  const label = 'WSL 2 (Docker 실행 기반)';
+  if (docker.running) return { item: item('wsl', label, 'ok', 'Docker 엔진이 실행 중이므로 WSL 2도 준비되어 있습니다.') };
+  // wsl.exe writes UTF-16 unless WSL_UTF8 is set.
+  const env = { ...deps.env, WSL_UTF8: '1' };
+  const status = await deps.run('wsl', ['--status'], { timeout: 20_000, env });
+  const installed = status.code === 0 && !/not installed|설치되어 있지 않/i.test(status.stdout + status.stderr);
+  const wslRun = (args: string[], done: string): FixPlan => ({
+    run: async fix => {
+      fix.log('WSL을 준비합니다. 관리자 권한 확인 창이 뜨면 "예"를 누르세요.');
+      const result = await deps.run('wsl', args, { env, signal: fix.signal, onLine: fix.log, timeout: 30 * 60_000 });
+      fix.signal.throwIfAborted();
+      if (result.code === 0) return done;
+      throw new SetupFailure(`WSL 명령이 실패했습니다 (코드 ${result.code ?? '실행 불가'}). 관리자 권한 확인 창에서 "예"를 눌렀는지 확인하고, 계속 실패하면 Microsoft 안내(${WSL_URL})를 따르세요.`);
+    },
+  });
+  if (!installed) return {
+    item: item('wsl', label, 'missing', 'Docker Desktop이 쓰는 WSL 2가 설치되어 있지 않습니다. 설치 후 PC를 다시 시작해야 합니다.', { fix: { kind: 'consent', label: 'WSL 2 설치' } }),
+    plan: { ...wslRun(['--install', '--no-distribution'], 'WSL 설치를 마쳤습니다. PC를 다시 시작한 뒤 Docker Desktop을 실행하세요.'), restartAfter: true },
+  };
+  const version = await deps.run('wsl', ['--version'], { timeout: 20_000, env });
+  if (version.code === 0) return { item: item('wsl', label, 'ok', version.stdout.split(/\r?\n/).find(line => line.trim())?.trim() || 'WSL 설치됨') };
+  return {
+    item: item('wsl', label, 'action', '오래된 WSL이 설치되어 있습니다. Docker Desktop에는 최신 WSL이 필요합니다.', { fix: { kind: 'consent', label: 'WSL 업데이트' } }),
+    plan: wslRun(['--update'], 'WSL을 업데이트했습니다. Docker Desktop을 다시 시작하세요.'),
+  };
+}
+
+type ImageSource = { kind: 'load'; archive: string } | { kind: 'build'; args: string[] };
+/** Bundled image archive, else a bundled build context, else the repository Dockerfile (npm run runner:build). */
+export function imageSource(deps: Pick<SetupDeps, 'exists' | 'resources' | 'images'>, kind: ImageKind): ImageSource | undefined {
+  const archive = deps.resources('images', `agent-desk-${kind}.tar.gz`);
+  if (deps.exists(archive)) return { kind: 'load', archive };
+  const image = deps.images[kind];
+  const context = deps.resources('docker-contexts', kind);
+  if (deps.exists(deps.resources('docker-contexts', kind, 'Dockerfile'))) return { kind: 'build', args: ['build', '-t', image, context] };
+  const dockerfile = deps.resources(kind, 'Dockerfile');
+  if (deps.exists(dockerfile) && deps.exists(deps.resources('package.json'))) return { kind: 'build', args: ['build', '-t', image, '-f', dockerfile, deps.resources()] };
+  return undefined;
+}
+
+async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checked> {
+  const label = '봇 실행 이미지';
+  if (!docker.running) return { item: item('images', label, 'missing', 'Docker Desktop이 실행된 뒤에 확인합니다.') };
+  const kinds: ImageKind[] = ['runner', 'computer'];
+  const present = await Promise.all(kinds.map(async kind => (await deps.run('docker', ['image', 'inspect', deps.images[kind], '--format', '{{.Id}}'], { timeout: 10_000 })).code === 0));
+  const missing = kinds.filter((_, index) => !present[index]);
+  if (!missing.length) return { item: item('images', label, 'ok', `${kinds.map(kind => deps.images[kind]).join(', ')} 준비됨`) };
+  const state = missing.includes('runner') ? 'missing' : 'action';
+  const names = `${missing.map(kind => `${IMAGE_NAMES[kind]}(${deps.images[kind]})`).join(', ')} 이미지가 없습니다.`;
+  const sources = missing.map(kind => ({ kind, source: imageSource(deps, kind) }));
+  if (sources.some(entry => !entry.source)) {
+    return { item: item('images', label, state, `${names} 이미지 원본이 앱에 들어 있지 않습니다. 최신 My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+  }
+  const builds = sources.some(entry => entry.source!.kind === 'build');
+  return {
+    item: item('images', label, state, `${names} ${builds ? '인터넷에서 기반 이미지를 받아 이 PC에서 만듭니다 (10~30분, 디스크 약 4GB).' : '앱에 들어 있는 이미지를 Docker로 불러옵니다 (몇 분, 디스크 약 4GB).'}`,
+      { fix: { kind: 'consent', label: builds ? '이미지 만들기' : '이미지 불러오기' } }),
+    plan: {
+      run: async fix => {
+        for (const { kind, source } of sources) {
+          const image = deps.images[kind];
+          fix.log(`${IMAGE_NAMES[kind]} 이미지(${image})를 ${source!.kind === 'load' ? '불러옵니다' : '만듭니다'}.`);
+          const args = source!.kind === 'load' ? ['load', '-i', source!.archive] : source!.args;
+          const result = await deps.run('docker', args, { signal: fix.signal, onLine: fix.log, timeout: (source!.kind === 'load' ? 30 : 90) * 60_000 });
+          fix.signal.throwIfAborted();
+          if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 ${source!.kind === 'load' ? '불러오지' : '만들지'} 못했습니다 (docker 코드 ${result.code ?? '중단'}). 디스크 공간과 Docker Desktop 상태를 확인하세요.`);
+          if (source!.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
+            const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
+            if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지에 ${image} 이름을 붙이지 못했습니다.`);
+          }
+        }
+        return '봇 실행 이미지가 준비되었습니다.';
+      },
+    },
+  };
+}
+
+interface PythonProbe { exe: string; version: string; missing: string[] }
+async function probePythonModules(deps: SetupDeps, python: string, modules: readonly string[]): Promise<PythonProbe | undefined> {
+  const args = [...python === PY_LAUNCHER ? ['-3'] : [], '-c', PYTHON_PROBE, ...modules];
+  const result = await deps.run(python, args, { timeout: 60_000, env: pythonEnv(deps.platform, deps.env) });
+  if (result.code !== 0) return undefined;
+  try {
+    const parsed = JSON.parse(result.stdout.trim().split(/\r?\n/).pop() ?? '') as PythonProbe;
+    return typeof parsed.exe === 'string' && Array.isArray(parsed.missing) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
+const samePath = (a: string, b: string, platform: NodeJS.Platform) =>
+  platform === 'win32' ? path.win32.normalize(a).toLowerCase() === path.win32.normalize(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+
+async function checkPython(deps: SetupDeps): Promise<Checked> {
+  const label = '문서 엔진 (Python)';
+  const modules = ENGINE_MODULES.filter(entry => !entry.windowsOnly || deps.platform === 'win32');
+  // The same interpreter the engine uses: the first that can import python-hwpx; else the first that runs at all.
+  let chosen: PythonProbe | undefined;
+  let fallback: PythonProbe | undefined;
+  for (const python of deps.pythons) {
+    const probe = await probePythonModules(deps, python, modules.map(entry => entry.module));
+    if (!probe) continue;
+    if (!probe.missing.includes('hwpx')) { chosen = probe; break; }
+    fallback ??= probe;
+  }
+  const found = chosen ?? fallback;
+  if (!found) {
+    return { item: item('python', label, 'missing', `한글·PowerPoint·Excel 문서를 만들고 채우는 데 Python 3이 필요하지만 찾지 못했습니다 (확인한 경로: ${deps.pythons.join(', ')}).${deps.bundledPython ? ' 앱에 포함된 Python이 없거나 실행되지 않으면 My-bot을 다시 설치하세요.' : ''}`,
+      { fix: { kind: 'manual', label: 'Python 설치 페이지 열기', url: PYTHON_URL } }) };
+  }
+  if (!found.missing.length) return { item: item('python', label, 'ok', `Python ${found.version} · 엔진 패키지 모두 준비됨 (${found.exe})`) };
+  const packages = modules.filter(entry => found.missing.includes(entry.module)).map(entry => entry.pip);
+  const detail = `Python ${found.version}(${found.exe})에 빠진 패키지: ${packages.join(', ')}.`;
+  if (deps.bundledPython && samePath(found.exe, deps.bundledPython, deps.platform)) {
+    return { item: item('python', label, 'action', `${detail} 앱에 포함된 Python이 손상되었습니다. My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+  }
+  return {
+    item: item('python', label, 'action', `${detail} 이 사용자 계정에만 설치합니다 (pip --user). pyhwp는 AGPL 라이선스입니다.`, { fix: { kind: 'auto', label: '패키지 설치 (pip)' } }),
+    plan: {
+      run: async fix => {
+        fix.log(`pip로 설치합니다: ${packages.join(' ')}`);
+        const result = await deps.run(found.exe, ['-m', 'pip', 'install', '--user', ...packages], { env: pythonEnv(deps.platform, deps.env), signal: fix.signal, onLine: fix.log, timeout: 20 * 60_000 });
+        fix.signal.throwIfAborted();
+        if (result.code === 0) return `패키지를 설치했습니다: ${packages.join(', ')}`;
+        const output = result.stdout + result.stderr;
+        if (/externally-managed-environment/.test(output)) throw new SetupFailure(`이 Python은 시스템이 관리해 pip 설치가 막혀 있습니다 (PEP 668). python.org의 Python을 설치하거나 터미널에서 직접 설치하세요: ${found.exe} -m pip install --user --break-system-packages ${packages.join(' ')}`);
+        if (/No module named pip/.test(output)) throw new SetupFailure('이 Python에는 pip이 없습니다. python.org에서 Python을 설치한 뒤 다시 확인하세요.');
+        throw new SetupFailure(`pip 설치에 실패했습니다 (코드 ${result.code ?? '중단'}). 인터넷 연결을 확인하고 위 기록을 참고하세요.`);
+      },
+    },
+  };
+}
+
+async function regQuery(deps: SetupDeps, key: string, view?: '32'): Promise<string | undefined> {
+  const result = await deps.run('reg', ['query', key, ...view ? [`/reg:${view}`] : []], { timeout: 10_000 });
+  return result.code === 0 ? result.stdout : undefined;
+}
+async function comRegistered(deps: SetupDeps, progid: string): Promise<boolean> {
+  return (await regQuery(deps, `HKCR\\${progid}\\CLSID`)) !== undefined || (await regQuery(deps, `HKCR\\${progid}\\CLSID`, '32')) !== undefined;
+}
+
+/** String values of `reg query <key>` output ("    name    REG_SZ    data"). */
+export function parseRegValues(output: string): { name: string; type: string; data: string }[] {
+  return output.split(/\r?\n/).flatMap(line => {
+    const match = /^\s+(.+?)\s{2,}(REG_SZ|REG_EXPAND_SZ)(?:\s{2,}(.*))?$/.exec(line);
+    return match ? [{ name: match[1], type: match[2], data: (match[3] ?? '').trim() }] : [];
+  });
+}
+function expandWindowsVariables(value: string, env: NodeJS.ProcessEnv): string {
+  const upper = new Map(Object.entries(env).map(([key, data]) => [key.toUpperCase(), data]));
+  return value.replace(/%([^%]+)%/g, (whole, name: string) => upper.get(name.toUpperCase()) ?? whole);
+}
+/** Same preference as engine.py's pick_security_module. */
+export function pickSecurityModule(names: readonly string[]): string | undefined {
+  for (const preferred of [SECURITY_MODULE_NAME, 'FilePathCheckerModule']) if (names.includes(preferred)) return preferred;
+  return names.find(name => name.toLowerCase().includes('filepath'));
+}
+
+async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security?: Checked }> {
+  const label = '한글(한컴오피스) 자동화';
+  if (deps.platform !== 'win32') return { hancom: { item: item('hancom', label, 'unsupported', 'Windows PC에서만 확인하는 항목입니다.', { optional: true }) } };
+  const securityLabel = '한글 파일 접근 보안 모듈';
+  if (!await comRegistered(deps, HWP_PROGID)) {
+    return {
+      hancom: { item: item('hancom', label, 'missing', '한컴오피스 한글이 설치되어 있지 않습니다. 한글이 없어도 HWP·HWPX 문서는 만들고 검사할 수 있으며, 한글로 그린 미리보기만 생략됩니다.', { optional: true }) },
+      security: { item: item('hancom-security', securityLabel, 'unsupported', '한글이 설치되어 있지 않아 필요하지 않습니다.', { optional: true }) },
+    };
+  }
+  const hancom: Checked = { item: item('hancom', label, 'ok', `한글 자동화 개체(${HWP_PROGID})가 등록되어 있습니다.`, { optional: true }) };
+  const values = parseRegValues(await regQuery(deps, HWP_MODULES_KEY) ?? '');
+  const usable = values.filter(value => value.data && deps.exists(expandWindowsVariables(value.data, deps.env)));
+  const chosen = pickSecurityModule(usable.map(value => value.name));
+  if (chosen) return { hancom, security: { item: item('hancom-security', securityLabel, 'ok', `보안 모듈 등록됨: ${chosen} (${usable.find(value => value.name === chosen)!.data})`, { optional: true }) } };
+  return {
+    hancom,
+    security: {
+      item: item('hancom-security', securityLabel, 'action', '등록되지 않았습니다. 이 모듈이 없으면 My-bot이 한글로 파일을 열 때마다 "접근 허용" 창이 떠서 미리보기가 멈춥니다. '
+        + '① 한컴디벨로퍼에서 보안 모듈 ZIP을 내려받아 압축을 풀고, DLL을 지우지 않을 폴더(예: 문서\\HwpAutomation)에 두세요. ② 그 DLL을 선택해 등록하면 현재 사용자 레지스트리(HKCU)에만 기록합니다. '
+        + '한컴 오토메이션은 개인·비상업적 이용에 무료이며 상업적 이용에는 한컴 라이선스가 필요하므로, 모듈은 앱에 포함하지 않습니다.',
+      { optional: true, fix: { kind: 'consent', label: '보안 모듈 등록', url: HANCOM_DEVELOPER_URL, needsPath: true } }),
+      plan: {
+        validate: input => { validateModulePath(deps, input.path); },
+        run: async (fix, input) => {
+          const file = validateModulePath(deps, input.path);
+          fix.log(`${HWP_MODULES_KEY}\\${SECURITY_MODULE_NAME} = ${file}`);
+          const result = await deps.run('reg', ['add', HWP_MODULES_KEY, '/v', SECURITY_MODULE_NAME, '/t', 'REG_SZ', '/d', file, '/f'], { timeout: 15_000, signal: fix.signal, onLine: fix.log });
+          fix.signal.throwIfAborted();
+          if (result.code !== 0) throw new SetupFailure('레지스트리에 기록하지 못했습니다.');
+          return '보안 모듈을 등록했습니다. 실행 중인 한글이 있으면 닫았다가 다시 사용하세요.';
+        },
+      },
+    },
+  };
+}
+
+function validateModulePath(deps: SetupDeps, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new FeatureError(400, '보안 모듈 DLL 파일을 선택하세요.');
+  const file = value.trim();
+  if (file.length > 1024 || /[\0-\x1f"]/.test(file) || !path.win32.isAbsolute(file) || !/\.dll$/i.test(file)) throw new FeatureError(400, '보안 모듈은 전체 경로의 .dll 파일이어야 합니다.');
+  if (!deps.exists(file)) throw new FeatureError(400, '선택한 DLL 파일이 없습니다.');
+  return file;
+}
+
+async function checkOffice(deps: SetupDeps): Promise<Checked> {
+  const label = 'PowerPoint · Excel';
+  if (deps.platform !== 'win32') return { item: item('office', label, 'unsupported', 'Windows PC에서만 확인하는 항목입니다.', { optional: true }) };
+  const apps = [{ name: 'PowerPoint', progid: 'PowerPoint.Application' }, { name: 'Excel', progid: 'Excel.Application' }];
+  const registered = await Promise.all(apps.map(app => comRegistered(deps, app.progid)));
+  const missing = apps.filter((_, index) => !registered[index]).map(app => app.name);
+  if (!missing.length) return { item: item('office', label, 'ok', 'PowerPoint와 Excel 자동화를 사용할 수 있습니다.', { optional: true }) };
+  return { item: item('office', label, 'missing', `${missing.join('·')}이(가) 설치되어 있지 않습니다. 양식은 채울 수 있지만 그 앱으로 그린 미리보기는 생략됩니다.`, { optional: true }) };
+}
+
+async function checkClaudeCli(deps: SetupDeps, cli: string | undefined, winget: () => Promise<boolean>): Promise<Checked> {
+  const label = 'Claude Code (로그인용)';
+  if (cli) return { item: item('claude-cli', label, 'ok', `공식 Claude Code CLI: ${cli}`, { optional: true }) };
+  const detail = 'Claude 구독으로 로그인하려면 공식 Claude Code CLI가 필요합니다 (Codex만 쓴다면 필요 없음).';
+  const guide: SetupFix = { kind: 'manual', label: '설치 안내 열기', url: CLAUDE_INSTALL_URL };
+  if (deps.platform !== 'win32' || !await winget()) return { item: item('claude-cli', label, 'missing', detail, { optional: true, fix: guide }) };
+  return {
+    item: item('claude-cli', label, 'missing', `${detail} Anthropic 공식 WinGet 패키지를 이 사용자 계정에 설치하며 관리자 권한은 필요하지 않습니다.`, { optional: true, fix: { kind: 'consent', label: 'Claude Code 설치 (winget)' } }),
+    plan: {
+      cancelNote: ' 이미 시작된 설치는 끝까지 진행될 수 있습니다.',
+      run: async fix => {
+        fix.log('winget으로 Claude Code를 설치합니다.');
+        const result = await deps.run('winget', WINGET_CLAUDE_ARGS, { signal: fix.signal, onLine: fix.log, timeout: 30 * 60_000 });
+        fix.signal.throwIfAborted();
+        // Windows exit codes are DWORDs; winget's HRESULTs arrive as large unsigned numbers.
+        const code = result.code === null ? null : result.code >>> 0;
+        if (code === null || !WINGET_INSTALLED.has(code)) {
+          throw new SetupFailure(code === null ? 'winget을 실행하지 못했습니다.' : `Claude Code 설치에 실패했습니다 (winget 코드 0x${code.toString(16).toUpperCase()}). 설치 안내(${CLAUDE_INSTALL_URL})를 따라 직접 설치할 수 있습니다.`);
+        }
+        const found = await deps.findCli('claude');
+        if (!found) throw new SetupFailure('설치는 끝났지만 claude 실행 파일을 찾지 못했습니다. My-bot을 다시 시작한 뒤 확인하세요.');
+        return `Claude Code를 설치했습니다 (${found}). 이제 Claude로 로그인할 수 있습니다.`;
+      },
+    },
+  };
+}
+
+async function checkAccounts(deps: SetupDeps, claudeCli: string | undefined): Promise<Checked> {
+  const providers = await deps.accounts();
+  const detail = providers.map(provider => `${provider.name}: ${provider.configured ? '연결됨' : '로그인 필요'}`).join(' · ');
+  if (providers.some(provider => provider.configured)) return { item: item('accounts', 'Claude · Codex 로그인', 'ok', detail) };
+  const install = claudeCli ? '' : ' Claude로 로그인하려면 먼저 위의 "Claude Code (로그인용)"을 설치하세요.';
+  return { item: item('accounts', 'Claude · Codex 로그인', 'action', `${detail}. 봇을 쓰려면 둘 중 하나에 로그인하세요.${install}`,
+    { fix: { kind: 'manual', label: claudeCli ? '로그인 화면 열기' : 'Claude Code 설치 후 로그인 화면 열기', target: 'accounts' } }) };
+}
+
+/** Checks the requested items (all by default) and the fix each one would run. */
+export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>): Promise<Evaluated> {
+  const want = (id: SetupId) => !only || only.has(id);
+  const windows = deps.platform === 'win32';
+  const docker = want('docker') || want('wsl') || want('images') ? await probeDocker(deps) : undefined;
+  const claudeCli = want('claude-cli') || want('accounts') ? await deps.findCli('claude') : undefined;
+  let wingetProbe: Promise<boolean> | undefined;
+  const winget = () => wingetProbe ??= deps.run('winget', ['--version'], { timeout: 15_000 }).then(result => result.code === 0);
+  const [dockerItem, wsl, images, python, hancom, office, cli, accounts] = await Promise.all([
+    want('docker') ? checkDocker(deps, docker!, winget) : undefined,
+    want('wsl') && windows ? checkWsl(deps, docker!) : undefined,
+    want('images') ? checkImages(deps, docker!) : undefined,
+    want('python') ? checkPython(deps) : undefined,
+    want('hancom') || want('hancom-security') ? checkHancom(deps) : undefined,
+    want('office') ? checkOffice(deps) : undefined,
+    want('claude-cli') ? checkClaudeCli(deps, claudeCli, winget) : undefined,
+    want('accounts') ? checkAccounts(deps, claudeCli) : undefined,
+  ]);
+  const checked = [dockerItem, wsl, images, python, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, cli, accounts]
+    .filter((entry): entry is Checked => Boolean(entry));
+  return { items: checked.map(entry => entry.item), plans: Object.fromEntries(checked.flatMap(entry => entry.plan ? [[entry.item.id, entry.plan]] : [])) };
+}
+
+export interface SetupController {
+  status(fresh?: boolean): Promise<SetupStatus>;
+  fix(id: SetupId, input?: FixInput): Promise<SetupJob>;
+  /** "한 번에 준비": every FIX_ALL_ORDER step that is not ok and has an auto/consent fix, one job per step. */
+  fixAll(): Promise<SetupRun>;
+  cancel(id: SetupId): SetupJob | undefined;
+  /** Stops the current step and the run. */
+  cancelRun(): SetupRun | undefined;
+  pick(id: SetupId): Promise<string | undefined>;
+  /** Resolves when the job of `id` (if any) has finished. */
+  settled(id: SetupId): Promise<SetupJob | undefined>;
+  /** Resolves when the latest run (if any) has finished. */
+  runSettled(): Promise<SetupRun | undefined>;
+  close(): void;
+}
+
+const STATUS_TTL_MS = 15_000;
+const cloneJob = (job: SetupJob): SetupJob => ({ ...job, log: [...job.log] });
+const cloneRun = (run: SetupRun): SetupRun => ({ ...run, ran: [...run.ran] });
+const isProgress = (line: string) => /^[\s\-\\|/█▓▒░■□=>#.]*$|\d+(?:\.\d+)?\s*%/.test(line);
+
+/** The closing message of a run that went through every step: what is still left for the user. */
+function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { message: string; needsLogin: boolean } {
+  const remaining = blockingItems(items).filter(entry => entry.id !== 'accounts');
+  const needsLogin = items.some(entry => entry.id === 'accounts' && entry.state !== 'ok');
+  const security = items.some(entry => entry.id === 'hancom-security' && entry.state === 'action');
+  const parts = [ran.length ? '준비를 마쳤습니다.' : '자동으로 준비할 항목이 없습니다.'];
+  if (remaining.length) parts.push(`아직 남은 항목: ${remaining.map(entry => entry.label).join(', ')} — 각 항목의 안내를 따라 주세요.`);
+  if (needsLogin) parts.push('봇을 쓰려면 Claude 또는 Codex에 로그인하세요.');
+  if (security) parts.push('선택: 한글 보안 모듈은 한컴 라이선스 때문에 직접 받아 "보안 모듈 등록"으로 등록해야 합니다.');
+  return { message: parts.join(' '), needsLogin };
+}
+
+export function createSetup(deps: SetupDeps, notify: () => void): SetupController {
+  type JobEntry = { job: SetupJob; controller: AbortController; done: Promise<SetupJob> };
+  const jobs = new Map<SetupId, JobEntry>();
+  let run: { state: SetupRun; controller: AbortController; done: Promise<SetupRun> } | undefined;
+  let cache: { at: number; value: Evaluated } | undefined;
+  let pending: Promise<Evaluated> | undefined;
+  let starting = false;
+  let closed = false;
+  let timer: NodeJS.Timeout | undefined;
+  const notifySoon = () => {
+    if (timer) return;
+    timer = setTimeout(() => { timer = undefined; notify(); }, 400);
+    timer.unref?.();
+  };
+  const evaluated = async (fresh: boolean): Promise<Evaluated> => {
+    if (!fresh && cache && Date.now() - cache.at < STATUS_TTL_MS) return cache.value;
+    if (pending) return pending;
+    pending = evaluateSetup(deps).then(value => { cache = { at: Date.now(), value }; return value; }).finally(() => { pending = undefined; });
+    return pending;
+  };
+  const assertIdle = () => {
+    if (closed) throw new FeatureError(503, '앱이 종료되는 중입니다.');
+    if (starting || run?.state.state === 'running' || [...jobs.values()].some(entry => entry.job.state === 'running')) {
+      throw new FeatureError(409, '다른 준비 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.');
+    }
+  };
+  const startJob = (target: SetupItem, plan: FixPlan, input: FixInput): JobEntry => {
+    const controller = new AbortController();
+    const job: SetupJob = { id: target.id, state: 'running', log: [], message: `${target.fix?.label ?? target.label} 진행 중…`, startedAt: new Date().toISOString() };
+    const log = (raw: string) => {
+      const line = raw.trim();
+      if (!line || job.state !== 'running') return;
+      if (isProgress(line) && job.log.length && isProgress(job.log.at(-1)!)) job.log[job.log.length - 1] = line;
+      else { job.log.push(line); if (job.log.length > LOG_LINES) job.log.splice(0, job.log.length - LOG_LINES); }
+      notifySoon();
+    };
+    const done = (async () => {
+      try {
+        const message = await plan.run({ signal: controller.signal, log }, input);
+        controller.signal.throwIfAborted();
+        Object.assign(job, { state: 'done', message });
+      } catch (error) {
+        if (controller.signal.aborted) Object.assign(job, { state: 'cancelled', message: `취소했습니다.${plan.cancelNote ?? ''}` });
+        else Object.assign(job, { state: 'failed', message: error instanceof SetupFailure || error instanceof FeatureError ? error.message : `준비 작업이 실패했습니다: ${(error as Error).message}` });
+      } finally {
+        job.finishedAt = new Date().toISOString();
+        cache = undefined;
+        notify();
+      }
+      return cloneJob(job);
+    })();
+    const entry = { job, controller, done };
+    jobs.set(target.id, entry);
+    notify();
+    return entry;
+  };
+  const runSteps = async (state: SetupRun, signal: AbortSignal): Promise<Pick<SetupRun, 'state' | 'message' | 'needsLogin'>> => {
+    for (const id of FIX_ALL_ORDER) {
+      // Re-check right before each step: an earlier step may have fixed this one, or it may still be blocked.
+      const current = await evaluateSetup(deps, new Set([id]));
+      if (signal.aborted) break;
+      const target = current.items.find(entry => entry.id === id);
+      const plan = current.plans[id];
+      if (!target || !plan || target.state === 'ok' || !target.fix || target.fix.kind === 'manual' || target.fix.needsPath) continue;
+      Object.assign(state, { current: id, message: `${target.label}: ${target.fix.label} 진행 중…` });
+      state.ran.push(id);
+      const entry = startJob(target, plan, {});
+      const stop = () => entry.controller.abort();
+      signal.addEventListener('abort', stop, { once: true });
+      const job = await entry.done.finally(() => signal.removeEventListener('abort', stop));
+      if (job.state === 'cancelled') return { state: 'cancelled', message: `${target.label} 단계에서 중지했습니다. ${job.message}` };
+      if (job.state === 'failed') return { state: 'failed', message: `${target.label}: ${job.message}` };
+      if (plan.restartAfter) return { state: 'restart', message: `${target.label}: ${job.message} 재부팅(또는 로그아웃 후 다시 로그인) 후 '한 번에 준비'를 다시 누르면 이어서 진행합니다.` };
+    }
+    if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' };
+    const final = await evaluateSetup(deps);
+    cache = { at: Date.now(), value: final };
+    return { state: 'done', ...runSummary(final.items, state.ran) };
+  };
+  return {
+    async status(fresh = false) {
+      const { items } = await evaluated(fresh);
+      return { items, jobs: [...jobs.values()].map(entry => cloneJob(entry.job)), ...run ? { run: cloneRun(run.state) } : {}, checkedAt: new Date(cache?.at ?? Date.now()).toISOString() };
+    },
+    async fix(id, input = {}) {
+      if (!SETUP_IDS.includes(id)) throw new FeatureError(400, '알 수 없는 준비 항목입니다.');
+      assertIdle();
+      starting = true;
+      try {
+        const current = await evaluateSetup(deps, new Set([id]));
+        const target = current.items.find(entry => entry.id === id);
+        const plan = current.plans[id];
+        if (!target || !plan || target.fix?.kind === 'manual') throw new FeatureError(409, target?.state === 'ok' ? '이미 준비되어 있습니다.' : '자동으로 해결할 수 없는 항목입니다. 화면의 안내를 따라 주세요.');
+        plan.validate?.(input);
+        if (closed) throw new FeatureError(503, '앱이 종료되는 중입니다.');
+        return cloneJob(startJob(target, plan, input).job);
+      } finally { starting = false; }
+    },
+    async fixAll() {
+      assertIdle();
+      const controller = new AbortController();
+      const state: SetupRun = { state: 'running', ran: [], message: '이 PC를 확인하는 중…', startedAt: new Date().toISOString() };
+      const done = (async () => {
+        let result: Pick<SetupRun, 'state' | 'message' | 'needsLogin'>;
+        try { result = await runSteps(state, controller.signal); }
+        catch (error) { result = { state: 'failed', message: `한 번에 준비가 실패했습니다: ${(error as Error).message}` }; }
+        Object.assign(state, result, { current: undefined, finishedAt: new Date().toISOString() });
+        notify();
+        return cloneRun(state);
+      })();
+      run = { state, controller, done };
+      notify();
+      return cloneRun(state);
+    },
+    cancel(id) {
+      const entry = jobs.get(id);
+      if (!entry || entry.job.state !== 'running') return undefined;
+      entry.controller.abort();
+      return cloneJob(entry.job);
+    },
+    cancelRun() {
+      if (run?.state.state !== 'running') return undefined;
+      run.controller.abort();
+      return cloneRun(run.state);
+    },
+    async pick(id) {
+      if (id !== 'hancom-security' || deps.platform !== 'win32') throw new FeatureError(409, '이 항목은 파일 선택을 지원하지 않습니다.');
+      return deps.pickFile();
+    },
+    async settled(id) { return jobs.get(id)?.done; },
+    async runSettled() { return run?.done; },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      run?.controller.abort();
+      for (const entry of jobs.values()) entry.controller.abort();
+    },
+  };
+}
+
+// ---- Real process plumbing ------------------------------------------------------------------------------------------
+
+/** Windows console tools (wsl.exe, reg.exe on some locales) may answer in UTF-16LE; everything else is UTF-8. */
+export function decodeOutput(bytes: Buffer): string {
+  let zeros = 0;
+  for (let index = 1; index < bytes.length; index += 2) if (bytes[index] === 0) zeros++;
+  if (bytes.length >= 4 && zeros * 4 >= bytes.length) return bytes.toString('utf16le').replace(/^\uFEFF/, '');
+  return bytes.toString('utf8');
+}
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+export function cleanLine(line: string): string {
+  // eslint-disable-next-line no-control-regex
+  return line.replace(ANSI, '').replace(/[\0-\x08\x0b-\x1f\x7f]/g, '').trim().slice(0, 400);
+}
+
+function killTree(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
+  } else child.kill('SIGTERM');
+}
+
+const OUTPUT_CAP = 512 * 1024;
+export function runProcess(command: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
+  const { promise, resolve } = Promise.withResolvers<RunResult>();
+  let child: ChildProcess;
+  try { child = spawn(command, [...args], { env: options.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
+  catch (error) { return Promise.resolve({ code: null, stdout: '', stderr: (error as Error).message }); }
+  const streams = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  const sizes = { stdout: 0, stderr: 0 };
+  const collect = (name: 'stdout' | 'stderr') => {
+    const decoder = new StringDecoder('utf8');
+    let partial = '';
+    const emit = (text: string) => {
+      const parts = (partial + text).split(/\r\n|\r|\n/);
+      partial = parts.pop() ?? '';
+      for (const part of parts) { const line = cleanLine(part); if (line) options.onLine?.(line); }
+    };
+    child[name]!.on('data', (chunk: Buffer) => {
+      streams[name].push(chunk); sizes[name] += chunk.length;
+      while (sizes[name] > OUTPUT_CAP && streams[name].length > 1) sizes[name] -= streams[name].shift()!.length;
+      if (options.onLine) emit(decoder.write(chunk));
+    });
+    return () => { if (options.onLine) { emit(decoder.end()); const line = cleanLine(partial); partial = ''; if (line) options.onLine(line); } };
+  };
+  const flushOut = collect('stdout');
+  const flushErr = collect('stderr');
+  let failed: string | undefined;
+  let killed = false;
+  const stop = () => { killed = true; killTree(child); };
+  const timer = options.timeout ? setTimeout(stop, options.timeout) : undefined;
+  options.signal?.addEventListener('abort', stop, { once: true });
+  if (options.signal?.aborted) stop();
+  child.on('error', error => { failed = error.message; });
+  child.on('close', code => {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', stop);
+    flushOut(); flushErr();
+    const stderr = decodeOutput(Buffer.concat(streams.stderr));
+    resolve({ code: failed !== undefined || killed ? null : code, stdout: decodeOutput(Buffer.concat(streams.stdout)), stderr: failed ? `${failed}\n${stderr}` : stderr });
+  });
+  return promise;
+}
+
+function launchDetached(command: string): void {
+  try {
+    const child = spawn(command, [], { detached: true, stdio: 'ignore' });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch { /* startDocker reports the engine never came up. */ }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (signal.aborted) { reject(signal.reason); return promise; }
+  const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
+  const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return promise;
+}
+
+/** A topmost Windows Forms file dialog (PowerShell, UTF-8 output) for the security module DLL. */
+async function pickDllWindows(): Promise<string | undefined> {
+  const script = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }',
+    '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+    "$dialog.Title = '한글 보안 모듈 DLL 선택'",
+    "$dialog.Filter = 'DLL (*.dll)|*.dll'",
+    'if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileName }',
+  ].join('\n');
+  const result = await runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout: 15 * 60_000 });
+  const file = result.code === 0 ? result.stdout.trim().split(/\r?\n/).pop()?.trim() : undefined;
+  return file || undefined;
+}
+
+export interface SetupOptions {
+  accounts: () => Promise<ProviderReadiness[]>;
+  findCli: SetupDeps['findCli'];
+  images: Record<ImageKind, string>;
+  /** Test seam: replaces the real platform effects. */
+  deps?: Partial<SetupDeps>;
+}
+
+export function systemSetupDeps(options: SetupOptions): SetupDeps {
+  const platform = process.platform;
+  return {
+    platform, env: process.env, run: runProcess, launch: launchDetached, exists: existsSync, resources: resourcePath,
+    pythons: DEFAULT_PYTHONS, bundledPython: platform === 'win32' ? resourcePath('python', 'python.exe') : undefined,
+    accounts: options.accounts, findCli: options.findCli, images: options.images, pickFile: pickDllWindows, sleep,
+    ...options.deps,
+  };
+}
+
+/** The JSON body of a setup request (express leaves it untyped). */
+function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
+  const body: Record<string, unknown> = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+  const id = SETUP_IDS.find(candidate => candidate === body.id);
+  if (!id) throw new FeatureError(400, '알 수 없는 준비 항목입니다.');
+  if (body.path !== undefined && typeof body.path !== 'string') throw new FeatureError(400, 'path must be a string.');
+  return { id, path: body.path };
+}
+
+export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService {
+  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'));
+  context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
+  context.app.post('/api/setup/fix', route(async (req, res) => {
+    const { id, path: file } = requestBody(req);
+    res.status(202).json({ job: await setup.fix(id, { path: file }) });
+  }));
+  context.app.post('/api/setup/cancel', route(async (req, res) => {
+    const job = setup.cancel(requestBody(req).id);
+    if (!job) throw new FeatureError(409, '진행 중인 준비 작업이 없습니다.');
+    res.json({ job });
+  }));
+  context.app.post('/api/setup/pick', route(async (req, res) => {
+    res.json({ path: await setup.pick(requestBody(req).id) ?? null });
+  }));
+  context.app.post('/api/setup/fix-all', route(async (_req, res) => { res.status(202).json({ run: await setup.fixAll() }); }));
+  context.app.post('/api/setup/fix-all/cancel', route(async (_req, res) => {
+    const run = setup.cancelRun();
+    if (!run) throw new FeatureError(409, '진행 중인 한 번에 준비가 없습니다.');
+    res.json({ run });
+  }));
+  return { close: () => setup.close() };
+}

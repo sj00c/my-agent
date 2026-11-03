@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ModelChangeError, Store } from './store.js';
+
+test('reconnection replays only later events from the selected session across restarts', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let store = new Store(root);
+  t.after(() => store.close());
+  const a = store.create('codex').session;
+  const b = store.create('claude').session;
+  const first = store.append(a.id, 'turn-a', { type: 'user', text: 'Create a report' });
+  store.append(b.id, 'turn-b', { type: 'user', text: 'Separate conversation' });
+  store.append(a.id, 'turn-a', { type: 'status', status: 'running' });
+  store.append(a.id, 'turn-a', { type: 'session', sdkSessionId: 'provider-session' });
+  const final = store.append(a.id, 'turn-a', { type: 'status', status: 'completed' });
+  store.close();
+  store = new Store(root);
+  const replay = store.events(a.id, first.id);
+  assert.deepEqual(replay.map(event => event.type), ['status', 'session', 'status']);
+  assert.equal(replay.at(-1)?.id, final.id);
+  assert.deepEqual(store.events(a.id, final.id), []);
+  const restored = store.get(a.id)!;
+  assert.equal(restored.sdkSessionId, 'provider-session');
+  assert.equal(restored.status, 'completed');
+  assert.equal(restored.activeTurnId, undefined);
+  assert.equal(restored.title, 'Create a report');
+  assert.equal(store.events(b.id)[0].type, 'user');
+});
+
+test('model changes preserve resumed context and workspace, persist, and reject a running turn', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-model-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let store = new Store(root);
+  t.after(() => store.close());
+  const session = store.create('claude', 'sonnet').session;
+  await writeFile(path.join(store.workspace(session.id), 'report.txt'), 'Retain this work');
+  store.append(session.id, 'turn', { type: 'session', sdkSessionId: 'existing-sdk-context' });
+  store.append(session.id, 'turn', { type: 'model', model: 'sdk-reported-model' });
+  store.append(session.id, 'turn', { type: 'status', status: 'running' });
+  assert.throws(() => store.setModel(session.id, 'opus'), ModelChangeError);
+  assert.equal(store.get(session.id)?.model, 'sonnet');
+  store.append(session.id, 'turn', { type: 'status', status: 'completed' });
+  const changed = store.setModel(session.id, 'custom-provider/model[1m]').session;
+  assert.equal(changed.provider, 'claude');
+  assert.equal(changed.sdkSessionId, 'existing-sdk-context');
+  assert.equal(changed.resolvedModel, undefined);
+  assert.equal(changed.status, 'completed');
+  store.close();
+  store = new Store(root);
+  assert.equal(store.get(session.id)?.model, 'custom-provider/model[1m]');
+  assert.equal(store.get(session.id)?.sdkSessionId, 'existing-sdk-context');
+  assert.equal(await readFile(path.join(store.workspace(session.id), 'report.txt'), 'utf8'), 'Retain this work');
+  assert.equal(store.events(session.id).length, 5);
+  const selection = store.events(session.id).at(-1);
+  assert.equal(selection?.type, 'model-selection');
+  if (selection?.type === 'model-selection') assert.equal(selection.model, 'custom-provider/model[1m]');
+  store.setModel(session.id, undefined);
+  store.close();
+  store = new Store(root);
+  assert.equal(store.get(session.id)?.model, undefined);
+  assert.equal(store.get(session.id)?.resolvedModel, undefined);
+});
+
+test('opening a pre-model-reporting database preserves existing sessions and allows model updates', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-migration-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const previous = new DatabaseSync(path.join(root, 'sessions.sqlite'));
+  previous.exec(`CREATE TABLE sessions (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
+    sdk_session_id TEXT, active_turn_id TEXT
+  )`);
+  previous.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    'existing', 'Saved conversation', 'codex', 'previous-model', '2026-01-01', '2026-01-01', 'completed', 'existing-thread', null,
+  );
+  previous.close();
+  const store = new Store(root);
+  t.after(() => store.close());
+  assert.equal(store.get('existing')?.sdkSessionId, 'existing-thread');
+  assert.equal(store.get('existing')?.resolvedModel, undefined);
+  assert.equal(store.setModel('existing', undefined).session.model, undefined);
+  assert.equal(store.get('existing')?.title, 'Saved conversation');
+  assert.equal(store.create('claude', 'haiku').session.model, 'haiku');
+});
+
+test('a finished turn keeps one event per message and tool, anchored at the first id, with the final content', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-compact-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  const id = store.create('claude').session.id;
+  store.append(id, 'turn', { type: 'status', status: 'running' });
+  const first = store.append(id, 'turn', { type: 'text', messageId: 'm1', text: 'Hel', mode: 'delta' });
+  store.append(id, 'turn', { type: 'tool', toolId: 'x', name: 'web_search', status: 'running', input: '{"q":1}' });
+  store.append(id, 'turn', { type: 'text', messageId: 'm1', text: 'lo', mode: 'delta' });
+  store.append(id, 'turn', { type: 'tool', toolId: 'x', name: 'web_search', status: 'completed', output: 'ok' });
+  assert.equal(store.events(id).filter(event => event.type === 'text').length, 2, 'a running turn is not compacted');
+  store.append(id, 'turn', { type: 'status', status: 'completed' });
+  const events = store.events(id);
+  const texts = events.filter(event => event.type === 'text'), tools = events.filter(event => event.type === 'tool');
+  assert.deepEqual(texts.map(event => [event.id, event.type === 'text' && event.text, event.type === 'text' && event.mode]), [[first.id, 'Hello', 'replace']]);
+  assert.deepEqual(tools.map(event => event.type === 'tool' && [event.status, event.input, event.output]), [['completed', '{"q":1}', 'ok']]);
+  store.db.close();
+});

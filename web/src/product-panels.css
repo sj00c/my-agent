@@ -1,0 +1,89 @@
+/* Bot profile/memory/references, templates and group conversations — on top of grok-panels.css controls. */
+.product-panel { display: grid; gap: 14px; min-width: 0; color: var(--sand-text-primary); }
+.product-panel > h2 { margin: 0; }
+.product-panel > section { display: grid; gap: 10px; min-width: 0; padding-top: 18px; border-top: 1px solid var(--sand-border-tertiary); }
+.product-panel > section:first-child, .product-panel > p + section, .product-panel > [role] + section { border-top: 0; padding-top: 0; }
+.product-panel > section > h3 { margin: 0; }
+.product-panel form { display: grid; gap: 12px; }
+.product-panel h4 { margin: 10px 0 0; }
+.product-panel code { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.product-hint { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.product-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.product-actions > select { flex: 1 1 140px; width: auto; }
+.product-panel .product-download { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 13px; font-weight: var(--sand-font-weight-medium); text-decoration: none; cursor: pointer; }
+.product-panel .product-download:hover { background: var(--sand-fill-secondary-hover); text-decoration: none; }
+.product-panel .product-download input[type=file] { display: none; }
+.product-panel label > input[type=file] { margin-top: 2px; }
+.product-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.product-list li { display: grid; gap: 4px; margin: 0; padding: 10px 0; border-bottom: 1px solid var(--sand-border-tertiary); overflow-wrap: anywhere; }
+.product-list li:last-child { border-bottom: 0; }
+.product-list li > span { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.product-list p { margin: 0; color: var(--sand-text-primary); white-space: pre-wrap; font-size: 13px; line-height: 20px; }
+.product-panel fieldset > label { font-size: 13px; }
+.product-section-row { display: flex; align-items: center; gap: 6px; }
+.product-section-row > input { flex: 1; }
+
+/* Bot settings (ref: Grok right-pane "Settings"): avatar on top, fields, notifications card, share-as-template button. */
+.bot-profile-form { gap: 14px; }
+.product-toggles { gap: 0; padding: 4px 16px; }
+.gk .product-toggles > label { justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--sand-border-tertiary); }
+.gk .product-toggles > label:last-child { border-bottom: 0; }
+.product-toggles > label > span { display: grid; gap: 2px; }
+.product-toggles strong { font-size: 13px; font-weight: var(--sand-font-weight-medium); }
+.product-share { border-radius: var(--sand-radius-xl); }
+.gk .product-share > summary { justify-content: center; min-height: 40px; padding: 0 16px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); font-size: 14px; }
+.gk .product-share > summary:hover { background: var(--sand-fill-secondary-hover); }
+.gk .product-share > summary::before { display: none; }
+.product-share[open] > section { display: grid; gap: 12px; padding: 14px 2px 4px; }
+.product-share[open] > section > h3 { display: none; }
+.product-delete .gk-danger { justify-self: start; }
+
+/* Template gallery. */
+.template-gallery > h2 { display: none; }
+.template-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gk .template-search { position: relative; display: flex; flex: 1 1 260px; align-items: center; }
+.template-search > :first-child { position: absolute; left: 14px; color: var(--sand-icon-tertiary); pointer-events: none; }
+.gk label.template-search input { min-height: 40px; padding-left: 40px; border-color: transparent; background: var(--sand-fill-secondary); }
+.gk label.template-search input:focus { background: var(--sand-bg-elevated); }
+.template-categories { display: flex; flex-wrap: wrap; gap: 8px; }
+.gk .template-categories > button { min-height: 34px; padding: 0 14px; border: 1px solid var(--sand-border-tertiary); border-radius: var(--sand-radius-lg); background: transparent; font-weight: var(--sand-font-weight-regular); font-size: 14px; }
+.gk .template-categories > button[aria-pressed=true] { border-color: transparent; background: var(--sand-fill-secondary); font-weight: var(--sand-font-weight-medium); }
+.template-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 4px 24px; margin: 0; padding: 0; list-style: none; }
+.template-cards li { margin: 0; min-width: 0; }
+.gk .template-cards button { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 12px; width: 100%; height: 100%; padding: 10px; border-radius: var(--sand-radius-xl); background: transparent; text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .template-cards button:hover:not(:disabled) { background: var(--sand-hover); }
+.gk .template-cards button.selected { background: var(--sand-fill-selected); }
+.template-cards button > span:last-child { display: grid; gap: 2px; min-width: 0; }
+.template-cards strong { font-size: 14px; font-weight: var(--sand-font-weight-medium); }
+.template-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--sand-text-secondary) !important; font-size: 13px !important; }
+.template-details { display: grid; gap: 10px; padding: 16px 18px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.template-details > header, .template-details-header { display: flex; align-items: center; gap: 12px; }
+.template-details > header > div, .template-details-header > div { flex: 1; min-width: 0; }
+.template-details h3 { margin: 0; }
+.template-details > header > button { width: 32px; min-width: 32px; padding: 0; background: transparent; }
+.template-preview { display: grid; gap: 8px; }
+.template-preview pre, .template-prompt { margin: 0; }
+.template-create { padding-top: 12px; border-top: 1px solid var(--sand-border-tertiary); }
+.template-import-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: var(--sand-scrim); }
+.template-import-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 28px; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-modal); }
+
+/* Group conversations. */
+.product-group-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.product-group-heading h3 { margin: 0; }
+.gk .product-group-heading > button { width: 32px; min-width: 32px; padding: 0; }
+.product-group-transcript { display: grid; gap: 8px; max-height: 55vh; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.product-group-transcript li { display: grid; gap: 4px; margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-3xl); background: var(--sand-bubble-agent); overflow-wrap: anywhere; }
+.product-group-transcript li > header { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.product-group-transcript time { color: var(--sand-text-tertiary); font-size: 11px; }
+.product-group-transcript p { margin: 0; color: var(--sand-text-primary); white-space: pre-wrap; font-size: 14px; line-height: 22px; }
+.product-group-transcript a { font-size: 12px; }
+.product-group-transcript .group-failed { background: var(--sand-danger-soft); }
+.product-group-transcript .group-waiting { opacity: .7; }
+.group-waiting-summary { display: grid; gap: 6px; padding: 10px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); }
+.group-waiting-summary h4 { margin: 0; }
+.group-waiting-summary ul { margin: 0; padding: 0; list-style: none; }
+.group-waiting-summary li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; padding: 3px 0; font-size: 12px; }
+.group-wait-state { display: inline-flex; height: 20px; align-items: center; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); font-size: 11px; }
+.group-wait-state.running { background: var(--sand-accent-soft); color: var(--sand-accent-text); }
+.product-file-picker { display: grid; gap: 4px; max-height: 180px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.gk .product-file-picker button { justify-content: flex-start; width: 100%; white-space: normal; text-align: left; }

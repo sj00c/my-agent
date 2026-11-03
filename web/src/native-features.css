@@ -1,0 +1,18 @@
+/* Preferences and host access — Settings pages built from grok-panels.css fieldset cards. */
+.native-panel { display: grid; gap: 14px; min-width: 0; color: var(--sand-text-primary); }
+.native-panel > form { display: grid; gap: 14px; }
+.native-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.native-panel fieldset > p { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.native-panel fieldset > label:not(.native-check) { max-width: 520px; }
+.gk .native-panel textarea { font-family: var(--sand-font-mono); font-size: 13px; }
+.native-panel dl { grid-template-columns: 1fr auto; }
+.native-panel dd { text-align: right; }
+.native-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.native-actions > label { flex: 0 1 260px; }
+.native-actions > span[role=status] { color: var(--sand-success-text); font-size: 13px; }
+.native-error { margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.native-output { max-height: 500px; }
+.native-fingerprint { display: block; overflow-wrap: anywhere; font-size: 11px; }
+.native-panel > div[role=status] { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); }
+.native-panel > div[role=status] p { margin: 0; flex: 1; }
+@media (max-width: 600px) { .native-panel dl { grid-template-columns: 1fr; } .native-panel dd { text-align: left; } }

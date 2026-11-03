@@ -1,0 +1,33 @@
+{
+  "name": "KIST 개조식 보고서",
+  "basis": "Mode of 52 official KIST report-type documents (계획(안)·운영(안)·시행(안)·검토·결과보고·안건) received by mail; page setup, fonts, sizes and line spacing per paragraph role. Topic-independent: only layout, never content.",
+  "page": { "marginsMm": { "left": 20, "right": 20, "top": 15, "bottom": 15, "header": 10, "footer": 10 } },
+  "fonts": { "head": "HY헤드라인M", "body": "휴먼명조", "gothic": "맑은 고딕" },
+  "roles": {
+    "title":      { "font": "head",   "size": 20, "bold": false, "align": "CENTER",  "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 0,  "afterPt": 0 },
+    "info":       { "font": "body",   "size": 12, "bold": false, "align": "RIGHT",   "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 2,  "afterPt": 6 },
+    "heading":    { "font": "head",   "size": 16, "bold": false, "align": "LEFT",    "lineSpacing": 160, "leftMm": 0,    "marker": null, "beforePt": 12, "afterPt": 2 },
+    "subheading": { "font": "body",   "size": 15, "bold": true,  "align": "JUSTIFY", "lineSpacing": 160, "leftMm": 2.5,  "marker": "□",  "beforePt": 6,  "afterPt": 0 },
+    "l0":         { "font": "body",   "size": 15, "bold": false, "align": "JUSTIFY", "lineSpacing": 160, "leftMm": 2.5,  "marker": "□",  "beforePt": 6,  "afterPt": 0 },
+    "l1":         { "font": "body",   "size": 15, "bold": false, "align": "JUSTIFY", "lineSpacing": 160, "leftMm": 5.5,  "marker": "○",  "beforePt": 2,  "afterPt": 0 },
+    "l2":         { "font": "body",   "size": 14, "bold": false, "align": "JUSTIFY", "lineSpacing": 160, "leftMm": 8.5,  "marker": "-",  "beforePt": 1,  "afterPt": 0 },
+    "l3":         { "font": "body",   "size": 13, "bold": false, "align": "JUSTIFY", "lineSpacing": 160, "leftMm": 11.5, "marker": "·",  "beforePt": 1,  "afterPt": 0 },
+    "note":       { "font": "gothic", "size": 12, "bold": false, "align": "JUSTIFY", "lineSpacing": 150, "leftMm": 8.5,  "marker": "※",  "beforePt": 1,  "afterPt": 0 },
+    "star":       { "font": "gothic", "size": 12, "bold": false, "align": "JUSTIFY", "lineSpacing": 150, "leftMm": 8.5,  "marker": "*",  "beforePt": 1,  "afterPt": 0 },
+    "caption":    { "font": "gothic", "size": 12, "bold": true,  "align": "CENTER",  "lineSpacing": 150, "leftMm": 0,    "marker": null, "beforePt": 6,  "afterPt": 2 },
+    "th":         { "font": "gothic", "size": 11, "bold": true,  "align": "CENTER",  "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 0,  "afterPt": 0 },
+    "box":        { "font": "body",   "size": 13, "bold": false, "align": "JUSTIFY", "lineSpacing": 150, "leftMm": 1,    "marker": "□",  "beforePt": 1,  "afterPt": 1 },
+    "td":         { "font": "gothic", "size": 11, "bold": false, "align": "CENTER",  "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 0,  "afterPt": 0 },
+    "td_left":    { "font": "gothic", "size": 11, "bold": false, "align": "LEFT",    "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 0,  "afterPt": 0 },
+    "td_label":   { "font": "gothic", "size": 11, "bold": true,  "align": "CENTER",  "lineSpacing": 130, "leftMm": 0,    "marker": null, "beforePt": 0,  "afterPt": 0 },
+    "ref":        { "font": "gothic", "size": 11, "bold": false, "align": "LEFT",    "lineSpacing": 150, "leftMm": 2.5,  "marker": "-",  "beforePt": 1,  "afterPt": 0 }
+  },
+  "levels": ["l0", "l1", "l2", "l3"],
+  "citations": { "printByDefault": false, "why": "Official KIST reports carry no [n] markers or reference lists (1 of 118 sampled documents had a bracketed citation). Sources are verified but listed only when printReferences is true." },
+  "glyphAdvanceEm": {
+    "why": "Hanging indents are the exact width of 'marker + space'. Advances read from the Hancom-bundled TTFs; spaces are 0.5 em because character shapes use useFontSpace=0.",
+    "휴먼명조": { "□": 1.0, "○": 1.0, "·": 1.0, "※": 1.0, "①": 1.0, "-": 0.5, "*": 0.5, ")": 0.3125, ".": 0.2695, "digit": 0.5 },
+    "맑은 고딕": { "□": 1.0, "○": 1.0, "·": 0.21875, "※": 0.7998, "①": 1.0, "-": 0.4102, "*": 0.4248, ")": 0.3047, ".": 0.2725, "digit": 0.5508 },
+    "HY헤드라인M": { "□": 1.0, "○": 1.0, "·": 1.0, "※": 1.0, "①": 1.0, "-": 0.5029, "*": 0.4805, ")": 0.291, ".": 0.25, "digit": 0.583 }
+  }
+}

@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ArrowRight, Check, CircleAlert, LoaderCircle, X } from 'lucide-react';
+import type { Health, Provider, SessionDetail } from '../../shared/types';
+import { api, errorMessage } from './use-session';
+import ModelPicker from './ModelPicker';
+import { ProviderIcon } from './Icons';
+import type { Translate } from './shell-locale';
+
+interface Props {
+  health: Health | null;
+  onClose: () => void;
+  t: Translate;
+  onCreated: (detail: SessionDetail) => void;
+}
+
+export default function NewSessionDialog({ health, onClose, onCreated, t }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const controller = useRef<AbortController | null>(null);
+  const inFlight = useRef(false);
+  const [provider, setProvider] = useState<Provider>(() => health?.providers.find(item => item.configured)?.id ?? 'claude');
+  const [model, setModel] = useState<string | undefined>();
+  const [title, setTitle] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const readiness = health?.providers.find(item => item.id === provider);
+
+  useEffect(() => {
+    const element = dialog.current;
+    const previousFocus = document.activeElement;
+    element?.showModal();
+    return () => {
+      controller.current?.abort();
+      element?.close();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, []);
+
+  async function createSession(event: FormEvent) {
+    event.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    const request = new AbortController();
+    controller.current = request;
+    try {
+      const detail = await api<SessionDetail>('/api/sessions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
+        body: JSON.stringify({ provider, ...(model && { model }), title: title.trim() || (provider === 'claude' ? 'Claude' : 'Codex') }),
+      });
+      if (!request.signal.aborted) onCreated(detail);
+    } catch (cause) {
+      if (!request.signal.aborted) setError(errorMessage(cause));
+    } finally {
+      inFlight.current = false;
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="modal new-bot-modal" aria-labelledby="new-bot-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+      <div className="modal-heading">
+        <div><h2 id="new-bot-title">{t('새 대화', 'New conversation')}</h2></div>
+        <button className="icon-button" type="button" aria-label={t('새 대화 창 닫기', 'Close new conversation')} onClick={onClose} disabled={busy}><X size={19} /></button>
+      </div>
+      <p className="modal-description">{t('함께 작업할 에이전트와 모델을 선택하세요.', 'Choose the agent and model to work with.')}</p>
+      <form onSubmit={createSession}>
+        <fieldset className="provider-options" disabled={busy}>
+          <legend>{t('에이전트', 'Agent')}</legend>
+          {(['claude', 'codex'] as const).map(id => (
+            <label className={`provider-option ${provider === id ? 'selected' : ''}`} key={id}>
+              <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setProvider(id); setModel(undefined); }} autoFocus={id === provider} />
+              <ProviderIcon provider={id} size={38} />
+              <span><strong>{id === 'claude' ? 'Claude Agent' : 'Codex'}</strong><small>{id === 'claude' ? 'Anthropic Agent SDK' : 'OpenAI Codex SDK'}</small></span>
+              {provider === id && <Check size={17} className="provider-check" />}
+            </label>
+          ))}
+        </fieldset>
+        <label className="field-label" htmlFor="bot-title">{t('대화 이름', 'Conversation name')} <span>{t('선택', 'Optional')}</span></label>
+        <input id="bot-title" className="text-input" placeholder={t('이름', 'Name')} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} disabled={busy} />
+        <div className="field-label">{t('모델', 'Model')} <span>{t('다음 메시지에 사용할 엔진', 'Engine for the next message')}</span></div>
+        <ModelPicker key={provider} provider={provider} model={model} disabled={busy} onChange={setModel} />
+        <p className="field-hint">{t('대화와 파일은 이 작업 공간에 저장됩니다. 모델은 실행이 끝난 뒤에도 변경할 수 있습니다.', 'Conversations and files remain in this workspace. You can change the model between turns.')}</p>
+        <p className="field-hint">{t('명령·파일 도구는 Docker 컨테이너에서 실행됩니다. 추가 로컬 기능은 승인 정책에 따릅니다.', 'Command and file tools execute in Docker. Additional local capabilities follow the approval policy.')}</p>
+        {readiness && !readiness.configured && <div className="notice warning"><CircleAlert size={16} /><p>{readiness.detail}<br />{t('실행 전 계정 인증이 필요합니다.', 'Authenticate your account before running.')}</p></div>}
+        {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}
+        <div className="modal-actions"><button className="button secondary" type="button" onClick={onClose} disabled={busy}>{t('취소', 'Cancel')}</button><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}{busy ? t('만드는 중', 'Creating') : t('대화 시작', 'Start conversation')}</button></div>
+      </form>
+    </dialog>
+  );
+}

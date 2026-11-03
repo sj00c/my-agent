@@ -1,0 +1,234 @@
+/*
+ * Grok Bot control language for every secondary surface (Plugins modal, Settings modal, bot detail pane).
+ * Generic element rules use :where() so panel-specific classes always win; colors come only from theme.css.
+ */
+
+/* ── Base surface ─────────────────────────────────────────────────────────── */
+.gk { color: var(--sand-text-primary); font-family: var(--sand-font-sans); font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-regular); -webkit-font-smoothing: antialiased; overflow-wrap: anywhere; }
+:where(.gk) *, :where(.gk) *::before, :where(.gk) *::after { box-sizing: border-box; }
+:where(.gk) h2 { margin: 0 0 4px; font-size: 17px; line-height: 24px; letter-spacing: -0.008em; font-weight: var(--sand-font-weight-semibold); }
+:where(.gk) h3 { margin: 0 0 6px; font-size: 14px; line-height: 20px; font-weight: var(--sand-font-weight-semibold); }
+:where(.gk) h4 { margin: 14px 0 6px; font-size: 12px; line-height: 16px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-secondary); }
+:where(.gk) p { margin: 0 0 8px; color: var(--sand-text-secondary); }
+:where(.gk) small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; }
+:where(.gk) strong, :where(.gk) b { font-weight: var(--sand-font-weight-semibold); color: var(--sand-text-primary); }
+.gk a { color: var(--sand-accent-text); text-decoration: none; }
+.gk a:hover { text-decoration: underline; text-underline-offset: 3px; }
+:where(.gk) code { font-family: var(--sand-font-mono); font-size: 12px; padding: 1px 5px; border-radius: var(--sand-radius-sm); background: var(--sand-fill-tertiary); color: var(--sand-text-primary); }
+:where(.gk) pre { margin: 6px 0; padding: 10px 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; font-family: var(--sand-font-mono); font-size: 12px; line-height: 18px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-primary); }
+:where(.gk) ul, :where(.gk) ol { margin: 6px 0; padding-left: 18px; }
+:where(.gk) li { margin: 2px 0; }
+:where(.gk) hr { border: 0; border-top: 1px solid var(--sand-border-tertiary); margin: 16px 0; }
+:where(.gk) table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0; }
+:where(.gk) th { text-align: left; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-tertiary); padding: 6px 8px; border-bottom: 1px solid var(--sand-border-secondary); }
+:where(.gk) td { padding: 7px 8px; vertical-align: top; border-bottom: 1px solid var(--sand-border-tertiary); }
+:where(.gk) dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 8px 0; font-size: 12px; }
+:where(.gk) dt { color: var(--sand-text-tertiary); }
+:where(.gk) dd { margin: 0; color: var(--sand-text-primary); }
+:where(.gk) progress { accent-color: var(--sand-accent); }
+:where(.gk) meter { accent-color: var(--sand-accent); }
+
+/* ── Fields: outlined 1px, 10px radius ───────────────────────────────────── */
+:where(.gk) label { display: grid; gap: 6px; font-size: 12px; line-height: 16px; color: var(--sand-text-secondary); font-weight: var(--sand-font-weight-medium); min-width: 0; }
+.gk input:not([type=checkbox], [type=radio], [type=file], [type=color], [type=range]), .gk select, .gk textarea {
+  width: 100%; min-width: 0; min-height: 36px; padding: 8px 12px; border: 1px solid var(--sand-border-secondary); border-radius: var(--sand-radius-lg);
+  background: var(--sand-bg-elevated); color: var(--sand-text-primary); font: inherit; font-size: 14px; line-height: 20px; font-weight: var(--sand-font-weight-regular); outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.gk select { appearance: none; padding-right: 32px; background-image: linear-gradient(45deg, transparent 50%, var(--sand-icon-tertiary) 50%), linear-gradient(135deg, var(--sand-icon-tertiary) 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; cursor: pointer; }
+.gk textarea { min-height: 88px; resize: vertical; }
+.gk input::placeholder, .gk textarea::placeholder { color: var(--sand-text-quaternary); }
+.gk input:hover:not(:disabled, :focus), .gk select:hover:not(:disabled, :focus), .gk textarea:hover:not(:disabled, :focus) { border-color: var(--sand-border-primary); }
+.gk input:focus, .gk select:focus, .gk textarea:focus { border-color: var(--sand-accent-bright); box-shadow: 0 0 0 3px var(--sand-accent-soft); }
+.gk input:disabled, .gk select:disabled, .gk textarea:disabled { opacity: .55; cursor: not-allowed; }
+.gk input[type=file] { font: inherit; font-size: 12px; color: var(--sand-text-secondary); }
+.gk input[type=file]::file-selector-button { margin-right: 10px; height: 30px; padding: 0 12px; border: 0; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font: inherit; font-weight: var(--sand-font-weight-medium); cursor: pointer; }
+.gk input[type=color] { width: 44px; height: 30px; padding: 2px; border: 1px solid var(--sand-border-secondary); border-radius: var(--sand-radius-base); background: var(--sand-bg-elevated); cursor: pointer; }
+.gk input[type=radio] { accent-color: var(--sand-accent); width: 16px; height: 16px; margin: 1px 0 0; flex: none; }
+
+/* Checkboxes render as Grok's blue toggle. */
+.gk input[type=checkbox] {
+  appearance: none; flex: none; position: relative; width: 32px; height: 20px; margin: 0; border-radius: var(--sand-radius-full);
+  background: var(--sand-fill-selected); cursor: pointer; transition: background-color 150ms ease; vertical-align: middle;
+}
+.gk input[type=checkbox]::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform 150ms ease; }
+.gk input[type=checkbox]:checked { background: var(--sand-accent); }
+.gk input[type=checkbox]:checked::after { transform: translateX(12px); }
+.gk input[type=checkbox]:focus-visible { outline: 2px solid var(--sand-focus-ring); outline-offset: 2px; }
+.gk input[type=checkbox]:disabled { opacity: .45; cursor: not-allowed; }
+/* A label that wraps a toggle/radio reads as one row: control + text. */
+:where(.gk) label:has(> input[type=checkbox]), :where(.gk) label:has(> input[type=radio]) { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-regular); color: var(--sand-text-primary); cursor: pointer; }
+:where(.gk) label:has(> input[type=radio]) { align-items: flex-start; }
+
+/* ── Buttons: soft-gray secondary, black primary (submit), pill ─────────── */
+.gk button, .gk .gk-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--sand-radius-full);
+  background: var(--sand-fill-secondary); color: var(--sand-text-primary); font: inherit; font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-medium);
+  white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color 120ms ease, color 120ms ease;
+}
+.gk button:hover:not(:disabled), .gk .gk-button:hover { background: var(--sand-fill-secondary-hover); text-decoration: none; }
+.gk button:active:not(:disabled) { background: var(--sand-fill-selected); }
+.gk button:disabled { opacity: .4; cursor: not-allowed; }
+.gk button:focus-visible, .gk .gk-button:focus-visible, .gk summary:focus-visible { outline: 2px solid var(--sand-focus-ring); outline-offset: 2px; }
+/* Form submit actions are the primary action of their form. */
+.gk form button:not([type]), .gk button[type=submit], .gk .gk-primary { background: var(--sand-fill-primary); color: var(--sand-text-inverted); }
+.gk form button:not([type]):hover:not(:disabled), .gk button[type=submit]:hover:not(:disabled), .gk .gk-primary:hover:not(:disabled) { background: var(--sand-fill-primary-hover); }
+.gk form button:not([type]):disabled, .gk button[type=submit]:disabled, .gk .gk-primary:disabled { background: var(--sand-fill-primary-disabled); color: var(--sand-text-inverted); opacity: 1; }
+.gk .gk-danger, .gk button.danger { color: var(--sand-danger-text); }
+.gk .gk-ghost { background: transparent; }
+.gk .gk-ghost:hover:not(:disabled) { background: var(--sand-hover); }
+/* Square ghost icon button (toolbar, close, refresh). */
+.gk .gk-icon-button, .gk .icon-button { width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-icon-secondary); }
+.gk .gk-icon-button:hover:not(:disabled), .gk .icon-button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-icon-primary); }
+.gk .text-button, .gk .link-button { min-height: 0; padding: 2px 0; background: transparent; color: var(--sand-accent-text); font-weight: var(--sand-font-weight-medium); }
+.gk .text-button:hover:not(:disabled), .gk .link-button:hover:not(:disabled) { background: transparent; text-decoration: underline; text-underline-offset: 3px; }
+
+/* ── Groups: inset gray cards, quiet sections ───────────────────────────── */
+:where(.gk) fieldset { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 14px 16px; border: 0; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+:where(.gk) fieldset fieldset { padding: 10px 12px; background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+:where(.gk) legend { float: left; width: 100%; margin: 0 0 2px; padding: 0; font-size: 12px; line-height: 16px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-tertiary); }
+:where(.gk) legend + * { clear: both; }
+:where(.gk) details { min-width: 0; }
+:where(.gk) summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; font-size: 13px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-primary); border-radius: var(--sand-radius-base); }
+:where(.gk) summary::-webkit-details-marker { display: none; }
+:where(.gk) summary::before { content: ''; flex: none; width: 6px; height: 6px; margin: 0 3px 0 2px; border-right: 1.5px solid var(--sand-icon-tertiary); border-bottom: 1.5px solid var(--sand-icon-tertiary); transform: rotate(-45deg); transition: transform 150ms ease; }
+:where(.gk) details[open] > summary::before { transform: rotate(45deg); }
+:where(.gk) details[open] > summary { margin-bottom: 8px; }
+.gk-card { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.gk-section-label { margin: 18px 0 8px; font-size: 12px; line-height: 16px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-tertiary); }
+.gk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gk-spacer { flex: 1; }
+.gk-badge { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; line-height: 16px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.gk-badge.ok { background: var(--sand-success-soft); color: var(--sand-success-text); }
+.gk-badge.warn { background: var(--sand-warning-soft); color: var(--sand-warning-text); }
+.gk-badge.danger { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.gk-badge.accent { background: var(--sand-accent-soft); color: var(--sand-accent-text); }
+.gk-empty { display: grid; justify-items: center; gap: 8px; padding: 40px 16px; text-align: center; color: var(--sand-text-tertiary); }
+.gk-empty p { color: var(--sand-text-tertiary); }
+/* Every panel shares one alert/notice treatment. */
+:where(.gk) [role=alert], :where(.gk) .notice.danger { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-danger-soft); color: var(--sand-danger-text); font-size: 13px; white-space: pre-wrap; }
+:where(.gk) ul.notice.danger { display: block; padding-left: 28px; }
+:where(.gk) [role=status]:not(:empty) { color: var(--sand-text-secondary); }
+
+/* Scrollbars: thin tonal thumbs. */
+.gk ::-webkit-scrollbar, .gk::-webkit-scrollbar { width: 10px; height: 10px; }
+.gk ::-webkit-scrollbar-thumb, .gk::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 10px; background: var(--sand-fill-secondary-hover) padding-box; }
+.gk ::-webkit-scrollbar-track, .gk::-webkit-scrollbar-track { background: transparent; }
+
+/* ── Search + chips (Plugins modal, catalogs) ───────────────────────────── */
+.gk-search { position: relative; display: flex; align-items: center; }
+.gk-search > .gk-search-icon { position: absolute; left: 14px; color: var(--sand-icon-tertiary); pointer-events: none; }
+.gk .gk-search input { min-height: 44px; padding-left: 40px; border-color: transparent; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); font-size: 15px; }
+.gk .gk-search input:hover:not(:focus) { border-color: transparent; }
+.gk .gk-search input:focus { background: var(--sand-bg-elevated); }
+.gk-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; }
+.gk .gk-chips > button { min-height: 34px; padding: 0 14px; border: 1px solid var(--sand-border-tertiary); border-radius: var(--sand-radius-lg); background: transparent; font-size: 14px; font-weight: var(--sand-font-weight-regular); }
+.gk .gk-chips > button:hover:not(:disabled) { background: var(--sand-hover); }
+.gk .gk-chips > button[aria-pressed=true], .gk .gk-chips > button[aria-selected=true], .gk .gk-chips > button[aria-current=page] { border-color: transparent; background: var(--sand-fill-secondary); font-weight: var(--sand-font-weight-medium); }
+.gk .gk-chips > button > small { margin-left: 2px; color: var(--sand-text-tertiary); font-size: 12px; }
+
+/* Provider rows: two columns, letter tile, name, one-line description, Add/Added pill. */
+.gk-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 4px 28px; margin: 0; padding: 0; list-style: none; }
+.gk-provider-grid > li { margin: 0; min-width: 0; }
+.gk .gk-provider { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 14px; width: 100%; min-height: 76px; margin: 0; padding: 8px 10px; border-radius: var(--sand-radius-xl); background: transparent; color: var(--sand-text-primary); text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .gk-provider:hover:not(:disabled) { background: var(--sand-hover); }
+.gk .gk-provider:hover .gk-pill:not(.added) { background: var(--sand-fill-secondary-hover); }
+.gk-tile { display: grid; place-items: center; width: 52px; height: 52px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 20px; font-weight: var(--sand-font-weight-medium); overflow: hidden; }
+.gk-tile.small { width: 32px; height: 32px; border-radius: var(--sand-radius-lg); font-size: 13px; }
+.gk-tile img { width: 100%; height: 100%; object-fit: cover; }
+.gk-provider-text { display: grid; gap: 2px; min-width: 0; }
+.gk-provider-text strong { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 20px; font-weight: var(--sand-font-weight-medium); }
+.gk-provider-text > span { overflow: hidden; color: var(--sand-text-secondary); font-size: 14px; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; }
+.gk .gk-pill { display: inline-flex; align-items: center; min-height: 32px; padding: 0 16px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 14px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.gk .gk-pill.added { background: transparent; color: var(--sand-text-tertiary); }
+.gk-group-head { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 10px 8px; font-size: 14px; color: var(--sand-text-tertiary); }
+
+/* ── Modal shell (shared by Plugins and Settings) ───────────────────────── */
+.gk-modal { width: min(1000px, calc(100vw - 48px)); height: min(760px, calc(100vh - 56px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 0; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); color: var(--sand-text-primary); box-shadow: var(--sand-shadow-modal); overflow: hidden; }
+.gk-modal::backdrop { background: var(--sand-scrim); }
+.gk-modal[open] { display: flex; flex-direction: column; animation: gk-modal-in 160ms ease-out; }
+@keyframes gk-modal-in { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@media (prefers-reduced-motion: reduce) { .gk-modal[open] { animation: none; } }
+.gk .gk-modal-close { position: absolute; top: 16px; right: 16px; z-index: 2; }
+.gk-modal h1:focus { outline: none; }
+
+/* Plugins modal */
+.plugins-dialog { position: relative; }
+.plugins-dialog-scroll { flex: 1; min-height: 0; overflow: auto; padding: 36px 56px 40px; }
+.plugins-dialog h1 { margin: 0 0 20px; font-size: 22px; line-height: 28px; letter-spacing: -0.012em; font-weight: var(--sand-font-weight-medium); }
+.gk .plugins-installed { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; margin: 0 0 18px -6px; padding: 4px 10px 4px 6px; border-radius: var(--sand-radius-xl); background: transparent; color: var(--sand-text-secondary); font-size: 15px; font-weight: var(--sand-font-weight-regular); }
+.gk .plugins-installed:hover:not(:disabled) { background: var(--sand-hover); }
+.plugins-installed-stack { display: flex; }
+.plugins-installed-stack .gk-tile { width: 36px; height: 36px; border-radius: var(--sand-radius-lg); border: 2px solid var(--sand-bg-elevated); font-size: 14px; }
+.plugins-installed-stack .gk-tile + .gk-tile { margin-left: -6px; }
+.plugins-sections { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 22px -10px; }
+.gk .plugins-sections > button { min-height: 32px; padding: 0 12px; background: transparent; color: var(--sand-text-secondary); font-size: 14px; font-weight: var(--sand-font-weight-medium); }
+.gk .plugins-sections > button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .plugins-sections > button[aria-current=page] { background: var(--sand-fill-secondary); color: var(--sand-text-primary); }
+
+/* Settings modal */
+.settings-dialog { display: grid; }
+.settings-dialog[open] { display: grid; grid-template-columns: 228px minmax(0, 1fr); }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; padding: 20px 12px; background: var(--sand-bg-sidebar); border-right: 1px solid var(--sand-border-quaternary); }
+.settings-nav h1 { margin: 2px 10px 14px; font-size: 17px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); }
+.gk .settings-nav button { justify-content: flex-start; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-text-secondary); font-size: 14px; font-weight: var(--sand-font-weight-regular); }
+.gk .settings-nav button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .settings-nav button[aria-current=page] { background: var(--sand-fill-selected); color: var(--sand-text-primary); font-weight: var(--sand-font-weight-medium); }
+.settings-nav .gk-badge { margin-left: auto; }
+.settings-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-main-head { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 16px 64px 12px 36px; }
+.settings-main-head h2 { margin: 0; font-size: 22px; line-height: 28px; letter-spacing: -0.012em; font-weight: var(--sand-font-weight-medium); }
+.settings-main-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 36px 36px; }
+.settings-bot-picker { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 10px 12px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.gk .settings-bot-picker label { display: flex; align-items: center; gap: 10px; flex: 1; font-size: 13px; color: var(--sand-text-secondary); }
+.gk .settings-bot-picker select { flex: 1; max-width: 320px; }
+.settings-account-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--sand-border-tertiary); }
+.settings-account-row:last-child { border-bottom: 0; }
+.settings-account-row > div { display: grid; gap: 2px; flex: 1; min-width: 0; }
+
+@media (max-width: 760px) {
+  .gk-modal { width: 100vw; height: 100dvh; border-radius: 0; }
+  .plugins-dialog-scroll { padding: 24px 18px 28px; }
+  .settings-dialog[open] { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; overflow-x: auto; padding: 12px; border-right: 0; border-bottom: 1px solid var(--sand-border-quaternary); }
+  .settings-nav h1 { display: none; }
+  .gk .settings-nav button { width: auto; flex: none; }
+  .settings-main-head, .settings-main-body { padding-left: 18px; padding-right: 18px; }
+}
+
+/* ── Bot detail pane (right column) ─────────────────────────────────────── */
+.bot-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--sand-bg-pane); }
+.bot-pane-head { display: grid; grid-template-columns: 72px minmax(0, 1fr) 72px; align-items: center; min-height: 52px; padding: 10px 12px; -webkit-app-region: drag; }
+.bot-pane-head > * { -webkit-app-region: no-drag; }
+.bot-pane-head h2 { margin: 0; text-align: center; font-size: 14px; line-height: 20px; font-weight: var(--sand-font-weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bot-pane-head .gk-row { gap: 2px; flex-wrap: nowrap; }
+.bot-pane-head .gk-row:last-child { justify-content: flex-end; }
+.bot-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 24px; }
+.bot-pane-body > section + section { margin-top: 18px; }
+.gk .bot-screen { display: grid; place-items: center; gap: 8px; width: 100%; aspect-ratio: 16 / 10; min-height: 0; padding: 0; border-radius: var(--sand-radius-lg); background: var(--sand-fill-tertiary); color: var(--sand-icon-tertiary); font-weight: var(--sand-font-weight-regular); }
+.gk .bot-screen:hover:not(:disabled) { background: var(--sand-fill-secondary); }
+.bot-screen-caption { margin: 8px 0 0; text-align: center; color: var(--sand-text-tertiary); font-size: 12px; }
+.bot-screen-caption .gk-badge { margin-left: 6px; }
+.bot-pane-section-head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; padding: 0 2px; }
+.bot-pane-section-head h3 { margin: 0; font-size: 13px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-secondary); }
+.bot-pane-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.bot-pane-list li { margin: 0; }
+.gk .bot-pane-item { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 8px; border-radius: var(--sand-radius-lg); background: transparent; text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .bot-pane-item:hover:not(:disabled) { background: var(--sand-hover); }
+.bot-pane-item > .bot-pane-item-icon { color: var(--sand-icon-secondary); }
+.bot-pane-item > span:nth-child(2) { display: grid; gap: 1px; min-width: 0; }
+.bot-pane-item strong { font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-pane-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-pane-item > .bot-pane-item-end { display: flex; align-items: center; gap: 6px; color: var(--sand-icon-tertiary); }
+.routine-dot.on { color: var(--sand-success-text); }
+.routine-dot.off { color: var(--sand-icon-quaternary); }
+.bot-pane-usage { margin-top: 18px; }
+.bot-pane-usage dl { margin: 6px 0; }
+.bot-pane-muted { margin: 4px 2px; color: var(--sand-text-tertiary); font-size: 12px; }
+
+/* Hosted panels: the modal page title / pane header already names the surface, so panel-level titles step aside. */
+.gk .settings-main-body h2, .gk .plugins-dialog-scroll h2, .gk .bot-pane-body h2 { display: none; }
+.settings-main-body :is(.approval-heading, .native-apps-heading) > :is(.ci, .ci-svg),
+.settings-main-body .approval-heading > div > :is(.ci, .ci-svg),
+.bot-pane-body :is(.approval-heading, .computer-heading) > :is(.ci, .ci-svg),
+.bot-pane-body .approval-heading > div > :is(.ci, .ci-svg) { display: none; }

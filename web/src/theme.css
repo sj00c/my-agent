@@ -1,0 +1,287 @@
+/*
+ * Sand design tokens, matching Grok Bot's shipped renderer (resolved light/dark semantic values).
+ * `data-theme` on <html> holds the user preference: light | dark | system (system follows the OS).
+ * XVF fonts are only available when scripts/extract-grok-assets.mjs found the local Grok Bot app;
+ * its generated fonts.css overrides --sand-font-sans/--sand-font-mono. Otherwise system fonts are used.
+ */
+:root {
+  --sand-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --sand-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  --sand-font-weight-regular: 400;
+  --sand-font-weight-medium: 500;
+  --sand-font-weight-semibold: 600;
+
+  --sand-radius-xs: 2px;
+  --sand-radius-sm: 4px;
+  --sand-radius-base: 8px;
+  --sand-radius-lg: 10px;
+  --sand-radius-xl: 14px;
+  --sand-radius-2xl: 16px;
+  --sand-radius-3xl: 18px;
+  --sand-radius-full: 9999px;
+
+  --sand-sidebar-width: 280px;
+
+  /* Light (cursor-light) */
+  color-scheme: light;
+  --sand-bg-pane: #ffffff;
+  --sand-bg-chrome: #fcfcfc;
+  --sand-bg-sidebar: #f5f5f5;
+  --sand-bg-elevated: #ffffff;
+  --sand-bg-elevated-hover: #f1f1f1;
+  --sand-scrim: #00000080;
+
+  --sand-text-primary: #1c1c1c;
+  --sand-text-secondary: #1c1c1cad;
+  --sand-text-tertiary: #1c1c1c8f;
+  --sand-text-quaternary: #1c1c1c66;
+  --sand-text-inverted: #fcfcfc;
+
+  --sand-icon-primary: #1c1c1ceb;
+  --sand-icon-secondary: #1c1c1ca8;
+  --sand-icon-tertiary: #1c1c1c85;
+  --sand-icon-quaternary: #1c1c1c52;
+
+  --sand-border-primary: #1c1c1c3d;
+  --sand-border-secondary: #1c1c1c1f;
+  --sand-border-tertiary: #1c1c1c14;
+  --sand-border-quaternary: #1c1c1c0f;
+
+  --sand-fill-primary: #1c1c1c;
+  --sand-fill-primary-hover: #363636;
+  --sand-fill-primary-disabled: #1c1c1c26;
+  --sand-fill-secondary: #1c1c1c0f;
+  --sand-fill-secondary-hover: #1c1c1c1a;
+  /* Selected roster row/tile: measured from ref screenshots as a soft gray, between hover and pressed. */
+  --sand-fill-selected: #1c1c1c12;
+  --sand-fill-tertiary: #1c1c1c0f;
+  --sand-fill-quaternary: #1c1c1c0a;
+  --sand-hover: #1c1c1c0f;
+  --sand-pressed: #1c1c1c14;
+
+  --sand-bubble-user: #1c1c1c;
+  --sand-bubble-user-text: #fcfcfc;
+  --sand-bubble-agent: #1c1c1c0f;
+
+  --sand-accent: #1680f3;
+  --sand-accent-hover: #126fd4;
+  --sand-accent-bright: #1e86fc;
+  --sand-accent-text: #0b6dd3;
+  --sand-accent-soft: #1e86fc1a;
+  --sand-danger: #e72e3b;
+  --sand-danger-hover: #c82532;
+  --sand-danger-bright: #fb2b3e;
+  --sand-danger-text: #cd2834;
+  --sand-danger-soft: #fb2b3e14;
+  --sand-success: #1fb25a;
+  --sand-success-text: #128043;
+  --sand-success-soft: #1fb25a1a;
+  --sand-warning: #f2a516;
+  --sand-warning-text: #9a6200;
+  --sand-warning-soft: #f2a5161f;
+  --sand-focus-ring: #1e86fc;
+
+  --sand-shadow-control: 0 1px 3px 0 #0000000f;
+  --sand-shadow-inline: 0 4px 12px -1px #00000014, 0 2px 4px -2px #0000000f, 0 0 0 1px #1c1c1c0f;
+  --sand-shadow-popover: 0 10px 20px -3px #0000001a, 0 4px 6px -4px #00000014, 0 0 0 1px #1c1c1c14;
+  --sand-shadow-modal: 0 20px 32px -5px #00000026, 0 8px 12px -6px #0000001a, 0 0 0 1px #1c1c1c14;
+
+  --sand-scrollbar-thumb: color-mix(in srgb, var(--sand-text-primary) 14%, transparent);
+  --sand-scrollbar-thumb-hover: color-mix(in srgb, var(--sand-text-primary) 22%, transparent);
+  --sand-scrollbar-thumb-active: color-mix(in srgb, var(--sand-text-primary) 26%, transparent);
+
+  /* Aliases for panels written against the previous palette; they resolve to Sand roles. */
+  --pane: var(--sand-bg-pane);
+  --chrome: var(--sand-bg-chrome);
+  --sidebar: var(--sand-bg-sidebar);
+  --elevated: var(--sand-bg-elevated);
+  --bg: var(--sand-bg-pane);
+  --bg-subtle: var(--sand-bg-chrome);
+  --bg-hover: var(--sand-hover);
+  --surface: var(--sand-bg-elevated);
+  --surface-secondary: var(--sand-fill-secondary);
+  --surface-hover: var(--sand-hover);
+  --ink: var(--sand-text-primary);
+  --text: var(--sand-text-primary);
+  --text-primary: var(--sand-text-primary);
+  --secondary: var(--sand-text-secondary);
+  --muted: var(--sand-text-secondary);
+  --text-muted: var(--sand-text-secondary);
+  --tertiary: var(--sand-text-tertiary);
+  --line: var(--sand-border-tertiary);
+  --border: var(--sand-border-secondary);
+  --strong-line: var(--sand-border-secondary);
+  --hover: var(--sand-hover);
+  --selected: var(--sand-fill-selected);
+  --bubble: var(--sand-bubble-agent);
+  --primary: var(--sand-fill-primary);
+  --on-primary: var(--sand-text-inverted);
+  --link: var(--sand-accent-text);
+  --danger: var(--sand-danger-text);
+  --danger-fill: var(--sand-danger-soft);
+  --backdrop: var(--sand-scrim);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --sand-bg-pane: #161616;
+  --sand-bg-chrome: #121212;
+  --sand-bg-sidebar: #0e0e0e;
+  --sand-bg-elevated: #1f1f1f;
+  --sand-bg-elevated-hover: #2c2c2c;
+  --sand-scrim: #000000b3;
+  --sand-text-primary: #f5f5f5;
+  --sand-text-secondary: #f5f5f5a8;
+  --sand-text-tertiary: #f5f5f58a;
+  --sand-text-quaternary: #f5f5f561;
+  --sand-text-inverted: #121212;
+  --sand-icon-primary: #f5f5f5e6;
+  --sand-icon-secondary: #f5f5f5a3;
+  --sand-icon-tertiary: #f5f5f580;
+  --sand-icon-quaternary: #f5f5f54d;
+  --sand-border-primary: #f5f5f538;
+  --sand-border-secondary: #f5f5f51a;
+  --sand-border-tertiary: #f5f5f50f;
+  --sand-border-quaternary: #f5f5f50a;
+  --sand-fill-primary: #f5f5f5;
+  --sand-fill-primary-hover: #dbdbdb;
+  --sand-fill-primary-disabled: #f5f5f521;
+  --sand-fill-secondary: #f5f5f50a;
+  --sand-fill-secondary-hover: #f5f5f514;
+  --sand-fill-selected: #f5f5f514;
+  --sand-fill-tertiary: #f5f5f50a;
+  --sand-fill-quaternary: #f5f5f505;
+  --sand-hover: #f5f5f50f;
+  --sand-pressed: #f5f5f514;
+  --sand-bubble-user: #f5f5f52e;
+  --sand-bubble-user-text: #f5f5f5;
+  --sand-bubble-agent: #f5f5f50a;
+  --sand-accent: #116dd2;
+  --sand-accent-hover: #1784fb;
+  --sand-accent-bright: #1884fc;
+  --sand-accent-text: #4d9bff;
+  --sand-accent-soft: #1884fc24;
+  --sand-danger: #cf2b35;
+  --sand-danger-hover: #f73643;
+  --sand-danger-bright: #fc2c3e;
+  --sand-danger-text: #ff6463;
+  --sand-danger-soft: #fc2c3e1f;
+  --sand-success: #2fbf6a;
+  --sand-success-text: #4fd17f;
+  --sand-success-soft: #2fbf6a24;
+  --sand-warning: #f5b53a;
+  --sand-warning-text: #f5c25a;
+  --sand-warning-soft: #f5b53a24;
+  --sand-focus-ring: #1884fc;
+  --sand-shadow-control: 0 0 0 0 transparent;
+  --sand-shadow-inline: 0 0 0 1px #f5f5f514;
+  --sand-shadow-popover: 0 10px 24px -6px #00000080, 0 0 0 1px #f5f5f51a;
+  --sand-shadow-modal: 0 20px 40px -8px #000000a6, 0 0 0 1px #f5f5f51a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    color-scheme: dark;
+    --sand-bg-pane: #161616;
+    --sand-bg-chrome: #121212;
+    --sand-bg-sidebar: #0e0e0e;
+    --sand-bg-elevated: #1f1f1f;
+    --sand-bg-elevated-hover: #2c2c2c;
+    --sand-scrim: #000000b3;
+    --sand-text-primary: #f5f5f5;
+    --sand-text-secondary: #f5f5f5a8;
+    --sand-text-tertiary: #f5f5f58a;
+    --sand-text-quaternary: #f5f5f561;
+    --sand-text-inverted: #121212;
+    --sand-icon-primary: #f5f5f5e6;
+    --sand-icon-secondary: #f5f5f5a3;
+    --sand-icon-tertiary: #f5f5f580;
+    --sand-icon-quaternary: #f5f5f54d;
+    --sand-border-primary: #f5f5f538;
+    --sand-border-secondary: #f5f5f51a;
+    --sand-border-tertiary: #f5f5f50f;
+    --sand-border-quaternary: #f5f5f50a;
+    --sand-fill-primary: #f5f5f5;
+    --sand-fill-primary-hover: #dbdbdb;
+    --sand-fill-primary-disabled: #f5f5f521;
+    --sand-fill-secondary: #f5f5f50a;
+    --sand-fill-secondary-hover: #f5f5f514;
+    --sand-fill-selected: #f5f5f514;
+    --sand-fill-tertiary: #f5f5f50a;
+    --sand-fill-quaternary: #f5f5f505;
+    --sand-hover: #f5f5f50f;
+    --sand-pressed: #f5f5f514;
+    --sand-bubble-user: #f5f5f52e;
+    --sand-bubble-user-text: #f5f5f5;
+    --sand-bubble-agent: #f5f5f50a;
+    --sand-accent: #116dd2;
+    --sand-accent-hover: #1784fb;
+    --sand-accent-bright: #1884fc;
+    --sand-accent-text: #4d9bff;
+    --sand-accent-soft: #1884fc24;
+    --sand-danger: #cf2b35;
+    --sand-danger-hover: #f73643;
+    --sand-danger-bright: #fc2c3e;
+    --sand-danger-text: #ff6463;
+    --sand-danger-soft: #fc2c3e1f;
+    --sand-success: #2fbf6a;
+    --sand-success-text: #4fd17f;
+    --sand-success-soft: #2fbf6a24;
+    --sand-warning: #f5b53a;
+    --sand-warning-text: #f5c25a;
+    --sand-warning-soft: #f5b53a24;
+    --sand-focus-ring: #1884fc;
+    --sand-shadow-control: 0 0 0 0 transparent;
+    --sand-shadow-inline: 0 0 0 1px #f5f5f514;
+    --sand-shadow-popover: 0 10px 24px -6px #00000080, 0 0 0 1px #f5f5f51a;
+    --sand-shadow-modal: 0 20px 40px -8px #000000a6, 0 0 0 1px #f5f5f51a;
+  }
+}
+
+:root {
+  font-family: var(--sand-font-sans);
+  font-weight: var(--sand-font-weight-regular);
+  font-size: 14px;
+  line-height: 20px;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--sand-text-primary);
+  background: var(--sand-bg-chrome);
+}
+code, pre, kbd, samp, .mono { font-family: var(--sand-font-mono); }
+
+/* XVF type ramp */
+.sand-h1 { font-size: 26px; line-height: 32px; letter-spacing: -0.015em; font-weight: var(--sand-font-weight-medium); }
+.sand-h2 { font-size: 22px; line-height: 28px; letter-spacing: -0.012em; font-weight: var(--sand-font-weight-semibold); }
+.sand-h3 { font-size: 17px; line-height: 24px; letter-spacing: -0.008em; font-weight: var(--sand-font-weight-semibold); }
+.sand-body1 { font-size: 14px; line-height: 20px; }
+.sand-body2 { font-size: 13px; line-height: 18px; }
+.sand-label { font-size: 12px; line-height: 16px; }
+.sand-caption { font-size: 11px; line-height: 16px; letter-spacing: 0.005em; }
+
+/* Tonal, borderless scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--sand-scrollbar-thumb) transparent; }
+::-webkit-scrollbar { width: 14px; height: 12px; background: transparent; }
+::-webkit-scrollbar-thumb { border: 4px solid transparent; border-radius: 9999px; background: var(--sand-scrollbar-thumb) padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--sand-scrollbar-thumb-hover); }
+::-webkit-scrollbar-thumb:active { background-color: var(--sand-scrollbar-thumb-active); }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Shared controls */
+.sand-icon-button { display: inline-grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-icon-secondary); cursor: pointer; }
+.sand-icon-button:hover:not(:disabled), .sand-icon-button[aria-expanded='true'], .sand-icon-button[aria-pressed='true'] { background: var(--sand-hover); color: var(--sand-icon-primary); }
+.sand-icon-button:active:not(:disabled) { background: var(--sand-pressed); }
+.sand-icon-button.round { border-radius: var(--sand-radius-full); }
+.sand-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 12px; border: 0; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-medium); cursor: pointer; }
+.sand-button:hover:not(:disabled) { background: var(--sand-fill-secondary-hover); }
+.sand-button[data-variant='primary'] { background: var(--sand-fill-primary); color: var(--sand-text-inverted); }
+.sand-button[data-variant='primary']:hover:not(:disabled) { background: var(--sand-fill-primary-hover); }
+.sand-button[data-variant='ghost'] { background: transparent; }
+.sand-button[data-variant='ghost']:hover:not(:disabled) { background: var(--sand-hover); }
+.sand-button[data-variant='danger'] { background: var(--sand-danger); color: #fff; }
+.sand-button[data-variant='danger']:hover:not(:disabled) { background: var(--sand-danger-hover); }
+
+/* Icon font glyph (cursor-icons, 16-unit grid) */
+.ci { display: inline-block; flex-shrink: 0; width: 1em; height: 1em; font-family: cursor-icons; font-style: normal; font-weight: normal; line-height: 1; text-align: center; speak: never; user-select: none; -webkit-font-smoothing: antialiased; }
+.ci-svg { flex-shrink: 0; }

@@ -1,0 +1,10 @@
+.my-bot-icon { display: block; flex-shrink: 0; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.provider-glyph { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: 35%; box-shadow: inset 0 0 0 1px #00000005; }
+.provider-glyph svg { width: 72%; height: 72%; }
+.provider-glyph--claude { color: #a75737; background: linear-gradient(145deg, #f8e8da, #efcfb8); }
+.provider-glyph--codex { color: #286b58; background: linear-gradient(145deg, #e4f0e9, #c6e1d5); }
+@media (prefers-color-scheme: dark) {
+  .provider-glyph--claude { color: #f0c8a9; background: linear-gradient(145deg, #49362b, #392a23); }
+  .provider-glyph--codex { color: #b5dfce; background: linear-gradient(145deg, #2b4239, #22342d); }
+  .provider-glyph { box-shadow: inset 0 0 0 1px #ffffff09; }
+}

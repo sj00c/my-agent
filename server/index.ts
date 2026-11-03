@@ -1,0 +1,404 @@
+import 'dotenv/config';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { constants, createReadStream, fstatSync, closeSync } from 'node:fs';
+import path from 'node:path';
+import type { EventPayload, SessionEvent } from '../shared/types.js';
+import { Store } from './store.js';
+import { health, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
+import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
+import { AuthError, AuthManager, findAgentCli } from './auth.js';
+import type { RunCredential } from './auth.js';
+import { modelCatalog } from './models.js';
+import { isModelInput } from '../shared/models.js';
+import { FeatureError, type FeatureContext, type FeatureService } from './feature-context.js';
+import { TurnDispatcher } from './dispatcher.js';
+import { installApprovals } from './approvals.js';
+import { createToolBridge } from './tool-bridge.js';
+import { computerImage, installComputer } from './computer.js';
+import { installConnectors } from './connectors.js';
+import { installSecrets } from './secrets.js';
+import { installAutomation } from './automation.js';
+import { installProduct } from './product.js';
+import { installVoice } from './voice.js';
+import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from './preferences.js';
+import { installHostTools, isHostBusy } from './host-tools.js';
+import { installArtifacts } from './artifacts.js';
+import { installThreads } from './threads.js';
+import { installListeners } from './listeners.js';
+import { installSlack } from './slack.js';
+import { installOnePassword } from './onepassword.js';
+import { installCards } from './cards.js';
+import { installWebLogins } from './logins.js';
+import { installMail } from './mail.js';
+import { installPlugins } from './plugins.js';
+import { installNativeApps } from './native-apps.js';
+import { installNaverBooking } from './naver-booking.js';
+import { installDaangn } from './daangn.js';
+import { installGoogle } from './google.js';
+import { installDooray } from './dooray.js';
+import { installWebSearch } from './web-search.js';
+import { installChatImages } from './chat-images.js';
+import { installSourceCheck, verifySource } from './source-check.js';
+import { installHwpReport } from './hwp-report.js';
+import { installOfficeForm } from './office-form.js';
+import { installGoalGuard } from './goal-guard.js';
+import { resourcePath } from './resources.js';
+import { installSetup } from './setup.js';
+
+// The packaged desktop runs this server on Electron's Node; programs it launches (host commands, MCP servers, apps
+// built on Electron) must not inherit that switch.
+delete process.env.ELECTRON_RUN_AS_NODE;
+const port = Number(process.env.PORT || 4318);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORT must be an integer from 1024 to 65535.');
+const root = path.resolve(process.env.AGENT_DESK_DATA_DIR || '.agent-desk');
+if (root.includes(',')) throw new Error('AGENT_DESK_DATA_DIR must not contain a comma (Docker mount syntax).');
+const store = new Store(root);
+const app = express();
+app.disable('x-powered-by');
+const server = createServer(app);
+const activityListeners = new Set<Response>();
+const eventObservers = new Set<(sessionId: string, event: SessionEvent) => void>();
+const promptTransforms: FeatureContext['promptTransforms'] = new Set();
+const beforeDeleteSession: FeatureContext['beforeDeleteSession'] = new Set();
+const deletingSessions = new Set<string>();
+const fileReaders = new Map<string, number>();
+const listeners = new Map<string, Set<Response>>();
+const auth = new AuthManager(root,
+  provider => store.list().some(session => session.provider === provider && dispatcher.isBusy(session.id)),
+  provider => store.list().filter(session => session.provider === provider).map(session => store.state(session.id)));
+let ready = false;
+let closing = false;
+
+app.use((req, res, next) => {
+  const host = req.headers.host;
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) { res.status(403).json({ error: 'Loopback host required.' }); return; }
+  const routineWebhook = req.method === 'POST' && /^\/api\/routines\/[a-zA-Z0-9_-]+\/webhook$/.test(req.path);
+  if (!routineWebhook && ((req.headers.origin && req.headers.origin !== `http://${host}`) || (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin !== `http://${host}`))) {
+    res.status(403).json({ error: '동일 출처 요청만 허용됩니다.' }); return;
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!ready || closing) { res.status(503).json({ error: '서버를 준비하거나 종료하는 중입니다.' }); return; }
+  }
+  next();
+});
+app.use(/^\/api\/routines\/[a-zA-Z0-9_-]+\/webhook$/, express.json({ limit: '64kb' }));
+const normalJson = express.json({ limit: '2mb' });
+const artifactJson = express.json({ limit: '13mb' });
+app.use((req, res, next) => {
+  const parse = req.method === 'PUT' && /^\/api\/artifacts\/[a-zA-Z0-9_-]+\/text$/.test(req.path) ? artifactJson : normalJson;
+  parse(req, res, next);
+});
+
+function broadcast(id: string, event: SessionEvent): void {
+  const frame = `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
+  for (const response of listeners.get(id) ?? []) {
+    if (!response.write(frame)) response.end(); // Replay resumes a slow client from its durable cursor.
+  }
+  const activity = `id: ${event.id}\ndata: ${JSON.stringify({ sessionId: id, event })}\n\n`;
+  for (const response of activityListeners) if (!response.write(activity)) response.end();
+  for (const observer of eventObservers) {
+    try { observer(id, event); } catch { console.error('Feature event observer failed.'); }
+  }
+}
+
+function publish(id: string, turnId: string, payload: EventPayload): SessionEvent {
+  const event = store.append(id, turnId, payload);
+  broadcast(id, event);
+  return event;
+}
+
+function changed(topic: string, sessionId?: string): void {
+  const frame = `event: feature\ndata: ${JSON.stringify({ topic, sessionId })}\n\n`;
+  for (const response of activityListeners) if (!response.write(frame)) response.end();
+  if (topic === 'host' || topic === 'local-update') dispatcher.wake();
+}
+
+const dispatcher = new TurnDispatcher({
+  store, publish, changed, transforms: promptTransforms,
+  toolTitle: name => {
+    const local = /^(?:mcp__mybot__|mybot\/)(.+)$/.exec(name)?.[1];
+    return local === undefined ? undefined : context.tools.get(local)?.title ?? local;
+  },
+  blocked: id => Boolean(fileReaders.get(id)) || deletingSessions.has(id) || isHostBusy(context, id),
+  unavailable: () => !ready || closing || isLocalUpdateBusy(context),
+  execute: async (job, prompt, onEvent, signal) => {
+    signal.throwIfAborted();
+    assertWithinLocalBudget(context);
+    const session = store.get(job.sessionId);
+    if (!session) throw new FeatureError(404, '대화를 찾을 수 없습니다.');
+    const readiness = await health(auth);
+    const provider = readiness.providers.find(candidate => candidate.id === session.provider);
+    if (!readiness.docker.imageReady || !provider?.configured) throw new FeatureError(503, !readiness.docker.imageReady ? readiness.docker.detail : provider?.detail || '인증이 필요합니다.');
+    let credential: RunCredential | undefined = await auth.resolve(session.provider);
+    try {
+      signal.throwIfAborted();
+      const run = startContainer(session, job.turnId, store.workspace(session.id), store.state(session.id), {
+        provider: session.provider, prompt, model: session.model, sdkSessionId: session.sdkSessionId,
+      }, credential, onEvent, { bridge });
+      credential = undefined;
+      return run;
+    } finally { await credential?.dispose(); }
+  },
+});
+const context: FeatureContext = {
+  app, store, publish, changed, promptTransforms, beforeDeleteSession, deletingSessions, tools: new Map(),
+  isReady: () => ready && !closing && !isLocalUpdateBusy(context),
+  isBusy: id => dispatcher.isBusy(id) || Boolean(fileReaders.get(id)) || isHostBusy(context, id),
+  submission: id => dispatcher.submission(id),
+  onEvent: listener => { eventObservers.add(listener); return () => { eventObservers.delete(listener); }; },
+  submit: async (id, text, options) => {
+    if (deletingSessions.has(id)) throw new FeatureError(409, '삭제 중인 대화는 실행할 수 없습니다.');
+    assertWithinLocalBudget(context);
+    return dispatcher.submit(id, text, options);
+  },
+  approve: input => approvals.approve(input),
+  review: input => approvals.review(input),
+};
+beforeDeleteSession.add(id => dispatcher.removeSession(id));
+
+function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction): void => { void handler(req, res).catch(next); };
+}
+
+app.get('/api/health', asyncRoute(async (_req, res) => { res.json(await health(auth)); }));
+app.get('/api/activity', (req, res) => {
+  const rawCursor = req.headers['last-event-id'] ?? req.query.after;
+  const cursor = rawCursor === undefined ? undefined : Number(rawCursor);
+  if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0)) { res.status(400).json({ error: '잘못된 이벤트 커서입니다.' }); return; }
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  if (cursor !== undefined) {
+    const rows = store.db.prepare('SELECT id,session_id,turn_id,at,payload FROM events WHERE id>? ORDER BY id').iterate(cursor);
+    for (const row of rows) {
+      const event = { ...JSON.parse(String(row.payload)), id: row.id, turnId: row.turn_id, at: row.at };
+      if (!res.write(`id: ${row.id}\ndata: ${JSON.stringify({ sessionId: row.session_id, event })}\n\n`)) { res.end(); return; }
+    }
+  } else {
+    const row = store.db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM events').get();
+    res.write(`id: ${row?.id ?? 0}\nevent: ready\ndata: {}\n\n`);
+  }
+  activityListeners.add(res);
+  const heartbeat = setInterval(() => { if (!res.write(': heartbeat\n\n')) res.end(); }, 15000);
+  req.on('close', () => { clearInterval(heartbeat); activityListeners.delete(res); });
+});
+app.get('/api/auth', asyncRoute(async (_req, res) => { res.json({ providers: await auth.statuses() }); }));
+app.post('/api/auth/:provider/:operation', asyncRoute(async (req, res) => {
+  const { provider, operation } = req.params;
+  if (provider !== 'claude' && provider !== 'codex') { res.status(400).json({ error: '올바른 제공자를 선택하세요.' }); return; }
+  if (!['login', 'code', 'cancel', 'disconnect'].includes(operation)) { res.status(404).json({ error: '인증 API를 찾을 수 없습니다.' }); return; }
+  const body: unknown = req.body;
+  if (!req.is('application/json') || !body || typeof body !== 'object' || Array.isArray(body)) { res.status(400).json({ error: 'JSON 객체가 필요합니다.' }); return; }
+  const value = body as Record<string, unknown>;
+  const allowed = operation === 'code' ? ['attemptId', 'code'] : operation === 'cancel' ? ['attemptId'] : [];
+  if (Object.keys(value).some(key => !allowed.includes(key))) { res.status(400).json({ error: '허용되지 않은 인증 요청 필드입니다.' }); return; }
+  if (operation === 'login') { res.status(202).json(await auth.start(provider)); return; }
+  if (operation === 'disconnect') { res.json(await auth.disconnect(provider)); return; }
+  if (typeof value.attemptId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.attemptId)) { res.status(400).json({ error: '올바른 로그인 시도 ID가 필요합니다.' }); return; }
+  if (operation === 'cancel') { res.json(await auth.cancel(provider, value.attemptId)); return; }
+  if (typeof value.code !== 'string') { res.status(400).json({ error: '브라우저의 OAuth 인증 코드가 필요합니다.' }); return; }
+  res.json(await auth.code(provider, value.attemptId, value.code));
+}));
+app.get('/api/models/:provider', asyncRoute(async (req, res) => {
+  const provider = req.params.provider;
+  if (provider !== 'claude' && provider !== 'codex') { res.status(400).json({ error: 'Claude 또는 Codex를 선택하세요.' }); return; }
+  res.json(await modelCatalog(provider));
+}));
+app.get('/api/sessions', (_req, res) => { res.json({ sessions: store.list() }); });
+app.post('/api/sessions', (req, res) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || !['claude', 'codex'].includes(String(body.provider))) { res.status(400).json({ error: 'Claude 또는 Codex를 선택하세요.' }); return; }
+  if (body.model !== undefined && !isModelInput(body.model)) { res.status(400).json({ error: '올바른 모델 이름을 입력하세요.' }); return; }
+  if (body.title !== undefined && (typeof body.title !== 'string' || body.title.length > 120)) { res.status(400).json({ error: '작업 제목은 120자 이내여야 합니다.' }); return; }
+  const detail = store.create(body.provider as 'claude' | 'codex', (body.model as string | undefined)?.trim() || undefined, (body.title as string | undefined)?.trim() || undefined);
+  changed('bots', detail.session.id);
+  res.status(201).json(detail);
+});
+app.use('/api/sessions/:id', (req, res, next) => {
+  if (!store.get(req.params.id)) { res.status(404).json({ error: '작업을 찾을 수 없습니다.' }); return; }
+  next();
+});
+app.get('/api/sessions/:id', (req, res) => { res.json({ session: store.get(req.params.id), events: store.events(req.params.id) }); });
+app.patch('/api/sessions/:id/model', (req, res) => {
+  const id = req.params.id;
+  const body: unknown = req.body;
+  if (!req.is('application/json') || !body || typeof body !== 'object' || Array.isArray(body)
+    || Object.keys(body).some(key => key !== 'model') || !('model' in body)
+    || (body.model !== null && !isModelInput(body.model))) {
+    res.status(400).json({ error: 'model 문자열 또는 null이 포함된 JSON 객체가 필요합니다.' }); return;
+  }
+  // This check and synchronous write cannot interleave with message reservation.
+  if (deletingSessions.has(id) || context.isBusy(id)) { res.status(409).json({ error: '실행 준비·대기 또는 실행이 끝난 후 모델을 변경하세요.' }); return; }
+  const { session, event } = store.setModel(id, body.model?.trim() || undefined);
+  if (event) broadcast(id, event);
+  res.json({ session });
+});
+app.get('/api/sessions/:id/events', (req, res) => {
+  const id = req.params.id;
+  const cursor = Number(req.headers['last-event-id'] || req.query.after || 0);
+  if (!Number.isSafeInteger(cursor) || cursor < 0) { res.status(400).json({ error: '잘못된 이벤트 커서입니다.' }); return; }
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  // Synchronous replay + registration is atomic relative to incoming runner events.
+  for (const event of store.events(id, cursor)) res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+  const subscribers = listeners.get(id) ?? new Set<Response>();
+  subscribers.add(res); listeners.set(id, subscribers);
+  const heartbeat = setInterval(() => { if (!res.write(': heartbeat\n\n')) res.end(); }, 15000);
+  req.on('close', () => {
+    clearInterval(heartbeat); subscribers.delete(res);
+    if (!subscribers.size) listeners.delete(id);
+  });
+});
+
+app.post('/api/sessions/:id/messages', asyncRoute(async (req, res) => {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body.text !== 'string' || Object.keys(body).some(key => !['text', 'replyTo', 'mode'].includes(key))) throw new FeatureError(400, '올바른 메시지 요청이 필요합니다.');
+  if (body.replyTo !== undefined && !Number.isSafeInteger(body.replyTo)) throw new FeatureError(400, '올바른 답글 대상을 선택하세요.');
+  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'interrupt') throw new FeatureError(400, '올바른 실행 방식을 선택하세요.');
+  res.status(202).json(await context.submit(req.params.id, body.text, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined }));
+}));
+app.get('/api/sessions/:id/queue', (req, res) => { res.json({ jobs: dispatcher.pending(req.params.id) }); });
+app.delete('/api/sessions/:id/queue/:turnId', (req, res) => {
+  if (!dispatcher.cancelQueued(req.params.id, req.params.turnId)) { res.status(409).json({ error: '대기 중인 작업만 취소할 수 있습니다.' }); return; }
+  res.json({ ok: true });
+});
+app.post('/api/sessions/:id/stop', asyncRoute(async (req, res) => {
+  if (req.body?.turnId !== undefined) {
+    if (typeof req.body.turnId !== 'string') throw new FeatureError(400, '올바른 작업 ID가 필요합니다.');
+    res.json({ ok: await dispatcher.cancelTurn(req.params.id, req.body.turnId) });
+    return;
+  }
+  await dispatcher.stop(req.params.id, req.body?.cancelQueued !== false);
+  res.json({ ok: true });
+}));
+
+function idleWorkspace(req: Request, res: Response, next: NextFunction): void {
+  const id = req.params.id;
+  if (deletingSessions.has(id) || isHostBusy(context, id)) { res.status(409).json({ error: '삭제 또는 호스트 작업 중에는 파일에 접근할 수 없습니다.' }); return; }
+  if (dispatcher.isBusy(id)) { res.status(409).json({ error: '파일 변경은 실행·대기가 끝난 후 가능합니다. 먼저 작업을 중지하세요.' }); return; }
+  fileReaders.set(id, (fileReaders.get(id) ?? 0) + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const count = (fileReaders.get(id) ?? 1) - 1;
+    if (count) fileReaders.set(id, count); else fileReaders.delete(id);
+    dispatcher.wake();
+  };
+  res.once('finish', release); res.once('close', release);
+  next();
+}
+app.get('/api/sessions/:id/files', idleWorkspace, asyncRoute(async (req, res) => { res.json({ files: await listFiles(store.workspace(req.params.id)) }); }));
+app.post('/api/sessions/:id/files', idleWorkspace, express.raw({ type: 'application/octet-stream', limit: '20mb' }), asyncRoute(async (req, res) => {
+  if (typeof req.query.name !== 'string' || !Buffer.isBuffer(req.body)) { res.status(400).json({ error: '파일명과 application/octet-stream 본문이 필요합니다.' }); return; }
+  await uploadFile(store.workspace(req.params.id), req.query.name, req.body);
+  res.status(201).json({ ok: true });
+}));
+app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => {
+  if (typeof req.query.path !== 'string') { res.status(400).json({ error: '파일 경로가 필요합니다.' }); return; }
+  const file = openWorkspaceFileSync(store.workspace(req.params.id), req.query.path, constants.O_RDONLY);
+  let streaming = false;
+  try {
+    const stat = fstatSync(file);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', stat.size);
+    res.setHeader('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(path.basename(req.query.path)).replace(/'/g, '%27')}`);
+    const stream = createReadStream('', { fd: file, autoClose: true });
+    streaming = true;
+    res.on('close', () => stream.destroy());
+    stream.on('error', error => res.destroy(error));
+    stream.pipe(res);
+  } catch (error) { if (!streaming) closeSync(file); throw error; }
+}));
+
+const approvals = installApprovals(context, { review: createActionReviewer(context, auth) });
+const bridge = createToolBridge(context);
+const connectors = installConnectors(context);
+const dooray = installDooray(context);
+// Goal checks run as independent, tool-less calls on the bot's own provider and model.
+const goals = installGoalGuard(context, {
+  // Judgements are short JSON verdicts; Sonnet answers them several times faster than Opus at the same rigour, while the
+  // bot's own (high-tier) model still does the work. Codex bots judge with their own model.
+  judge: async (sessionId, prompt, signal) => {
+    const session = store.get(sessionId);
+    const model = session?.provider === 'claude' ? 'sonnet' : session?.model ?? session?.resolvedModel;
+    return session ? runIndependentModel(auth, { provider: session.provider, model, title: 'Goal check', prompt, deadlineMs: 150_000, maxChars: 16_000, signal }) : null;
+  },
+  readMail: (sessionId, mailId, signal) => dooray.readMail(sessionId, mailId, signal),
+});
+const services: FeatureService[] = [
+  bridge,
+  approvals, installPreferences(context), installSecrets(context), installComputer(context),
+  connectors, installProduct(context), installAutomation(context),
+  // These depend on the automation service registered just above.
+  installListeners(context), installSlack(context), installPlugins(context, connectors),
+  installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
+  installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
+  installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource, goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
+  installOfficeForm(context, { goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
+  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage } }),
+];
+app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
+app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  if (res.headersSent) { res.destroy(error); return; }
+  if (error instanceof SyntaxError && error.status === 400) { res.status(400).json({ error: '올바른 JSON 요청을 보내세요.' }); return; }
+  const status = error instanceof AuthError ? error.status : error instanceof FileAccessError ? 400 : error.code === 'ENOENT' ? 404 : error.code === 'EEXIST' ? 409 : error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
+  res.status(status).json({ error: status === 500 ? '서버 처리 중 오류가 발생했습니다.' : error.code === 'EEXIST' ? '같은 이름의 파일이 이미 있습니다. 다른 이름으로 업로드하세요.' : status === 413 ? '파일 크기는 20MB 이하여야 합니다.' : error.message });
+});
+
+if (process.env.NODE_ENV === 'production') {
+  const web = resourcePath('dist', 'web');
+  app.use(express.static(web));
+  app.get('*', (_req, res) => { res.sendFile(path.join(web, 'index.html')); });
+} else {
+  // Dev-only: vite is a devDependency and absent from packaged builds, so it cannot be a static import.
+  const { createServer: createViteServer } = await import('vite');
+  const vite = await createViteServer({ server: { middlewareMode: true, hmr: { server } }, appType: 'spa' });
+  app.use(vite.middlewares);
+}
+
+server.on('error', error => { console.error(error.message); process.exit(1); });
+server.listen(port, '127.0.0.1', () => {
+  void (async () => {
+    const interrupted = store.list().filter(session => session.status === 'running');
+    if (interrupted.length) {
+      await removeInterruptedContainers(interrupted);
+      for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
+    }
+    ready = true;
+    dispatcher.start();
+    void connectors.restore(port);
+    console.log(`My-bot ready at http://127.0.0.1:${port}`);
+  })().catch(error => { console.error('Cannot recover interrupted containers:', error.message); server.close(); process.exitCode = 1; });
+});
+
+async function shutdown(): Promise<void> {
+  if (closing) return;
+  closing = true;
+  await dispatcher.close();
+  await auth.close();
+  for (const service of services.toReversed()) await service.close();
+  for (const subscribers of listeners.values()) for (const response of subscribers) response.end();
+  for (const response of activityListeners) response.end();
+  server.close(() => { store.close(); process.exit(0); });
+  server.closeIdleConnections();
+}
+process.on('SIGINT', () => { void shutdown(); });
+process.on('SIGTERM', () => { void shutdown(); });
+// Windows has no catchable SIGTERM: the desktop app (MYBOT_IPC_SHUTDOWN=1) asks over its IPC channel, and losing that
+// channel (desktop crashed or was killed) also shuts down instead of leaving an orphaned server holding the port.
+if (process.env.MYBOT_IPC_SHUTDOWN === '1' && process.send) {
+  process.on('message', message => { if (message === 'shutdown') void shutdown(); });
+  process.on('disconnect', () => { void shutdown(); });
+}

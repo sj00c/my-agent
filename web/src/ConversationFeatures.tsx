@@ -1,0 +1,215 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { MessageAnnotation, ProductBot } from '../../shared/product';
+import type { Skill } from '../../shared/automation';
+import type { ThreadBranch } from '../../shared/threads';
+import type { FormatKind } from './composer-format';
+import { EmojiPicker, ReactionBar, reactionLimits, type ReactionPrefsApi } from './EmojiReactions';
+import { Icon, type IconName } from './Icon';
+import type { Locale, Translate } from './shell-locale';
+import { api, errorMessage } from './use-session';
+import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
+
+export function useConversationFeatures(sessionId: string | null, cursor: number) {
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvalContext, setApprovalContext] = useState<{ botName?: string; autoReview?: boolean }>({});
+  const [annotations, setAnnotations] = useState<MessageAnnotation[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    setApprovals([]); setApprovalContext({}); setAnnotations([]); setError('');
+    if (!sessionId) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      try {
+        const [approval, annotation] = await Promise.all([
+          api<{ requests: ApprovalRequest[]; botName?: string; policy?: { autoReview?: boolean } }>(`/api/approvals?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal }),
+          api<{ annotations: MessageAnnotation[] }>(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations`, { signal: controller.signal }),
+        ]);
+        if (!controller.signal.aborted) {
+          setApprovals(approval.requests.filter(item => item.status === 'pending'));
+          setApprovalContext({ botName: approval.botName, autoReview: approval.policy?.autoReview });
+          setAnnotations(annotation.annotations); setError('');
+        }
+      } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)); }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [sessionId, cursor, revision]);
+  return { approvals, approvalContext, annotations, error, refresh: () => setRevision(value => value + 1) };
+}
+
+export function InlineApprovals({ sessionId, requests, botName, autoReview, onChange, t }: { sessionId: string; requests: ApprovalRequest[]; botName?: string; autoReview?: boolean; onChange: () => void; t: Translate }) {
+  return <>{requests.map(request => <InlineApprovalCard key={request.id} sessionId={sessionId} request={request} botName={botName} autoReview={autoReview} onChange={onChange} t={t} />)}</>;
+}
+
+/**
+ * Grok Bot's message hover tray: two 24px icon buttons (add reaction, more) beside the bubble,
+ * vertically centred on it — never over neighbouring messages. Reply, thread and copy live in "more".
+ * Chosen reactions, thread links and reply references stay visible under the bubble.
+ */
+export function MessageActions({ sessionId, eventId, text, side, bubble, annotation, threads, threadable, prefs, locale, onReply, onThread, onOpenThread, onChange, t }: { sessionId: string; eventId: number; text: string; side: 'start' | 'end'; bubble: ReactNode; annotation?: MessageAnnotation; threads: ThreadBranch[]; threadable: boolean; prefs: ReactionPrefsApi; locale: Locale; onReply: () => void; onThread: () => void; onOpenThread: (thread: ThreadBranch) => void; onChange: () => void; t: Translate }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [open, setOpen] = useState<'react' | 'more' | null>(null);
+  const [copied, setCopied] = useState(false);
+  const tray = useRef<HTMLDivElement>(null);
+  const reactions = annotation?.reactions ?? [];
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !tray.current?.contains(event.target)) setOpen(null); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(null); };
+    window.addEventListener('pointerdown', outside); window.addEventListener('keydown', escape);
+    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); };
+  }, [open]);
+  async function react(reaction: string) {
+    setBusy(true); setError('');
+    try { await api(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations/${eventId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reaction }) }); onChange(); }
+    catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+  const pick = (emoji: string) => { if (!reactions.includes(emoji)) prefs.used(emoji); setOpen(null); void react(emoji); };
+  const copy = () => { void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(cause => setError(errorMessage(cause))); setOpen(null); };
+  const item = (icon: IconName, label: string, run: () => void) => <button type="button" role="menuitem" onClick={() => { setOpen(null); run(); }}><Icon name={icon} size={16} /><span>{label}</span></button>;
+  return <>
+    <div className="message-bubble">
+      {bubble}
+      <div ref={tray} className={`message-tools ${side}${open ? ' open' : ''}`} role="toolbar" aria-label={t('메시지 도구', 'Message tools')}>
+        <button type="button" disabled={busy || reactions.length >= reactionLimits.perMessage} aria-expanded={open === 'react'} aria-label={t('반응 추가', 'Add reaction')} title={t('반응 추가', 'Add reaction')} onClick={() => setOpen(value => value === 'react' ? null : 'react')}><Icon name="smiley-happy" size={16} /></button>
+        <button type="button" aria-haspopup="menu" aria-expanded={open === 'more'} aria-label={t('메시지 작업 더 보기', 'More message actions')} title={copied ? t('복사됨', 'Copied') : t('더 보기', 'More')} onClick={() => setOpen(value => value === 'more' ? null : 'more')}><Icon name={copied ? 'check' : 'dots-3-horizontal'} size={16} /></button>
+        {open === 'react' && <EmojiPicker locale={locale} reactions={reactions} prefs={prefs} onPick={pick} onClose={() => setOpen(null)} t={t} />}
+        {open === 'more' && <div className="message-more-menu" role="menu" aria-label={t('메시지 작업', 'Message actions')}>
+          {item('arrow-bend-up-left', t('답장', 'Reply'), onReply)}
+          {threadable && item('chat-bubbles', t('스레드 만들기', 'Create thread'), onThread)}
+          {item('copy', t('복사', 'Copy'), copy)}
+        </div>}
+      </div>
+    </div>
+    {reactions.length > 0 && <div className="message-reactions"><ReactionBar reactions={reactions} busy={busy} locale={locale} prefs={prefs} onToggle={reaction => void react(reaction)} t={t} /></div>}
+    {threads.length > 0 && <div className="message-threads" aria-label={t('이 메시지의 스레드', 'Threads on this message')}>{threads.map((thread, index) => <button type="button" key={thread.id} onClick={() => onOpenThread(thread)}><Icon name="chat-bubbles" size={12} />{t(`스레드 ${index + 1}`, `Thread ${index + 1}`)}<small>{new Date(thread.createdAt).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></button>)}</div>}
+    {annotation?.replyTo && <a className="reply-link" href={`#message-${annotation.replyTo}`}><Icon name="arrow-bend-up-left" size={12} />{t('답장 대상', 'Reply to')} #{annotation.replyTo}</a>}
+    {error && <p role="alert" className="feature-error">{error}</p>}
+  </>;
+}
+
+export type ComposerPicker = 'bots' | 'skills';
+/** @bot handoff and /skill pickers: opened from the composer + menu or by typing `@` / `/`. */
+export function ComposerPickers({ sessionId, bots, draft, revision, open, onOpenChange, onDraft, onRecipient, onSkills, t }: { sessionId: string; bots: ProductBot[]; draft: string; revision: number; open: ComposerPicker | null; onOpenChange: (value: ComposerPicker | null) => void; onDraft: (value: string) => void; onRecipient: (id: string) => void; onSkills: (skills: Skill[]) => void; t: Translate }) {
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const reportSkills = useRef(onSkills);
+  reportSkills.current = onSkills;
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setError('');
+    void api<{ skills: Skill[] }>(`/api/skills?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal })
+      .then(value => { const enabled = value.skills.filter(skill => skill.enabled); setSkills(enabled); reportSkills.current(enabled); })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [sessionId, open, revision]);
+  const typed = draft.match(/(?:^|\s)([@/])([^\s]*)$/);
+  const mode = open ?? (dismissed === draft ? null : typed?.[1] === '@' ? 'bots' : typed?.[1] === '/' ? 'skills' : null);
+  const query = open ? '' : typed?.[2].toLowerCase() ?? '';
+  const matchingBots = bots.filter(bot => bot.id !== sessionId && `${bot.title} ${bot.profile.label}`.toLowerCase().includes(query));
+  const matchingSkills = skills.filter(skill => skill.name.includes(query));
+  const close = () => { onOpenChange(null); setDismissed(draft); };
+  useEffect(() => {
+    if (!mode) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); document.getElementById('composer')?.focus(); }
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && (document.activeElement?.id === 'composer' || menu.current?.contains(document.activeElement))) {
+        const buttons = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[data-choice]') ?? []);
+        if (!buttons.length) return;
+        event.preventDefault();
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus();
+      }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  });
+  if (!mode) return null;
+  return <div className="composer-picker-menu" ref={menu} role="dialog" aria-label={mode === 'bots' ? t('이 봇에게 전달', 'Hand off to bot') : t('스킬 선택', 'Choose skill')}>
+    <header><Icon name={mode === 'bots' ? 'at' : 'skills'} size={14} /><span>{mode === 'bots' ? t('이 봇에게 전달', 'Hand off to bot') : t('스킬 선택', 'Choose skill')}</span><button type="button" className="sand-icon-button" aria-label={t('닫기', 'Close')} onClick={close}><Icon name="close" size={14} /></button></header>
+    {mode === 'bots' ? matchingBots.map(bot => <button data-choice type="button" key={bot.id} onClick={() => { onRecipient(bot.id); if (typed) onDraft(draft.slice(0, draft.length - typed[0].length)); close(); document.getElementById('composer')?.focus(); }}>{bot.profile.label || bot.title}</button>) : matchingSkills.map(skill => <button data-choice type="button" key={skill.id} onClick={() => { const prefix = typed ? draft.slice(0, draft.length - typed[0].length).trim() : draft.trim(); onDraft(`/${skill.name} ${prefix}`); onOpenChange(null); document.getElementById('composer')?.focus(); }}>/{skill.name}<small>{skill.instructions.split('\n', 1)[0].slice(0, 120)}</small></button>)}
+    {mode === 'skills' && loading && <p role="status">{t('불러오는 중…', 'Loading…')}</p>}
+    {mode === 'skills' && !loading && !error && matchingSkills.length === 0 && <p>{t('일치하는 스킬이 없습니다. 봇 정보의 스킬 탭에서 추가하세요.', 'No matching skills. Add one in the bot’s Skills tab.')}</p>}
+    {mode === 'bots' && matchingBots.length === 0 && <p>{t('일치하는 다른 봇이 없습니다.', 'No other matching bots.')}</p>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+interface QueueJob { turnId: string; text: string; status: 'queued' | 'running'; options: { mode?: string } }
+export function QueueStatus({ sessionId, revision, t }: { sessionId: string; revision: number; t: Translate }) {
+  const [jobs, setJobs] = useState<QueueJob[]>([]);
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [cancelling, setCancelling] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = () => { void api<{ jobs: QueueJob[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`, { signal: controller.signal }).then(value => { setJobs(value.jobs); setError(''); }).catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); }); };
+    load(); const timer = window.setInterval(load, 2500);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [sessionId, revision, refresh]);
+  return <div className="queue-status" aria-live="polite">{jobs.filter(job => job.status === 'queued').map(job => <div key={job.turnId}><Icon name="hourglass" size={14} /><span>{job.options.mode === 'interrupt' ? t('현재 실행 중단 후 전달', 'Waiting to interrupt') : t('대기 중', 'Queued')}: {job.text}</span><button type="button" className="sand-icon-button" disabled={Boolean(cancelling)} aria-label={t('대기 메시지 취소', 'Cancel queued message')} title={t('대기 메시지 취소', 'Cancel queued message')} onClick={() => { setCancelling(job.turnId); void api(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(job.turnId)}`, { method: 'DELETE' }).then(() => setRefresh(value => value + 1)).catch(cause => setError(errorMessage(cause))).finally(() => setCancelling('')); }}><Icon name={cancelling === job.turnId ? 'loading' : 'close'} size={14} /></button></div>)}{error && <p role="alert">{error}</p>}</div>;
+}
+
+const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+const formatButtons: { kind: FormatKind; icon: IconName; ko: string; en: string; keys: string }[] = [
+  { kind: 'bold', icon: 'text-b', ko: '굵게', en: 'Bold', keys: `${shortcut}B` },
+  { kind: 'italic', icon: 'text-italic', ko: '기울임', en: 'Italic', keys: `${shortcut}I` },
+  { kind: 'code', icon: 'code', ko: '코드', en: 'Code', keys: `${shortcut}E` },
+  { kind: 'link', icon: 'link', ko: '링크', en: 'Link', keys: `${shortcut}Shift+U` },
+  { kind: 'quote', icon: 'quote', ko: '인용', en: 'Quote', keys: `${shortcut}Shift+9` },
+  { kind: 'bullet', icon: 'list-bullets', ko: '글머리 목록', en: 'Bulleted list', keys: `${shortcut}Shift+8` },
+  { kind: 'numbered', icon: 'list-numbers', ko: '번호 목록', en: 'Numbered list', keys: `${shortcut}Shift+7` },
+];
+/** Markdown formatting controls; mousedown is cancelled so the textarea keeps its selection. */
+export function FormatToolbar({ disabled, onFormat, t }: { disabled: boolean; onFormat: (kind: FormatKind) => void; t: Translate }) {
+  return <div className="format-toolbar" role="toolbar" aria-label={t('서식', 'Formatting')}>{formatButtons.map(({ kind, icon, ko, en, keys }) => <button key={kind} type="button" disabled={disabled} title={`${t(ko, en)} · ${keys}`} aria-label={`${t(ko, en)} (${keys})`} onMouseDown={event => event.preventDefault()} onClick={() => onFormat(kind)}><Icon name={icon} size={14} /></button>)}</div>;
+}
+
+export function ReferenceChips({ recipient, skill, onRemoveRecipient, onRemoveSkill, t }: { recipient?: string; skill?: { name: string; known: boolean }; onRemoveRecipient: () => void; onRemoveSkill: () => void; t: Translate }) {
+  if (!recipient && !skill) return null;
+  return <div className="reference-chips">
+    {recipient && <span className="reference-chip"><Icon name="at" size={12} /><span>{t('전달 대상', 'Hand off to')}: <strong>{recipient}</strong></span><button type="button" onClick={onRemoveRecipient} aria-label={t('전달 취소', 'Cancel handoff')}><Icon name="close" size={12} /></button></span>}
+    {skill && <span className={`reference-chip${skill.known ? '' : ' unknown'}`} title={skill.known ? t('메시지가 이 스킬의 지침으로 실행됩니다.', 'The message runs with this skill’s instructions.') : t('사용 가능한 스킬이 아니어서 일반 텍스트로 전송됩니다.', 'Not an available skill; it will be sent as plain text.')}><Icon name="skills" size={12} /><span>{t('스킬', 'Skill')}: <strong>{skill.name}</strong>{!skill.known && ` · ${t('알 수 없음', 'unknown')}`}</span><button type="button" onClick={onRemoveSkill} aria-label={t('스킬 참조 제거', 'Remove skill reference')}><Icon name="close" size={12} /></button></span>}
+  </div>;
+}
+
+export interface AttachmentRef { id: string; name: string; size: number; status: 'pending' | 'failed' | 'attached'; error?: string }
+export function AttachmentChips({ items, onRemove, onRetry, t }: { items: AttachmentRef[]; onRemove: (id: string) => void; onRetry: (id: string) => void; t: Translate }) {
+  if (!items.length) return null;
+  return <ul className="attachment-chips" aria-label={t('다음 메시지에 첨부할 파일', 'Files attached to the next message')}>{items.map(item => <li key={item.id} className={`attachment-chip ${item.status}`} title={item.error || item.name}>
+    <Icon name={item.status === 'pending' ? 'loading' : item.status === 'failed' ? 'warning' : 'file'} size={14} />
+    <span className="attachment-name">{item.name}</span>
+    <small>{item.status === 'pending' ? t('업로드 중', 'Uploading') : item.status === 'failed' ? item.error || t('실패', 'Failed') : `${Math.max(1, Math.round(item.size / 1024)).toLocaleString()} KB`}</small>
+    {item.status === 'failed' && <button type="button" onClick={() => onRetry(item.id)} aria-label={`${item.name}: ${t('다시 업로드', 'Retry upload')}`} title={t('다시 업로드', 'Retry upload')}><Icon name="arrow-ccw" size={12} /></button>}
+    {item.status !== 'pending' && <button type="button" onClick={() => onRemove(item.id)} aria-label={`${item.name}: ${t('첨부 목록에서 제거', 'Remove from attachments')}`} title={item.status === 'attached' ? t('메시지 참조에서 제거 (업로드된 파일은 작업 공간에 남습니다)', 'Remove reference (the uploaded file stays in the workspace)') : t('제거', 'Remove')}><Icon name="close" size={12} /></button>}
+  </li>)}</ul>;
+}
+
+/** A send the server never accepted. Execution failures of accepted turns appear in the transcript instead. */
+export interface FailedSend {
+  id: string; sessionId: string; text: string; attachments: string[]; replyTo?: { eventId: number; text: string };
+  recipient?: string; mode: 'queue' | 'interrupt'; error: string; at: string;
+}
+export function FailedSendCards({ items, busy, recipientLabel, onResend, onEdit, onDelete, t, locale }: { items: FailedSend[]; busy: string; recipientLabel: (id: string) => string; onResend: (item: FailedSend) => void; onEdit: (item: FailedSend) => void; onDelete: (id: string) => void; t: Translate; locale: Locale }) {
+  return <>{items.map(item => <article key={item.id} className="failed-send" aria-label={t('전송되지 않은 메시지', 'Message not sent')}>
+    <p className="failed-send-text">{item.text}</p>
+    <header><Icon name="warning" size={14} /><strong>{t('전송되지 않음', 'Not sent')}</strong><span>{t('에이전트에게 전달되지 않았습니다. 실행 오류와 달리 아직 아무 작업도 시작되지 않았습니다.', 'It never reached the agent. Unlike an execution error, nothing has run yet.')}</span><time dateTime={item.at}>{new Date(item.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></header>
+    {item.recipient && <p className="failed-send-meta">{t('전달 대상', 'Hand off to')}: {recipientLabel(item.recipient)}</p>}
+    {item.replyTo && <p className="failed-send-meta">{t('답장', 'Reply')}: {item.replyTo.text.slice(0, 120)}</p>}
+    {item.attachments.length > 0 && <p className="failed-send-meta">{t('첨부', 'Attachments')}: {item.attachments.join(', ')}</p>}
+    <p className="failed-send-error">{item.error}</p>
+    <div>
+      <button type="button" className="sand-button" data-variant="ghost" disabled={Boolean(busy)} onClick={() => onResend(item)}><Icon name={busy === item.id ? 'loading' : 'arrow-ccw'} size={14} />{t('다시 보내기', 'Resend')}</button>
+      <button type="button" className="sand-button" data-variant="ghost" disabled={Boolean(busy)} onClick={() => onEdit(item)}><Icon name="pencil" size={14} />{t('입력창에서 고치기', 'Edit in composer')}</button>
+      <button type="button" className="sand-button" data-variant="ghost" disabled={Boolean(busy)} onClick={() => onDelete(item.id)}><Icon name="trash" size={14} />{t('삭제', 'Delete')}</button>
+    </div>
+  </article>)}</>;
+}

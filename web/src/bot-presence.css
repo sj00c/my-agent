@@ -1,0 +1,43 @@
+/* dots-style floating bot presence, pinned at the top centre of the transcript. */
+.bot-presence {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 10px 0 22px;
+  /* Solid through the name/status line, then a short fade: scrolled text never shows through the label. */
+  background: linear-gradient(var(--sand-bg-pane) calc(100% - 18px), transparent);
+  pointer-events: none;
+}
+.bot-presence-body { position: relative; display: grid; place-items: center; width: 64px; height: 64px; animation: presence-float 3.4s ease-in-out infinite; }
+.bot-presence-body .grok-avatar { filter: drop-shadow(0 6px 10px rgb(0 0 0 / .12)); }
+.bot-presence-shadow { position: absolute; bottom: -2px; width: 34px; height: 6px; border-radius: 50%; background: rgb(0 0 0 / .14); filter: blur(2px); animation: presence-shadow 3.4s ease-in-out infinite; }
+.bot-presence-label { display: flex; align-items: baseline; gap: 6px; max-width: min(420px, 90%); color: var(--sand-text-secondary); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.bot-presence-label strong { color: var(--sand-text-primary); font-weight: var(--sand-font-weight-semibold); }
+.bot-presence-label span { overflow: hidden; text-overflow: ellipsis; }
+
+/* Eyes follow the pointer (BotPresence sets --gaze-x/y); moods override with their own glances. */
+.bot-presence .grok-avatar-eyes { transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px)); transition: transform .3s ease-out; }
+
+.bot-presence.is-thinking .bot-presence-body { animation: presence-float 1.8s ease-in-out infinite, presence-sway 3.6s ease-in-out infinite; }
+.bot-presence.is-thinking .grok-avatar-eyes { animation: presence-ponder 3.2s ease-in-out infinite; }
+.bot-presence.is-tool .bot-presence-body { animation: presence-busy 1.1s ease-in-out infinite; }
+.bot-presence.is-tool .grok-avatar-eyes { transform: translate(0, 7px); }
+.bot-presence.is-writing .bot-presence-body { animation: presence-nod .9s ease-in-out infinite; }
+.bot-presence.is-writing .grok-avatar-eyes { transform: translate(-3px, 4px); }
+.bot-presence.is-done .bot-presence-body { animation: presence-hop .7s cubic-bezier(.3, 1.6, .5, 1) 1, presence-float 3.4s .7s ease-in-out infinite; }
+.bot-presence.is-failed .bot-presence-body { animation: presence-shake .5s ease-in-out 1; }
+.bot-presence.is-failed .grok-avatar-eyes { transform: translate(0, 6px) scaleY(.7); }
+.bot-presence.is-thinking .bot-presence-label span::after { content: ''; display: inline-block; width: 1.2em; text-align: left; animation: presence-ellipsis 1.2s steps(4) infinite; }
+
+@keyframes presence-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes presence-shadow { 0%, 100% { transform: scale(1); opacity: .9; } 50% { transform: scale(.82); opacity: .6; } }
+@keyframes presence-sway { 0%, 100% { rotate: -4deg; } 50% { rotate: 4deg; } }
+@keyframes presence-ponder { 0%, 100% { transform: translate(-7px, -5px); } 30% { transform: translate(7px, -6px); } 60% { transform: translate(2px, -8px); } }
+@keyframes presence-busy { 0%, 100% { transform: translateY(0) rotate(-5deg); } 50% { transform: translateY(-3px) rotate(5deg); } }
+@keyframes presence-nod { 0%, 100% { transform: translateY(0) scale(1, 1); } 50% { transform: translateY(2px) scale(1.04, .96); } }
+@keyframes presence-hop { 0% { transform: translateY(0) scale(1); } 35% { transform: translateY(-14px) scale(.94, 1.08); } 70% { transform: translateY(0) scale(1.08, .92); } 100% { transform: translateY(0) scale(1); } }
+@keyframes presence-shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
+@keyframes presence-ellipsis { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-presence-body, .bot-presence-shadow, .bot-presence .grok-avatar-eyes, .bot-presence-label span::after { animation: none !important; transition: none; }
+}

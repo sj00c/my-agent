@@ -1,0 +1,123 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setImmediate as nextTick } from 'node:timers/promises';
+import { TurnDispatcher, type QueuedJob } from './dispatcher.js';
+import type { EventPayload } from '../shared/types.js';
+import { Store } from './store.js';
+import type { RunningTurn } from './runtime.js';
+
+type Outcome = Awaited<RunningTurn['completion']>;
+interface Execution { job: QueuedJob; prompt: string; signal: AbortSignal; emit(event: EventPayload): void; finish(result: Outcome): void }
+async function fixture(t: TestContext, blocked: () => boolean = () => false) {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-dispatcher-'));
+  const store = new Store(root);
+  const started: Execution[] = [];
+  let waiting: ((execution: Execution) => void) | undefined;
+  const options = {
+    store,
+    publish: store.append.bind(store),
+    changed() {},
+    transforms: new Set<(id: string, prompt: string) => string>(),
+    blocked,
+    unavailable: () => false,
+    toolTitle: (name: string) => name === 'mcp__mybot__mcp_0123_abcd' ? 'GitHub · list_issues' : undefined,
+    async execute(job: QueuedJob, prompt: string, emit: (event: EventPayload) => void, signal: AbortSignal): Promise<RunningTurn> {
+      const result = Promise.withResolvers<Outcome>();
+      const execution = { job, prompt, signal, emit, finish: result.resolve };
+      if (waiting) { const receive = waiting; waiting = undefined; receive(execution); }
+      else started.push(execution);
+      return { completion: result.promise, async stop() { result.resolve({ success: false, cancelled: true }); } };
+    },
+  };
+  let dispatcher = new TurnDispatcher(options);
+  dispatcher.start();
+  t.after(async () => { await dispatcher.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  return {
+    store, options,
+    get dispatcher() { return dispatcher; },
+    create: () => store.create('claude').session.id,
+    next: () => started.length ? Promise.resolve(started.shift()!) : new Promise<Execution>(resolve => { assert.equal(waiting, undefined); waiting = resolve; }),
+    restart() { dispatcher = new TurnDispatcher(options); dispatcher.start(); },
+  };
+}
+
+test('tool events are stored under their human-readable title, other names unchanged', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  const { turnId } = await f.dispatcher.submit(id, 'Use tools');
+  const run = await f.next();
+  run.emit({ type: 'tool', toolId: 't1', name: 'mcp__mybot__mcp_0123_abcd', status: 'running' });
+  run.emit({ type: 'tool', toolId: 't2', name: 'Web search', status: 'completed' });
+  run.finish({ success: true, cancelled: false });
+  for (let attempt = 0; attempt < 50 && f.store.get(id)?.status !== 'completed'; attempt++) await nextTick();
+  const names = f.store.events(id).filter(event => event.turnId === turnId && event.type === 'tool').map(event => event.type === 'tool' ? event.name : '');
+  assert.deepEqual(names, ['GitHub · list_issues', 'Web search']);
+});
+
+test('scoped queued cancellation preserves the active turn and subsequent queued work', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  const first = await f.dispatcher.submit(id, 'First task');
+  const active = await f.next();
+  const cancelled = await f.dispatcher.submit(id, 'Cancel only this queued voice utterance', { source: 'voice' });
+  const last = await f.dispatcher.submit(id, 'Preserve this queued instruction');
+  assert.equal(await f.dispatcher.cancelTurn(id, cancelled.turnId), true);
+  assert.equal(active.signal.aborted, false);
+  assert.deepEqual(f.dispatcher.pending(id).map(job => job.turnId), [first.turnId, last.turnId]);
+  active.finish({ success: true, cancelled: false });
+  const next = await f.next();
+  assert.equal(next.job.turnId, last.turnId);
+  assert.equal(await f.dispatcher.cancelTurn(id, cancelled.turnId), false);
+  assert.ok(f.store.events(id).some(event => event.turnId === cancelled.turnId && event.type === 'queue' && event.action === 'cancelled'));
+});
+
+test('active cancellation is bound to both session and turn and does not cancel its queue', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const a = f.create(), b = f.create();
+  const first = await f.dispatcher.submit(a, 'Active voice response', { source: 'voice' });
+  const active = await f.next();
+  const queued = await f.dispatcher.submit(a, 'Unrelated queued message');
+  assert.equal(await f.dispatcher.cancelTurn(b, first.turnId), false);
+  assert.equal(active.signal.aborted, false);
+  assert.equal(await f.dispatcher.cancelTurn(a, first.turnId), true);
+  assert.equal(active.signal.aborted, true);
+  const next = await f.next();
+  assert.equal(next.job.turnId, queued.turnId);
+  assert.equal(await f.dispatcher.cancelTurn(a, first.turnId), false);
+  assert.ok(f.store.events(a).some(event => event.turnId === first.turnId && event.type === 'status' && event.status === 'cancelled'));
+});
+
+test('accepted queued work and separate model instructions survive dispatcher restart', { timeout: 5000 }, async t => {
+  let blocked = true;
+  const f = await fixture(t, () => blocked); const id = f.create();
+  const accepted = await f.dispatcher.submit(id, 'Imported source visible to the user', {
+    source: 'user', memoryImportId: 'owned-import', modelInstructions: 'Review and deduplicate the imported facts before proposing saves.',
+  });
+  assert.equal(accepted.queued, true);
+  await f.dispatcher.close();
+  blocked = false; f.restart();
+  const execution = await f.next();
+  assert.equal(execution.job.turnId, accepted.turnId);
+  assert.equal(f.dispatcher.submission(accepted.turnId)?.memoryImportId, 'owned-import');
+  assert.equal(execution.prompt, 'Review and deduplicate the imported facts before proposing saves.\n\nImported source visible to the user');
+  const userEvents = f.store.events(id).filter(event => event.type === 'user');
+  assert.deepEqual(userEvents.map(event => event.text), ['Imported source visible to the user']);
+});
+
+test('queue runs at most two sessions and never overlaps turns of one session', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const a = f.create(), b = f.create(), c = f.create();
+  const first = await f.dispatcher.submit(a, 'First A');
+  const second = await f.dispatcher.submit(a, 'Second A');
+  const other = await f.dispatcher.submit(b, 'First B');
+  const third = await f.dispatcher.submit(c, 'First C');
+  const one = await f.next(), two = await f.next();
+  assert.deepEqual([one.job.turnId, two.job.turnId], [first.turnId, other.turnId]);
+  assert.deepEqual(f.dispatcher.pending(a).map(job => job.status), ['running', 'queued']);
+  assert.equal(f.dispatcher.pending(c)[0].status, 'queued');
+  one.finish({ success: true, cancelled: false });
+  const next = await f.next();
+  assert.equal(next.job.turnId, second.turnId);
+  await nextTick();
+  assert.equal(f.dispatcher.pending(c)[0].turnId, third.turnId);
+  assert.equal(f.dispatcher.pending(c)[0].status, 'queued');
+});

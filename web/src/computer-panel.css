@@ -1,0 +1,40 @@
+/* Computer: live browser view in the bot detail pane (ref: Grok computer preview). */
+.computer-panel { display: grid; gap: 12px; min-width: 0; color: var(--sand-text-primary); }
+.computer-heading { display: flex; align-items: center; gap: 8px; }
+.computer-heading h2 { margin: 0; font-size: 14px; }
+.computer-heading > span { margin-left: auto; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; font-weight: var(--sand-font-weight-medium); }
+.computer-hint { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.computer-error { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.computer-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.gk .computer-toolbar > button { min-height: 30px; padding: 0 12px; font-size: 12px; }
+.computer-ownership { margin: 0; padding: 8px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-secondary); font-size: 12px; line-height: 18px; }
+.computer-tabs { display: flex; gap: 4px; min-height: 30px; overflow-x: auto; }
+.computer-tabs > div { display: flex; flex-shrink: 0; align-items: center; max-width: 190px; border-radius: var(--sand-radius-lg); background: transparent; }
+.computer-tabs > div.selected { background: var(--sand-fill-secondary); }
+.gk .computer-tabs > div button { min-height: 28px; padding: 0 8px; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--sand-font-weight-regular); font-size: 12px; }
+.gk .computer-tabs > div button:first-child { display: block; max-width: 150px; }
+.gk .computer-tabs > button { width: 28px; min-width: 28px; min-height: 28px; padding: 0; background: transparent; }
+.computer-address { display: flex; gap: 6px; }
+.computer-address input { flex: 1; }
+/* The screen is the hero: soft gray frame, 10 px corners, like Grok's "<Bot>'s screen" preview. */
+.computer-screen { position: relative; overflow: hidden; aspect-ratio: 1.6; border-radius: var(--sand-radius-lg); background: var(--sand-fill-tertiary); line-height: 0; touch-action: none; overscroll-behavior: contain; }
+.computer-screen img { display: block; width: 100%; height: auto; user-select: none; }
+.computer-screen.interactive { cursor: default; box-shadow: 0 0 0 2px var(--sand-accent-bright); }
+.computer-screen.interactive img { cursor: crosshair; }
+.computer-screen.interactive:focus-within { outline: 2px solid var(--sand-focus-ring); outline-offset: 2px; }
+.computer-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; min-height: 180px; padding: 16px; color: var(--sand-icon-tertiary); line-height: 18px; text-align: center; }
+.computer-empty p { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; }
+.computer-keyboard { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; caret-color: transparent; }
+.computer-input { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.computer-teaching { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.computer-teaching h3 { margin: 0; font-size: 13px; }
+.computer-teaching p { margin: 0; font-size: 12px; color: var(--sand-text-tertiary); }
+.computer-teaching > button { justify-self: start; }
+.computer-teaching > span { font-size: 12px; color: var(--sand-text-tertiary); }
+.computer-panel > details { padding: 4px 0; border-top: 1px solid var(--sand-border-tertiary); }
+.computer-panel > details[open] { display: grid; gap: 10px; }
+.computer-panel > details > p { margin: 0; font-size: 12px; color: var(--sand-text-tertiary); }
+.computer-panel > details > button { justify-self: start; }
+.computer-files ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.computer-files li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+.computer-files li > span { flex: 1; min-width: 100px; font-size: 12px; }

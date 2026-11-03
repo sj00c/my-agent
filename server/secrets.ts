@@ -1,0 +1,360 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
+import { CREDENTIAL_BLOB_LIMIT, CredentialStoreError, ERROR_NO_SUCH_LOGON_SESSION, windowsCredentialStore, type CredentialStore } from './windows-credentials.js';
+import type { SecretInfo, SecretRequest } from '../shared/connectors.js';
+
+function keychainCommand(args: string[], input?: string): Promise<{ code: number | null; value: string }> {
+  if (process.platform !== 'darwin') throw new FeatureError(503, 'Secure storage requires macOS Keychain.');
+  const { promise, resolve, reject } = Promise.withResolvers<{ code: number | null; value: string }>();
+  const child = spawn('/usr/bin/security', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  let value = '';
+  const timer = setTimeout(() => { child.kill(); reject(new FeatureError(503, 'Keychain access timed out. Unlock Keychain and retry.')); }, 15000);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => { if (value.length < 1024 * 1024) value += chunk; });
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  child.on('error', () => { clearTimeout(timer); reject(new FeatureError(503, 'macOS Keychain is unavailable.')); });
+  child.on('close', code => { clearTimeout(timer); resolve({ code, value }); });
+  child.stdin.end(input);
+  return promise;
+}
+
+export interface SecretStorage {
+  get<T>(id: string): Promise<T | undefined>;
+  set(id: string, value: unknown): Promise<void>;
+  delete(id: string): Promise<void>;
+}
+
+/** Per data root, so two My-bot data folders never share credentials. */
+const featureService = (root: string) => `My-bot.features.${createHash('sha256').update(root).digest('hex').slice(0, 24)}`;
+const credentialId = (id: string) => {
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id)) throw new FeatureError(400, 'Invalid credential ID.');
+  return id;
+};
+/** Same 100 000-character base64 ceiling as the Keychain backend. */
+const MAX_SECRET_BYTES = 75000;
+
+/** Only app-owned values are read; secrets are never command-line arguments. */
+export class KeychainSecrets implements SecretStorage {
+  private readonly service: string;
+  constructor(root: string) { this.service = featureService(root); }
+  async get<T>(id: string): Promise<T | undefined> {
+    const result = await keychainCommand(['find-generic-password', '-s', this.service, '-a', credentialId(id), '-w']);
+    if (result.code === 44) return undefined;
+    if (result.code !== 0) throw new FeatureError(503, 'Keychain access denied. Unlock Keychain and retry.');
+    try { return JSON.parse(Buffer.from(result.value.trim(), 'base64').toString('utf8')) as T; }
+    catch { throw new FeatureError(503, 'Stored credential could not be decoded. Replace it in secure settings.'); }
+  }
+  async set(id: string, value: unknown): Promise<void> {
+    const encoded = Buffer.from(JSON.stringify(value)).toString('base64');
+    if (encoded.length > 100000) throw new FeatureError(400, 'Credential is too large.');
+    const result = await keychainCommand(['-i'], `add-generic-password -U -s ${this.service} -a ${credentialId(id)} -w ${encoded}\n`);
+    if (result.code !== 0) throw new FeatureError(503, 'Could not save to Keychain. Unlock Keychain and retry.');
+    const saved = await keychainCommand(['find-generic-password', '-s', this.service, '-a', credentialId(id), '-w']);
+    if (saved.code !== 0 || saved.value.trim() !== encoded) throw new FeatureError(503, 'Keychain did not confirm the saved value. Unlock Keychain and retry.');
+  }
+  async delete(id: string): Promise<void> {
+    const result = await keychainCommand(['delete-generic-password', '-s', this.service, '-a', credentialId(id)]);
+    if (result.code !== 0 && result.code !== 44) throw new FeatureError(503, 'Could not delete Keychain credential. Unlock Keychain and retry.');
+  }
+}
+
+const INLINE = 1, SEALED = 2;
+/** Tag + AES-256 key + 16-byte file ID. */
+const SEALED_RECORD_BYTES = 1 + 32 + 16;
+
+/**
+ * Windows backend: one generic credential per value in Credential Manager, target `My-bot.features.<root hash>/<id>`.
+ * A value that fits CRED_MAX_CREDENTIAL_BLOB_SIZE (2560 bytes) is stored inline. A larger one (OAuth token sets, service
+ * account JSON) is sealed with AES-256-GCM into `<root>/secure-blobs/<file id>.bin`; only its random key and file ID go
+ * into the credential. One CredWriteW therefore still commits a replacement atomically (no multi-credential chunks that
+ * can tear), deleting the credential makes the file undecryptable, and an interrupted write leaves only inert ciphertext.
+ * The file lives in the data root, not the cache folder, because losing it would lose the credential.
+ */
+export class WindowsSecrets implements SecretStorage {
+  private readonly prefix: string;
+  private readonly blobs: string;
+  constructor(root: string, private readonly credentials: () => CredentialStore = windowsCredentialStore) {
+    this.prefix = `${featureService(root)}/`;
+    this.blobs = path.join(root, 'secure-blobs');
+  }
+  private native<T>(action: (store: CredentialStore) => T): T {
+    try { return action(this.credentials()); } catch (error) {
+      const code = error instanceof CredentialStoreError && error.code >= 0 ? error.code : undefined;
+      throw new FeatureError(503, code === ERROR_NO_SUCH_LOGON_SESSION
+        ? 'Windows 자격 증명 관리자를 사용할 수 없습니다. 이 Windows 계정으로 로그인한 상태에서 My-bot을 실행했는지, 회사 보안 정책이 자격 증명 저장을 막고 있지 않은지 확인하세요.'
+        : `Windows 자격 증명 관리자에 접근하지 못했습니다${code === undefined ? '' : ` (오류 ${code})`}. 잠시 후 다시 시도하세요.`);
+    }
+  }
+  private sealedFile(record: Buffer): string | undefined {
+    if (record[0] === SEALED && record.length === SEALED_RECORD_BYTES) return path.join(this.blobs, `${record.subarray(33).toString('hex')}.bin`);
+  }
+  async get<T>(id: string): Promise<T | undefined> {
+    const target = this.prefix + credentialId(id);
+    const record = this.native(store => store.read(target));
+    if (!record) return undefined;
+    try {
+      if (record[0] === INLINE) return JSON.parse(record.subarray(1).toString('utf8')) as T;
+      const sealed = await readFile(this.sealedFile(record)!);
+      const decipher = createDecipheriv('aes-256-gcm', record.subarray(1, 33), sealed.subarray(0, 12));
+      decipher.setAAD(Buffer.from(target, 'utf8'));
+      decipher.setAuthTag(sealed.subarray(12, 28));
+      return JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString('utf8')) as T;
+    } catch { throw new FeatureError(503, '저장된 자격 증명을 해독하지 못했습니다. 보안 설정에서 값을 다시 저장하세요.'); }
+  }
+  async set(id: string, value: unknown): Promise<void> {
+    const target = this.prefix + credentialId(id);
+    const json = Buffer.from(JSON.stringify(value) ?? 'null', 'utf8');
+    if (json.length > MAX_SECRET_BYTES) throw new FeatureError(400, '자격 증명이 너무 큽니다.');
+    const previous = this.native(store => store.read(target));
+    let record = Buffer.concat([Buffer.of(INLINE), json]);
+    let file: string | undefined;
+    if (record.length > CREDENTIAL_BLOB_LIMIT) {
+      const key = randomBytes(32), iv = randomBytes(12);
+      record = Buffer.concat([Buffer.of(SEALED), key, randomBytes(16)]);
+      file = this.sealedFile(record)!;
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      cipher.setAAD(Buffer.from(target, 'utf8'));
+      const body = Buffer.concat([cipher.update(json), cipher.final()]);
+      await mkdir(this.blobs, { recursive: true, mode: 0o700 });
+      await writeFile(file, Buffer.concat([iv, cipher.getAuthTag(), body]), { mode: 0o600, flag: 'wx' });
+    }
+    try { this.native(store => store.write(target, record, id)); } catch (error) {
+      if (file) await rm(file, { force: true });
+      throw error;
+    }
+    const saved = this.native(store => store.read(target));
+    if (!saved?.equals(record)) {
+      // Not referenced by the stored credential, so the new ciphertext is unreachable.
+      if (file) await rm(file, { force: true });
+      throw new FeatureError(503, 'Windows 자격 증명 관리자에서 저장된 값을 확인하지 못했습니다. 다시 시도하세요.');
+    }
+    const replaced = previous && this.sealedFile(previous);
+    if (replaced && replaced !== file) await rm(replaced, { force: true });
+  }
+  async delete(id: string): Promise<void> {
+    const target = this.prefix + credentialId(id);
+    const previous = this.native(store => store.read(target));
+    if (!previous) return;
+    this.native(store => store.remove(target));
+    const replaced = this.sealedFile(previous);
+    if (replaced) await rm(replaced, { force: true });
+  }
+}
+
+/** The OS credential store for this data root: Windows Credential Manager on win32, macOS Keychain elsewhere. */
+export function platformSecrets(root: string, platform: NodeJS.Platform = process.platform): SecretStorage {
+  return platform === 'win32' ? new WindowsSecrets(root) : new KeychainSecrets(root);
+}
+
+/** Whether `platformSecrets` has a real OS backend here; there is never a plaintext fallback. */
+export function secureStorageSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32';
+}
+
+export function redactSecrets(text: string, values: readonly string[]): string {
+  for (const value of [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    text = text.split(value).join('[REDACTED]');
+    text = text.split(encodeURIComponent(value)).join('[REDACTED]');
+    text = text.split(Buffer.from(value).toString('base64')).join('[REDACTED]');
+  }
+  return text;
+}
+
+export type SecretResolver = (id: string, sessionId: string) => Promise<string>;
+const resolvers = new WeakMap<FeatureContext, Map<string, SecretResolver>>();
+/** Short-lived external grants (for example `op_…` 1Password references) resolve through their owning service. */
+export function registerSecretResolver(context: FeatureContext, prefix: string, resolver: SecretResolver): () => void {
+  if (!/^[a-z]{2,10}_$/.test(prefix)) throw new Error('Secret resolver prefix must be lowercase letters ending in "_".');
+  let registry = resolvers.get(context);
+  if (!registry) { registry = new Map(); resolvers.set(context, registry); }
+  if (registry.has(prefix)) throw new Error(`Duplicate secret resolver ${prefix}`);
+  registry.set(prefix, resolver);
+  return () => { if (registry.get(prefix) === resolver) registry.delete(prefix); };
+}
+
+export async function resolveSecret(context: FeatureContext, id: string, sessionId: string): Promise<string> {
+  requireSession(context, sessionId);
+  for (const [prefix, resolver] of resolvers.get(context) ?? []) if (id.startsWith(prefix)) return resolver(id, sessionId);
+  const row = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
+  if (!row || (row.session_id && row.session_id !== sessionId)) throw new FeatureError(404, 'Secret is not available to this bot.');
+  const value = await platformSecrets(context.store.root).get<string>(`vault-${id}`);
+  requireSession(context, sessionId);
+  const current = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
+  if (!current || current.session_id !== row.session_id) throw new FeatureError(404, 'Secret is no longer available to this bot.');
+  if (typeof value !== 'string') throw new FeatureError(409, 'Secret must be entered again in secure settings.');
+  return value;
+}
+
+export function installSecrets(context: FeatureContext, vault: SecretStorage = platformSecrets(context.store.root)): FeatureService {
+  const { app, store } = context;
+  let pending: Promise<unknown> = Promise.resolve();
+  let closing = false;
+  const retiring = new Set<string>();
+  const deleting = new Set<string>();
+  const fulfilling = new Set<string>();
+  function mutate<T>(operation: () => Promise<T>): Promise<T> {
+    if (closing) return Promise.reject(new FeatureError(503, 'Secure storage is closing.'));
+    const result = pending.then(operation);
+    pending = result.catch(() => {});
+    return result;
+  }
+  function requireOwner(sessionId: string | null): void {
+    if (sessionId === null) return;
+    if (retiring.has(sessionId)) throw new FeatureError(409, 'This bot is being deleted.');
+    requireSession(context, sessionId);
+  }
+  async function saveOwned(id: string, value: string, commit: () => void): Promise<void> {
+    try {
+      await vault.set(`vault-${id}`, value);
+      commit();
+    } catch (error) {
+      // A partially completed Keychain write must not outlive lost ownership.
+      await vault.delete(`vault-${id}`);
+      throw error;
+    }
+  }
+  store.db.exec(`CREATE TABLE IF NOT EXISTS feature_secrets (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, session_id TEXT, updated_at TEXT NOT NULL
+  ); CREATE TABLE IF NOT EXISTS feature_secret_requests (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, reason TEXT NOT NULL, session_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
+  );`);
+  app.use('/api/secrets', route((req, _res, next) => {
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'A JSON object is required.');
+    next();
+  }));
+  const session = (value: unknown): string | null => {
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value !== 'string') throw new FeatureError(400, 'Invalid bot ID.');
+    requireOwner(value); return value;
+  };
+  const text = (value: unknown, limit: number): string => {
+    if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new FeatureError(400, 'Required text is missing or too long.');
+    return value.trim();
+  };
+  app.get('/api/secrets', route((req, res) => {
+    const id = session(req.query.sessionId);
+    const rows = store.db.prepare(`SELECT id, name, session_id AS sessionId, updated_at AS updatedAt FROM feature_secrets WHERE session_id IS NULL OR session_id = ? ORDER BY name`).all(id) as unknown as SecretInfo[];
+    res.set('Cache-Control', 'no-store').json({ secrets: rows, supported: secureStorageSupported() });
+  }));
+  app.post('/api/secrets', route(async (req, res) => {
+    const name = text(req.body.name, 120), sessionId = session(req.body.sessionId);
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
+    const id = randomUUID(), at = new Date().toISOString();
+    await mutate(async () => {
+      requireOwner(sessionId);
+      await saveOwned(id, req.body.value, () => {
+        requireOwner(sessionId);
+        store.db.prepare('INSERT INTO feature_secrets VALUES (?, ?, ?, ?)').run(id, name, sessionId, at);
+      });
+    });
+    res.status(201).json({ id, name, sessionId, updatedAt: at });
+  }));
+  app.put('/api/secrets/:id', route(async (req, res) => {
+    const id = String(req.params.id);
+    if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
+    await mutate(async () => {
+      const owner = store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
+      if (!owner || deleting.has(id)) throw new FeatureError(404, 'Secret not found.');
+      requireOwner(owner.session_id);
+      await saveOwned(id, req.body.value, () => {
+        requireOwner(owner.session_id);
+        if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
+        const result = store.db.prepare('UPDATE feature_secrets SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+        if (result.changes !== 1) throw new FeatureError(409, 'Secret ownership changed.');
+      });
+    });
+    res.json({ updated: true });
+  }));
+  app.delete('/api/secrets/:id', route(async (req, res) => {
+    const id = String(req.params.id);
+    if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
+    deleting.add(id);
+    try {
+      await mutate(async () => {
+        await vault.delete(`vault-${id}`);
+        store.db.prepare('DELETE FROM feature_secrets WHERE id = ?').run(id);
+      });
+    } finally { deleting.delete(id); }
+    res.json({ removed: true });
+  }));
+  app.get('/api/secrets/requests', route((req, res) => {
+    const id = session(req.query.sessionId);
+    const requests = store.db.prepare(`SELECT id, name, reason, session_id AS sessionId, status, created_at AS createdAt FROM feature_secret_requests WHERE status = 'pending' AND (? IS NULL OR session_id = ?) ORDER BY created_at`).all(id, id) as unknown as SecretRequest[];
+    res.set('Cache-Control', 'no-store').json({ requests });
+  }));
+  app.post('/api/secrets/requests/:id', route(async (req, res) => {
+    const id = String(req.params.id);
+    const request = store.db.prepare("SELECT name, session_id FROM feature_secret_requests WHERE id = ? AND status = 'pending'").get(id) as { name: string; session_id: string } | undefined;
+    if (!request) throw new FeatureError(404, 'Pending request not found.');
+    requireOwner(request.session_id);
+    if (req.body.dismiss === true) {
+      store.db.prepare("UPDATE feature_secret_requests SET status = 'dismissed' WHERE id = ? AND status = 'pending'").run(id);
+      res.json({ dismissed: true }); return;
+    }
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
+    if (fulfilling.has(id)) throw new FeatureError(409, 'Request fulfillment is already in progress.');
+    fulfilling.add(id);
+    const secretId = randomUUID();
+    try {
+      await mutate(async () => {
+        requireOwner(request.session_id);
+        if (!store.db.prepare("SELECT id FROM feature_secret_requests WHERE id = ? AND status = 'pending'").get(id)) throw new FeatureError(409, 'Request is no longer pending.');
+        await saveOwned(secretId, req.body.value, () => {
+          requireOwner(request.session_id);
+          store.db.exec('BEGIN IMMEDIATE');
+          try {
+            const result = store.db.prepare("UPDATE feature_secret_requests SET status = 'fulfilled' WHERE id = ? AND session_id = ? AND status = 'pending'").run(id, request.session_id);
+            if (result.changes !== 1) throw new FeatureError(409, 'Request is no longer pending.');
+            store.db.prepare('INSERT INTO feature_secrets VALUES (?, ?, ?, ?)').run(secretId, request.name, request.session_id, new Date().toISOString());
+            store.db.exec('COMMIT');
+          } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+        });
+      });
+    } finally { fulfilling.delete(id); }
+    res.json({ id: secretId, fulfilled: true });
+  }));
+  context.tools.set('request_secret', {
+    name: 'request_secret', description: 'Ask the user to enter a credential securely in the Secrets panel. Never ask them to paste it into chat. Returns only a request ID; secret values are never exposed to the model.', risk: 'write',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, reason: { type: 'string' } }, required: ['name', 'reason'], additionalProperties: false },
+    async execute(input, toolContext) {
+      requireOwner(toolContext.sessionId);
+      const name = text(input.name, 120), reason = text(input.reason, 1000);
+      const existing = store.db.prepare("SELECT id FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'pending'").get(toolContext.sessionId, name) as { id: string } | undefined;
+      const id = existing?.id ?? randomUUID();
+      if (!existing) store.db.prepare('INSERT INTO feature_secret_requests (id, name, reason, session_id, created_at) VALUES (?, ?, ?, ?, ?)').run(id, name, reason, toolContext.sessionId, new Date().toISOString());
+      return { content: [{ type: 'text', text: JSON.stringify({ requestId: id, status: 'pending', instruction: 'Enter the credential in the Secrets panel, not in chat.' }) }] };
+    },
+  });
+  context.tools.set('list_secret_references', {
+    name: 'list_secret_references', description: 'List credential names and IDs available to this bot for approved host operations. Never returns secret values.', risk: 'read',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async execute(_input, toolContext) {
+      requireSession(context, toolContext.sessionId);
+      const references = store.db.prepare('SELECT id, name FROM feature_secrets WHERE session_id IS NULL OR session_id = ? ORDER BY name').all(toolContext.sessionId);
+      return { content: [{ type: 'text', text: JSON.stringify({ credentials: references }) }] };
+    },
+  });
+  const cleanup = async (sessionId: string): Promise<void> => {
+    retiring.add(sessionId);
+    try {
+      await mutate(async () => {
+        const secrets = store.db.prepare('SELECT id FROM feature_secrets WHERE session_id = ?').all(sessionId) as { id: string }[];
+        for (const secret of secrets) await vault.delete(`vault-${secret.id}`);
+        store.db.prepare('DELETE FROM feature_secrets WHERE session_id = ?').run(sessionId);
+        store.db.prepare('DELETE FROM feature_secret_requests WHERE session_id = ?').run(sessionId);
+      });
+    } finally { retiring.delete(sessionId); }
+  };
+  context.beforeDeleteSession.add(cleanup);
+  return { async close() {
+    closing = true;
+    context.tools.delete('request_secret'); context.tools.delete('list_secret_references'); context.beforeDeleteSession.delete(cleanup);
+    await pending;
+  } };
+}

@@ -1,0 +1,43 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+// Every stylesheet, in cascade order: component styles first, global theme/shell styles last (they win ties).
+// Listing them here keeps one stylesheet with this order even though App and DesktopPanel load as separate chunks;
+// a component stylesheet missing from this list would load later, after the globals (server/web-styles.test.ts checks).
+import './model-picker.css';
+import './icons.css';
+import './setup-panel.css';
+import 'katex/dist/katex.min.css';
+import './message-markdown.css';
+import './artifact-panel.css';
+import './voice-panel.css';
+import './bot-avatar.css';
+import './bot-presence.css';
+import './approval-panel.css';
+import './automation-panel.css';
+import './product-panels.css';
+import './computer-panel.css';
+import './connectors.css';
+import './google-panel.css';
+import './dooray-panel.css';
+import './grok-panels.css';
+import './native-features.css';
+import './native-apps-panel.css';
+import './webauthn-consent.css';
+import './feature-shell.css';
+import './theme.css';
+import './styles.css';
+import './desktop-panel.css';
+
+// XVF / XVF Mono / cursor-icons @font-face rules, generated from the local Grok Bot app when available.
+import.meta.glob('./generated/grok/fonts.css', { eager: true });
+
+const desktopPanel = new URLSearchParams(window.location.search).get('desktop') === 'panel';
+
+// Each window loads only its own UI: the always-resident desktop panel never parses the full workspace app, and vice versa.
+// Separate import() statements: Vite merges preload dependencies of imports that share one expression.
+async function loadRoot() {
+  if (desktopPanel) return (await import('./DesktopPanel')).default;
+  return (await import('./App')).default;
+}
+const root = createRoot(document.getElementById('root')!);
+void loadRoot().then(Root => root.render(<StrictMode><Root /></StrictMode>));

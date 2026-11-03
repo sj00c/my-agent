@@ -1,0 +1,689 @@
+/*
+ * Floating quick chat: a freely placed chat-head orb, a hover preview, a context menu, a compact companion
+ * chat window beside the orb, and a Spotlight-style quick bar. The window is transparent and click-through except for
+ * [data-desktop-hit] elements; main sizes it around the visible surface (shared/desktop.ts desktopPanelMetrics).
+ *
+ * Look: thick "liquid glass". A transparent Electron window cannot blur the desktop (backdrop-filter only sees this
+ * page) and native vibrancy fills the whole window rectangle, not the rounded surfaces inside it, so the frost is
+ * painted: high-opacity tinted fills, a specular sheen, a gradient rim (masked ::before), inner highlights and long soft
+ * shadows. Nothing animates at rest; hover tilt and running refraction use transforms only.
+ */
+html.desktop-body,
+body.desktop-body,
+body.desktop-body #root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  color-scheme: light dark;
+}
+
+.desktop-panel {
+  --dp-ink: var(--sand-text-primary);
+  --dp-muted: var(--sand-text-tertiary);
+  --dp-soft: var(--sand-text-secondary);
+  --dp-line: rgb(30 40 90 / .1);
+  --dp-alert: #ff3b30;
+  --dp-accent: #2a46b8;
+  /* Glass slab: fill, sheen, rim, inner light, outer shadow. */
+  --g-fill: linear-gradient(165deg, rgb(255 255 255 / .93), rgb(246 248 253 / .9) 45%, rgb(236 240 250 / .93));
+  --g-sheen: radial-gradient(120% 60% at 10% -8%, rgb(255 255 255 / .9), rgb(255 255 255 / 0) 55%);
+  --g-rim: linear-gradient(160deg, #fff, rgb(255 255 255 / .3) 32%, rgb(255 255 255 / .08) 62%, rgb(255 255 255 / .75));
+  --g-inset: inset 0 1px 1px rgb(255 255 255 / .95), inset 0 -1px 1px rgb(255 255 255 / .55), inset 0 -26px 36px -30px rgb(120 140 190 / .3);
+  --g-shadow: 0 0 0 .5px rgb(20 26 70 / .2), 0 2px 5px rgb(20 26 70 / .07), 0 18px 34px -16px rgb(20 26 70 / .34), 0 44px 80px -34px rgb(20 26 70 / .42);
+  /* Glass pills (controls, chips): resting, hover and pressed. */
+  --g-pill: linear-gradient(180deg, rgb(255 255 255 / .92), rgb(255 255 255 / .5));
+  --g-pill-shadow: inset 0 1px 0 #fff, inset 0 0 0 .5px rgb(255 255 255 / .7), 0 0 0 .5px rgb(20 26 70 / .13), 0 2px 6px -2px rgb(20 26 70 / .22);
+  --g-pressed: linear-gradient(180deg, rgb(225 230 245 / .9), rgb(240 243 252 / .8));
+  --g-pressed-shadow: inset 0 1px 3px rgb(20 26 70 / .18), 0 0 0 .5px rgb(20 26 70 / .14);
+  /* Inset well for the composer. */
+  --g-well: linear-gradient(180deg, rgb(244 246 252 / .75), rgb(255 255 255 / .9));
+  --g-well-shadow: inset 0 1px 2px rgb(20 26 70 / .1), inset 0 0 0 .5px rgb(20 26 70 / .14), 0 1px 0 rgb(255 255 255 / .95);
+  /* Cobalt glass gem with a silver rim (primary actions, unread count). */
+  --g-gem: radial-gradient(120% 80% at 30% 0%, rgb(255 255 255 / .42), rgb(255 255 255 / 0) 55%), linear-gradient(160deg, #5677f0, #3d63e6 40%, #2a46b8 80%, #22398f);
+  --g-gem-shadow: inset 0 0 0 .75px rgb(228 234 246 / .55), inset 0 1px 1px rgb(255 255 255 / .5), inset 0 -2px 4px rgb(8 12 40 / .35), 0 0 0 .5px rgb(10 14 40 / .5), 0 4px 10px -3px rgb(42 70 184 / .5);
+  --g-ground: rgb(0 0 0 / .4);
+  position: fixed;
+  inset: 0;
+  font-family: var(--sand-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--dp-ink);
+  pointer-events: none;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme='dark'] .desktop-panel {
+  --dp-line: rgb(255 255 255 / .09);
+  --dp-accent: #8fb4ff;
+  --g-fill: linear-gradient(165deg, rgb(64 67 80 / .92), rgb(36 37 45 / .92) 45%, rgb(24 25 31 / .95));
+  --g-sheen: radial-gradient(120% 60% at 10% -8%, rgb(255 255 255 / .17), rgb(255 255 255 / 0) 55%);
+  --g-rim: linear-gradient(160deg, rgb(255 255 255 / .6), rgb(255 255 255 / .1) 32%, rgb(255 255 255 / .03) 62%, rgb(255 255 255 / .3));
+  --g-inset: inset 0 1px 1px rgb(255 255 255 / .16), inset 0 -26px 36px -30px rgb(143 180 255 / .2);
+  --g-shadow: 0 0 0 .5px rgb(0 0 0 / .75), 0 18px 34px -16px rgb(0 0 0 / .6), 0 44px 80px -34px rgb(0 0 0 / .75);
+  --g-pill: linear-gradient(180deg, rgb(255 255 255 / .17), rgb(255 255 255 / .06));
+  --g-pill-shadow: inset 0 1px 0 rgb(255 255 255 / .2), inset 0 0 0 .5px rgb(255 255 255 / .08), 0 0 0 .5px rgb(0 0 0 / .55), 0 2px 6px -2px rgb(0 0 0 / .5);
+  --g-pressed: linear-gradient(180deg, rgb(0 0 0 / .3), rgb(255 255 255 / .04));
+  --g-pressed-shadow: inset 0 1px 3px rgb(0 0 0 / .45), 0 0 0 .5px rgb(0 0 0 / .5);
+  --g-well: linear-gradient(180deg, rgb(0 0 0 / .32), rgb(0 0 0 / .18));
+  --g-well-shadow: inset 0 1px 2px rgb(0 0 0 / .45), inset 0 0 0 .5px rgb(0 0 0 / .5), 0 1px 0 rgb(255 255 255 / .08);
+  --g-ground: rgb(0 0 0 / .55);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) .desktop-panel {
+    --dp-line: rgb(255 255 255 / .09);
+    --dp-accent: #8fb4ff;
+    --g-fill: linear-gradient(165deg, rgb(64 67 80 / .92), rgb(36 37 45 / .92) 45%, rgb(24 25 31 / .95));
+    --g-sheen: radial-gradient(120% 60% at 10% -8%, rgb(255 255 255 / .17), rgb(255 255 255 / 0) 55%);
+    --g-rim: linear-gradient(160deg, rgb(255 255 255 / .6), rgb(255 255 255 / .1) 32%, rgb(255 255 255 / .03) 62%, rgb(255 255 255 / .3));
+    --g-inset: inset 0 1px 1px rgb(255 255 255 / .16), inset 0 -26px 36px -30px rgb(143 180 255 / .2);
+    --g-shadow: 0 0 0 .5px rgb(0 0 0 / .75), 0 18px 34px -16px rgb(0 0 0 / .6), 0 44px 80px -34px rgb(0 0 0 / .75);
+    --g-pill: linear-gradient(180deg, rgb(255 255 255 / .17), rgb(255 255 255 / .06));
+    --g-pill-shadow: inset 0 1px 0 rgb(255 255 255 / .2), inset 0 0 0 .5px rgb(255 255 255 / .08), 0 0 0 .5px rgb(0 0 0 / .55), 0 2px 6px -2px rgb(0 0 0 / .5);
+    --g-pressed: linear-gradient(180deg, rgb(0 0 0 / .3), rgb(255 255 255 / .04));
+    --g-pressed-shadow: inset 0 1px 3px rgb(0 0 0 / .45), 0 0 0 .5px rgb(0 0 0 / .5);
+    --g-well: linear-gradient(180deg, rgb(0 0 0 / .32), rgb(0 0 0 / .18));
+    --g-well-shadow: inset 0 1px 2px rgb(0 0 0 / .45), inset 0 0 0 .5px rgb(0 0 0 / .5), 0 1px 0 rgb(255 255 255 / .08);
+    --g-ground: rgb(0 0 0 / .55);
+  }
+}
+
+.desktop-panel *,
+.desktop-launch-message * { box-sizing: border-box; }
+/* Zero-specificity resets so the component classes below set their own colours. */
+.desktop-panel :where(button, textarea) { font: inherit; color: inherit; letter-spacing: normal; }
+.desktop-panel :where(button) { margin: 0; cursor: pointer; }
+.desktop-panel :where(button:disabled) { cursor: default; opacity: .38; }
+.desktop-panel :where(button:focus-visible) { outline: 2px solid var(--sand-focus-ring, var(--sand-accent)); outline-offset: -2px; }
+.desktop-panel [data-desktop-hit] { pointer-events: auto; }
+.desktop-file-input { display: none; }
+
+/* ── Orb: the graphite bear mascot (web/public/my-bot.svg) as a glass figurine ─────────────────────────────── */
+/* The button box is not a hit target; only the bear silhouette (.dp-bear-hit) takes the pointer, so clicks around it fall through. */
+.desktop-orb {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: var(--dp-orb);
+  height: var(--dp-orb);
+  padding: 0;
+  border: 0;
+  border-radius: 40%;
+  background: none;
+  isolation: isolate;
+  perspective: 260px;
+  touch-action: none;
+  -webkit-user-drag: none;
+}
+.desktop-panel .desktop-orb[data-desktop-hit] { pointer-events: none; }
+.desktop-panel--right .desktop-orb { left: var(--dp-pad); }
+.desktop-panel--left .desktop-orb { right: var(--dp-pad); }
+.desktop-panel--above .desktop-orb { bottom: var(--dp-pad); }
+.desktop-panel--below .desktop-orb { top: var(--dp-pad); }
+.desktop-panel--quickbar .desktop-orb { display: none; }
+.desktop-panel .desktop-orb:focus-visible { outline-offset: 4px; outline-width: 2px; }
+/* Contact shadow on the "ground": widens and fades as the bear lifts. */
+.desktop-orb::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: 14%;
+  right: 14%;
+  bottom: -5px;
+  height: 11px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--g-ground), transparent);
+  transition: transform .25s ease, opacity .25s ease;
+}
+.desktop-orb:hover::after { transform: translateY(3px) scaleX(1.12); opacity: .7; }
+.desktop-orb:active::after { transform: scaleX(1.18); opacity: 1; }
+
+.dp-orb-body {
+  --dp-tx: 0;
+  --dp-ty: 0;
+  --dp-lift: 1;
+  --dp-squish-x: 1;
+  --dp-squish-y: 1;
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 92%;
+  transform-style: preserve-3d;
+  transform: rotateX(calc(var(--dp-ty) * -16deg)) rotateY(calc(var(--dp-tx) * 16deg)) scale(calc(var(--dp-lift) * var(--dp-squish-x)), calc(var(--dp-lift) * var(--dp-squish-y)));
+  transition: transform .14s ease-out;
+  will-change: transform;
+}
+.desktop-orb:hover .dp-orb-body { --dp-lift: 1.06; }
+/* Press: the bear squishes down onto its base like soft glass, then springs back on release. */
+.desktop-orb:active .dp-orb-body { --dp-squish-x: 1.07; --dp-squish-y: .88; transition: transform .09s ease-out; }
+.desktop-orb:not(:active) .dp-orb-body { transition: transform .32s cubic-bezier(.3, 1.7, .45, 1); }
+.desktop-orb.is-dragging .dp-orb-body { --dp-lift: 1.1; }
+.desktop-orb.is-file-over .dp-orb-body { --dp-lift: 1.12; }
+
+.dp-bear,
+.dp-bear-drop,
+.dp-bear-drop > i,
+.dp-bear-gloss { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dp-bear { overflow: visible; pointer-events: none; }
+.dp-bear .dp-bear-hit { pointer-events: auto; }
+/* Soft shadow of the silhouette itself, a little below and behind it (blurred once; the tilt only moves the layer). */
+.dp-bear-drop { filter: blur(2.5px); opacity: .5; transform: translate3d(0, 2.5px, -1px); }
+.dp-bear-drop > i { background: #000; }
+/* Glass surface, clipped to the silhouette: sheen over the head and left cheek, ear glints, a sharp arc and a pin light. */
+.dp-bear-gloss { overflow: hidden; pointer-events: none; transform: translateZ(.5px); }
+.dp-bear-gloss::before,
+.dp-bear-gloss::after { content: ''; position: absolute; }
+.dp-bear-gloss::before {
+  inset: 0;
+  background:
+    radial-gradient(ellipse 34% 24% at 34% 37%, rgb(255 255 255 / .32), rgb(255 255 255 / 0)),
+    radial-gradient(ellipse 10% 8% at 27% 16%, rgb(255 255 255 / .5), rgb(255 255 255 / 0)),
+    radial-gradient(ellipse 10% 8% at 66% 15%, rgb(255 255 255 / .3), rgb(255 255 255 / 0));
+  transform: translate(calc(var(--dp-tx) * -2px), calc(var(--dp-ty) * -2px));
+}
+/* Specular arc along the upper-left of the head. */
+.dp-bear-gloss::after {
+  left: 10%;
+  top: 27%;
+  width: 46%;
+  height: 30%;
+  border-radius: 50%;
+  background: linear-gradient(160deg, rgb(255 255 255 / .75), rgb(255 255 255 / .1) 45%, rgb(255 255 255 / 0) 60%);
+  -webkit-mask: radial-gradient(ellipse 50% 50% at 62% 70%, transparent 78%, #000 84%);
+  mask: radial-gradient(ellipse 50% 50% at 62% 70%, transparent 78%, #000 84%);
+  transform: translate(calc(var(--dp-tx) * -2.5px), calc(var(--dp-ty) * -2.5px)) rotate(-18deg);
+}
+.dp-bear-pin { position: absolute; left: 22%; top: 34%; width: 9%; height: 4.5%; border-radius: 50%; background: radial-gradient(closest-side, rgb(255 255 255 / .95), rgb(255 255 255 / .45) 55%, rgb(255 255 255 / 0)); transform: translate(calc(var(--dp-tx) * -2.5px), calc(var(--dp-ty) * -2.5px)) rotate(-30deg); }
+
+/* Running: a band of light sweeps across the glass body (transform only) over a softly breathing halo (opacity only). */
+.dp-bear-sweep {
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: -60%;
+  width: 45%;
+  background: linear-gradient(100deg, rgb(255 255 255 / 0), rgb(200 215 255 / .1) 30%, rgb(255 255 255 / .42) 50%, rgb(143 180 255 / .12) 70%, rgb(255 255 255 / 0));
+  transform: translateX(0) skewX(-14deg);
+  animation: dp-sweep 2.8s cubic-bezier(.45, .05, .35, 1) infinite;
+}
+@keyframes dp-sweep { 0% { transform: translateX(0) skewX(-14deg); } 62%, 100% { transform: translateX(380%) skewX(-14deg); } }
+.dp-orb-halo {
+  position: absolute;
+  z-index: -1;
+  inset: -9px -10px -6px;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse 50% 46% at 50% 58%, rgb(61 99 230 / .55), rgb(61 99 230 / .2) 55%, rgb(61 99 230 / 0) 75%),
+    radial-gradient(ellipse 40% 26% at 50% 22%, rgb(185 195 217 / .45), rgb(185 195 217 / 0) 80%);
+  opacity: .5;
+}
+.desktop-orb.is-running .dp-orb-halo { animation: dp-breathe 2.4s ease-in-out infinite alternate; }
+@keyframes dp-breathe { from { opacity: .35; } to { opacity: .9; } }
+.desktop-orb.is-file-over .dp-orb-halo { opacity: 1; }
+
+/* Badges as small gems over the ears: approval (red, left) and unread count (cobalt, right). */
+.dp-orb-alert,
+.dp-orb-count {
+  position: absolute;
+  z-index: 3;
+  color: #fff;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / .55), inset 0 -1.5px 2px rgb(0 0 0 / .25), 0 0 0 1.5px rgb(236 240 248 / .92), 0 2px 5px rgb(0 0 0 / .4);
+}
+.dp-orb-alert { top: 0; left: 0; width: 13px; height: 13px; border-radius: 50%; background: radial-gradient(70% 60% at 35% 25%, #ff9a8f, #ff3b30 60%, #c4161c); }
+.dp-orb-count {
+  top: -3px;
+  right: -5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--g-gem);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  text-shadow: 0 1px 1px rgb(8 12 40 / .5);
+}
+
+/* ── Surfaces ────────────────────────────────────────────────────────────────────────────────────────────── */
+/* Surfaces open beside the orb, toward the screen's interior, sharing its bottom (or top) edge. */
+.desktop-surface { position: absolute; }
+.desktop-panel--right .desktop-surface { left: calc(var(--dp-pad) + var(--dp-orb) + var(--dp-gap)); transform-origin: left bottom; }
+.desktop-panel--left .desktop-surface { right: calc(var(--dp-pad) + var(--dp-orb) + var(--dp-gap)); transform-origin: right bottom; }
+.desktop-panel--above .desktop-surface { bottom: var(--dp-pad); }
+.desktop-panel--below .desktop-surface { top: var(--dp-pad); }
+.desktop-panel--right.desktop-panel--below .desktop-surface { transform-origin: left top; }
+.desktop-panel--left.desktop-panel--below .desktop-surface { transform-origin: right top; }
+/* Hidden until main has sized the window for it, so nothing is drawn clipped for a frame. */
+.desktop-panel .desktop-surface[data-settled='false'] { opacity: 0; pointer-events: none; }
+.desktop-surface[data-settled='true'] { animation: dp-enter .26s cubic-bezier(.2, 1.1, .3, 1); }
+@keyframes dp-enter { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+
+/* Thick glass slab shared by every floating surface. */
+.desktop-preview,
+.dp-menu,
+.desktop-companion,
+.dp-qb,
+.dp-qb-note {
+  border: 0;
+  background: var(--g-sheen), var(--g-fill);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  backdrop-filter: blur(30px) saturate(1.8);
+  box-shadow: var(--g-inset), var(--g-shadow);
+}
+.desktop-preview::before,
+.dp-menu::before,
+.desktop-companion::before,
+.dp-qb::before,
+.dp-qb-note::before {
+  content: '';
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: var(--g-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+.dp-qb, .dp-qb-note { position: relative; }
+.dp-menu.dp-switcher { position: absolute; }
+
+/* Glass pill controls: quiet at rest, a raised pill on hover, pressed into the glass on click. */
+.dp-icon,
+.dp-tool {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dp-soft);
+  transition: background .15s ease, box-shadow .15s ease, transform .15s cubic-bezier(.3, 1.6, .5, 1);
+}
+.dp-icon:hover:not(:disabled),
+.dp-tool:hover:not(:disabled),
+.dp-icon.is-active { background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-ink); }
+.dp-icon:active:not(:disabled),
+.dp-tool:active:not(:disabled) { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); transform: scale(.93); }
+.dp-icon.is-active { color: var(--dp-accent); }
+
+/* Hover preview: who it is and the latest reply, three lines, plain text. */
+.desktop-preview {
+  display: block;
+  width: min(272px, var(--dp-max-w));
+  padding: 12px 15px 13px;
+  border-radius: 22px;
+  text-align: left;
+}
+.dp-preview-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; min-width: 0; }
+.dp-preview-head strong { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 650; line-height: 16px; }
+.dp-preview-status { flex: none; color: var(--dp-muted); font-size: 11px; line-height: 16px; }
+.dp-preview-status.is-live { color: var(--dp-accent); }
+.dp-preview-status.is-alert { color: var(--dp-alert); font-weight: 600; }
+.dp-preview-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--dp-soft);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.desktop-preview.is-error .dp-preview-text { color: var(--sand-danger-text); }
+
+/* Menus: the orb's context menu and the companion's bot switcher. */
+.dp-menu {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border-radius: 20px;
+}
+.desktop-menu { width: min(288px, var(--dp-max-w)); max-height: var(--dp-max-h); }
+.dp-menu-heading { padding: 8px 10px 6px; color: var(--dp-muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+.dp-menu-model { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dp-soft); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.dp-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  line-height: 18px;
+  transition: background .12s ease, box-shadow .12s ease;
+}
+.dp-menu button[role='menuitem'] { color: var(--dp-ink); }
+.dp-menu button[role='menuitem'] > :first-child { flex: none; width: 24px; color: var(--dp-soft); }
+.dp-menu button:hover:not(:disabled),
+.dp-menu button:focus-visible,
+.dp-menu button[aria-checked='true'] { background: var(--g-pill); box-shadow: var(--g-pill-shadow); outline: none; }
+.dp-menu button:active:not(:disabled) { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); }
+.dp-choice-text { display: grid; flex: 1; min-width: 0; }
+.dp-choice-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-choice-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dp-muted); font-size: 11px; line-height: 14px; }
+.dp-choice-check { flex: none; color: var(--dp-accent); }
+.dp-menu-status { padding: 6px 10px; color: var(--dp-soft); font-size: 12px; overflow-wrap: anywhere; }
+.dp-menu-status.is-error { color: var(--sand-danger-text); }
+.dp-menu [role='separator'] { height: 1px; margin: 5px 10px; background: linear-gradient(90deg, transparent, var(--dp-line) 12%, var(--dp-line) 88%, transparent); }
+
+/* ── Companion window ────────────────────────────────────────────────────────────────────────────────────── */
+.desktop-companion {
+  display: flex;
+  flex-direction: column;
+  width: min(400px, var(--dp-max-w));
+  height: min(560px, var(--dp-max-h));
+  overflow: hidden;
+  border-radius: 26px;
+  user-select: text;
+}
+.desktop-companion.is-file-over { box-shadow: var(--g-inset), inset 0 0 0 2px rgb(61 99 230 / .75), var(--g-shadow); }
+.dp-header {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 58px;
+  padding: 10px 10px 8px 12px;
+  user-select: none;
+}
+.dp-header::after { content: ''; position: absolute; left: 16px; right: 16px; bottom: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--dp-line) 14%, var(--dp-line) 86%, transparent); }
+.dp-switch {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 10px 4px 4px;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  text-align: left;
+  transition: background .15s ease, box-shadow .15s ease;
+}
+.dp-switch:hover, .dp-switch[aria-expanded='true'] { background: var(--g-pill); box-shadow: var(--g-pill-shadow); }
+.dp-switch:active { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); }
+.dp-switch > .grok-avatar { flex: none; filter: drop-shadow(0 2px 3px rgb(20 26 70 / .25)); }
+.dp-switch-text { display: grid; gap: 3px; min-width: 0; }
+.dp-switch-name { display: flex; align-items: center; gap: 3px; min-width: 0; color: var(--dp-ink); }
+.dp-switch-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; line-height: 18px; letter-spacing: -.01em; }
+.dp-switch-name > :last-child { flex: none; color: var(--dp-muted); }
+.dp-model-chip {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--g-pill);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--dp-soft);
+  font-size: 11px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-header-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.dp-switcher { z-index: 5; top: 54px; left: 10px; width: min(288px, calc(100% - 20px)); max-height: min(340px, calc(100% - 120px)); }
+
+.dp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 10px;
+  scrollbar-width: thin;
+  /* Content fades under the header and into the composer instead of being cut. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 10px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 10px), transparent);
+}
+.dp-scroll::-webkit-scrollbar { width: 8px; }
+.dp-scroll::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 4px; background: var(--dp-line) padding-box; }
+.dp-empty { display: grid; place-items: center; align-content: center; gap: 6px; height: 100%; margin: 0; color: var(--dp-muted); text-align: center; }
+.dp-empty .grok-avatar { margin-bottom: 6px; filter: drop-shadow(0 6px 10px rgb(20 26 70 / .25)); }
+.dp-empty strong { color: var(--dp-ink); font-size: 15px; font-weight: 650; }
+.dp-empty span { font-size: 13px; }
+.dp-transcript { display: flex; flex-direction: column; min-height: 100%; justify-content: flex-end; }
+.dp-earlier { align-self: center; margin: 0 0 12px; padding: 3px 11px; border: 0; border-radius: 11px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-soft); font-size: 11px; line-height: 16px; }
+.dp-earlier:hover { color: var(--dp-ink); }
+.dp-earlier:active { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); }
+
+/* Main-app message renderer, tightened for a 400 px window: blue glass user bubbles, answers as text on the glass. */
+.desktop-companion .message { margin: 0 0 12px; }
+.desktop-companion .message-body { max-width: 84%; }
+.desktop-companion .message.assistant .message-body, .desktop-companion .message.error .message-body { max-width: 100%; }
+.desktop-companion .message-content { padding: 8px 13px; border-radius: 19px; font-size: 13.5px; line-height: 20px; }
+.desktop-companion .message.user .message-content {
+  background: radial-gradient(120% 90% at 20% 0%, rgb(255 255 255 / .2), rgb(255 255 255 / 0) 55%), linear-gradient(160deg, #3d4a72, #2b3454 55%, #1f2539);
+  box-shadow: inset 0 0 0 .5px rgb(200 212 235 / .38), inset 0 1px 1px rgb(255 255 255 / .3), inset 0 -2px 4px rgb(0 0 0 / .25), 0 0 0 .5px rgb(8 10 20 / .5), 0 4px 10px -4px rgb(10 14 40 / .45);
+  color: #fff;
+  text-shadow: 0 .5px 1px rgb(0 0 0 / .35);
+}
+.desktop-companion .message.user.incoming .message-content { background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-ink); text-shadow: none; }
+.desktop-companion .message.assistant .message-content { padding: 0 2px; border-radius: 0; background: transparent; }
+.desktop-companion .message.error .message-content { border-radius: 14px; font-size: 13px; }
+.desktop-companion .markdown p { margin: 0 0 8px; }
+.desktop-companion .markdown h1, .desktop-companion .markdown h2 { margin: 12px 0 6px; font-size: 15px; line-height: 21px; }
+.desktop-companion .markdown h3, .desktop-companion .markdown h4 { margin: 10px 0 4px; font-size: 13.5px; line-height: 20px; }
+.desktop-companion .markdown ul, .desktop-companion .markdown ol { margin: 4px 0 8px; padding-left: 20px; }
+.desktop-companion .markdown pre, .desktop-companion .markdown table { font-size: 12px; }
+.desktop-companion .markdown :not(pre) > code { padding: 1px 5px; border-radius: 6px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); }
+
+/* Tool activity: one glass chip per run of tool calls; expands to the main app's per-call cards. */
+.dp-tools { align-self: flex-start; max-width: 100%; margin: 0 0 12px; }
+.dp-tools > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px 0 9px;
+  border-radius: 14px;
+  background: var(--g-pill);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--dp-soft);
+  font-size: 12px;
+  line-height: 16px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: transform .15s cubic-bezier(.3, 1.6, .5, 1);
+}
+.dp-tools > summary::-webkit-details-marker { display: none; }
+.dp-tools > summary:hover { color: var(--dp-ink); }
+.dp-tools > summary:active { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); transform: scale(.97); }
+.dp-tools > summary:focus-visible { outline: 2px solid var(--sand-focus-ring, var(--sand-accent)); outline-offset: 1px; }
+.dp-tools.is-running > summary { color: var(--dp-ink); }
+.dp-tools-label { flex: none; font-weight: 550; }
+.dp-tools-trail { min-width: 0; overflow: hidden; color: var(--dp-muted); text-overflow: ellipsis; white-space: nowrap; }
+.dp-tools-trail::before { content: '·'; margin-right: 6px; }
+.dp-tools-chevron { flex: none; color: var(--dp-muted); transition: transform .15s; }
+.dp-tools[open] .dp-tools-chevron { transform: rotate(180deg); }
+.dp-tools-list { display: grid; gap: 5px; width: min(368px, calc(100vw - 2 * var(--dp-pad))); margin-top: 7px; }
+.dp-tools-list .inline-tool { width: 100%; margin: 0; border-radius: 14px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); }
+.dp-tools-list .inline-tool > summary { min-height: 32px; padding: 6px 11px; font-size: 12px; }
+.dp-tools-list .inline-tool > summary:hover { background: transparent; }
+.dp-tools-list .inline-tool-images { width: 100%; margin: 0; }
+
+/* Approval cards: a brighter glass tablet inside the window, Allow once as the blue gem. */
+.dp-approvals { display: grid; gap: 8px; margin: 0 0 12px; }
+.desktop-companion .approval-card {
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 20px;
+  background: var(--g-pill);
+  box-shadow: var(--g-pill-shadow), 0 10px 22px -12px rgb(20 26 70 / .35);
+  font-size: 12px;
+}
+.desktop-companion .approval-card h3 { font-size: 13px; }
+.desktop-companion .approval-card > small { font-size: 12px; line-height: 17px; }
+.desktop-companion .approval-card > small:not(:nth-of-type(1)) { color: var(--dp-muted); font-size: 11px; line-height: 15px; }
+.desktop-companion .approval-card pre { max-height: 140px; overflow: auto; border-radius: 12px; background: var(--g-well); box-shadow: var(--g-well-shadow); font-size: 11px; }
+.desktop-companion .approval-actions { gap: 6px; }
+.desktop-companion .gk .approval-actions > button { min-height: 30px; padding: 4px 12px; border-radius: 15px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-ink); font-size: 12px; }
+.desktop-companion .gk .approval-actions > button:nth-child(2) { background: var(--g-gem); box-shadow: var(--g-gem-shadow); color: #fff; text-shadow: 0 .5px 1px rgb(8 12 40 / .4); }
+.desktop-companion .gk .approval-actions > button:active:not(:disabled) { box-shadow: var(--g-pressed-shadow); transform: scale(.97); }
+.desktop-companion .gk .approval-actions > button:nth-child(2):hover:not(:disabled) { filter: brightness(1.08); }
+
+.dp-working { display: flex; align-items: center; gap: 8px; margin: 0 0 12px 2px; color: var(--dp-muted); font-size: 12px; }
+.dp-working .typing-dots i { width: 4px; height: 4px; }
+.dp-status-line { margin: 0 0 12px; color: var(--dp-muted); font-size: 12px; text-align: center; }
+
+/* Composer: an inset glass well with pill tools and the blue gem send button. */
+.dp-composer { flex: none; padding: 6px 12px 12px; }
+.dp-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 4px 6px;
+  color: var(--dp-soft);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.dp-notice > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.dp-notice.is-error { color: var(--sand-danger-text); }
+.dp-inline-link { flex: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
+.dp-field {
+  border-radius: 20px;
+  background: var(--g-well);
+  box-shadow: var(--g-well-shadow);
+  transition: box-shadow .18s ease;
+}
+.dp-field:focus-within { box-shadow: var(--g-well-shadow), inset 0 0 0 1px rgb(61 99 230 / .55), 0 0 0 3px rgb(61 99 230 / .18); }
+.dp-field textarea {
+  display: block;
+  width: 100%;
+  max-height: 132px;
+  margin: 0;
+  padding: 11px 14px 2px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 13.5px;
+  line-height: 20px;
+  user-select: text;
+}
+.dp-field textarea::placeholder, .dp-qb-input::placeholder { color: var(--sand-text-quaternary, var(--dp-muted)); }
+.dp-toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 6px 6px; }
+.dp-hint { flex: 1; min-width: 0; padding: 0 8px; overflow: hidden; color: var(--dp-muted); font-size: 11px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.dp-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--g-gem);
+  box-shadow: var(--g-gem-shadow);
+  color: #fff;
+  transition: transform .16s cubic-bezier(.3, 1.6, .5, 1), opacity .12s ease, filter .12s ease;
+}
+.dp-send svg { filter: drop-shadow(0 1px 1px rgb(8 12 40 / .45)); }
+.dp-send:hover:not(:disabled) { transform: scale(1.07); filter: brightness(1.08); }
+.dp-send:active:not(:disabled) { transform: scale(.9, .86); }
+.desktop-panel .dp-send:disabled { opacity: .35; filter: saturate(.3); }
+.dp-send.is-secondary { background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-ink); }
+.dp-send.is-secondary svg { filter: none; }
+.dp-captures { display: flex; gap: 6px; margin: 0; padding: 9px 12px 0; list-style: none; overflow-x: auto; }
+.dp-captures li { position: relative; flex: 0 0 auto; }
+.dp-captures img { display: block; width: 60px; height: 42px; object-fit: cover; border-radius: 10px; box-shadow: 0 0 0 .5px rgb(20 26 70 / .2), 0 3px 8px -3px rgb(20 26 70 / .35); }
+.dp-captures button {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--g-pill), var(--sand-bg-elevated);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--dp-ink);
+}
+
+/* ── Quick bar: a Spotlight-style glass capsule main centres on the active screen ─────────────────────────── */
+/* It ignores the orb-side anchors of the last layout. */
+.desktop-panel .desktop-surface.desktop-quickbar { top: var(--dp-pad); right: auto; bottom: auto; left: var(--dp-pad); width: min(640px, var(--dp-max-w)); transform-origin: center top; }
+.dp-qb {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 62px;
+  padding: 0 12px 0 16px;
+  border-radius: 31px;
+}
+.dp-qb > .grok-avatar { flex: none; filter: drop-shadow(0 2px 4px rgb(20 26 70 / .3)); }
+.dp-qb-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  overflow: hidden;
+  background: transparent;
+  resize: none;
+  font-size: 18px;
+  line-height: 26px;
+  letter-spacing: -.01em;
+  white-space: pre;
+  user-select: text;
+}
+.dp-qb .dp-send { width: 38px; height: 38px; }
+.dp-qb-chip { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-soft); font-size: 12px; }
+.dp-qb-note {
+  width: fit-content;
+  max-width: calc(100% - 40px);
+  margin: 10px auto 0;
+  padding: 6px 14px;
+  border-radius: 14px;
+  color: var(--dp-soft);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+.dp-qb-note.is-error { color: var(--sand-danger-text); }
+
+.desktop-launch-message {
+  max-width: 480px;
+  margin: 32px auto;
+  padding: 24px;
+  border: 1px solid #dfe1e5;
+  border-radius: 12px;
+  background: #fff;
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #25262a;
+}
+.desktop-launch-message h1 { margin: 0 0 12px; font-size: 20px; }
+.desktop-launch-message a { color: #3c597f; }
+.desktop-launch-message code { font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-bear-sweep { display: none; }
+  .desktop-orb.is-running .dp-orb-halo { animation: none; opacity: .75; }
+  .dp-orb-body { transform: none !important; transition: none !important; }
+  .desktop-orb::after, .dp-send, .dp-icon, .dp-tool, .dp-tools > summary { transition: none; }
+  .desktop-surface[data-settled='true'] { animation: none; }
+}

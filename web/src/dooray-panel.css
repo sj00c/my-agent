@@ -1,0 +1,13 @@
+/* Plugins → 두레이: reuses the Google panel and connector card language; Sand tokens only. */
+.dooray-panel .dooray-mark { width: 40px; height: 40px; border-radius: var(--sand-radius-lg); background: #1f6feb; color: #fff; font-size: 18px; font-weight: var(--sand-font-weight-semibold); }
+.dooray-account { display: grid; gap: 12px; }
+.dooray-account .connector-account-text small { color: var(--sand-text-tertiary); }
+.dooray-toggles { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.dooray-toggles:disabled { opacity: .7; }
+.connections-panel .dooray-interval { display: flex; align-items: center; gap: 8px; }
+.connections-panel .dooray-interval select { width: auto; }
+.dooray-streams { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 17px; }
+.dooray-streams > li { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--sand-text-secondary); }
+.dooray-streams > li > .ci, .dooray-streams > li > .ci-svg { flex: none; margin-top: 1px; }
+.dooray-streams > li.error { color: var(--sand-warning-text); }
+.dooray-streams small { color: var(--sand-text-tertiary); }

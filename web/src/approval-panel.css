@@ -1,0 +1,56 @@
+/* Approvals: policy, pending cards (also inline in the chat) and history — on top of grok-panels.css controls. */
+.approval-panel { display: grid; gap: 14px; min-width: 0; color: var(--sand-text-primary); }
+.approval-heading, .approval-heading > div, .approval-card-title, .approval-rule > div, .approval-history li > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.approval-heading > div { justify-content: flex-start; }
+.approval-heading h2 { margin: 0; }
+.approval-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--sand-radius-full); background: var(--sand-accent); color: #fff; font-size: 11px; font-weight: var(--sand-font-weight-semibold); }
+.approval-help { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.approval-policy { gap: 10px; }
+.approval-policy > small { margin: -6px 0 2px 42px; }
+.approval-policy .approval-instruction-label { margin-top: 6px; }
+.approval-policy > button { justify-self: start; }
+.approval-empty { display: flex; align-items: center; gap: 8px; margin: 0; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); color: var(--sand-text-secondary); font-size: 13px; }
+.approval-pending { display: grid; gap: 10px; }
+.approval-pending > p { display: flex; align-items: center; gap: 6px; margin: 0; }
+
+/* One pending approval — Grok result-card language: white elevated card, soft ring, 16 px corners. */
+.approval-card { display: grid; gap: 10px; margin: 0; padding: 14px 16px; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-inline); color: var(--sand-text-primary); }
+.approval-card h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.approval-card-title > span { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-warning-soft); color: var(--sand-warning-text); font-size: 11px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.approval-card > p { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--sand-text-tertiary); font-size: 12px; }
+.approval-card > small { display: block; color: var(--sand-text-secondary); font-size: 13px; line-height: 18px; }
+.approval-card details > summary { font-size: 12px; color: var(--sand-text-secondary); }
+.approval-meeting { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); font-size: 12px; }
+.approval-meeting > div { display: grid; gap: 3px; min-width: 0; }
+.approval-meeting strong { font-size: 13px; overflow-wrap: anywhere; }
+.approval-draft { gap: 10px; }
+.approval-draft legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.approval-revision { font-weight: var(--sand-font-weight-regular); color: var(--sand-text-tertiary); }
+.approval-field { display: grid; gap: 6px; padding: 6px 8px; border-left: 2px solid transparent; border-radius: var(--sand-radius-sm); }
+.approval-field > span { display: flex; align-items: center; gap: 8px; color: var(--sand-text-secondary); }
+.approval-field em { font-style: normal; font-size: 11px; height: 18px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: var(--sand-radius-full); background: var(--sand-accent-soft); color: var(--sand-accent-text); }
+.approval-field.changed { border-left-color: var(--sand-accent); animation: approval-changed 4s ease-out 1; }
+@keyframes approval-changed { from { background: var(--sand-accent-soft); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .approval-field.changed { animation: none; } }
+.approval-draft .text-button { justify-self: start; }
+.approval-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0; }
+/* Allow once is the primary decision; deny and always stay secondary. */
+.gk .approval-actions > button:nth-child(2) { background: var(--sand-fill-primary); color: var(--sand-text-inverted); }
+.gk .approval-actions > button:nth-child(2):hover:not(:disabled) { background: var(--sand-fill-primary-hover); }
+.approval-proposal { padding-top: 10px; border-top: 1px solid var(--sand-border-tertiary); }
+.approval-proposal[open] { display: grid; gap: 8px; }
+.approval-proposal p { margin: 0; font-size: 12px; color: var(--sand-text-tertiary); }
+.approval-proposal-replaces { display: flex; gap: 8px; align-items: baseline; }
+.approval-proposal-replaces del { overflow-wrap: anywhere; }
+.approval-proposal > button { justify-self: start; }
+.approval-notice { margin: 0; font-size: 12px; }
+.approval-rules { display: grid; gap: 4px; }
+.approval-rules h3 { margin: 0 0 4px; font-size: 13px; }
+.approval-rules > p { margin: 0; color: var(--sand-text-tertiary); }
+.approval-rule { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--sand-border-tertiary); font-size: 12px; }
+.approval-rule strong { flex: 1; overflow-wrap: anywhere; font-size: 13px; }
+.gk .approval-rule select { width: auto; min-height: 30px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
+.approval-rule > p { margin: 0; color: var(--sand-text-tertiary); }
+.approval-history ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.approval-history li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--sand-border-tertiary); font-size: 12px; }
+.approval-history li > div > span { color: var(--sand-text-tertiary); }

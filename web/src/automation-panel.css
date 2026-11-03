@@ -1,0 +1,76 @@
+/* Routines, skills, Slack bot and event sources — Grok editor layout on top of grok-panels.css controls. */
+.automation-panel { display: grid; gap: 12px; min-width: 0; color: var(--sand-text-primary); }
+.automation-heading { display: flex; align-items: flex-start; gap: 8px; }
+.automation-heading > div { flex: 1; min-width: 0; }
+.automation-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; }
+.automation-heading p { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; }
+.automation-message { margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-secondary); font-size: 13px; }
+.automation-help { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.automation-layout { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.automation-list { display: grid; gap: 2px; min-width: 0; }
+.gk .automation-list > button { display: grid; justify-items: start; gap: 2px; width: 100%; min-height: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: transparent; text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .automation-list > button:hover:not(:disabled) { background: var(--sand-hover); }
+.gk .automation-list > button.selected { background: var(--sand-fill-selected); }
+.automation-list strong { font-size: 13px; }
+.automation-list small, .automation-list span { color: var(--sand-text-tertiary); font-size: 12px; }
+.automation-editor { display: grid; gap: 14px; min-width: 0; }
+.automation-editor form, .routine-editor form { display: grid; gap: 14px; }
+.automation-row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.automation-row > label { flex: 1 1 160px; }
+.automation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.automation-actions > span { color: var(--sand-text-tertiary); font-size: 12px; }
+.automation-details, .automation-steps, .automation-trigger, .automation-use { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.automation-use .automation-details, .automation-use .automation-trigger { padding: 0; background: transparent; }
+.gk .automation-heading > button[aria-label] { width: 32px; min-width: 32px; padding: 0; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-icon-secondary); }
+.gk .automation-heading > button[aria-label]:hover:not(:disabled) { background: var(--sand-hover); }
+.automation-use h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
+.automation-use > p { margin: 0; font-size: 12px; color: var(--sand-text-tertiary); }
+.automation-use form { display: grid; gap: 12px; }
+.automation-steps > div { display: grid; gap: 8px; }
+.automation-steps > div + div { border-top: 1px solid var(--sand-border-tertiary); padding-top: 12px; }
+.automation-preview { max-height: 420px; }
+.automation-secret { display: grid; gap: 10px; padding: 12px; border-radius: var(--sand-radius-lg); background: var(--sand-warning-soft); }
+.automation-secret p { margin: 0; color: var(--sand-warning-text); }
+.automation-history { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.automation-history li { display: grid; gap: 2px; margin: 0; padding: 9px 0; border-bottom: 1px solid var(--sand-border-tertiary); }
+.automation-history li:last-child { border-bottom: 0; }
+.automation-history li > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.automation-history li > div > span:first-child { font-size: 13px; color: var(--sand-text-primary); }
+.automation-history p { margin: 4px 0 0; font-size: 12px; }
+
+/* Routine list and editor (ref: Grok "Routine" pane). */
+.routine-list-head { display: flex; align-items: center; gap: 6px; }
+.routine-list-head h3 { margin: 0; font-size: 14px; }
+.routine-list { display: grid; margin: 0 -8px; padding: 0; list-style: none; }
+.routine-list li { margin: 0; }
+.gk .routine-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 8px; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-text-primary); text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .routine-row:hover:not(:disabled) { background: var(--sand-hover); }
+.routine-row > span { display: grid; gap: 1px; min-width: 0; }
+.routine-row strong { font-size: 13px; font-weight: var(--sand-font-weight-medium); }
+.routine-row small, .routine-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.routine-row > :last-child { color: var(--sand-icon-tertiary); }
+.routine-editor { display: grid; gap: 14px; min-width: 0; }
+.routine-toolbar { display: flex; align-items: center; gap: 8px; }
+.gk .routine-active { font-weight: var(--sand-font-weight-medium); }
+.routine-when { gap: 12px; }
+.routine-when .automation-trigger { padding: 12px; background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.routine-editor .gk-section-label { margin: 4px 0 -6px; }
+
+/* Event sources (GitHub · Linear · Slack listeners). */
+.event-source-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.event-source-list > li { display: grid; gap: 6px; margin: 0; padding: 12px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.event-source-list p { margin: 0; font-size: 12px; }
+.event-source-list details ul { max-height: 160px; overflow: auto; }
+.event-source-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.event-source-head h3 { margin: 0; }
+.event-source-state { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.event-source-state.listening, .event-source-state.connected { background: var(--sand-success-soft); color: var(--sand-success-text); }
+.event-source-state.error, .event-source-state.missing_scopes, .event-source-state.wrong_workspace, .event-source-state.reinstall_needed { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.event-source-add { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--sand-border-tertiary); }
+.slack-steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 22px; color: var(--sand-text-secondary); }
+.slack-steps a { display: inline-flex; align-items: center; gap: 3px; }
+.slack-ignored { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* The bot detail pane is narrow: one column. */
+.bot-pane .automation-layout { grid-template-columns: 1fr; gap: 14px; }
+@media (max-width: 760px) { .automation-layout { grid-template-columns: 1fr; } }

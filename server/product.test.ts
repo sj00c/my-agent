@@ -1,0 +1,396 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import { Store } from './store.js';
+import { FeatureError, type FeatureContext, type SubmitOptions, type ToolResult } from './feature-context.js';
+import type { SessionEvent } from '../shared/types.js';
+import { installProduct } from './product.js';
+import { installAutomation } from './automation.js';
+
+async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean } = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-product-'));
+  const store = new Store(root); const app = express(); app.use(express.json({ limit: '1mb' }));
+  const busy = new Set<string>();
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    onEvent: () => () => {}, isReady: () => true, isBusy: id => busy.has(id),
+    async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+  };
+  // Create sessions before migration: migration must not rewrite their state/history.
+  const a = store.create('claude', 'sonnet', 'Existing bot').session;
+  const b = store.create('codex', undefined, 'Other bot').session;
+  const original = store.append(a.id, 'old-turn', { type: 'user', text: 'Existing conversation body' });
+  store.append(a.id, 'old-turn', { type: 'session', sdkSessionId: 'existing-sdk-session' });
+  beforeMigration?.(store, a.id);
+  const service = installProduct(context);
+  const automation = options.automation ? installAutomation(context) : undefined;
+  // Mirrors server/index.ts: body-parser limit errors carry their own HTTP status.
+  app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 'status' in error && typeof error.status === 'number' ? error.status : 500).json({ error: error.message }));
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await automation?.close(); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const request = (url: string, method = 'GET', body?: unknown) => fetch(base + url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  const upload = (url: string, bytes: Uint8Array | string) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from(bytes) });
+  return { root, store, a, b, original, context, busy, request, upload };
+}
+
+test('product migration preserves original conversations and remains additive on reinstall', async t => {
+  const { store, a, b, original, context, request } = await fixture(t);
+  const roster = await (await request('/api/product/bots')).json();
+  assert.equal(roster.bots.length, 2);
+  assert.equal(store.get(a.id)?.sdkSessionId, 'existing-sdk-session');
+  assert.equal(store.get(b.id)?.title, 'Other bot');
+  assert.deepEqual(store.events(a.id)[0], original);
+  await request(`/api/product/bots/${a.id}`, 'PATCH', { label: 'Retained label', pinned: true });
+  const second = installProduct({ ...context, app: express() });
+  await second.close();
+  assert.equal(store.db.prepare('SELECT label FROM product_profiles WHERE session_id=?').get(a.id)?.label, 'Retained label');
+  assert.deepEqual(store.events(a.id)[0], original);
+});
+
+test('deletion requires exact confirmation, rejects busy bots and removes only selected owned data', async t => {
+  const { store, a, b, busy, request, context } = await fixture(t);
+  await writeFile(path.join(store.workspace(a.id), 'selected.txt'), 'selected');
+  await writeFile(path.join(store.workspace(b.id), 'other.txt'), 'unrelated');
+  await request(`/api/product/bots/${a.id}/memories`, 'POST', { text: 'private fact' });
+  assert.equal((await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: 'wrong', deleteFiles: true })).status, 400);
+  busy.add(a.id);
+  assert.equal((await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id, deleteFiles: true })).status, 409);
+  busy.delete(a.id);
+  const cleaned: string[] = []; context.beforeDeleteSession.add(id => { cleaned.push(id); });
+  const response = await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id, deleteFiles: true });
+  assert.equal(response.status, 200); assert.deepEqual(cleaned, [a.id]);
+  assert.equal(store.get(a.id), undefined);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM product_memories WHERE session_id=?').get(a.id)?.count, 0);
+  await assert.rejects(readFile(path.join(store.workspace(a.id), 'selected.txt')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(store.workspace(b.id), 'other.txt'), 'utf8'), 'unrelated');
+  assert.ok(store.get(b.id));
+});
+
+test('delete refuses a selected session directory redirected outside its owned directory', async t => {
+  const { root, store, a, b, request } = await fixture(t);
+  await writeFile(path.join(store.workspace(b.id), 'keep.txt'), 'keep');
+  await rm(path.join(root, 'sessions', a.id), { recursive: true });
+  await symlink(path.join(root, 'sessions', b.id), path.join(root, 'sessions', a.id));
+  assert.equal((await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id, deleteFiles: true })).status, 400);
+  assert.ok(store.get(a.id)); assert.equal(await readFile(path.join(store.workspace(b.id), 'keep.txt'), 'utf8'), 'keep');
+});
+
+test('search matches assembled message bodies, literal SQL wildcards, links and filenames across sessions', async t => {
+  const { store, a, b, request } = await fixture(t);
+  store.append(a.id, 'stream', { type: 'text', messageId: 'm', mode: 'delta', text: 'discarded needle' });
+  store.append(a.id, 'stream', { type: 'text', messageId: 'm', mode: 'replace', text: 'split ' });
+  store.append(a.id, 'stream', { type: 'text', messageId: 'm', mode: 'delta', text: 'needle https://example.test/needle' });
+  store.append(b.id, 'other', { type: 'user', text: 'literal 100%_value' });
+  await writeFile(path.join(store.workspace(b.id), 'needle-report.txt'), 'file content is not indexed');
+  const result = await (await request('/api/search?q=needle&limit=9')).json();
+  assert.ok(result.results.some((item: { kind: string; sessionId: string }) => item.kind === 'file' && item.sessionId === b.id));
+  assert.ok(result.results.some((item: { kind: string }) => item.kind === 'link'));
+  const phrase = await (await request('/api/search?q=split%20needle')).json(); assert.ok(phrase.results.length);
+  const replaced = await (await request('/api/search?q=discarded')).json(); assert.deepEqual(replaced.results, []);
+  const wildcard = await (await request('/api/search?q=%25_')).json(); assert.equal(wildcard.results.length, 1);
+  const injection = await (await request('/api/search?q=%27%20OR%201%3D1--')).json(); assert.deepEqual(injection.results, []);
+  const bounded = await (await request('/api/search?q=needle&limit=1')).json(); assert.equal(bounded.results.length, 1);
+});
+
+test('deletion reserves the bot throughout asynchronous dependency cleanup', async t => {
+  const { a, store, context, request } = await fixture(t);
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  context.beforeDeleteSession.add(async () => { entered(); await gate; });
+  const deleting = request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id });
+  await started;
+  try {
+    assert.equal(context.deletingSessions.has(a.id), true);
+    assert.ok(store.get(a.id));
+    assert.equal((await request(`/api/product/bots/${a.id}`, 'PATCH', { title: 'Racing update' })).status, 409);
+    assert.equal((await request(`/api/product/bots/${a.id}/memories`, 'POST', { text: 'Racing memory' })).status, 409);
+    assert.equal((await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id })).status, 409);
+  } finally { release(); }
+  assert.equal((await deleting).status, 200);
+  assert.equal(context.deletingSessions.has(a.id), false);
+  assert.equal(store.get(a.id), undefined);
+});
+
+test('failed dependency cleanup releases the deletion reservation without deleting the bot', async t => {
+  const { a, store, context, request } = await fixture(t);
+  context.beforeDeleteSession.add(async () => { throw new FeatureError(409, 'A dependency is still active.'); });
+  assert.equal((await request(`/api/product/bots/${a.id}`, 'DELETE', { confirm: a.id })).status, 409);
+  assert.equal(context.deletingSessions.has(a.id), false);
+  assert.ok(store.get(a.id));
+  assert.equal((await request(`/api/product/bots/${a.id}`, 'PATCH', { title: 'Still available' })).status, 200);
+});
+
+test('memory tier migration preserves pre-tier facts and instructions as profile entries', async t => {
+  const { a, store, request } = await fixture(t, (existing, id) => {
+    existing.db.exec(`CREATE TABLE product_memories(id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    existing.db.prepare('INSERT INTO product_memories VALUES (?,?,?,?,?,?,?)').run('old-memory', id, 'instruction', 'Keep existing role', 'user:explicit', '2026-01-01', '2026-01-01');
+  });
+  const result = await (await request(`/api/product/bots/${a.id}/memories`)).json();
+  assert.equal(result.memories[0].tier, 'profile');
+  assert.equal(result.memories[0].kind, 'instruction');
+  assert.equal(result.memories[0].text, 'Keep existing role');
+  assert.equal(store.get(a.id)?.sdkSessionId, 'existing-sdk-session');
+  const updated = await request(`/api/product/bots/${a.id}/memories/old-memory`, 'PATCH', { tier: 'log' });
+  assert.equal(updated.status, 200);
+  assert.equal(store.db.prepare('SELECT tier FROM product_memories WHERE id=?').get('old-memory')?.tier, 'log');
+});
+
+test('avatar shape/color migration keeps existing profiles with empty defaults', async t => {
+  const { a, store, request } = await fixture(t, (existing, id) => {
+    existing.db.exec(`CREATE TABLE product_sections(id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '#808080',
+      section_id TEXT REFERENCES product_sections(id) ON DELETE SET NULL, pinned INTEGER NOT NULL DEFAULT 0,
+      hidden INTEGER NOT NULL DEFAULT 0, last_read_event INTEGER NOT NULL DEFAULT 0)`);
+    existing.db.prepare('INSERT INTO product_profiles(session_id,label,avatar,color,pinned) VALUES (?,?,?,?,1)').run(id, 'Legacy label', 'AI', '#ff6700');
+  });
+  const { bot } = await (await request(`/api/product/bots/${a.id}`)).json();
+  assert.deepEqual({ label: bot.profile.label, avatar: bot.profile.avatar, color: bot.profile.color, pinned: bot.profile.pinned }, { label: 'Legacy label', avatar: 'AI', color: '#ff6700', pinned: true });
+  assert.equal(bot.profile.avatarShape, ''); assert.equal(bot.profile.avatarColor, '');
+  const updated = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'cloud', avatarColor: 'violet' })).json();
+  assert.deepEqual({ shape: updated.bot.profile.avatarShape, color: updated.bot.profile.avatarColor, label: updated.bot.profile.label }, { shape: 'cloud', color: 'violet', label: 'Legacy label' });
+  assert.deepEqual({ ...store.db.prepare('SELECT avatar_shape,avatar_color FROM product_profiles WHERE session_id=?').get(a.id) }, { avatar_shape: 'cloud', avatar_color: 'violet' });
+  const reset = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: '', avatarColor: '' })).json();
+  assert.deepEqual([reset.bot.profile.avatarShape, reset.bot.profile.avatarColor], ['', '']);
+});
+
+test('unknown avatar shapes and colors are rejected without changing the profile', async t => {
+  const { a, request } = await fixture(t);
+  await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'hex', avatarColor: 'green' });
+  for (const body of [{ avatarShape: 'pumpkin' }, { avatarShape: 'circle' }, { avatarShape: 3 }, { avatarShape: null }, { avatarColor: '#ff0000' }, { avatarColor: 'Green' }, { avatarColor: 'pink' }, { avatarShape: 'blob', avatarColor: 'teal' }]) {
+    const response = await request(`/api/product/bots/${a.id}`, 'PATCH', body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.match((await response.json()).error, /Unknown avatar/);
+  }
+  const { bot } = await (await request(`/api/product/bots/${a.id}`)).json();
+  assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarColor], ['hex', 'green']);
+});
+
+test('creating from a template installs exactly the previewed memories, bot-local skills and paused routines', async t => {
+  const { store, request } = await fixture(t, undefined, { automation: true });
+  const gallery = await (await request('/api/product/templates')).json();
+  assert.ok(gallery.templates.some((item: { id: string }) => item.id === 'bundled-daily-planner'));
+  assert.equal((await request('/api/skills', 'POST', { name: 'plan-day', instructions: 'Existing user skill' })).status, 201);
+  const { preview } = await (await request('/api/product/templates/bundled-daily-planner/revisions/1/preview')).json();
+  assert.deepEqual(preview.skills.map((skill: { installName: string }) => skill.installName), ['plan-day-2', 'review-day']);
+  assert.ok(preview.routines.every((routine: { prompt: string }) => !routine.prompt.startsWith('/plan-day ')), 'routine prompts follow renamed skills');
+  const stale = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', { expected: { skills: ['plan-day', 'review-day'] } });
+  assert.equal(stale.status, 409);
+  assert.equal(store.list().length, 2, 'a rejected install creates no bot');
+  const created = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', { title: 'My planner', expected: { skills: preview.skills.map((skill: { installName: string }) => skill.installName) } });
+  assert.equal(created.status, 201);
+  const { bot, install } = await created.json();
+  assert.equal(bot.title, 'My planner'); assert.equal(bot.profile.label, preview.profile.label);
+  assert.deepEqual({ templateId: install.templateId, revision: install.revision, state: install.state }, { templateId: 'bundled-daily-planner', revision: 1, state: 'installed' });
+  const memories = (await (await request(`/api/product/bots/${bot.id}/memories`)).json()).memories.filter((item: { sessionId: string | null }) => item.sessionId === bot.id);
+  assert.deepEqual(memories.map((item: { text: string }) => item.text).sort(), preview.memories.map((item: { text: string }) => item.text).sort());
+  const skills = (await (await request(`/api/skills?sessionId=${bot.id}`)).json()).skills.filter((skill: { sessionIds: string[] | null }) => skill.sessionIds !== null);
+  assert.deepEqual(skills.map((skill: { name: string }) => skill.name).sort(), ['plan-day-2', 'review-day']);
+  assert.ok(skills.every((skill: { sessionIds: string[] }) => skill.sessionIds.length === 1 && skill.sessionIds[0] === bot.id));
+  const routines = (await (await request(`/api/routines?sessionId=${bot.id}`)).json()).routines;
+  assert.equal(routines.length, preview.routines.length);
+  assert.ok(routines.every((routine: { enabled: boolean; nextRunAt: string | null }) => !routine.enabled && routine.nextRunAt === null), 'template routines are installed paused');
+  assert.ok(routines.some((routine: { prompt: string }) => routine.prompt.startsWith('/plan-day-2 ')));
+});
+
+test('template install over the memory limit is refused without leaving a partial bot', async t => {
+  const { root, store, request } = await fixture(t, undefined, { automation: true });
+  const insert = store.db.prepare("INSERT INTO product_memories(id,session_id,kind,tier,text,source,created_at,updated_at) VALUES (?,NULL,'fact','profile',?,'test',?,?)");
+  for (let index = 0; index < 199; index++) insert.run(`global-${index}`, `global fact ${index}`, new Date().toISOString(), new Date().toISOString());
+  const { preview } = await (await request('/api/product/templates/bundled-daily-planner/revisions/1/preview')).json();
+  assert.equal(preview.memoryCapacity.fits, false);
+  const response = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', {});
+  assert.equal(response.status, 409);
+  assert.equal(store.list().length, 2);
+  assert.equal((await (await request('/api/skills')).json()).skills.length, 0, 'no skills are installed for a refused template');
+  assert.equal((await readdir(path.join(root, 'sessions'))).length, 2);
+});
+
+test('template revisions are immutable and reference files are exported only when chosen', async t => {
+  const { store, a, request, upload } = await fixture(t, undefined, { automation: true });
+  assert.equal((await upload(`/api/product/bots/${a.id}/references?name=guide.md`, 'house style')).status, 201);
+  assert.equal((await request(`/api/product/bots/${a.id}/memories`, 'POST', { text: 'Prefers short answers' })).status, 201);
+  const first = await request('/api/product/templates', 'POST', { sessionId: a.id, description: 'Writer', category: 'writing', references: [] });
+  assert.equal(first.status, 201);
+  const { template } = await first.json();
+  assert.equal(template.currentRevision, 1); assert.equal(template.counts.references, 0);
+  const second = await (await request('/api/product/templates', 'POST', { sessionId: a.id, templateId: template.id, references: ['guide.md'], note: 'with guide' })).json();
+  assert.equal(second.template.currentRevision, 2);
+  assert.deepEqual(second.template.revisions.map((item: { revision: number }) => item.revision), [2, 1]);
+  assert.throws(() => store.db.prepare("UPDATE product_template_revisions SET note='changed' WHERE template_id=? AND revision=1").run(template.id), /immutable/);
+  assert.throws(() => store.db.prepare("UPDATE product_template_files SET name='x' WHERE template_id=?").run(template.id), /immutable/);
+  const r1 = await (await request(`/api/product/templates/${template.id}/revisions/1/export?references=1`)).json();
+  assert.deepEqual(r1.references, []); assert.equal(r1.description, 'Writer');
+  assert.deepEqual((await (await request(`/api/product/templates/${template.id}/revisions/2/export`)).json()).references, []);
+  const exported = await (await request(`/api/product/templates/${template.id}/revisions/2/export?references=1`)).text();
+  const file = JSON.parse(exported);
+  assert.deepEqual(file.references, [{ name: 'guide.md', data: Buffer.from('house style').toString('base64') }]);
+  assert.ok(!/sdkSessionId|existing-sdk-session|Existing conversation body/.test(exported), 'exports never contain session state or history');
+  const imported = await upload('/api/product/templates/import?name=writer.json', exported);
+  assert.equal(imported.status, 201);
+  const entry = (await imported.json()).template;
+  assert.equal(entry.origin, 'imported');
+  const { bot } = await (await request(`/api/product/templates/${entry.id}/revisions/1/create`, 'POST', {})).json();
+  const library = await (await request(`/api/product/bots/${bot.id}/references`)).json();
+  assert.deepEqual(library.files.map((item: { name: string }) => item.name), ['guide.md']);
+  assert.equal(await (await request(`/api/product/bots/${bot.id}/references/guide.md`)).text(), 'house style');
+  assert.equal((await request('/api/product/templates/bundled-daily-planner', 'DELETE')).status, 409);
+  assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, references: [{ name: '../x', data: 'aGk=' }] }))).status, 400);
+  assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, references: [{ name: 'x.txt', data: 'not base64!' }] }))).status, 400);
+  assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, provider: 'other' }))).status, 400);
+});
+
+test('reference library enforces name, count, size limits and stays separate from the workspace', async t => {
+  const { root, store, a, upload, request } = await fixture(t);
+  const base = `/api/product/bots/${a.id}/references`;
+  assert.equal((await upload(`${base}?name=.hidden`, 'x')).status, 400);
+  assert.equal((await upload(`${base}?name=empty.txt`, '')).status, 400);
+  assert.equal((await upload(`${base}?name=notes.txt`, 'hello')).status, 201);
+  assert.equal((await upload(`${base}?name=notes.txt`, 'again')).status, 409);
+  assert.equal((await upload(`${base}?name=big.bin`, new Uint8Array(25 * 1024 * 1024 + 1))).status, 413);
+  const dir = path.join(root, 'sessions', a.id, 'reference');
+  assert.ok(!dir.startsWith(store.workspace(a.id)));
+  for (let index = 0; index < 199; index++) await writeFile(path.join(dir, `filler-${index}.txt`), 'x');
+  assert.equal((await upload(`${base}?name=one-more.txt`, 'x')).status, 409);
+  await rm(dir, { recursive: true }); await mkdir(dir, { mode: 0o700 });
+  await writeFile(path.join(dir, 'huge.bin'), ''); await truncate(path.join(dir, 'huge.bin'), 1024 * 1024 * 1024);
+  assert.equal((await upload(`${base}?name=small.txt`, 'x')).status, 413);
+  assert.equal((await request(`${base}/huge.bin`, 'DELETE')).status, 200);
+  assert.deepEqual((await (await request(base)).json()).files, []);
+});
+
+test('reference tools return bounded UTF-8 slices and refuse links', async t => {
+  const { root, a, b, upload, context } = await fixture(t);
+  const call = { sessionId: a.id, turnId: 'turn', signal: new AbortController().signal };
+  const text = '가나다라마바사아자차카타파하 English 123\n'.repeat(4000);
+  assert.equal((await upload(`/api/product/bots/${a.id}/references?name=long.md`, text)).status, 201);
+  const read = context.tools.get('reference_read')!;
+  const json = (result: ToolResult) => { const item = result.content[0]; assert.equal(item?.type, 'text'); return JSON.parse(item?.type === 'text' ? item.text : ''); };
+  await assert.rejects(read.execute({ name: 'long.md', maxBytes: 64 * 1024 + 1 }, call), /maxBytes/);
+  let offset = 0; let assembled = ''; let pages = 0;
+  for (;;) {
+    const result = json(await read.execute({ name: 'long.md', offset, maxBytes: 1000 }, call));
+    assert.ok(result.nextOffset - offset <= 1000);
+    assembled += result.text; offset = result.nextOffset; pages++;
+    if (!result.hasMore) break;
+  }
+  assert.equal(assembled, text); assert.ok(pages > 100);
+  await assert.rejects(read.execute({ name: 'long.md' }, { ...call, sessionId: b.id }), /not found/i);
+  await writeFile(path.join(root, 'outside.txt'), 'secret');
+  await symlink(path.join(root, 'outside.txt'), path.join(root, 'sessions', a.id, 'reference', 'link.txt'));
+  await assert.rejects(read.execute({ name: 'link.txt' }, call));
+  await assert.rejects(read.execute({ name: '../workspace/x' }, call), /names/);
+  assert.equal((await upload(`/api/product/bots/${a.id}/references?name=data.bin`, new Uint8Array([0, 1, 2, 3, 255]))).status, 201);
+  const binary = json(await read.execute({ name: 'data.bin' }, call));
+  assert.equal(binary.binary, true); assert.equal(binary.text, undefined);
+  const listed = json(await context.tools.get('reference_list')!.execute({}, call));
+  assert.deepEqual(listed.files.map((file: { name: string }) => file.name).sort(), ['data.bin', 'long.md'], 'links are never listed');
+});
+
+test('deep-link staged imports install nothing until explicitly accepted', async t => {
+  const { store, request, upload } = await fixture(t, undefined, { automation: true });
+  const file = await (await request('/api/product/templates/bundled-research-analyst/revisions/1/export')).text();
+  assert.equal((await upload('/api/product/templates/staged', file)).status, 201);
+  const { staged } = await (await request('/api/product/templates/staged')).json();
+  assert.equal(staged.length, 1); assert.equal(staged[0].preview.title, '웹 리서치 분석가');
+  assert.equal(store.list().length, 2);
+  const before = (await (await request('/api/product/templates')).json()).templates.length;
+  const accepted = await request(`/api/product/templates/staged/${staged[0].id}/accept`, 'POST', {});
+  assert.equal(accepted.status, 201);
+  assert.equal((await (await request('/api/product/templates')).json()).templates.length, before + 1);
+  assert.deepEqual((await (await request('/api/product/templates/staged')).json()).staged, []);
+  assert.equal(store.list().length, 2, 'accepting adds a gallery entry; creating a bot is a separate action');
+  assert.equal((await upload('/api/product/templates/staged', 'not json')).status, 400);
+});
+
+test('the skill list transform lists only this bot’s enabled skills and steps aside for /skill prompts', async t => {
+  const { store, a, b, context, request } = await fixture(t, undefined, { automation: true });
+  for (const skill of [
+    { name: 'report', instructions: 'Build the weekly status report from the team tracker. Then mail it to the team.', sessionIds: [a.id] },
+    { name: 'paused', instructions: 'Never listed.', sessionIds: [a.id], enabled: false },
+    { name: 'other-bot', instructions: 'Only for the other bot.', sessionIds: [b.id] },
+  ]) assert.equal((await request('/api/skills', 'POST', skill)).status, 201);
+  const transform = [...context.promptTransforms].at(-1)!;
+  const listed = await transform(a.id, '보고서 만들어줘');
+  assert.equal(listed, 'Skills you have (use skills_use with the name when the request matches; "/name" also works):\n- report — Build the weekly status report from the team tracker.\n\n보고서 만들어줘');
+  const invoked = await transform(a.id, '/report this week');
+  assert.match(invoked, /^Reusable skill: \/report/);
+  assert.equal(invoked.includes('Skills you have'), false, 'a /skill prompt is expanded, not listed again');
+  assert.match(await transform(b.id, 'hi'), /- other-bot — Only for the other bot\.\n\nhi$/);
+  const plain = store.create('claude', undefined, 'No skills').session;
+  assert.equal(await transform(plain.id, 'hi'), 'hi');
+});
+
+test('reset-context clears the SDK session, records a divider event and refuses while busy', async t => {
+  const { store, a, busy, request } = await fixture(t);
+  assert.equal((await request(`/api/product/bots/${a.id}/memories`, 'POST', { text: 'kept fact' })).status, 201);
+  busy.add(a.id);
+  assert.equal((await request(`/api/sessions/${a.id}/reset-context`, 'POST', {})).status, 409);
+  assert.equal(store.get(a.id)?.sdkSessionId, 'existing-sdk-session');
+  busy.delete(a.id);
+  const response = await request(`/api/sessions/${a.id}/reset-context`, 'POST', {});
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.session.sdkSessionId, undefined);
+  assert.equal(store.get(a.id)?.sdkSessionId, undefined);
+  assert.equal(store.events(a.id).at(-1)?.type, 'context-reset');
+  assert.equal(body.event.type, 'context-reset');
+  assert.equal(store.events(a.id)[0]?.type, 'user', 'earlier history stays visible');
+  assert.deepEqual((await (await request(`/api/product/bots/${a.id}/memories`)).json()).memories.map((memory: { text: string }) => memory.text), ['kept fact']);
+});
+
+test('drag-and-drop roster order moves bots between groups and keeps their positions', async t => {
+  const { a, b, request } = await fixture(t);
+  const profileOf = async (id: string) => (await (await request(`/api/product/bots/${id}`)).json()).bot.profile;
+  assert.equal((await request('/api/product/bots/order', 'PUT', { group: 'pinned', botIds: [b.id, a.id] })).status, 200);
+  assert.deepEqual([(await profileOf(b.id)).position, (await profileOf(a.id)).position, (await profileOf(a.id)).pinned], [0, 1, true]);
+  const section = (await (await request('/api/product/sections', 'POST', { name: 'Work' })).json()).sections[0];
+  assert.equal((await request('/api/product/bots/order', 'PUT', { group: section.id, botIds: [a.id] })).status, 200);
+  const moved = await profileOf(a.id);
+  assert.deepEqual([moved.pinned, moved.sectionId, moved.position], [false, section.id, 0]);
+  assert.equal((await request('/api/product/bots/order', 'PUT', { group: 'missing', botIds: [a.id] })).status, 400);
+  assert.equal((await request('/api/product/bots/order', 'PUT', { group: 'bots', botIds: [] })).status, 400);
+});
+
+test('a 1:1 handoff answers back in the chat it came from, as the other bot\'s reply', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-handoff-'));
+  const store = new Store(root); const app = express(); app.use(express.json());
+  const submitted: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
+  const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
+    async submit(sessionId, text, options) { submitted.push({ sessionId, text, options }); return { turnId: `turn-${submitted.length}`, queued: false }; },
+    async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+  };
+  const asker = store.create('claude', undefined, '두레이').session, helper = store.create('claude', undefined, '쇼핑').session;
+  const service = installProduct(context);
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { server.close(); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const sent = await fetch(`${base}/api/product/bots/${asker.id}/handoff`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipientId: helper.id, text: '노트북 최저가 찾아줘' }) });
+  assert.equal(sent.status, 202);
+  assert.deepEqual([submitted[0]!.sessionId, submitted[0]!.options?.sourceSessionId], [helper.id, asker.id]);
+
+  const finish = (payload: Parameters<Store['append']>[2]) => { const event = store.append(helper.id, 'turn-1', payload); for (const observer of observers) observer(helper.id, event); };
+  finish({ type: 'text', messageId: 'm', text: '최저가는 120만 원입니다.', mode: 'delta' });
+  finish({ type: 'status', status: 'completed' });
+  await new Promise(resolve => setImmediate(resolve));
+  const reply = submitted[1]!;
+  assert.equal(reply.sessionId, asker.id);
+  assert.equal(reply.text, '[쇼핑의 답장]\n\n최저가는 120만 원입니다.');
+  assert.deepEqual([reply.options?.source, reply.options?.sourceSessionId], ['handoff', helper.id]);
+  finish({ type: 'status', status: 'completed' });
+  assert.equal(submitted.length, 2, 'a finished handoff answers back once');
+});

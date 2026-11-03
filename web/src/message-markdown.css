@@ -1,0 +1,22 @@
+.md-code, .md-mermaid { max-width: 100%; margin: 16px 0; border: 1px solid var(--line, #ddd); border-radius: 10px; overflow: hidden; background: var(--chrome, #fafaf9); }
+.md-code-header, .md-mermaid-bar { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 6px 3px 12px; border-bottom: 1px solid var(--line, #ddd); color: var(--secondary, #696963); font-size: 11px; user-select: none; }
+.md-code-language { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.md-code-note { color: var(--tertiary, #85857e); font-size: 11px; }
+.md-code-actions { display: flex; gap: 2px; margin-left: auto; }
+.md-code-action { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border-radius: 6px; color: inherit; font-size: 11px; }
+.md-code-action:hover { background: var(--hover, #0000000a); color: var(--ink, #222); }
+.md-code-action[aria-pressed='true'] { background: var(--selected, #0000000f); color: var(--ink, #222); }
+.md-code .md-code-body { max-height: 70vh; margin: 0; padding: 14px 16px; overflow: auto; border: 0; border-radius: 0; background: transparent; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; white-space: pre; }
+.md-code.is-wrapped .md-code-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-code .md-code-body code { padding: 0; border-radius: 0; background: transparent; color: var(--ink, #222); font: inherit; white-space: inherit; }
+.md-code-body span { color: var(--shiki-light, inherit); }
+:root[data-theme='dark'] .md-code-body span { color: var(--shiki-dark, inherit); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .md-code-body span { color: var(--shiki-dark, inherit); } }
+.md-mermaid { background: var(--pane, #fff); }
+.md-mermaid > .md-code { margin: 0; border: 0; border-radius: 0; }
+.md-mermaid-image { display: block; max-width: calc(100% - 32px); height: auto; margin: 16px auto; }
+.md-mermaid-notice { margin: 0; padding: 10px 12px; border-bottom: 1px solid var(--line, #ddd); color: var(--secondary, #696963); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-mermaid-notice.is-error { color: var(--danger, #b13d33); }
+figure.md-mermaid > .md-mermaid-notice { border-bottom: 0; }
+.katex-display { padding: 4px 0; overflow-x: auto; overflow-y: hidden; }
+.katex-error { white-space: pre-wrap; }

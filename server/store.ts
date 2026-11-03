@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { EventPayload, Provider, Session, SessionDetail, SessionEvent } from '../shared/types.js';
+
+interface SessionRow {
+  id: string; title: string; provider: Provider; model: string | null;
+  resolved_model: string | null;
+  created_at: string; updated_at: string; status: Session['status'];
+  sdk_session_id: string | null; active_turn_id: string | null;
+}
+const fromRow = (row: SessionRow): Session => ({
+  id: row.id, title: row.title, provider: row.provider, createdAt: row.created_at,
+  updatedAt: row.updated_at, status: row.status,
+  ...(row.model ? { model: row.model } : {}),
+  ...(row.resolved_model ? { resolvedModel: row.resolved_model } : {}),
+  ...(row.sdk_session_id ? { sdkSessionId: row.sdk_session_id } : {}),
+  ...(row.active_turn_id ? { activeTurnId: row.active_turn_id } : {}),
+});
+
+export class ModelChangeError extends Error {
+  readonly status = 409;
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+  constructor(readonly root: string) {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path.join(root, 'sessions.sqlite'));
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
+        sdk_session_id TEXT, active_turn_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id),
+        turn_id TEXT NOT NULL, at TEXT NOT NULL, payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
+      CREATE INDEX IF NOT EXISTS events_turn ON events(turn_id);`);
+    const columns = this.db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!columns.some(column => column.name === 'resolved_model')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN resolved_model TEXT');
+    }
+    // One-time: compact streamed deltas of turns finished before compaction existed (user_version 1).
+    const version = this.db.prepare('PRAGMA user_version').get();
+    if (!version || Number(version.user_version) < 1) {
+      const turns = this.db.prepare("SELECT DISTINCT e.session_id, e.turn_id FROM events e JOIN sessions s ON s.id = e.session_id WHERE json_extract(e.payload,'$.type') IN ('text','tool') AND e.turn_id IS NOT s.active_turn_id").all() as { session_id: string; turn_id: string }[];
+      this.db.exec('BEGIN IMMEDIATE');
+      try { for (const turn of turns) this.compactTurn(turn.session_id, turn.turn_id); this.db.exec('PRAGMA user_version = 1; COMMIT'); }
+      catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    }
+  }
+  list(): Session[] {
+    return (this.db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC').all() as unknown as SessionRow[]).map(fromRow);
+  }
+  get(id: string): Session | undefined {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as unknown as SessionRow | undefined;
+    return row && fromRow(row);
+  }
+  create(provider: Provider, model?: string, title = '새 작업'): SessionDetail {
+    const id = randomUUID();
+    const at = new Date().toISOString();
+    mkdirSync(this.workspace(id), { recursive: true, mode: 0o700 });
+    mkdirSync(this.state(id), { recursive: true, mode: 0o700 });
+    this.db.prepare('INSERT INTO sessions (id, title, provider, model, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, provider, model ?? null, at, at, 'idle');
+    return { session: this.get(id)!, events: [] };
+  }
+  setModel(id: string, model: string | undefined): { session: Session; event?: SessionEvent } {
+    const session = this.get(id);
+    if (!session) throw new Error('Session not found.');
+    if (session.status === 'running') throw new ModelChangeError('실행이 끝난 후 모델을 변경하세요.');
+    if (session.model === model) return { session };
+    const event = this.append(id, randomUUID(), { type: 'model-selection', model: model ?? null });
+    return { session: this.get(id)!, event };
+  }
+  events(id: string, after = 0): SessionEvent[] {
+    const rows = this.db.prepare('SELECT id, turn_id, at, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id').all(id, after) as unknown as { id: number; turn_id: string; at: string; payload: string }[];
+    return rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, turnId: row.turn_id, at: row.at }));
+  }
+  append(id: string, turnId: string, payload: EventPayload): SessionEvent {
+    const at = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare('INSERT INTO events(session_id, turn_id, at, payload) VALUES (?, ?, ?, ?)').run(id, turnId, at, JSON.stringify(payload));
+      if (payload.type === 'status') {
+        this.db.prepare('UPDATE sessions SET status = ?, updated_at = ?, active_turn_id = ? WHERE id = ?').run(payload.status, at, payload.status === 'running' ? turnId : null, id);
+        if (payload.status !== 'running') this.compactTurn(id, turnId);
+      } else if (payload.type === 'session') {
+        this.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(payload.sdkSessionId, id);
+      } else if (payload.type === 'model') {
+        this.db.prepare('UPDATE sessions SET resolved_model = ? WHERE id = ?').run(payload.model, id);
+      } else if (payload.type === 'model-selection') {
+        this.db.prepare('UPDATE sessions SET model = ?, resolved_model = NULL, updated_at = ? WHERE id = ?').run(payload.model, at, id);
+      } else if (payload.type === 'context-reset') {
+        this.db.prepare('UPDATE sessions SET sdk_session_id = NULL WHERE id = ?').run(id);
+      } else if (payload.type === 'user') {
+        this.db.prepare("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '새 작업' THEN ? ELSE title END WHERE id = ?").run(at, payload.text.replace(/\s+/g, ' ').slice(0, 48), id);
+      }
+      this.db.exec('COMMIT');
+      return { ...payload, id: Number(result.lastInsertRowid), turnId, at };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  /**
+   * A finished turn keeps one event per streamed message and per tool call: the first row (its id anchors reactions,
+   * threads and replies) receives the final text/state and the later delta rows are dropped. Long conversations then
+   * load and replay in a fraction of the rows.
+   */
+  compactTurn(sessionId: string, turnId: string): void {
+    const rows = this.db.prepare("SELECT id, payload FROM events WHERE session_id = ? AND turn_id = ? AND json_extract(payload,'$.type') IN ('text','tool') ORDER BY id").all(sessionId, turnId) as unknown as { id: number; payload: string }[];
+    const groups = new Map<string, { first: number; rest: number[]; payload: Record<string, unknown> }>();
+    for (const row of rows) {
+      const event = JSON.parse(row.payload) as Record<string, unknown>;
+      const key = event.type === 'text' ? `text:${String(event.messageId)}` : `tool:${String(event.toolId)}`;
+      const group = groups.get(key);
+      if (!group) { groups.set(key, { first: row.id, rest: [], payload: event }); continue; }
+      group.rest.push(row.id);
+      if (event.type === 'text') group.payload = { ...group.payload, text: event.mode === 'replace' ? event.text : `${String(group.payload.text ?? '')}${String(event.text ?? '')}`, mode: 'replace' };
+      else group.payload = { ...group.payload, ...Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined)) };
+    }
+    const update = this.db.prepare('UPDATE events SET payload = ? WHERE id = ?');
+    const remove = this.db.prepare('DELETE FROM events WHERE id = ?');
+    for (const group of groups.values()) {
+      if (!group.rest.length) continue;
+      update.run(JSON.stringify(group.payload), group.first);
+      for (const id of group.rest) remove.run(id);
+    }
+  }
+  rename(id: string, title: string): Session {
+    if (!this.get(id)) throw new Error('Session not found.');
+    this.db.prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?').run(title, new Date().toISOString(), id);
+    return this.get(id)!;
+  }
+  /** Caller owns the transaction and dependent-feature cleanup. */
+  deleteIdle(id: string): void {
+    const session = this.get(id);
+    if (!session) throw new Error('Session not found.');
+    if (session.status === 'running') throw new ModelChangeError('실행 중인 봇은 삭제할 수 없습니다.');
+    this.db.prepare('DELETE FROM events WHERE session_id = ?').run(id);
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+  }
+  workspace(id: string): string { return path.join(this.root, 'sessions', id, 'workspace'); }
+  state(id: string): string { return path.join(this.root, 'sessions', id, 'state'); }
+  close(): void { this.db.close(); }
+}

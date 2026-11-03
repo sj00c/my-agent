@@ -1,0 +1,150 @@
+/* Connections, plugin packages, mail, secrets, cards and 1Password share this Grok card language (see grok-panels.css). */
+.connections-panel { display: grid; gap: 12px; min-width: 0; color: var(--sand-text-primary); }
+.connections-panel > header h2 { margin: 0 0 4px; }
+.connections-panel form { display: grid; gap: 14px; margin-top: 4px; }
+.connector-help { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.connector-card { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 16px 18px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.connector-card > h3 { margin: 0; }
+.connector-card > p { margin: 0; }
+.connector-card > summary { margin: -4px 0; font-size: 14px; }
+.connector-card[open] > summary { margin-bottom: 8px; }
+.connector-fields { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.connector-fields p { margin: 0; font-size: 12px; }
+.connector-actions, .connector-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; }
+.connector-actions > label:not(.connector-check) { flex: 1 1 140px; }
+.connector-actions > h3 { flex: 1; margin: 0; }
+.connector-title { justify-content: space-between; }
+.connector-title h3, .connector-title strong { margin: 0; font-size: 14px; }
+.connector-title > span { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.connector-tool { display: flex !important; align-items: flex-start !important; gap: 10px; margin: 6px 0; font-size: 13px; }
+.connector-tool > span { display: grid; gap: 2px; min-width: 0; }
+.connector-tool span span { display: block; white-space: pre-wrap; color: var(--sand-text-tertiary); font-size: 12px; }
+.connector-tool-list .connector-tool span span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.connector-check > span { line-height: 18px; }
+.connector-check code { font-size: 11px; }
+.connector-address, .connector-callback { margin: 0; color: var(--sand-text-tertiary); font: 12px/18px var(--sand-font-mono); overflow-wrap: anywhere; }
+.connector-callback code { background: transparent; padding: 0; }
+.connector-error { margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-danger-soft); color: var(--sand-danger-text); font-size: 13px; }
+.catalog-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 4px 0; font-size: 12px; }
+.catalog-facts dd small { font-size: 11px; }
+.connections-panel .connector-button { display: inline-flex; align-items: center; min-height: 32px; padding: 0 14px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 13px; font-weight: var(--sand-font-weight-medium); text-decoration: none; }
+.connections-panel .connector-button:hover { background: var(--sand-fill-secondary-hover); text-decoration: none; }
+.connector-accounts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.connector-account { display: grid; gap: 8px; margin: 0; padding: 12px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.connector-account p { margin: 0; }
+.connections-panel .connector-json { min-height: 180px; font: 12px/18px var(--sand-font-mono); }
+.connector-import td.connector-address { font-size: 11px; }
+.connector-catalog { display: grid; gap: 4px; min-width: 0; }
+.connector-catalog > .connector-help { margin: 6px 0 0; }
+.connector-catalog .gk-provider-text strong .gk-badge { font-size: 10px; height: 18px; }
+.connections-panel .connector-back { justify-self: start; gap: 4px; color: var(--sand-text-secondary); }
+.connector-detail-head { display: flex; align-items: center; gap: 14px; }
+.connector-detail-head h3 { margin: 0; font-size: 17px; line-height: 24px; }
+.connector-installed-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.connector-installed-head > strong { font-size: 14px; }
+.connections-panel .connector-scope { display: flex; align-items: center; gap: 8px; font-weight: var(--sand-font-weight-regular); }
+.connections-panel .connector-scope select { width: auto; min-height: 32px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
+.connections-panel ul:not([class]) { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.connections-panel ul:not([class]) > li { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--sand-border-tertiary); }
+.connections-panel ul:not([class]) > li > button { justify-self: start; min-height: 0; padding: 0; background: transparent; color: var(--sand-text-primary); text-align: left; white-space: normal; }
+.connections-panel ul:not([class]) > li > button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+/* Connect card: consumer-style choices, guided steps, progress and result. */
+.connector-logo { flex: none; font-weight: var(--sand-font-weight-semibold); box-shadow: inset 0 0 0 1px var(--sand-border-tertiary); }
+.connect-card { gap: 14px; }
+.connect-card .connector-detail-head { align-items: flex-start; }
+.connect-card .connector-detail-head p { margin: 2px 0 0; color: var(--sand-text-secondary); font-size: 13px; line-height: 19px; }
+.connect-existing { display: grid; gap: 4px; margin: 0; padding: 8px 12px; list-style: none; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.connect-existing li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.connect-existing .connect-existing-title { color: var(--sand-text-tertiary); font-size: 12px; }
+.connect-choices { display: grid; gap: 8px; }
+.connections-panel .connect-choice { display: grid !important; grid-template-columns: auto auto minmax(0, 1fr); align-items: start !important; gap: 10px !important; margin: 0; padding: 12px 14px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); cursor: pointer; }
+.connections-panel .connect-choice[data-selected] { border-color: var(--sand-text-primary); box-shadow: 0 0 0 1px var(--sand-text-primary) inset; }
+.connect-choice > input { margin-top: 2px; }
+.connect-choice > .ci, .connect-choice > .ci-svg { margin-top: 1px; color: var(--sand-text-secondary); }
+.connect-choice > span { display: grid; gap: 2px; min-width: 0; }
+.connect-choice strong { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.connect-choice strong .gk-badge { height: 18px; font-size: 10px; }
+.connect-choice small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 17px; }
+.connect-advanced { display: grid; gap: 8px; }
+.connect-advanced > summary { color: var(--sand-text-secondary); font-weight: var(--sand-font-weight-regular); }
+.connect-advanced[open] > summary { margin-bottom: 8px; }
+.connections-panel form.connect-body { gap: 12px; margin: 0; }
+.connect-steps { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; counter-reset: connect-step; }
+.connect-steps > li { position: relative; display: grid; gap: 8px; padding-left: 34px; counter-increment: connect-step; }
+.connect-steps > li::before { content: counter(connect-step); position: absolute; left: 0; top: -1px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 12px; font-weight: var(--sand-font-weight-semibold); }
+.connect-step-title { font-size: 14px; font-weight: var(--sand-font-weight-semibold); }
+.connect-steps ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--sand-text-secondary); font-size: 12px; line-height: 18px; }
+.connect-steps .connector-button { justify-self: start; gap: 6px; }
+.connect-steps small { color: var(--sand-text-tertiary); font-size: 12px; }
+.connect-token { display: grid; gap: 6px; }
+.connect-token-field { position: relative; display: block; }
+.connections-panel .connect-token-field input { width: 100%; padding-right: 44px; font-family: var(--sand-font-mono); }
+.connect-token-field .gk-icon-button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+.connect-hint { color: var(--sand-warning-text); font-size: 12px; line-height: 17px; }
+.connect-callback-label { font-size: 12px; color: var(--sand-text-secondary); }
+.connector-copy { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 6px 6px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); border: 1px solid var(--sand-border-tertiary); }
+.connector-copy code { flex: 1; min-width: 0; padding: 0; background: transparent; font-size: 12px; overflow-wrap: anywhere; }
+.connector-copy button { flex: none; gap: 4px; min-height: 28px; }
+.connections-panel .connect-primary { justify-self: stretch; min-height: 40px; gap: 8px; font-size: 14px; }
+.connect-consent { align-items: flex-start !important; padding: 12px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); line-height: 19px !important; }
+.connect-consent input { margin-top: 2px; }
+.connect-consent code { font-size: 11px; }
+.connect-status, .connect-result { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); font-size: 13px; }
+.connect-status > div, .connect-result > div { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.connect-status span, .connect-result span { color: var(--sand-text-secondary); line-height: 18px; }
+.connect-status strong, .connect-result strong { font-size: 14px; }
+.connect-status > button, .connect-result > button { flex: none; }
+.connect-result.ok { background: var(--sand-success-soft); border-color: transparent; }
+.connect-result.ok > .ci, .connect-result.ok > .ci-svg { color: var(--sand-success-text); }
+.connect-result.error { background: var(--sand-danger-soft); border-color: transparent; }
+.connect-result.error > .ci, .connect-result.error > .ci-svg, .connect-result.error strong { color: var(--sand-danger-text); }
+.connector-details > summary, .connector-more details > summary { color: var(--sand-text-secondary); font-weight: var(--sand-font-weight-regular); }
+.connector-details code { font-size: 11px; }
+/* Permissions: three presets and an advanced per-tool list. */
+.connector-permissions { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--sand-radius-xl); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.connector-permissions-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.connector-permissions-head strong { font-size: 14px; }
+.connector-permissions-head span { color: var(--sand-text-tertiary); font-size: 12px; }
+.connector-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.connections-panel .connector-preset { display: grid !important; grid-template-columns: auto minmax(0, 1fr); align-items: start !important; gap: 8px !important; margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); cursor: pointer; }
+.connections-panel .connector-preset[data-selected] { border-color: var(--sand-text-primary); box-shadow: 0 0 0 1px var(--sand-text-primary) inset; }
+.connector-preset > input { margin-top: 2px; }
+.connector-preset > span { display: grid; gap: 4px; min-width: 0; }
+.connector-preset strong { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.connector-preset strong .gk-badge { height: 18px; font-size: 10px; }
+.connector-preset small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 17px; }
+.connector-preset .connector-preset-count { color: var(--sand-text-secondary); }
+.connector-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--sand-text-secondary); font-size: 12px; line-height: 18px; }
+.connector-note > .ci, .connector-note > .ci-svg { flex: none; margin-top: 2px; }
+.connector-tool-group { display: grid; gap: 2px; margin-top: 8px; }
+.connector-tool-group > .gk-badge { justify-self: start; }
+.connector-recommend { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-accent-soft); color: var(--sand-text-primary); font-size: 13px; line-height: 19px; }
+.connector-recommend > span { flex: 1 1 260px; }
+.connector-recommend > .ci, .connector-recommend > .ci-svg { color: var(--sand-accent-text); }
+/* Installed list: one status row per service and per account. */
+.connector-installed { gap: 12px; }
+.connector-installed-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.connector-installed-row .gk-tile { width: 40px; height: 40px; border-radius: var(--sand-radius-lg); font-size: 16px; }
+.connector-installed-text { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.connector-installed-text strong { font-size: 15px; }
+.connector-installed-text small { color: var(--sand-text-tertiary); font-size: 12px; }
+.connector-chip { flex: none; }
+.connector-chip .ci, .connector-chip .ci-svg { margin-right: 2px; }
+.connector-account-row { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.connector-account-main { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.connector-account-text { display: grid; flex: 1 1 200px; gap: 2px; min-width: 0; }
+.connector-account-text strong { font-size: 13px; }
+.connector-account-text strong small { color: var(--sand-text-tertiary); font-weight: var(--sand-font-weight-regular); }
+.connector-account-text > small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 17px; }
+.connector-account-actions { display: flex; gap: 6px; }
+.connector-account-actions button, .connector-installed .connector-actions button { gap: 6px; }
+.connector-more { display: grid; gap: 10px; padding-top: 4px; border-top: 1px solid var(--sand-border-tertiary); }
+/* Connectors that run on or talk to this Mac: badge, exact command line, env names. */
+.connector-local { display: grid; justify-items: start; gap: 4px; padding: 8px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-warning-soft, var(--sand-fill-quaternary)); }
+.connector-local .gk-badge { gap: 4px; }
+.connector-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.connector-secret-env { display: flex; gap: 6px; align-items: center; }
+.connector-secret-env input { flex: 1 1 140px; min-width: 0; }
+.connector-secret-env select { flex: 1 1 160px; min-width: 0; }
+.connector-chat-card { margin: 8px 0; border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
+@media (max-width: 600px) { .connector-card { padding: 12px 14px; } .catalog-facts { grid-template-columns: 1fr; } .connector-presets { grid-template-columns: 1fr; } }

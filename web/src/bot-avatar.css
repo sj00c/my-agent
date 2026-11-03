@@ -1,0 +1,155 @@
+/* Grok-style bot avatars. Geometry: badge base 16px, working pill 24×16, offline dot 8px, 2px avatar-surface ring, 4px overflow. */
+.grok-avatar {
+  --av-from: var(--av-light-from);
+  --av-to: var(--av-light-to);
+  --avatar-ring-color: var(--avatar-ring, var(--sand-bg-sidebar));
+  --avatar-ring-width: calc(2px * var(--avatar-scale, 1));
+  position: relative;
+  display: inline-block;
+  flex: none;
+  line-height: 0;
+  vertical-align: middle;
+}
+:root[data-theme="dark"] .grok-avatar { --av-from: var(--av-dark-from); --av-to: var(--av-dark-to); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) .grok-avatar { --av-from: var(--av-dark-from); --av-to: var(--av-dark-to); }
+}
+.grok-avatar > svg { display: block; overflow: visible; }
+.grok-avatar-from { stop-color: var(--av-from); }
+.grok-avatar-to { stop-color: var(--av-to); }
+.grok-avatar-text { font-family: var(--sand-font-sans); letter-spacing: -.02em; }
+
+.grok-avatar-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: grok-avatar-blink 7s var(--avatar-blink-delay, 0s) infinite;
+}
+@keyframes grok-avatar-blink {
+  0%, 95%, 100% { transform: scaleY(1); }
+  97% { transform: scaleY(.12); }
+}
+
+.grok-avatar-status,
+.grok-avatar-unread {
+  position: absolute;
+  box-sizing: content-box;
+  box-shadow: 0 0 0 var(--avatar-ring-width) var(--avatar-ring-color);
+}
+.grok-avatar-status {
+  right: calc(-1px * var(--avatar-scale, 1));
+  bottom: calc(-1px * var(--avatar-scale, 1));
+  width: calc(12px * var(--avatar-scale, 1));
+  height: calc(12px * var(--avatar-scale, 1));
+  border-radius: 999px;
+  background: var(--sand-success);
+}
+.grok-avatar-status.is-waiting { background: var(--sand-warning); }
+.grok-avatar-status.is-failed { background: var(--sand-danger-bright); }
+.grok-avatar-status.is-offline {
+  right: 0;
+  bottom: 0;
+  width: calc(8px * var(--avatar-scale, 1));
+  height: calc(8px * var(--avatar-scale, 1));
+  background: var(--sand-icon-quaternary);
+}
+.grok-avatar-status.is-working {
+  right: calc(-4px * var(--avatar-scale, 1));
+  display: flex;
+  gap: calc(2px * var(--avatar-scale, 1));
+  align-items: center;
+  justify-content: center;
+  width: calc(20px * var(--avatar-scale, 1));
+}
+.grok-avatar-status.is-working i {
+  width: calc(3px * var(--avatar-scale, 1));
+  height: calc(3px * var(--avatar-scale, 1));
+  border-radius: 50%;
+  background: var(--sand-text-inverted);
+  animation: grok-avatar-working 1.2s infinite ease-in-out;
+}
+.grok-avatar-status.is-working i:nth-child(2) { animation-delay: .15s; }
+.grok-avatar-status.is-working i:nth-child(3) { animation-delay: .3s; }
+@keyframes grok-avatar-working {
+  0%, 60%, 100% { opacity: .45; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(calc(-1.5px * var(--avatar-scale, 1))); }
+}
+
+.grok-avatar-unread {
+  top: calc(-4px * var(--avatar-scale, 1));
+  right: calc(-4px * var(--avatar-scale, 1));
+  min-width: calc(14px * var(--avatar-scale, 1));
+  height: calc(14px * var(--avatar-scale, 1));
+  padding: 0;
+  border-radius: 999px;
+  background: var(--sand-fill-primary);
+  color: var(--sand-text-inverted);
+  font: 600 calc(10px * var(--avatar-scale, 1)) / calc(14px * var(--avatar-scale, 1)) var(--sand-font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.grok-avatar-unread.is-double { width: calc(21px * var(--avatar-scale, 1)); }
+.grok-avatar-unread.is-wide { width: calc(30px * var(--avatar-scale, 1)); right: calc(-8px * var(--avatar-scale, 1)); }
+.grok-avatar-unread.is-dot {
+  top: calc(-1px * var(--avatar-scale, 1));
+  right: calc(-1px * var(--avatar-scale, 1));
+  min-width: 0;
+  width: calc(10px * var(--avatar-scale, 1));
+  height: calc(10px * var(--avatar-scale, 1));
+  background: var(--sand-accent-bright);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grok-avatar-eye, .grok-avatar-status.is-working i { animation: none; }
+}
+
+/* Avatar editor: preview, eight shapes (4 × 2), palette dots, image/character controls. */
+.avatar-editor { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 8px 0 4px; }
+.avatar-editor-preview { display: grid; place-items: center; width: 120px; height: 120px; }
+.avatar-editor-pop { animation: avatar-editor-pop .32s cubic-bezier(.34, 1.56, .64, 1); }
+@keyframes avatar-editor-pop { from { transform: scale(.86); } to { transform: scale(1); } }
+.avatar-editor-shapes { display: grid; grid-template-columns: repeat(4, 44px); gap: 8px 14px; justify-content: center; }
+.avatar-editor-colors { display: flex; flex-wrap: wrap; gap: 8px 10px; justify-content: center; max-width: 232px; }
+.avatar-editor-shapes button,
+.avatar-editor-colors button {
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: transparent; cursor: pointer;
+  transition: background-color .15s, box-shadow .15s;
+}
+.avatar-editor-shapes button { width: 44px; height: 44px; }
+.avatar-editor-colors button { width: 30px; height: 30px; }
+.avatar-editor-shapes button:hover { background: var(--sand-fill-secondary); }
+.avatar-editor-shapes button[aria-checked="true"] { background: var(--sand-fill-secondary); box-shadow: inset 0 0 0 2px var(--sand-border-secondary); }
+.avatar-editor-colors button {
+  --av-from: var(--av-light-from); --av-to: var(--av-light-to);
+}
+:root[data-theme="dark"] .avatar-editor-colors button { --av-from: var(--av-dark-from); --av-to: var(--av-dark-to); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) .avatar-editor-colors button { --av-from: var(--av-dark-from); --av-to: var(--av-dark-to); }
+}
+.avatar-editor-colors span {
+  width: 22px; height: 22px; border-radius: 50%; background: linear-gradient(135deg, var(--av-from), var(--av-to));
+  box-shadow: inset 0 0 0 1px var(--sand-border-tertiary);
+}
+.avatar-editor-colors button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--sand-border-primary); }
+.avatar-editor-shapes button:focus-visible,
+.avatar-editor-colors button:focus-visible { outline: 2px solid var(--sand-focus-ring); outline-offset: 2px; }
+.avatar-editor button:disabled { cursor: default; opacity: .5; }
+.avatar-editor-face { display: flex; flex-direction: column; gap: 10px; align-self: stretch; }
+.avatar-editor-face > label { display: flex; flex-direction: column; gap: 6px; margin: 0; color: var(--sand-text-secondary); font-size: 12px; line-height: 16px; }
+.avatar-editor-face input:not([type="file"]) {
+  height: 36px; padding: 0 12px; border: 1px solid var(--sand-border-secondary); border-radius: 10px;
+  background: var(--sand-bg-elevated); color: var(--sand-text-primary); font: inherit; font-size: 14px;
+}
+.avatar-editor .avatar-input {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px dashed var(--sand-border-secondary); border-radius: 12px;
+  color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; outline: none;
+}
+.avatar-editor .avatar-input:focus-visible, .avatar-editor .avatar-input.dragging { border-style: solid; border-color: var(--sand-accent-bright); }
+.avatar-editor .avatar-input label { display: inline-flex; gap: 6px; align-items: center; margin: 0; color: var(--sand-text-primary); font-size: 13px; font-weight: var(--sand-font-weight-medium); cursor: pointer; }
+.avatar-editor .avatar-input input[type="file"] { display: none; }
+.avatar-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.avatar-editor-actions button {
+  display: inline-flex; gap: 6px; align-items: center; height: 32px; padding: 0 12px; border: 0; border-radius: 999px;
+  background: var(--sand-fill-secondary); color: var(--sand-text-primary); font: inherit; font-size: 13px; cursor: pointer;
+}
+.avatar-editor-actions button:hover:not(:disabled) { background: var(--sand-fill-secondary-hover); }
+@media (prefers-reduced-motion: reduce) { .avatar-editor-pop { animation: none; } }
