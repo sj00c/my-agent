@@ -17,15 +17,25 @@ import { safeToolValue } from './approvals.js';
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
 
+/**
+ * `docker` with a hard deadline: while Docker Desktop is starting the CLI outlives execFile's own timeout (health
+ * calls with two 5 s timeouts were measured at 10–26 s), and the desktop app gives up on a health check after 12 s.
+ */
+async function docker(args: string[]): Promise<void> {
+  const call = exec('docker', args, { timeout: 4000, maxBuffer: 8192 });
+  call.catch(() => undefined);
+  await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })]);
+}
+
 async function dockerHealth(): Promise<Health['docker']> {
   try {
     // A successful image inspect proves the engine is reachable too; it takes ~20 ms versus ~100 ms for `docker info`,
     // which only runs to tell "engine unreachable" from "image missing".
-    await exec('docker', ['image', 'inspect', runnerImage, '--format', '{{.Id}}'], { timeout: 5000, maxBuffer: 8192 });
+    await docker(['image', 'inspect', runnerImage, '--format', '{{.Id}}']);
     return { available: true, imageReady: true, detail: 'Docker 실행 환경 준비됨' };
   } catch {
     try {
-      await exec('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 5000, maxBuffer: 8192 });
+      await docker(['info', '--format', '{{.ServerVersion}}']);
       return { available: true, imageReady: false, detail: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.' };
     } catch { return { available: false, imageReady: false, detail: 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.' }; }
   }

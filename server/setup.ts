@@ -726,9 +726,15 @@ export function runProcess(command: string, args: readonly string[], options: Ru
   return promise;
 }
 
+/**
+ * Starts an app the way a double-click does. On Windows Explorer launches it, so it is not a descendant of My-bot: a
+ * Docker Desktop started as our child did not survive the My-bot process tree being stopped.
+ */
 function launchDetached(command: string): void {
   try {
-    const child = spawn(command, [], { detached: true, stdio: 'ignore' });
+    const child = process.platform === 'win32'
+      ? spawn('explorer.exe', [command], { detached: true, stdio: 'ignore' })
+      : spawn(command, [], { detached: true, stdio: 'ignore' });
     child.on('error', () => undefined);
     child.unref();
   } catch { /* startDocker reports the engine never came up. */ }

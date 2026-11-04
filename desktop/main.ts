@@ -511,7 +511,14 @@ async function serverReady(): Promise<boolean> {
   }
   const sessions = response.ok ? await response.json().catch(() => null) : null;
   if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
-  const healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(12000), redirect: 'error' });
+  let healthResponse: Response;
+  try {
+    healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(12000), redirect: 'error' });
+  } catch (error) {
+    // /api/sessions already answered as My-bot; while Docker Desktop starts, health can take longer (measured 10–13 s).
+    if ((error as Error).name === 'TimeoutError') return true;
+    throw error;
+  }
   const health = healthResponse.ok ? await healthResponse.json().catch(() => null) : null;
   if (typeof health?.docker?.available !== 'boolean' || typeof health?.docker?.imageReady !== 'boolean'
     || !Array.isArray(health?.providers) || !['claude', 'codex'].every(id => health.providers.some((provider: { id?: string }) => provider?.id === id))) {
