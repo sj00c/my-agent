@@ -54,6 +54,8 @@ const WINDOWS_SDISTS = ['pyhwp==0.1b15 --hash=sha256:85146a1d0ef2a4bd356b2f15f78
 const WINDOWS_IMPORTS = ['hwpx', 'hwp5', 'lxml', 'pptx', 'openpyxl', 'fontTools', 'comtypes', 'pypdfium2', 'PIL', 'cryptography', 'olefile', 'xlsxwriter'];
 /** Bot images: build contexts (always) and, with --with-images, `docker save`-format linux/amd64 archives. */
 const DOCKER_IMAGES = [{ name: 'runner', tag: 'agent-desk-runner:local' }, { name: 'computer', tag: 'agent-desk-computer:local' }];
+/** Chromium UI locales kept in the Windows package: the app's language plus en-US, Chromium's fallback. */
+const WINDOWS_LOCALES = new Set(['ko.pak', 'en-US.pak']);
 
 // `--platform=win32 [--arch=x64]` builds the self-contained Windows folder app (also cross-built from macOS); without
 // it this script builds the macOS launcher .app on a Mac.
@@ -72,6 +74,8 @@ if (targetPlatform === 'win32') {
 } else if (targetPlatform && targetPlatform !== process.platform) {
   throw new Error(`Packaging for ${targetPlatform} from ${process.platform} is not supported.`);
 } else if (process.platform === 'darwin') {
+  // npm run desktop: the `이 Mac 앱` helper is built first (unchanged sources keep the existing build and its TCC grants).
+  if (launch) execFileSync('bash', ['native/macos-computer/build.sh'], { cwd: root, stdio: 'inherit' });
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-package-'));
   try {
     const appDirectory = path.join(staging, 'app');
@@ -182,6 +186,8 @@ async function packageWindows(arch) {
     const npm = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
     execFileSync(npm[0], [...npm.slice(1), 'install', '--omit=dev', '--os=win32', `--cpu=${arch}`, '--ignore-scripts', '--no-audit', '--no-fund', '--no-save'], { cwd: appDirectory, stdio: 'inherit', shell: npm.length === 1 && process.platform === 'win32' });
     await rm(path.join(appDirectory, 'package-lock.json'));
+    // Declaration-only packages pulled in by dependencies (@slack/* → @types/node, …) are never loaded at run time.
+    await rm(path.join(appDirectory, 'node_modules', '@types'), { recursive: true, force: true });
     if (dependencies.koffi) await access(path.join(appDirectory, 'node_modules', '@koromix', `koffi-win32-${arch}`));
     await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
@@ -194,9 +200,13 @@ async function packageWindows(arch) {
       electronVersion: require('electron/package.json').version,
       platform: 'win32',
       arch,
-      ...(icon ? { icon } : {}),
+      icon,
       win32metadata: { CompanyName: 'My-bot', FileDescription: 'My-bot', ProductName: 'My-bot', InternalName: 'My-bot', OriginalFilename: 'My-bot.exe' },
       appCopyright: 'My-bot',
+      afterExtract: [async ({ buildPath }) => {
+        const locales = path.join(buildPath, 'locales');
+        for (const file of await readdir(locales)) if (!WINDOWS_LOCALES.has(file)) await rm(path.join(locales, file));
+      }],
       // Unpacked: the server spawns Python on bundled scripts and loads native modules by path.
       asar: false,
       out: path.join(root, 'dist/native'),
@@ -380,7 +390,7 @@ async function bundleDockerImages(appDirectory, staging) {
     if (!withImages) continue;
     const archive = path.join(staging, `${name}.tar`);
     try {
-      execFileSync('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--tag', tag, '--output', `type=docker,dest=${archive}`, context], { stdio: 'inherit' });
+      execFileSync('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--build-arg', 'AGENT_DESK_APT_MIRROR', '--tag', tag, '--output', `type=docker,dest=${archive}`, context], { stdio: 'inherit' });
     } catch (error) {
       throw new Error(`docker buildx build of ${tag} for linux/amd64 failed (${String(error.message).split('\n')[0]}); --with-images needs Docker with buildx and linux/amd64 emulation.`);
     }
@@ -393,7 +403,7 @@ async function bundleDockerImages(appDirectory, staging) {
 
 /** Build-context sources of a Dockerfile's COPY/ADD instructions (not stage copies), relative to the repository root. */
 function dockerCopySources(dockerfile) {
-  return dockerfile.split('\n').flatMap(line => {
+  return dockerfile.split(/\r?\n/).flatMap(line => {
     const match = /^\s*(?:COPY|ADD)\s+(.+)$/i.exec(line);
     if (!match) return [];
     const words = match[1].trim().split(/\s+/);
@@ -433,18 +443,26 @@ function serverDependencies(source, metadata) {
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-/** A PNG-entry .ico built with sips (macOS build hosts); elsewhere the default Electron icon is kept, with a warning. */
+/** A PNG-entry .ico of web/public/my-bot.png, resized by Electron's nativeImage so any build host can produce it. */
 async function windowsIcon(staging) {
-  if (process.platform !== 'darwin') {
-    console.warn('Windows icon not generated (needs sips on a macOS build host); packaging with the default Electron icon.');
-    return undefined;
-  }
+  const sizes = [16, 24, 32, 48, 64, 128, 256];
+  const script = path.join(staging, 'icon-sizes.cjs');
+  await writeFile(script, [
+    "const { app, nativeImage } = require('electron');",
+    "const { writeFileSync } = require('node:fs');",
+    'app.whenReady().then(() => {',
+    `  const image = nativeImage.createFromPath(${JSON.stringify(path.join(root, 'web/public/my-bot.png'))});`,
+    "  if (image.isEmpty()) { console.error('web/public/my-bot.png could not be decoded.'); app.exit(1); return; }",
+    `  for (const size of ${JSON.stringify(sizes)}) writeFileSync(${JSON.stringify(staging)} + '/icon-' + size + '.png', image.resize({ width: size, height: size, quality: 'best' }).toPNG());`,
+    '  app.exit(0);',
+    '});',
+    '',
+  ].join('\n'));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  execFileSync(require('electron'), [script], { env, stdio: 'inherit' });
   const images = [];
-  for (const size of [16, 24, 32, 48, 64, 128, 256]) {
-    const file = path.join(staging, `icon-${size}.png`);
-    execFileSync('/usr/bin/sips', ['-z', String(size), String(size), path.join(root, 'web/public/my-bot.png'), '--out', file], { stdio: 'pipe' });
-    images.push({ size, png: await readFile(file) });
-  }
+  for (const size of sizes) images.push({ size, png: await readFile(path.join(staging, `icon-${size}.png`)) });
   const header = Buffer.alloc(6 + 16 * images.length);
   header.writeUInt16LE(1, 2);
   header.writeUInt16LE(images.length, 4);

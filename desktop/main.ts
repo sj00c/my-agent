@@ -635,14 +635,22 @@ async function openExternal(value: string): Promise<void> {
   } catch { /* Invalid or unsupported external URLs stay blocked. */ }
 }
 
+/**
+ * Windows/Linux: the window controls are drawn over the app's own 52px header row (as macOS's inset traffic lights
+ * are), so no separate title bar or menu bar row; menu accelerators stay registered. Symbols follow the app theme.
+ */
+function titleBarOverlay(): Electron.TitleBarOverlay {
+  return { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#ececec' : '#1f1f1f', height: 52 };
+}
+
 function showMain(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     rendererReady = false;
     commandReady = false;
     mainWindow = new BrowserWindow({
       title: 'My-bot', icon: path.join(root, 'dist/web/my-bot.png'), width: 1220, height: 850, minWidth: 760, minHeight: 540, show: false,
-      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-      trafficLightPosition: { x: 18, y: 20 },
+      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+      ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 20 } } : { titleBarOverlay: titleBarOverlay() }),
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
       webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
     });
@@ -1085,6 +1093,7 @@ if (!app.requestSingleInstanceLock()) {
     app.dock?.setIcon(path.join(root, 'dist/web/my-bot.png'));
     if (standalone && process.platform === 'win32') registerWindowsShortcut();
     registerIPC();
+    if (process.platform !== 'darwin') nativeTheme.on('updated', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitleBarOverlay(titleBarOverlay()); });
     if (app.isPackaged && !app.isDefaultProtocolClient(deepLinkScheme)) app.setAsDefaultProtocolClient(deepLinkScheme);
     await ensureServer();
     if (quitting) return;

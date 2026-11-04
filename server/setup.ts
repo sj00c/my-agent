@@ -138,6 +138,16 @@ async function probeDocker(deps: SetupDeps): Promise<DockerProbe> {
   return { cli: info.code !== null, running: info.code === 0 && Boolean(version), installed: info.code !== null || Boolean(app && deps.exists(app)), version, app };
 }
 
+/** winget answers, also when App Installer's alias folder is missing from PATH (managed PCs sometimes drop it). */
+async function probeWinget(deps: SetupDeps): Promise<boolean> {
+  if ((await deps.run('winget', ['--version'], { timeout: 15_000 })).code === 0) return true;
+  if (deps.platform !== 'win32' || !deps.env.LOCALAPPDATA) return false;
+  const apps = path.win32.join(deps.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps');
+  if (!deps.exists(path.win32.join(apps, 'winget.exe'))) return false;
+  deps.env.PATH = `${deps.env.PATH ?? ''};${apps}`;
+  return (await deps.run('winget', ['--version'], { timeout: 15_000 })).code === 0;
+}
+
 function checkDocker(deps: SetupDeps, docker: DockerProbe, winget: () => Promise<boolean>): Promise<Checked> | Checked {
   const label = 'Docker Desktop';
   if (docker.running) return { item: item('docker', label, 'ok', `Docker 엔진 ${docker.version} 실행 중`) };
@@ -213,15 +223,20 @@ async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> 
 }
 
 type ImageSource = { kind: 'load'; archive: string } | { kind: 'build'; args: string[] };
-/** Bundled image archive, else a bundled build context, else the repository Dockerfile (npm run runner:build). */
-export function imageSource(deps: Pick<SetupDeps, 'exists' | 'resources' | 'images'>, kind: ImageKind): ImageSource | undefined {
+/**
+ * Bundled image archive, else a bundled build context, else the repository Dockerfile (npm run runner:build). Builds
+ * pass AGENT_DESK_APT_MIRROR (a Debian mirror host for networks that block deb.debian.org) when it is set.
+ */
+export function imageSource(deps: Pick<SetupDeps, 'env' | 'exists' | 'resources' | 'images'>, kind: ImageKind): ImageSource | undefined {
   const archive = deps.resources('images', `agent-desk-${kind}.tar.gz`);
   if (deps.exists(archive)) return { kind: 'load', archive };
   const image = deps.images[kind];
+  const mirror = deps.env.AGENT_DESK_APT_MIRROR?.trim();
+  const build = ['build', ...(mirror ? ['--build-arg', `AGENT_DESK_APT_MIRROR=${mirror}`] : []), '-t', image];
   const context = deps.resources('docker-contexts', kind);
-  if (deps.exists(deps.resources('docker-contexts', kind, 'Dockerfile'))) return { kind: 'build', args: ['build', '-t', image, context] };
+  if (deps.exists(deps.resources('docker-contexts', kind, 'Dockerfile'))) return { kind: 'build', args: [...build, context] };
   const dockerfile = deps.resources(kind, 'Dockerfile');
-  if (deps.exists(dockerfile) && deps.exists(deps.resources('package.json'))) return { kind: 'build', args: ['build', '-t', image, '-f', dockerfile, deps.resources()] };
+  if (deps.exists(dockerfile) && deps.exists(deps.resources('package.json'))) return { kind: 'build', args: [...build, '-f', dockerfile, deps.resources()] };
   return undefined;
 }
 
@@ -439,7 +454,7 @@ export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>
   const docker = want('docker') || want('wsl') || want('images') ? await probeDocker(deps) : undefined;
   const claudeCli = want('claude-cli') || want('accounts') ? await deps.findCli('claude') : undefined;
   let wingetProbe: Promise<boolean> | undefined;
-  const winget = () => wingetProbe ??= deps.run('winget', ['--version'], { timeout: 15_000 }).then(result => result.code === 0);
+  const winget = () => wingetProbe ??= probeWinget(deps);
   const [dockerItem, wsl, images, python, hancom, office, cli, accounts] = await Promise.all([
     want('docker') ? checkDocker(deps, docker!, winget) : undefined,
     want('wsl') && windows ? checkWsl(deps, docker!) : undefined,

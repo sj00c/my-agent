@@ -13,6 +13,8 @@ npm run computer:build   # 브라우저 컴퓨터를 쓸 때만
 npm run desktop
 ```
 
+`deb.debian.org`를 막는 네트워크에서는 `/debian`과 `/debian-security`를 모두 제공하는 미러 호스트를 `AGENT_DESK_APT_MIRROR`(예: `ftp.kr.debian.org`)로 지정하세요. `runner:build`·`computer:build`, 앱의 **한 번에 준비** 이미지 단계, `--with-images` 빌드가 이 값을 Docker 빌드 인자로 넘깁니다. 비우면 이미지 기본 저장소를 씁니다.
+
 데스크톱 명령은 빌드 후 macOS에서 이름과 Dock 아이콘이 적용된 `dist/native/My-bot-darwin-<아키텍처>/My-bot.app`을 만들고 실행합니다. macOS에서는 `npm run native:build`로 `이 Mac 앱` helper도 함께 빌드해 번들의 `Contents/Helpers`에 넣습니다(소스가 바뀌지 않으면 재빌드하지 않아 권한 허용이 유지됨). 빌드된 코드로 앱 번들만 만들려면 `npm run desktop:package`를 사용하세요. 이 번들은 현재 프로젝트와 설치된 Node.js를 사용하는 로컬 실행 앱이므로 프로젝트 폴더를 유지해야 합니다. Finder에서 직접 열어도 빌드 당시의 Node.js와 명령 검색 경로를 사용합니다. 다른 운영체제에서는 기존 Electron 실행 경로를 사용합니다.
 
 같은 프로젝트의 로컬 서버가 있으면 검증 후 재사용하고, 없으면 직접 시작합니다. 앱 종료 시 직접 시작한 서버만 종료합니다. 앱 번들에는 계정 정보나 대화·작업 폴더를 복사하지 않습니다.
@@ -23,9 +25,11 @@ SDK 실행기나 SDK 의존성을 바꾸면 `npm run runner:build`로 이미지�
 
 ### Windows (x64) 패키지
 
-`npm run desktop:package:win`은 빌드 후 `dist/native/My-bot-win32-x64/` 폴더 앱을 만듭니다(macOS에서도 교차 빌드 가능, 아이콘 생성은 macOS 빌드 호스트의 `sips` 사용). 폴더를 Windows PC에 복사하고 `My-bot.exe`를 실행하세요. macOS 실행 앱과 달리 **자체 포함형**입니다: 서버는 Electron에 내장된 Node(`ELECTRON_RUN_AS_NODE`)로 실행되어 Node.js 설치가 필요 없고, `resources/app`에 빌드 결과·서버 자산(`server/office-form`, `server/hwp-report`)·서버가 import하는 운영 의존성(잠금 파일 버전, Windows용 바이너리)만 담습니다. 데이터는 `%APPDATA%\My-bot\data`(또는 `AGENT_DESK_DATA_DIR`)에 저장되며 서버의 작업 폴더도 이 경로입니다(`.env`를 여기에 둘 수 있음). 첫 실행 시 알림 표시를 위해 시작 메뉴 바로가기(`My-bot.lnk`)를 만들거나 갱신합니다. 설치 프로그램(MSI/NSIS)과 코드 서명은 아직 없습니다.
+`npm run desktop:package:win`은 빌드 후 `dist/native/My-bot-win32-x64/` 폴더 앱을 만듭니다(macOS에서도 교차 빌드 가능, 아이콘은 Electron `nativeImage`로 `web/public/my-bot.png`에서 생성). 폴더를 Windows PC에 복사하고 `My-bot.exe`를 실행하세요. macOS 실행 앱과 달리 **자체 포함형**입니다: 서버는 Electron에 내장된 Node(`ELECTRON_RUN_AS_NODE`)로 실행되어 Node.js 설치가 필요 없고, `resources/app`에 빌드 결과·서버 자산(`server/office-form`, `server/hwp-report`)·서버가 import하는 운영 의존성(잠금 파일 버전, Windows용 바이너리, 타입 선언 `@types` 제외)만 담습니다. Chromium UI 언어 파일은 `ko`와 기본값 `en-US`만 남깁니다. 데이터는 `%APPDATA%\My-bot\data`(또는 `AGENT_DESK_DATA_DIR`)에 저장되며 서버의 작업 폴더도 이 경로입니다(`.env`를 여기에 둘 수 있음). 첫 실행 시 알림 표시를 위해 시작 메뉴 바로가기(`My-bot.lnk`)를 만들거나 갱신합니다. 설치 프로그램(MSI/NSIS)과 코드 서명은 아직 없습니다.
 
-패키지에는 PC에서 따로 설치하지 않아도 되도록 다음이 함께 들어갑니다(내려받은 파일은 저장소 밖 빌드 캐시 `~/Library/Caches/My-bot/build`, Windows `%LOCALAPPDATA%\My-bot\build`, 그 밖 `~/.cache/my-bot/build` 또는 `MYBOT_BUILD_CACHE`에 보관).
+Windows·Linux 메인 창에는 별도 제목 표시줄과 메뉴 줄이 없습니다. macOS의 인셋 신호등 버튼처럼 최소화·최대화·닫기 버튼을 앱의 52px 머리글 오른쪽 끝에 겹쳐 그리고(`titleBarOverlay`, 기호 색은 앱 테마를 따름), 오른쪽 끝에 닿는 머리글(대화·정보 패널·스레드)은 Window Controls Overlay `env(titlebar-area-*)` 값만큼 비워 둡니다. 렌더러는 `agentDeskDesktop.platform`으로 `desktop-<플랫폼>` 클래스를 붙이고, 신호등 자리(왼쪽 80px)는 macOS에서만 비웁니다.
+
+패키지에는 PC에서 따로 설치하지 않아도 되도록 다음이 함께 들어갑니다(내려받은 파일은 저장소 밖 빌드 캐시 `~/Library/Caches/My-bot/build`, Windows `%LOCALAPPDATA%\My-bot\build`, 그 밖 `~/.cache/my-bot/build` 또는 `MYBOT_BUILD_CACHE`에 보관). 패키지 스크립트는 `node --use-system-ca`로 실행해 사내 TLS 검사 인증서처럼 운영체제에 등록된 인증서를 신뢰합니다.
 
 - **Python** `resources/app/python/`: python.org Windows 임베드형 CPython 3.12.10 x64(버전·SHA-256 고정, Windows on Arm은 x64 에뮬레이션으로 실행)와 양식 채우기·HWP 보고서 엔진 의존성 — python-hwpx, pyhwp(`hwp5`), lxml, python-pptx, openpyxl, fontTools, comtypes(COM, pywin32 대신), pypdfium2와 그 의존성(Pillow, cryptography, cffi, olefile, XlsxWriter 등) — 을 `Lib\site-packages`에 미리 풀어 둡니다. `desktop/package.mjs`의 고정 목록(버전 + SHA-256)을 빌드 호스트의 pip(`MYBOT_BUILD_PYTHON`, 기본 `python3`)로 `pip download --platform win_amd64 --python-version 3.12 --only-binary=:all: --require-hashes` 받고, wheel이 없는 순수 Python 패키지(pyhwp)는 한 번 `py3-none-any` wheel로 빌드합니다. win_amd64·none-any wheel이 없거나 고정되지 않은 의존성이 생기면 빌드가 실패합니다. Windows 서버는 이 `python.exe`를 가장 먼저 찾고, 없으면 설치된 python.org Python·`py`·PATH 순으로 찾습니다. pyhwp는 AGPL-3.0-or-later입니다(기존 의존성, 배포 시 소스 제공 의무 확인).
 - **봇 이미지 빌드 컨텍스트** `resources/app/docker-contexts/runner`, `…/computer`: 각 Dockerfile이 COPY하는 저장소 파일만 같은 경로로 담고 Dockerfile은 컨텍스트 루트에 둡니다. PC에서 `docker build -t agent-desk-runner:local <컨텍스트>`(브라우저 컴퓨터는 `agent-desk-computer:local`)로 이미지를 만들 수 있습니다.
@@ -175,6 +179,7 @@ Claude 봇은 `mybot` 도구(약 150개, 정의만 약 4만 토큰)를 매 요�
 | `AGENT_DESK_RUNNER_IMAGE` | `agent-desk-runner:local` | 로컬 실행 이미지 |
 | `AGENT_DESK_CODEX_AUTH_FILE` | `~/.codex/auth.json` | Codex 로그인 파일 또는 `none` |
 | `AGENT_DESK_COMPUTER_IMAGE` | `agent-desk-computer:local` | 브라우저 컴퓨터 이미지 |
+| `AGENT_DESK_APT_MIRROR` | 없음 | 봇 이미지 빌드에 쓸 Debian 미러 호스트(`/debian`, `/debian-security` 제공). `deb.debian.org`가 막힌 네트워크용 |
 | `MYBOT_WHISPER_BIN` | Homebrew `whisper-cli` | 받아쓰기 엔진 절대 경로. 모델은 `<데이터 경로>/voice/ggml-base.bin` |
 | `MYBOT_RESOURCES_DIR` | 현재 작업 폴더 | 서버 자산(`server/office-form`, `server/hwp-report`, `dist/web`; Windows 패키지는 `python`, `docker-contexts`, `images`도)의 루트. Windows 패키지 앱이 `resources/app`으로 설정 |
 
@@ -194,7 +199,7 @@ SDK 상태에 자격정보가 저장되므로 `.agent-desk`를 소스 저장소�
 로딩 구조:
 - 메인 창과 바탕화면 패널은 서로 다른 번들을 불러옵니다(`web/src/main.tsx`의 분리된 `import()` 두 개). 스타일시트는 순서가 결과를 바꾸므로 모두 `main.tsx`에서 원래 순서대로 불러오며, 새 컴포넌트 스타일시트는 그 목록에 추가해야 합니다(`server/web-styles.test.ts`가 확인).
 - 수식(KaTeX)은 수식이 들어 있을 수 있는 메시지가 처음 나올 때, PDF 미리보기(pdf.js)는 처음 열 때 불러옵니다. zod 스키마는 서버 전용(`server/automation.ts`)입니다.
-- 상태 확인(`/api/health`, 턴 시작 전 확인 포함)은 `docker image inspect`를 먼저 쓰고 실패할 때만 `docker info`로 원인을 가립니다. 실행기는 사용하는 제공자의 SDK와, 도구를 쓰는 턴에만 MCP 브리지를 불러옵니다(반영하려면 `npm run runner:build`).
+- 상태 확인(`/api/health`, 턴 시작 전 확인 포함)은 `docker image inspect`를 먼저 쓰고 실패할 때만 `docker info`로 원인을 가립니다. 실행기는 사용하는 제공자의 SDK와, 도구를 쓰는 턴에만 MCP 브리지를 불러옵니다(반영하려면 `npm run runner:build`). 실행기 이미지에는 `runner.mjs`가 import하는 패키지(esbuild 메타파일 기준, `runner/install-runtime.mjs`)와 그 잠금 파일 의존성만 설치하고, musl용 SDK 바이너리는 지웁니다.
 
 `npm test`는 OAuth·자격정보 경계, 모델 변경, 파일 경로·링크·원자적 복사, Office 압축 폭탄·범위 확장, 시각 문서 CSP, 승인 규칙 우선순위·만료·마스킹·편집 입력 바인딩·이미지 데이터 보존, 대기열 취소·재시작, 삭제 예약, 스레드 맥락·정리, 템플릿 설치·참고 자료 한도, 커넥터 자격정보 반사·OAuth 재시도·플러그인 수명주기, 이벤트 중복 제거·Slack 스레드 연결, 카드·웹 로그인·1Password·메일 마스킹과 승인 전 미해석, Mac 앱 동의·차단 목록·오래된 대상, 브라우저 카드 입력·보안 키 출처 바인딩, 웹 로그인 입력란 탐지·제출·출처 불일치 거절(이 Mac에 Chrome/Chromium이 있으면 로컬 테스트 페이지에서 실제로 확인, 없으면 건너뜀), 비밀값 경쟁 조건, 등록된 모든 기본 도구의 기능 묶음 분류·꺼진 묶음의 목록 제외와 호출 거절, 스킬 목록 주입, 모델 기억 새로 시작을 확인합니다. `npm run build`는 TypeScript 검사와 프런트엔드/서버/데스크톱 빌드를 수행합니다.
 

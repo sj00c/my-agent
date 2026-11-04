@@ -13,6 +13,7 @@ if (process.argv.includes('--my-bot-capture-overlay')) {
   contextBridge.exposeInMainWorld('agentDeskCapture', capture);
 } else {
   const bridge: DesktopBridge = {
+    platform: process.platform,
     readState: () => ipcRenderer.invoke('desktop:readState'),
     mount: (sessionId: string) => ipcRenderer.invoke('desktop:mount', sessionId),
     unmount: () => ipcRenderer.invoke('desktop:unmount'),

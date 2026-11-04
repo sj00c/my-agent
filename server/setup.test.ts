@@ -96,6 +96,16 @@ test('Windows without winget falls back to the official Docker download guide', 
   assert.match(docker.fix?.url ?? '', /^https:\/\/docs\.docker\.com\//);
 });
 
+test('winget missing from PATH is found in the App Installer alias folder', async () => {
+  const apps = 'C:\\Users\\kim\\AppData\\Local\\Microsoft\\WindowsApps';
+  const env = { PATH: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\kim\\AppData\\Local' };
+  const { setup } = fake('win32', { winget: () => env.PATH.includes(apps) ? ok('v1.29') : fail(null, 'ENOENT'), wsl: () => fail(), reg: () => fail(), ...allPython },
+    { env, files: [`${apps}\\winget.exe`], findCli: async () => undefined });
+  const { items } = await setup.status(true);
+  assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
+  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'consent', label: 'Claude Code 설치 (winget)' });
+});
+
 test('Docker Desktop install runs the exact winget command and accepts reboot-required as installed', async () => {
   const { setup, of } = fake('win32', { winget: args => args[0] === '--version' ? ok('v1.9') : { code: 0x8A150109, stdout: '', stderr: '' }, wsl: () => fail(), reg: () => fail(), ...allPython });
   const started = await setup.fix('docker');
@@ -201,6 +211,26 @@ test('bot images load bundled archives first, then build from bundled contexts',
     ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
     ['build', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
   ]);
+});
+
+test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', async () => {
+  const env = { PATH: 'C:\\Windows', AGENT_DESK_APT_MIRROR: ' ftp.kr.debian.org ' };
+  const { setup, of } = fake('win32', {
+    docker: args => args[0] === 'info' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
+    reg: () => fail(), ...allPython,
+  }, { env, files: ['/res/images/agent-desk-runner.tar.gz', '/res/docker-contexts/computer/Dockerfile'] });
+  await setup.fix('images');
+  await setup.settled('images');
+  assert.deepEqual(of('docker').filter(args => args[0] === 'load' || args[0] === 'build'), [
+    ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
+    ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
+  ]);
+
+  const dev = fake('darwin', { docker: args => args[0] === 'info' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok()) : ok(), ...allPython },
+    { env, files: ['/res/computer/Dockerfile', '/res/package.json'] });
+  await dev.setup.fix('images');
+  await dev.setup.settled('images');
+  assert.deepEqual(dev.of('docker').at(-1), ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
 });
 
 test('a loaded archive is retagged when the image name is overridden', async () => {

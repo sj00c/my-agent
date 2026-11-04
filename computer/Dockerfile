@@ -1,5 +1,9 @@
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends chromium python3 ca-certificates fonts-noto-core fonts-noto-cjk tini \
+# Debian mirror host serving /debian and /debian-security (e.g. ftp.kr.debian.org) for networks that block
+# deb.debian.org; empty keeps the image's default sources.
+ARG AGENT_DESK_APT_MIRROR=
+RUN if [ -n "$AGENT_DESK_APT_MIRROR" ]; then sed -i "s#deb.debian.org#$AGENT_DESK_APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi \
+    && apt-get update && apt-get install -y --no-install-recommends chromium python3 ca-certificates fonts-noto-core fonts-noto-cjk tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 browser && useradd --uid 1000 --gid browser --create-home browser \
     && mkdir /profile /workspace && chown browser:browser /profile /workspace

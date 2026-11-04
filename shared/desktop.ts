@@ -44,6 +44,8 @@ export type DesktopCaptureResult =
   | { status: 'error'; reason: 'permission' | 'unsupported' | 'busy' | 'failed'; message: string };
 
 export interface DesktopBridge {
+  /** process.platform of the desktop app; the renderer leaves room for that platform's window controls. */
+  readonly platform: NodeJS.Platform;
   readState(): Promise<DesktopState>;
   mount(sessionId: string): Promise<void>;
   unmount(): Promise<void>;

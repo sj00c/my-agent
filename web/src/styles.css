@@ -64,7 +64,7 @@ kbd { font: inherit; }
 .app-shell > .sidebar.is-open { position: fixed; z-index: 30; inset: 0 auto 0 0; max-width: calc(100vw - 48px); box-shadow: var(--sand-shadow-modal); }
 .app-shell.mobile > .sidebar:not(.is-open) { display: none; }
 .sidebar-header { display: flex; align-items: center; flex-shrink: 0; gap: 2px; height: 52px; padding: 0 10px; -webkit-app-region: drag; }
-.desktop-app .sidebar-header { padding-left: 80px; }
+.desktop-darwin .sidebar-header { padding-left: 80px; }
 .sidebar-header > button { -webkit-app-region: no-drag; }
 .sidebar-header-spacer { flex: 1; }
 .sidebar-search { display: flex; align-items: center; flex-shrink: 0; gap: 8px; height: 32px; margin: 0 10px 6px; padding: 0 10px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); color: var(--sand-text-tertiary); font-size: 13px; text-align: left; }
@@ -128,7 +128,7 @@ kbd { font: inherit; }
 
 /* Compact 88px rail: avatars only, actions as icon buttons. */
 .sidebar.compact .sidebar-header { flex-direction: column; justify-content: flex-start; height: auto; padding: 10px 0 6px; gap: 4px; }
-.desktop-app .sidebar.compact .sidebar-header { padding-top: 46px; }
+.desktop-darwin .sidebar.compact .sidebar-header { padding-top: 46px; }
 .sidebar.compact .sidebar-header-spacer { display: none; }
 .sidebar.compact .roster { padding: 4px 0 8px; scrollbar-width: none; }
 .rail-group { display: flex; flex-direction: column; align-items: center; gap: 2px; }
@@ -148,8 +148,17 @@ kbd { font: inherit; }
 /* ── Main pane ───────────────────────────────────────────────────────────── */
 .main-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sand-bg-pane); }
 .chat-header { display: flex; align-items: center; flex-shrink: 0; gap: 6px; height: 52px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--sand-border-quaternary); -webkit-app-region: drag; }
-.desktop-app.mobile .chat-header { padding-left: 80px; }
+.desktop-darwin.mobile .chat-header { padding-left: 80px; }
 .chat-header button, .chat-header .chat-model { -webkit-app-region: no-drag; }
+/* Windows/Linux: the window controls overlay the right end of the 52px header row (titleBarOverlay); the Window
+   Controls Overlay env() values give their width, so the header that reaches the right edge leaves room for them. */
+.desktop-app:not(.desktop-darwin) { --window-controls: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); }
+.desktop-app:not(.desktop-darwin):not(.details-open) .chat-header,
+.desktop-app:not(.desktop-darwin).details-overlay .chat-header { padding-right: calc(12px + var(--window-controls)); }
+.desktop-app:not(.desktop-darwin) .bot-pane-head { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; padding-right: calc(12px + var(--window-controls)); }
+.desktop-app:not(.desktop-darwin) .bot-pane-head h2 { text-align: left; }
+.desktop-app:not(.desktop-darwin):not(.details-open) .thread-heading,
+.desktop-app:not(.desktop-darwin).details-overlay .thread-heading { padding-right: calc(10px + var(--window-controls)); }
 .chat-title { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 50%; height: 32px; padding: 0 8px 0 4px; border-radius: var(--sand-radius-lg); color: var(--sand-text-primary); font-size: 14px; line-height: 20px; font-weight: var(--sand-font-weight-semibold); }
 button.chat-title:hover { background: var(--sand-hover); }
 .chat-title > span:not(.ci) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

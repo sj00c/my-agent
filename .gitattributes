@@ -1,0 +1,4 @@
+# Files executed inside the Linux bot images keep LF on every checkout (Windows core.autocrlf would turn
+# `#!/bin/sh` into `#!/bin/sh\r`, which the container cannot exec).
+*.sh text eol=lf
+Dockerfile text eol=lf
