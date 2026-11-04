@@ -83,7 +83,7 @@ test('fresh Windows PC: Docker/WSL missing with consent installs, bundled Python
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
   assert.equal(byId(items, 'wsl').fix?.kind, 'consent');
   assert.equal(byId(items, 'images').fix, undefined, 'images wait for Docker');
-  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'consent', label: 'Claude Code 설치 (winget)' });
+  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'auto', label: 'Claude Code 설치 (winget)' });
   assert.deepEqual(byId(items, 'accounts').fix, { kind: 'manual', label: 'Claude Code 설치 후 로그인 화면 열기', target: 'accounts' });
   assert.match(byId(items, 'accounts').detail, /먼저 위의 "Claude Code \(로그인용\)"을 설치/);
   assert.deepEqual(blockingItems(items).map(entry => entry.id), ['docker', 'wsl', 'images', 'accounts']);
@@ -103,7 +103,7 @@ test('winget missing from PATH is found in the App Installer alias folder', asyn
     { env, files: [`${apps}\\winget.exe`], findCli: async () => undefined });
   const { items } = await setup.status(true);
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
-  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'consent', label: 'Claude Code 설치 (winget)' });
+  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'auto', label: 'Claude Code 설치 (winget)' });
 });
 
 test('Docker Desktop install runs the exact winget command and accepts reboot-required as installed', async () => {
@@ -564,26 +564,39 @@ test('한 번에 준비 runs missing steps in dependency order, skips ok items, 
   for (const id of ['docker', 'images', 'python', 'claude-cli'] as const) assert.equal(byId(status.items, id).state, 'ok');
 });
 
-test('한 번에 준비 stops for a reboot after WSL and Docker installs and resumes from the first item not ok', async () => {
+test('한 번에 준비 runs the WSL and Docker installs back to back, asks for one restart, and the app resumes by itself', async () => {
   const { setup, order, reboot } = windowsPc({ wsl: 'missing', docker: 'missing', images: false });
   await setup.fixAll();
   const first = await setup.runSettled();
   assert.equal(first?.state, 'restart');
-  assert.deepEqual(first?.ran, ['wsl']);
-  assert.match(first?.message ?? '', /재부팅.*'한 번에 준비'를 다시 누르면 이어서 진행/);
+  assert.deepEqual(first?.ran, ['wsl', 'docker'], 'Docker installs before the restart; image loading waits for the engine');
+  assert.match(first?.message ?? '', /WSL 2.*Docker Desktop 설치를 마쳤습니다.*다시 시작.*My-bot을 열면 남은 준비를 이어서 진행/);
 
   reboot();
-  await setup.fixAll();
+  const resumed = await setup.autoPrepare();
+  assert.equal(resumed?.state, 'running');
   const second = await setup.runSettled();
-  assert.equal(second?.state, 'restart');
-  assert.deepEqual(second?.ran, ['docker'], 'WSL is ok now and is not repeated');
-
-  reboot();
-  await setup.fixAll();
-  const third = await setup.runSettled();
-  assert.equal(third?.state, 'done');
-  assert.deepEqual(third?.ran, ['docker', 'images']);
+  assert.equal(second?.state, 'done');
+  assert.deepEqual(second?.ran, ['docker', 'images'], 'WSL and the Docker install are not repeated');
   assert.deepEqual(order, ['wsl --install', 'winget docker', `launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz']);
+});
+
+test('the app start runs only steps without an administrator prompt, and nothing when they are ready', async () => {
+  const fresh = windowsPc({ wsl: 'missing', docker: 'missing', images: false, claude: false });
+  await fresh.setup.autoPrepare();
+  const run = await fresh.setup.runSettled();
+  assert.equal(run?.state, 'done');
+  assert.deepEqual(run?.ran, ['claude-cli']);
+  assert.deepEqual(fresh.order, ['winget claude'], 'WSL and Docker Desktop installs wait for a click');
+
+  const ready = windowsPc();
+  assert.equal(await ready.setup.autoPrepare(), undefined);
+  assert.equal((await ready.setup.status()).run, undefined);
+
+  const builds = fake('win32', { docker: args => args[0] === 'info' ? ok('27.0') : args[0] === 'image' ? fail() : ok(), reg: () => fail(), ...allPython },
+    { files: ['/res/docker-contexts/runner/Dockerfile', '/res/docker-contexts/computer/Dockerfile'] });
+  assert.equal(await builds.setup.autoPrepare(), undefined, 'building images downloads for minutes: only from a click');
+  assert.ok(!builds.of('docker').some(args => args[0] === 'build'));
 });
 
 test('한 번에 준비 stops on the first failure with its message', async () => {

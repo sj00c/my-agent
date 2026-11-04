@@ -3,12 +3,18 @@ export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'hancom', 'hancom
 export type SetupId = typeof SETUP_IDS[number];
 /** "한 번에 준비" order: each step needs the ones before it (Docker needs WSL, images need Docker). */
 export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python', 'claude-cli'] as const satisfies readonly SetupId[];
+/**
+ * Steps the app runs by itself when it starts, if their fix is `auto`: starting Docker Desktop, loading the bundled bot
+ * images and the per-user Claude Code install. None of them shows an administrator prompt.
+ */
+export const AUTO_PREPARE_ORDER = ['docker', 'images', 'claude-cli'] as const satisfies readonly SetupId[];
 export type SetupState = 'ok' | 'missing' | 'action' | 'unsupported';
 
 /**
- * How an item is fixed. Every fix starts only from a click: `auto` runs without further prompts, `consent` installs
- * or changes the system (may show a Windows administrator prompt or take long), `manual` is guidance — `url` is an
- * official page to open, `target: 'accounts'` the existing sign-in screen.
+ * How an item is fixed. `auto` needs no administrator prompt and nothing outside the app's own files or the user's
+ * account (AUTO_PREPARE_ORDER items also run by themselves at app start), `consent` installs or changes the system
+ * (may show a Windows administrator prompt or take long) and starts only from a click, `manual` is guidance — `url` is
+ * an official page to open, `target: 'accounts'` the existing sign-in screen.
  */
 export interface SetupFix {
   kind: 'auto' | 'consent' | 'manual';
@@ -41,7 +47,8 @@ export interface SetupJob {
 
 /** One "한 번에 준비" run: one job per step (in `jobs`), plus this overall state. */
 export interface SetupRun {
-  /** `restart`: stopped because Windows must restart or sign out first; the next run resumes from the first item not ok. */
+  /** `restart`: Windows must restart or sign out before the remaining steps; the next run (the app's automatic one at
+   * start included) resumes from the first item not ok. */
   state: 'running' | 'done' | 'restart' | 'failed' | 'cancelled';
   /** The step running now. */
   current?: SetupId;

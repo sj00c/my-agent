@@ -1,13 +1,14 @@
 // Readiness of the PC My-bot runs on: Docker Desktop (+ WSL 2 on Windows), the bot images, the Python document engine,
-// Hancom/Office automation and the Claude/Codex sign-in. Every fix starts from an explicit click in Settings → 준비 상태;
-// fixes that install software (winget, WSL) let Windows show its own administrator prompt — nothing is elevated silently.
+// Hancom/Office automation and the Claude/Codex sign-in. At start the app runs the steps that need no administrator
+// prompt by itself (start Docker Desktop, load the bundled images, per-user Claude Code); installs that do (winget,
+// WSL) start only from a click in Settings → 준비 상태 and let Windows show its own prompt — nothing is elevated silently.
 // Platform effects (processes, registry, files) go through SetupDeps so the logic is testable on any OS.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { ProviderReadiness } from '../shared/types.js';
-import { blockingItems, FIX_ALL_ORDER, SETUP_IDS, type SetupFix, type SetupId, type SetupItem, type SetupJob, type SetupRun, type SetupStatus } from '../shared/setup.js';
+import { AUTO_PREPARE_ORDER, blockingItems, FIX_ALL_ORDER, SETUP_IDS, type SetupFix, type SetupId, type SetupItem, type SetupJob, type SetupRun, type SetupStatus } from '../shared/setup.js';
 import { FeatureError, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { DEFAULT_PYTHONS, PY_LAUNCHER, pythonEnv } from './hwp-report.js';
 import { resourcePath } from './resources.js';
@@ -104,7 +105,8 @@ interface FixPlan {
   validate?(input: FixInput): void;
   /** Appended to the message when the job is cancelled. */
   cancelNote?: string;
-  /** Windows must restart or sign out before later steps can work ("한 번에 준비" stops after this step). */
+  /** Windows must restart or sign out before Docker can start: "한 번에 준비" still runs the other installs, skips the
+   * steps that need the Docker engine (ENGINE_STEPS) and ends in `restart`. */
   restartAfter?: true;
 }
 interface Evaluated { items: SetupItem[]; plans: Partial<Record<SetupId, FixPlan>> }
@@ -174,7 +176,9 @@ async function startDocker(deps: SetupDeps, app: string, fix: FixRun): Promise<s
   deps.launch(app);
   for (let waited = DOCKER_POLL_MS; waited <= DOCKER_START_WAIT_MS; waited += DOCKER_POLL_MS) {
     await deps.sleep(DOCKER_POLL_MS, fix.signal);
-    if ((await dockerInfo(deps, fix.signal)).code === 0) return 'Docker Desktop이 실행되었습니다.';
+    // The same "running" test as probeDocker: exit 0 and a server version.
+    const info = await dockerInfo(deps, fix.signal);
+    if (info.code === 0 && info.stdout.trim()) return 'Docker Desktop이 실행되었습니다.';
     if (waited % 15_000 === 0) fix.log(`Docker 엔진을 기다리는 중… ${waited / 1000}초`);
   }
   throw new SetupFailure('4분 안에 Docker 엔진이 준비되지 않았습니다. Docker Desktop 창을 확인하세요: 처음 실행이면 서비스 약관 동의나 WSL 업데이트 안내가 나올 수 있습니다.');
@@ -187,7 +191,7 @@ async function installDocker(deps: SetupDeps, fix: FixRun): Promise<string> {
   // Windows exit codes are DWORDs; winget's HRESULTs arrive as large unsigned numbers.
   const code = result.code === null ? null : result.code >>> 0;
   if (code !== null && WINGET_INSTALLED.has(code)) {
-    return 'Docker Desktop을 설치했습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 Docker Desktop을 실행해 서비스 약관에 동의하세요. WSL 업데이트를 요구하면 안내대로 진행하고, 그다음 이 화면에서 "다시 확인"을 누르세요.';
+    return 'Docker Desktop을 설치했습니다. PC를 다시 시작하면 My-bot이 Docker Desktop을 켭니다. 처음 켤 때 Docker 창에 서비스 약관이 나오면 동의하세요.';
   }
   throw new SetupFailure(code === null
     ? 'winget을 실행하지 못했습니다. Microsoft Store에서 "앱 설치 관리자"를 업데이트하거나 Docker 공식 설치 파일을 사용하세요.'
@@ -212,7 +216,7 @@ async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> 
   });
   if (!installed) return {
     item: item('wsl', label, 'missing', 'Docker Desktop이 쓰는 WSL 2가 설치되어 있지 않습니다. 설치 후 PC를 다시 시작해야 합니다.', { fix: { kind: 'consent', label: 'WSL 2 설치' } }),
-    plan: { ...wslRun(['--install', '--no-distribution'], 'WSL 설치를 마쳤습니다. PC를 다시 시작한 뒤 Docker Desktop을 실행하세요.'), restartAfter: true },
+    plan: { ...wslRun(['--install', '--no-distribution'], 'WSL 설치를 마쳤습니다. PC를 다시 시작하면 적용됩니다.'), restartAfter: true },
   };
   const version = await deps.run('wsl', ['--version'], { timeout: 20_000, env });
   if (version.code === 0) return { item: item('wsl', label, 'ok', version.stdout.split(/\r?\n/).find(line => line.trim())?.trim() || 'WSL 설치됨') };
@@ -256,7 +260,7 @@ async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checke
   const builds = sources.some(entry => entry.source!.kind === 'build');
   return {
     item: item('images', label, state, `${names} ${builds ? '인터넷에서 기반 이미지를 받아 이 PC에서 만듭니다 (10~30분, 디스크 약 4GB).' : '앱에 들어 있는 이미지를 Docker로 불러옵니다 (몇 분, 디스크 약 4GB).'}`,
-      { fix: { kind: 'consent', label: builds ? '이미지 만들기' : '이미지 불러오기' } }),
+      { fix: { kind: builds ? 'consent' : 'auto', label: builds ? '이미지 만들기' : '이미지 불러오기' } }),
     plan: {
       run: async fix => {
         for (const { kind, source } of sources) {
@@ -418,7 +422,7 @@ async function checkClaudeCli(deps: SetupDeps, cli: string | undefined, winget: 
   const guide: SetupFix = { kind: 'manual', label: '설치 안내 열기', url: CLAUDE_INSTALL_URL };
   if (deps.platform !== 'win32' || !await winget()) return { item: item('claude-cli', label, 'missing', detail, { optional: true, fix: guide }) };
   return {
-    item: item('claude-cli', label, 'missing', `${detail} Anthropic 공식 WinGet 패키지를 이 사용자 계정에 설치하며 관리자 권한은 필요하지 않습니다.`, { optional: true, fix: { kind: 'consent', label: 'Claude Code 설치 (winget)' } }),
+    item: item('claude-cli', label, 'missing', `${detail} Anthropic 공식 WinGet 패키지를 이 사용자 계정에 설치하며 관리자 권한은 필요하지 않습니다.`, { optional: true, fix: { kind: 'auto', label: 'Claude Code 설치 (winget)' } }),
     plan: {
       cancelNote: ' 이미 시작된 설치는 끝까지 진행될 수 있습니다.',
       run: async fix => {
@@ -475,6 +479,8 @@ export interface SetupController {
   fix(id: SetupId, input?: FixInput): Promise<SetupJob>;
   /** "한 번에 준비": every FIX_ALL_ORDER step that is not ok and has an auto/consent fix, one job per step. */
   fixAll(): Promise<SetupRun>;
+  /** The app's own run at start: AUTO_PREPARE_ORDER steps whose fix is `auto`; undefined when there is nothing to do. */
+  autoPrepare(): Promise<SetupRun | undefined>;
   cancel(id: SetupId): SetupJob | undefined;
   /** Stops the current step and the run. */
   cancelRun(): SetupRun | undefined;
@@ -490,6 +496,8 @@ const STATUS_TTL_MS = 15_000;
 const cloneJob = (job: SetupJob): SetupJob => ({ ...job, log: [...job.log] });
 const cloneRun = (run: SetupRun): SetupRun => ({ ...run, ran: [...run.ran] });
 const isProgress = (line: string) => /^[\s\-\\|/█▓▒░■□=>#.]*$|\d+(?:\.\d+)?\s*%/.test(line);
+/** Steps that need a running Docker engine, so they wait for the restart an earlier install asked for. */
+const ENGINE_STEPS: Partial<Record<SetupId, true>> = { docker: true, images: true };
 
 /** The closing message of a run that went through every step: what is still left for the user. */
 function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { message: string; needsLogin: boolean } {
@@ -559,14 +567,17 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
     notify();
     return entry;
   };
-  const runSteps = async (state: SetupRun, signal: AbortSignal): Promise<Pick<SetupRun, 'state' | 'message' | 'needsLogin'>> => {
-    for (const id of FIX_ALL_ORDER) {
+  const runSteps = async (state: SetupRun, signal: AbortSignal, automatic: boolean): Promise<Pick<SetupRun, 'state' | 'message' | 'needsLogin'>> => {
+    const restarts: string[] = [];
+    for (const id of automatic ? AUTO_PREPARE_ORDER : FIX_ALL_ORDER) {
       // Re-check right before each step: an earlier step may have fixed this one, or it may still be blocked.
       const current = await evaluateSetup(deps, new Set([id]));
       if (signal.aborted) break;
       const target = current.items.find(entry => entry.id === id);
       const plan = current.plans[id];
       if (!target || !plan || target.state === 'ok' || !target.fix || target.fix.kind === 'manual' || target.fix.needsPath) continue;
+      if (automatic && target.fix.kind !== 'auto') continue;
+      if (restarts.length && !plan.restartAfter && ENGINE_STEPS[id]) continue;
       Object.assign(state, { current: id, message: `${target.label}: ${target.fix.label} 진행 중…` });
       state.ran.push(id);
       const entry = startJob(target, plan, {});
@@ -575,12 +586,29 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
       const job = await entry.done.finally(() => signal.removeEventListener('abort', stop));
       if (job.state === 'cancelled') return { state: 'cancelled', message: `${target.label} 단계에서 중지했습니다. ${job.message}` };
       if (job.state === 'failed') return { state: 'failed', message: `${target.label}: ${job.message}` };
-      if (plan.restartAfter) return { state: 'restart', message: `${target.label}: ${job.message} 재부팅(또는 로그아웃 후 다시 로그인) 후 '한 번에 준비'를 다시 누르면 이어서 진행합니다.` };
+      if (plan.restartAfter) restarts.push(target.label);
     }
     if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' };
+    if (restarts.length) return { state: 'restart', message: `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 My-bot을 열면 남은 준비를 이어서 진행합니다.` };
     const final = await evaluateSetup(deps);
     cache = { at: Date.now(), value: final };
     return { state: 'done', ...runSummary(final.items, state.ran) };
+  };
+  const startRun = (automatic: boolean): SetupRun => {
+    assertIdle();
+    const controller = new AbortController();
+    const state: SetupRun = { state: 'running', ran: [], message: automatic ? '이 PC를 자동으로 준비하는 중…' : '이 PC를 확인하는 중…', startedAt: new Date().toISOString() };
+    const done = (async () => {
+      let result: Pick<SetupRun, 'state' | 'message' | 'needsLogin'>;
+      try { result = await runSteps(state, controller.signal, automatic); }
+      catch (error) { result = { state: 'failed', message: `${automatic ? '자동 준비' : '한 번에 준비'}가 실패했습니다: ${(error as Error).message}` }; }
+      Object.assign(state, result, { current: undefined, finishedAt: new Date().toISOString() });
+      notify();
+      return cloneRun(state);
+    })();
+    run = { state, controller, done };
+    notify();
+    return cloneRun(state);
   };
   return {
     async status(fresh = false) {
@@ -601,21 +629,11 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
         return cloneJob(startJob(target, plan, input).job);
       } finally { starting = false; }
     },
-    async fixAll() {
-      assertIdle();
-      const controller = new AbortController();
-      const state: SetupRun = { state: 'running', ran: [], message: '이 PC를 확인하는 중…', startedAt: new Date().toISOString() };
-      const done = (async () => {
-        let result: Pick<SetupRun, 'state' | 'message' | 'needsLogin'>;
-        try { result = await runSteps(state, controller.signal); }
-        catch (error) { result = { state: 'failed', message: `한 번에 준비가 실패했습니다: ${(error as Error).message}` }; }
-        Object.assign(state, result, { current: undefined, finishedAt: new Date().toISOString() });
-        notify();
-        return cloneRun(state);
-      })();
-      run = { state, controller, done };
-      notify();
-      return cloneRun(state);
+    async fixAll() { return startRun(false); },
+    async autoPrepare() {
+      const { items } = await evaluated(true);
+      const pending = AUTO_PREPARE_ORDER.some(id => items.some(entry => entry.id === id && entry.state !== 'ok' && entry.fix?.kind === 'auto'));
+      return pending ? startRun(true) : undefined;
     },
     cancel(id) {
       const entry = jobs.get(id);
@@ -747,6 +765,8 @@ export interface SetupOptions {
   images: Record<ImageKind, string>;
   /** Test seam: replaces the real platform effects. */
   deps?: Partial<SetupDeps>;
+  /** Run the no-prompt steps (AUTO_PREPARE_ORDER) right away: the app server sets it, tests do not. */
+  autoPrepare?: boolean;
 }
 
 export function systemSetupDeps(options: SetupOptions): SetupDeps {
@@ -770,6 +790,7 @@ function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
 
 export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService {
   const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'));
+  if (options.autoPrepare) setup.autoPrepare().catch(error => console.warn(`Automatic setup did not start: ${(error as Error).message}`));
   context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
   context.app.post('/api/setup/fix', route(async (req, res) => {
     const { id, path: file } = requestBody(req);

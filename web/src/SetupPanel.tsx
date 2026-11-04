@@ -196,7 +196,7 @@ function FixAll({ status, running, onChanged, onAccounts, compact = false, t }: 
       <ol>{steps.map(step => <li key={step.id}>{step.label} — {step.fix?.label}</li>)}</ol>
       <ul>
         {windowsPrompt && <li>{t('Windows 관리자 확인 창이 뜰 수 있습니다. 내용을 확인하고 "예"를 누르세요.', 'Windows may ask for administrator permission; review it and choose Yes.')}</li>}
-        {windowsPrompt && <li>{t('PC 재부팅이 필요하면 그 단계에서 멈춥니다. 재부팅 후 "한 번에 준비"를 다시 누르면 이어서 진행합니다.', 'If a restart is needed the run stops there; after restarting, click again to continue.')}</li>}
+        {windowsPrompt && <li>{t('재부팅이 필요한 설치는 모두 마친 뒤 한 번만 멈춥니다. 재부팅 후 My-bot을 열면 남은 준비를 자동으로 이어서 진행합니다.', 'Installs that need a restart all run first, then the run stops once; after restarting, open My-bot and it continues by itself.')}</li>}
         {steps.some(step => step.id === 'images') && <li>{t('봇 이미지는 디스크를 약 4GB 쓰고 몇 분에서 30분까지 걸릴 수 있습니다.', 'Bot images use about 4 GB of disk and take minutes to half an hour.')}</li>}
         <li>{t('로그인과 한글 보안 모듈(선택)은 계정·라이선스 때문에 따로 진행합니다.', 'Sign-in and the optional Hancom security module stay separate (account and licence).')}</li>
       </ul>

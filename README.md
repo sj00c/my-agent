@@ -74,15 +74,12 @@ npm run desktop:package:win:full
 사용 PC (`My-bot-win32-x64` 폴더에서 PowerShell):
 
 ```powershell
+# WSL·Docker Desktop이 없는 PC만 (= 앱의 설정 › 준비 상태 › 한 번에 준비)
 wsl --install --no-distribution
-# 재부팅
 winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements
-# 재부팅 → Docker Desktop 실행
-docker load -i resources\app\images\agent-desk-runner.tar.gz
-docker load -i resources\app\images\agent-desk-computer.tar.gz
-winget install -e --id Anthropic.ClaudeCode --accept-package-agreements --accept-source-agreements
+# 재부팅 1회
 .\My-bot.exe
-# 위 단계 = 앱의 설정 › 준비 상태 › 한 번에 준비
+# Docker Desktop 시작, 봇 이미지 불러오기, Claude Code 설치는 My-bot이 자동으로 진행
 ```
 
 #### macOS
@@ -155,15 +152,12 @@ npm run desktop:package:win:full
 Target PC (PowerShell in the `My-bot-win32-x64` folder):
 
 ```powershell
+# Only on a PC without WSL and Docker Desktop (= Settings › 준비 상태 › 한 번에 준비 in the app)
 wsl --install --no-distribution
-# Reboot
 winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements
-# Reboot → start Docker Desktop
-docker load -i resources\app\images\agent-desk-runner.tar.gz
-docker load -i resources\app\images\agent-desk-computer.tar.gz
-winget install -e --id Anthropic.ClaudeCode --accept-package-agreements --accept-source-agreements
+# Reboot once
 .\My-bot.exe
-# Same steps as Settings › 준비 상태 › 한 번에 준비 in the app
+# My-bot starts Docker Desktop, loads the bot images and installs Claude Code by itself
 ```
 
 #### macOS

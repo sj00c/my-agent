@@ -347,7 +347,7 @@ const services: FeatureService[] = [
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource, goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
   installOfficeForm(context, { goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
-  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage } }),
+  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true }),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
 app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {
