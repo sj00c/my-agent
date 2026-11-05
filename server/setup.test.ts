@@ -599,6 +599,34 @@ test('the app start runs only steps without an administrator prompt, and nothing
   assert.ok(!builds.of('docker').some(args => args[0] === 'build'));
 });
 
+test('the closing summary re-checks a step that just finished before listing it as left', async () => {
+  const { setup, deps } = windowsPc({ docker: 'stopped', images: false });
+  const run = deps.run;
+  let busy = 0;
+  deps.run = async (command, args, options) => {
+    if (command === 'docker' && args[0] === 'load' && args[2].includes('computer')) busy = 2; // the engine is busy for two checks
+    if (command === 'docker' && args[0] === 'info' && busy > 0) { busy--; return fail(null); }
+    return run(command, args, options);
+  };
+  await setup.autoPrepare();
+  const done = await setup.runSettled();
+  assert.equal(done?.state, 'done');
+  assert.deepEqual(done?.ran, ['docker', 'images']);
+  assert.doesNotMatch(done?.message ?? '', /남은 항목/);
+  assert.equal(byId((await setup.status()).items, 'docker').state, 'ok');
+
+  const broken = windowsPc({ docker: 'stopped', images: false });
+  const brokenRun = broken.deps.run;
+  let loaded = false;
+  broken.deps.run = async (command, args, options) => {
+    if (command === 'docker' && args[0] === 'load') loaded = true;
+    if (command === 'docker' && args[0] === 'info' && loaded) return fail(null);
+    return brokenRun(command, args, options);
+  };
+  await broken.setup.autoPrepare();
+  assert.match((await broken.setup.runSettled())?.message ?? '', /아직 남은 항목: Docker Desktop/, 'a step that stays down is still reported');
+});
+
 test('한 번에 준비 stops on the first failure with its message', async () => {
   const { setup, order } = windowsPc({ pythonMissing: ['lxml'], claude: false, pipFails: true });
   await setup.fixAll();

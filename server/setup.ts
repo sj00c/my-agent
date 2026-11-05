@@ -71,6 +71,9 @@ const DEFAULT_IMAGES: Record<ImageKind, string> = { runner: 'agent-desk-runner:l
 const IMAGE_NAMES: Record<ImageKind, string> = { runner: '봇 실행', computer: '컴퓨터 사용' };
 const DOCKER_START_WAIT_MS = 240_000;
 const DOCKER_POLL_MS = 3_000;
+/** The closing check of a run re-checks steps it just finished up to RECHECKS times, RECHECK_MS apart. */
+const RECHECKS = 3;
+const RECHECK_MS = 10_000;
 const LOG_LINES = 200;
 
 /** Modules the office-form engine and the hwp_report builder import, with the pip distribution providing each. */
@@ -590,7 +593,13 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
     }
     if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' };
     if (restarts.length) return { state: 'restart', message: `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 My-bot을 열면 남은 준비를 이어서 진행합니다.` };
-    const final = await evaluateSetup(deps);
+    let final = await evaluateSetup(deps);
+    // A step that just succeeded can read as not ok for a while (right after loading the images the engine was busy
+    // and the closing check listed Docker and the images as left): re-check before reporting it as left.
+    for (let attempt = 0; attempt < RECHECKS && final.items.some(entry => state.ran.includes(entry.id) && entry.state !== 'ok'); attempt++) {
+      try { await deps.sleep(RECHECK_MS, signal); } catch { return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' }; }
+      final = await evaluateSetup(deps);
+    }
     cache = { at: Date.now(), value: final };
     return { state: 'done', ...runSummary(final.items, state.ran) };
   };

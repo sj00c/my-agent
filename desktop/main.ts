@@ -163,7 +163,7 @@ function syncCaptureShortcut(): void {
 }
 
 async function refreshPreferences(): Promise<void> {
-  const response = await fetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await fetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   if (!response.ok) throw new Error('Could not load desktop preferences.');
   preferences = { ...defaultPreferences, ...await response.json() as Preferences };
   nativeTheme.themeSource = preferences.theme;
@@ -500,22 +500,30 @@ async function validateSession(value: unknown): Promise<string> {
   return value;
 }
 
+/**
+ * Startup requests to the local server. Each child process the server starts blocks its event loop while Windows
+ * creates it (measured 0.5–1.4 s per process with AhnLab V3 running, 2–4 s while Docker Desktop starts), so answers can
+ * take seconds; a slow answer means "not ready yet", not a failed start.
+ */
+const SERVER_REPLY_MS = 15_000;
+
 async function serverReady(): Promise<boolean> {
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+    response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
     const cause = error instanceof Error ? error.cause : undefined;
     if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
+    if ((error as Error).name === 'TimeoutError') return false;
     throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
   }
   const sessions = response.ok ? await response.json().catch(() => null) : null;
   if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
   let healthResponse: Response;
   try {
-    healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(12000), redirect: 'error' });
+    healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
-    // /api/sessions already answered as My-bot; while Docker Desktop starts, health can take longer (measured 10–13 s).
+    // /api/sessions already answered as My-bot; while Docker Desktop starts, health can take longer (measured 10–15 s).
     if ((error as Error).name === 'TimeoutError') return true;
     throw error;
   }
@@ -575,7 +583,7 @@ async function ensureServer(): Promise<void> {
     serverFailure = `My-bot server exited (${signal || code}).`;
     if (!quitting && !updateRestarting && mainWindow) dialog.showErrorBox('My-bot server stopped', `${serverFailure}\n${restartHint}\n\n${serverOutput}`);
   });
-  const deadline = Date.now() + 30000;
+  const deadline = Date.now() + 60000;
   while (Date.now() < deadline) {
     if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
     if (await serverReady()) {
@@ -584,7 +592,7 @@ async function ensureServer(): Promise<void> {
     }
     await delay(200);
   }
-  throw new Error(`My-bot did not become ready at ${origin} within 30 seconds. Check Docker and the server configuration.\n${serverOutput}`);
+  throw new Error(`My-bot did not become ready at ${origin} within 60 seconds. Check Docker and the server configuration.\n${serverOutput}`);
 }
 
 function secureWindow(window: BrowserWindow, panel: boolean): void {
