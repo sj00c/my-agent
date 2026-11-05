@@ -59,6 +59,13 @@
 
 ### 설치
 
+저장소에는 Windows·macOS 코드가 모두 들어 있습니다(약 6MB). `npm ci`와 빌드는 실행한 OS용 파일만 설치하고 만듭니다.
+
+| | Windows | macOS |
+|---|---|---|
+| 빌드 결과 | `dist\native\My-bot-win32-x64` 폴더 앱 (Python·봇 이미지 포함) | `dist/native/My-bot-darwin-<arch>/My-bot.app` |
+| 실행 조건 | 폴더만 있으면 실행 (Node.js·Python 불필요) | 저장소 폴더와 Node.js 필요 |
+
 #### Windows
 
 필요: Git, Node.js 22.18+, Python 3 + pip, Docker Desktop(실행 중)
@@ -97,8 +104,6 @@ npm run runner:build
 npm run computer:build
 npm run desktop
 ```
-
-macOS 앱은 이 저장소 폴더와 설치된 Node.js로 실행되므로 폴더를 지우면 안 됩니다.
 
 <br>
 
@@ -142,6 +147,13 @@ macOS 앱은 이 저장소 폴더와 설치된 Node.js로 실행되므로 폴더
 
 ### Install
 
+The repository holds the Windows and macOS code (about 6 MB). `npm ci` and the build install and produce files for the OS they run on only.
+
+| | Windows | macOS |
+|---|---|---|
+| Build output | `dist\native\My-bot-win32-x64` folder app (Python and bot images included) | `dist/native/My-bot-darwin-<arch>/My-bot.app` |
+| Runs with | The folder alone (no Node.js or Python) | The repository folder and Node.js |
+
 #### Windows
 
 Requires: Git, Node.js 22.18+, Python 3 + pip, Docker Desktop (running)
@@ -180,8 +192,6 @@ npm run runner:build
 npm run computer:build
 npm run desktop
 ```
-
-The macOS app runs from this repository folder with the installed Node.js, so keep the folder.
 
 <br>
 
