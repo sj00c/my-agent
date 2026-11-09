@@ -1161,7 +1161,10 @@ def _build_slots(model: _Model) -> tuple[list[dict], str]:
                 continue
             text = p.display()
             lk = p.lst.kind
-            if lk == "body" and not text.strip() and not p.objects:
+            # The section's last paragraph is listed even when empty or holding only a table: it is the anchor for
+            # appending at the end of a body made of tables.
+            section_end = lk == "body" and p is p.lst.paras[-1]
+            if lk == "body" and not text.strip() and not p.objects and not section_end:
                 continue
             if lk in ("cell", "caption") and len(p.lst.paras) < 2:
                 continue
@@ -1178,11 +1181,15 @@ def _build_slots(model: _Model) -> tuple[list[dict], str]:
                 "empty": not text.strip(),
                 "placeholder": _is_placeholder(text),
             }
+            if section_end:
+                slot["sectionEnd"] = True
             mark = ""
             if lk == "box":
                 slot["box"] = p.lst.owner.box()
                 slot["boxIndex"] = p.lst.owner.index
                 mark = "[box] "
+            if section_end:
+                mark += "[end] "
             add(slot, p.objects)
             lines.append(f"[{p.id}] {mark}{_one_line(text)}{_objects_suffix(p.objects)}")
         elif kind == "table":
@@ -1683,6 +1690,8 @@ class _Editor:
             if p.deleted:
                 continue
             count += self._replace_in(p, fu, repl)
+        if not count:
+            raise HwpFormError(f"replace: {find!r} not found")
         return {"op": "replace", "id": None, "lines": [repl], "count": count, "font": None, "box": None, "lineSpacing": None}
 
     def _replace_in(self, p: _Para, fu: tuple[int, ...], repl: str) -> int:
@@ -1695,7 +1704,8 @@ class _Editor:
             t = toks[i]
             if t.kind == _T and i + L <= len(toks):
                 window = toks[i : i + L]
-                if all(w.kind == _T and w.shape == t.shape for w in window) and tuple(w.units[0] for w in window) == fu:
+                # A match may span character shapes (e.g. a label partly in another style); it takes the first one's.
+                if all(w.kind == _T for w in window) and tuple(w.units[0] for w in window) == fu:
                     anchor = t.key()
                     for u in _str_to_units(repl):
                         out.append(_Tok(_T, (u,), t.shape, None, anchor))

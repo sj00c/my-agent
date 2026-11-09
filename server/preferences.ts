@@ -168,9 +168,10 @@ export function installPreferences(context: FeatureContext): FeatureService {
     try {
       status.version = await localVersion();
       const source = await fingerprint(false);
-      await mkdir(path.join(root, '.agent-desk'), { recursive: true });
+      // Staged builds live in the checkout, not in the data folder: they are build output, not user data.
+      await mkdir(path.join(root, '.local-update'), { recursive: true });
       if (stagedDirectory) await rm(stagedDirectory, { recursive: true, force: true });
-      stagedDirectory = await mkdtemp(path.join(root, '.agent-desk', 'local-update-'));
+      stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
       for (const entry of sourceEntries) await cp(path.join(root, entry), path.join(stagedDirectory, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
       await symlink(path.join(root, 'node_modules'), path.join(stagedDirectory, 'node_modules'), 'dir');
       child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: stagedDirectory, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: 'production' }, stdio: 'ignore', detached: process.platform !== 'win32' });

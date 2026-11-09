@@ -41,7 +41,7 @@ export interface GroupPendingReply {
   placeholderId: number | null; state: 'dispatching' | 'queued' | 'running'; since: string;
 }
 /** Built-in tool feature groups a bot may use. `core` is always on; MCP connectors are switched per connector instead. */
-export const toolGroupIds = ['core', 'browser', 'mac_apps', 'host', 'google', 'dooray', 'mail', 'naver_booking', 'daangn', 'payments', 'logins', 'onepassword'] as const;
+export const toolGroupIds = ['core', 'documents', 'browser', 'mac_apps', 'host', 'google', 'dooray', 'mail', 'naver_booking', 'daangn', 'payments', 'logins', 'onepassword'] as const;
 export type ToolGroupId = typeof toolGroupIds[number];
 export interface ToolGroupInfo { id: ToolGroupId; label: string; description: string; toggleable: boolean; enabled: boolean; toolCount: number }
 

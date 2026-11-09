@@ -90,7 +90,7 @@ test('Codex fallback is read-only, snapshots private, disconnect durable and pro
   await writeFile(path.join(external, 'auth.json'), document);
   await symlink(external, path.join(state, 'codex'));
   let running = false;
-  const manager = new AuthManager(data, () => running, () => [state]);
+  const manager = new AuthManager(data, () => running, () => [state], { instanceKey: data });
   t.after(() => manager.close());
   const status = await manager.status('codex');
   assert.equal(status.configured, true);
@@ -113,7 +113,7 @@ test('Codex fallback is read-only, snapshots private, disconnect durable and pro
   assert.equal(await readFile(host, 'utf8'), document);
   assert.equal(await readFile(path.join(external, 'auth.json'), 'utf8'), document);
   await assert.rejects(readFile(orphaned), { code: 'ENOENT' });
-  const reopened = new AuthManager(data, () => false, () => []);
+  const reopened = new AuthManager(data, () => false, () => [], { instanceKey: data });
   assert.equal((await reopened.status('codex')).configured, false);
   await assert.rejects(reopened.resolve('codex'), AuthError);
   await assert.rejects(reopened.cancel('codex', '00000000-0000-4000-8000-000000000000'), (error: unknown) => error instanceof AuthError && error.status === 409);
@@ -132,7 +132,7 @@ test('Windows keeps the Claude token in Credential Manager scoped to the data ro
     list(prefix) { return [...items.keys()].filter(key => key.startsWith(prefix)); },
   };
   const service = `agent-desk.claude-oauth.${createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 24)}`;
-  const manager = new AuthManager(root, () => false, () => [], { platform: 'win32', credentials: () => credentials });
+  const manager = new AuthManager(root, () => false, () => [], { platform: 'win32', credentials: () => credentials, instanceKey: path.resolve(root) });
   t.after(() => manager.close());
   const initial = await manager.status('claude');
   assert.equal(initial.configured, false);
@@ -157,7 +157,7 @@ test('Windows keeps the Claude token in Credential Manager scoped to the data ro
   assert.deepEqual([...items.keys()], ['agent-desk.claude-oauth.otherroot0000000000000/oauth-x']);
   await assert.rejects(readFile(path.join(root, 'auth', 'claude-account')), { code: 'ENOENT' });
 
-  const linux = new AuthManager(root, () => false, () => [], { platform: 'linux' });
+  const linux = new AuthManager(root, () => false, () => [], { platform: 'linux', instanceKey: root });
   assert.match((await linux.status('claude')).message, /macOS 또는 Windows/);
   await linux.close();
 });

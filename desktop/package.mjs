@@ -118,6 +118,7 @@ if (targetPlatform === 'win32') {
       extendInfo: {
         NSMicrophoneUsageDescription: 'My-bot records audio only when you start voice input, then transcribes it locally on this computer.',
         NSAppleEventsUsageDescription: 'My-bot sends Apple Events only from host commands or app actions you approve in a conversation.',
+        NSDocumentsFolderUsageDescription: 'My-bot files received attachments and finished documents in Documents/My-bot (서류함) so you can open them in Hancom or Finder.',
       },
       out: path.join(root, 'dist/native'),
       overwrite: true,

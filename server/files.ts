@@ -1,6 +1,6 @@
 import { constants, closeSync, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -226,6 +226,27 @@ export function copyWorkspaceFileAtomic(sourceRoot: string, sourceRelative: stri
       }
     } finally { parent.close(); }
   } finally { closeSync(source); }
+}
+
+/**
+ * Creates `relative` (folders included) inside the workspace with exclusive create; never follows a symlinked folder out
+ * of the workspace. Throws EEXIST when the file already exists.
+ */
+export async function writeNewWorkspaceFile(root: string, relative: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
+  const parts = partsOf(relative);
+  const base = await realpath(root);
+  let current = base;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    const info = await lstat(current).catch(() => null);
+    if (!info) { await mkdir(current, { mode: 0o755 }).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }); continue; }
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new FileAccessError(`작업 폴더 안의 실제 폴더가 아닙니다: ${part}`);
+  }
+  const fd = openWorkspaceFileSync(base, relative, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+  try {
+    let offset = 0;
+    while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
+  } finally { closeSync(fd); }
 }
 
 /** Compatibility path resolver; use openWorkspaceFileSync for actual IO. */

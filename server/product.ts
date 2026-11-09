@@ -4,7 +4,9 @@ import path from 'node:path';
 import { avatarColors, avatarShapes, toolGroupIds, type AvatarColor, type AvatarShape, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
 import type { SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
-import { listFiles, readWorkspaceFile, uploadFile } from './files.js';
+import { listFiles, uploadFile } from './files.js';
+import { sha256 } from './cabinet.js';
+import { taskRegistry } from './tasks.js';
 import { installTemplates } from './product-templates.js';
 import { installReferenceLibrary } from './reference-library.js';
 import { classifyTool, isConnectorTool, isToolGroupId, toolGroupDefinitions, toolGroupSettings } from './tool-groups.js';
@@ -173,9 +175,13 @@ export function installProduct(context: FeatureContext): FeatureService {
       const copied: string[] = [];
       for (const attachment of options.attachments ?? []) {
         requireSession(context, attachment.sessionId);
-        const { bytes } = readWorkspaceFile(store.workspace(attachment.sessionId), attachment.path, 20 * 1024 * 1024);
+        const registry = taskRegistry(store);
+        const { bytes } = await registry.resolveOutgoing(attachment.sessionId, attachment.path, 20 * 1024 * 1024);
         const name = `group-${randomUUID().slice(0, 8)}-${path.basename(attachment.path).slice(-180)}`;
         await uploadFile(store.workspace(recipient), name, bytes);
+        // A registered original or deliverable stays registered for the next bot (provenance only); anything else gets none it did not have.
+        const origin = registry.lookup(attachment.sessionId, sha256(bytes));
+        if (origin) await registry.fileReceived(recipient, { name, bytes, source: origin.source, tool: 'handoff', workspacePath: name, cabinet: false });
         copied.push(name);
       }
       const prefix = options.groupId ? `Group ${options.groupId}; source ${options.source}; parent message ${options.parentId ?? 'none'}. Participants: ${group(options.groupId).members.map(id => `${store.get(id)!.title} (${id})`).join(', ')}. Respond to this request. Other bots receive messages only when explicitly addressed via send_to_bot.\n` : `Handoff from bot ${options.source}.\n`;
@@ -424,7 +430,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     if (!recipients.length || recipients.some(member => !current.members.includes(member))) throw new FeatureError(400, 'Explicitly select @recipient, @everyone or @all.');
     const attachments = req.body?.attachments ?? [];
     if (!Array.isArray(attachments) || attachments.length > 5 || attachments.some(item => !item || !current.members.includes(item.sessionId) || typeof item.path !== 'string')) throw new FeatureError(400, 'Attach at most 5 member-workspace files.');
-    for (const attachment of attachments) readWorkspaceFile(store.workspace(attachment.sessionId), attachment.path, 20 * 1024 * 1024);
+    for (const attachment of attachments) await taskRegistry(store).resolveOutgoing(attachment.sessionId, attachment.path, 20 * 1024 * 1024);
     const parentId = addMessage(id, 'user', content, recipients, attachments, null, null);
     const rootId = randomUUID(); const dispatches: { sessionId: string; turnId?: string; queued?: boolean; error?: string }[] = [];
     for (const recipient of recipients) {
@@ -446,13 +452,19 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     if (db.prepare("SELECT id FROM product_memory_imports WHERE session_id=? AND state IN ('pending','queued','running') LIMIT 1").get(id)) throw new FeatureError(409, 'Stop or finish the pending memory import before deleting this bot.');
     context.deletingSessions.add(id);
     try {
-      const directory = path.join(store.root, 'sessions', id);
-      if (!/^[a-zA-Z0-9-]+$/.test(id) || path.dirname(directory) !== path.join(store.root, 'sessions')) throw new FeatureError(400, 'Invalid owned directory.');
+      // App state and the scratch workspace go with the bot; files filed in the 서류함 are never deleted here.
+      const owned = store.ownedDirectories(id);
+      if (!/^[a-zA-Z0-9-]+$/.test(id) || owned.some(([parent, directory]) => path.dirname(directory) !== parent)) throw new FeatureError(400, 'Invalid owned directory.');
       if (req.body?.deleteFiles === true) {
-        const base = await realpath(path.join(store.root, 'sessions'));
-        if ((await lstat(path.join(store.root, 'sessions'))).isSymbolicLink() || base !== path.join(await realpath(store.root), 'sessions')) throw new FeatureError(400, 'Session storage must be a real owned directory.');
-        const stat = await lstat(directory).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-        if (stat && (stat.isSymbolicLink() || !(await realpath(directory)).startsWith(base + path.sep))) throw new FeatureError(400, 'Owned bot directory is not safe to remove.');
+        const realRoot = await realpath(store.root);
+        for (const [parent, directory] of owned) {
+          const parentStat = await lstat(parent).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+          if (!parentStat) continue;
+          const base = await realpath(parent);
+          if (parentStat.isSymbolicLink() || base !== path.join(realRoot, path.basename(parent))) throw new FeatureError(400, 'Session storage must be a real owned directory.');
+          const stat = await lstat(directory).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+          if (stat && (stat.isSymbolicLink() || !(await realpath(directory)).startsWith(base + path.sep))) throw new FeatureError(400, 'Owned bot directory is not safe to remove.');
+        }
       }
       for (const cleanup of context.beforeDeleteSession) await cleanup(id);
       if (context.isBusy(id)) throw new FeatureError(409, 'Bot became busy; deletion aborted.');
@@ -464,7 +476,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       let fileWarning: string | undefined;
-      if (req.body?.deleteFiles === true) try { await rm(directory, { recursive: true, force: true }); } catch { fileWarning = 'Bot deleted, but its selected owned directory could not be removed.'; }
+      if (req.body?.deleteFiles === true) try { for (const [, directory] of owned) await rm(directory, { recursive: true, force: true }); } catch { fileWarning = 'Bot deleted, but its selected owned directory could not be removed.'; }
       changed(id); res.json({ ok: true, filesDeleted: req.body?.deleteFiles === true && !fileWarning, ...(fileWarning ? { warning: fileWarning } : {}) });
     } finally {
       context.deletingSessions.delete(id);

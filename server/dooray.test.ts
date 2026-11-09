@@ -12,6 +12,8 @@ import { FeatureError, type FeatureContext, type SubmitOptions } from './feature
 import { doorayApiForTenant, installDooray, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
 import type { DoorayWebInit } from './dooray-tools.js';
 import { createToolBridge } from './tool-bridge.js';
+import { taskRegistry } from './tasks.js';
+import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
 import type { DoorayStatus } from '../shared/dooray.js';
 
@@ -426,6 +428,12 @@ test('mail alerts: Dooray! News notices become one grouped turn, baseline first,
   assert.match(turn.text, /^\[두레이 메일\] 새 메일 2통\n\n김동료 <kim@example\.invalid> · [^\n]+\n제목: 회의 자료\n회의 자료 미리보기\n\n박팀장/);
   assert.ok(!turn.text.includes('이미 있던 메일') && !turn.text.includes('두레이 공지'));
   assert.match(turn.options?.modelInstructions ?? '', /dooray_mail_read with mailId "5000000000000000001"/);
+  const alertTurn = `turn-${f.submissions.length}`;
+  assert.equal(f.service.mailTurns(f.bot.id).size, 0, 'only a turn this bot actually has counts');
+  f.store.append(f.bot.id, alertTurn, { type: 'user', text: turn.text, source: 'mail' });
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['5000000000000000001', alertTurn], ['5000000000000000002', alertTurn]], 'every mail of a grouped alert maps to its turn; the baseline was never delivered');
+  const otherBot = f.store.create('claude', undefined, 'Other bot').session;
+  assert.equal(f.service.mailTurns(otherBot.id).size, 0, 'another bot never got it');
   await f.restart();
   f.advance(3 * 60_000);
   assert.equal(await f.service.poll(), 0, 'cursor survives a restart');
@@ -451,12 +459,24 @@ test('mail alerts: Dooray! News notices become one grouped turn, baseline first,
 
   const saved = await f.call('dooray_mail_read', { mailId: '5000000000000000001', saveAttachments: true });
   assert.ok(!saved.text.includes('token='), 'download URLs never reach the bot');
-  const files = (JSON.parse(saved.text) as { attachments: { name: string; path?: string }[] }).attachments;
-  assert.deepEqual(files.map(file => file.path), ['mail-5000000000000000001-a.pdf', 'mail-5000000000000000001-__양식.hwp']);
+  const parsedSave = JSON.parse(saved.text) as { attachments: { name: string; path?: string }[]; task: { key: string; folder: string } };
+  const files = parsedSave.attachments;
+  assert.equal(parsedSave.task.key, 'mail:5000000000000000001');
+  const registry = taskRegistry(f.store), task = registry.taskByKey(f.bot.id, 'mail:5000000000000000001')!;
+  assert.equal(parsedSave.task.folder, task.folder, 'the result names the request folder inside the cabinet');
+  const leaf = path.basename(task.folder);
+  assert.match(files[0]!.path!, new RegExp(`^in/${leaf}/a\\.pdf$`), 'the sandbox copy is under in/<request folder>/');
+  assert.equal(path.dirname(files[1]!.path!), `in/${leaf}`, 'a path in the attachment name stays inside the request folder');
   const workspace = f.store.workspace(f.bot.id);
-  assert.equal(await readFile(path.join(workspace, files[1]!.path!), 'utf8'), 'HWP!', 'a path in the attachment name stays inside the workspace');
+  assert.equal(await readFile(path.join(workspace, files[1]!.path!), 'utf8'), 'HWP!');
+  const filed = registry.detail(task.id)!.files;
+  assert.equal(filed.length, 2);
+  assert.equal(await readFile(registry.absolute(filed.find(file => file.sha256 === sha256(Buffer.from('HWP!')))!.path!), 'utf8'), 'HWP!', 'the cabinet keeps the original');
+  assert.equal(registry.lookup(f.bot.id, sha256(Buffer.from('HWP!')))?.source, '두레이 메일 5000000000000000001', 'a saved attachment is a received original');
+  assert.equal(registry.taskFor(f.bot.id, 'dooray-turn').id, task.id, 'the turn is bound to the mail request');
   const again = JSON.parse((await f.call('dooray_mail_read', { mailId: '5000000000000000001', saveAttachments: true })).text) as { attachments: { path?: string }[] };
-  assert.equal(again.attachments[0]!.path, 'mail-5000000000000000001-a-1.pdf', 'an existing file is never overwritten');
+  assert.deepEqual(again.attachments.map(file => file.path), files.map(file => file.path), 'the same mail again files nothing twice');
+  assert.equal(registry.detail(task.id)!.files.length, 2);
 });
 
 test('dooray_search: one call covers mail, tasks, wiki and drive; a failing scope reports its error without hiding the others', async t => {

@@ -10,6 +10,8 @@ import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOptions } from './feature-context.js';
 import { installMail, type MailConnectors, type OutgoingMail } from './mail.js';
 import { createToolBridge } from './tool-bridge.js';
+import { taskRegistry } from './tasks.js';
+import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
 
 const PASSWORD = 'synthetic-app-password-value';
@@ -110,9 +112,20 @@ test('IMAP UID cursor routes each new message to the bound bot exactly once', as
   assert.equal(await f.service.poll(inboxId), 2);
   assert.equal(f.submissions.length, 3, 'automated mail is stored but not routed');
 
-  const files = await readdir(f.store.workspace(f.bot.id));
-  assert.ok(files.length >= 3 && files.every(name => name.startsWith('mail-') && !name.includes('/')));
-  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), files[0]!), 'utf8'), 'attachment-data');
+  const registry = taskRegistry(f.store), workspace = f.store.workspace(f.bot.id);
+  const tasks = registry.listTasks().filter(task => task.kind === 'imap');
+  assert.equal(tasks.length, 4, 'one request folder per mail with attachments (automated mail too)');
+  assert.ok(tasks.every(task => /^imap:bot@example\.com#\d+$/.test(task.key)));
+  const filed = tasks.flatMap(task => registry.detail(task.id)!.files);
+  assert.equal(filed.length, 4);
+  for (const file of filed) {
+    assert.match(file.workspacePath ?? '', /^in\/[^/]+\/[^/]+$/, 'a read-only copy lives under in/<request folder>/');
+    assert.equal(await readFile(path.join(workspace, file.workspacePath!), 'utf8'), 'attachment-data');
+    assert.equal(await readFile(registry.absolute(file.path!), 'utf8'), 'attachment-data', 'the cabinet keeps the original');
+  }
+  assert.match(registry.lookup(f.bot.id, sha256(Buffer.from('attachment-data')))?.source ?? '', /^메일 .+ #\d+$/, 'stored attachments are received originals');
+  assert.deepEqual(f.submissions.map((item, index) => [registry.taskFor(f.bot.id, `turn-${index + 1}`).kind, item.text.includes(`/workspace/${filed.find(file => file.taskId === registry.taskFor(f.bot.id, `turn-${index + 1}`).id)?.workspacePath}`)]), [['imap', true], ['imap', true], ['imap', true]], 'each alert turn is bound to its mail request');
+  assert.ok(!(await readdir(workspace)).some(name => name.startsWith('mail-')), 'no mail-<id>- files at the workspace root');
   const listed = await f.request(`/api/mail/inboxes?sessionId=${f.bot.id}`);
   assert.ok(!listed.text.includes(PASSWORD));
 });

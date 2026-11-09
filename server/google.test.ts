@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -14,6 +14,8 @@ import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOption
 import { installGoogle, type GoogleEndpoints } from './google.js';
 import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
+import { taskRegistry } from './tasks.js';
+import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
 import type { GoogleLoginAttempt, GoogleLoginState, GoogleProduct, GoogleStatus } from '../shared/google.js';
 
@@ -377,8 +379,10 @@ test('gmail_send encodes Korean headers, threads replies, and sends only the app
   assert.match(await f.call('gmail_send', input), /Permission denied/);
   assert.equal(f.google.sent.length, 0);
   const edited = 'Re: 회의 일정 안내 — 장소 변경 안내드립니다 (아주 긴 제목이라 여러 encoded-word로 나뉘어야 합니다)';
-  f.review(value => ({ approved: true, input: { ...value, subject: edited } }));
+  let shown: Record<string, unknown> | undefined;
+  f.review(value => { shown = value; return { approved: true, input: { ...value, subject: edited } }; });
   const result = await f.call('gmail_send', input);
+  assert.deepEqual(shown?.attachmentSources, [{ name: '보고서.txt', source: '일반 파일' }], 'the approval card says where each attachment came from');
   assert.match(result, /"sent":true/);
   assert.match(result, /The user edited subject/);
   assert.equal(f.google.sent.length, 1);
@@ -397,6 +401,12 @@ test('gmail_send encodes Korean headers, threads replies, and sends only the app
   assert.equal(parsed.text?.trim(), '안녕하세요.\n내일 뵙겠습니다.');
   assert.equal(parsed.attachments[0]?.filename, '보고서.txt');
   assert.equal(parsed.attachments[0]?.content.toString('utf8'), '첨부 내용');
+  assert.equal(parsed.attachments.length, 1, 'the approval-card source list is never sent');
+  await writeFile(path.join(f.store.workspace(f.bot.id), '결과.hwp'), 'not a Hancom final');
+  shown = undefined;
+  assert.match(await f.call('gmail_send', { ...input, attachments: ['결과.hwp'] }), /한글 .*받은 원본.*그대로만/);
+  assert.equal(shown, undefined, 'refused before the user is asked');
+  assert.equal(f.google.sent.length, 1);
 
   const mime = buildMimeMessage({ from: { address: 'a@example.com', name: '김철수' }, to: ['b@example.com'], bcc: ['c@example.com'], subject: '안녕하세요 =?보통?= 제목', text: 'x', attachments: [{ filename: `${'긴파일이름'.repeat(20)}.pdf`, contentType: 'application/pdf', content: Buffer.from('%PDF') }] });
   assert.ok(mime.split('\r\n').every(line => line.length <= 998));
@@ -458,4 +468,26 @@ test('removing an account revokes the grant and clears its vault entry', async t
   assert.equal((await f.request(`/api/google/accounts/${accountId}`, 'DELETE')).status, 404);
   assert.equal((await f.request('/api/google/client', 'DELETE')).status, 200);
   assert.equal(f.vault.values.size, 0);
+});
+
+test('gmail_read saveAttachments files the mail under its own request folder with a read-only in/ copy', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  await f.login();
+  const message = f.google.addMessage('견적서 요청');
+  message.raw = [
+    'From: Carol <carol@example.com>', 'To: alice@example.com', 'Subject: 견적서 요청', 'Date: Wed, 28 Oct 2026 09:00:00 +0900', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"', '', '--b', 'Content-Type: text/plain; charset=UTF-8', '', '첨부 확인 부탁드립니다.',
+    '--b', 'Content-Type: application/octet-stream; name="양식.hwp"', 'Content-Disposition: attachment; filename="양식.hwp"', '', 'HWP-BYTES', '--b--', '',
+  ].join('\r\n');
+  const read = JSON.parse(await f.call('gmail_read', { messageId: message.id, saveAttachments: true })) as { message: { attachments: { name: string; path?: string }[]; task: { key: string; folder: string } } };
+  const registry = taskRegistry(f.store), task = registry.taskByKey(f.bot.id, `gmail:${message.id}`)!;
+  assert.equal(read.message.task.folder, task.folder);
+  assert.equal(read.message.attachments[0]!.path, `in/${path.basename(task.folder)}/양식.hwp`);
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), read.message.attachments[0]!.path!), 'utf8'), 'HWP-BYTES');
+  const [filed] = registry.detail(task.id)!.files;
+  assert.equal(filed!.source, `Gmail ${message.id}`);
+  assert.equal(await readFile(registry.absolute(filed!.path!), 'utf8'), 'HWP-BYTES', 'the cabinet keeps the original');
+  assert.equal(registry.lookup(f.bot.id, sha256(Buffer.from('HWP-BYTES')))?.id, filed!.id, 'a saved attachment is a received original');
+  assert.equal(registry.taskFor(f.bot.id, 'google-turn').id, task.id, 'the turn is bound to the mail request');
 });

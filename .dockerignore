@@ -1,5 +1,6 @@
 node_modules
 dist
-.agent-desk
+.agent-desk*
+.local-update
 .env
 .git

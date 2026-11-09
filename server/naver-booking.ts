@@ -520,7 +520,7 @@ const clockOf = (value: unknown, label: string): string | undefined => {
 export function installNaverBooking(context: FeatureContext, options: NaverBookingOptions = {}): FeatureService & { pollNow(watchId?: string): Promise<void> } {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const client = new NaverClient(options.fetch ?? fetch);
   const fetcher = options.fetch ?? fetch;
   const now = options.now ?? Date.now;

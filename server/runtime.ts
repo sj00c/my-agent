@@ -11,7 +11,7 @@ import type { ActionReviewer } from './approvals.js';
 import type { Health, RunnerEvent, RunnerInput, Session } from '../shared/types.js';
 import { credentialRedactor } from './auth.js';
 import type { AuthManager, RunCredential } from './auth.js';
-import { bridgeRequestSchema, type ToolBridge } from './tool-bridge.js';
+import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
 import { safeToolValue } from './approvals.js';
 
 const exec = promisify(execFile);
@@ -79,8 +79,8 @@ export function startContainer(session: Session, turnId: string, workspace: stri
     '--user', `${uid}:${gid}`, '--cap-drop=ALL', '--security-opt=no-new-privileges',
     '--pids-limit=256', '--memory=2g', '--cpus=2', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,size=536870912,mode=1777',
-    '--mount', `type=bind,src=${workspace},dst=/workspace,readonly`,
-    '--mount', `type=bind,src=${state},dst=/state`,
+    '--mount', mountValue(['type=bind', `src=${workspace}`, 'dst=/workspace', 'readonly']),
+    '--mount', mountValue(['type=bind', `src=${state}`, 'dst=/state']),
     '--env', 'AGENT_DESK_CONTAINER=1', '--env', 'HOME=/state/home',
     '--env', 'CODEX_HOME=/state/codex', '--env', 'CLAUDE_CONFIG_DIR=/state/claude',
     '--workdir', '/workspace'];
@@ -92,7 +92,7 @@ export function startContainer(session: Session, turnId: string, workspace: stri
     env.CLAUDE_CODE_OAUTH_TOKEN = credential.token;
     args.push('--env', 'CLAUDE_CODE_OAUTH_TOKEN');
   } else {
-    args.push('--mount', `type=bind,src=${credential.authFile},dst=/run/provider-auth/codex.json,readonly`);
+    args.push('--mount', mountValue(['type=bind', `src=${credential.authFile}`, 'dst=/run/provider-auth/codex.json', 'readonly']));
   }
   args.push(runnerImage);
   const child = spawn('docker', args, { env, stdio: ['pipe', 'pipe', 'pipe'] });

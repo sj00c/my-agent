@@ -1,4 +1,6 @@
 /** What the floating quick-chat panel shows besides its orb; main sizes and places the window for it. */
+import type { CabinetOpenRequest } from './cabinet.js';
+
 export type DesktopSurface = 'none' | 'preview' | 'menu' | 'companion' | 'quickbar';
 export const desktopSurfaces: readonly DesktopSurface[] = ['none', 'preview', 'menu', 'companion', 'quickbar'];
 /** Panel geometry shared by main (window bounds) and the renderer (CSS anchors), in DIPs. */
@@ -65,6 +67,8 @@ export interface DesktopBridge {
   /** Starts the window/region capture overlay for the mounted bot (quick panel only). */
   capture(): Promise<void>;
   openSystemSettings(pane: SystemSettingsPane): Promise<void>;
+  /** Opens a 서류함 item natively; main resolves it through the server and opens only paths inside the 서류함. */
+  openCabinet(request: CabinetOpenRequest): Promise<void>;
   /** Shows a content-free test notification, prompting for permission when not yet determined. */
   testNotification(): Promise<DesktopNativeStatus>;
   onCommand(listener: (command: DesktopCommand) => void): () => void;

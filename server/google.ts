@@ -116,7 +116,7 @@ function tokenFailure(code: string | undefined, status: number, refreshing: bool
 export function installGoogle(context: FeatureContext, options: GoogleOptions = {}): GoogleService {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const fetcher = options.fetch ?? fetch;
   const endpoints: GoogleEndpoints = { ...googleEndpoints, ...options.endpoints };
   const now = options.now ?? Date.now;

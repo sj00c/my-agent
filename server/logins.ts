@@ -142,7 +142,7 @@ const GUIDANCE = 'When a login page of a saved site appears in your browser, use
 export function installWebLogins(context: FeatureContext, options: WebLoginOptions = {}): FeatureService {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const fill = options.fill ?? defaultFiller;
   /** Masked username previews, so list polling does not read Keychain every time. */
   const hints = new Map<string, string>();

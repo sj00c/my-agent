@@ -7,7 +7,12 @@ import { constants, createReadStream, fstatSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import type { EventPayload, SessionEvent } from '../shared/types.js';
 import { Store } from './store.js';
+import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } from './data-root.js';
+import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
+import { installCabinet } from './cabinet-service.js';
+import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
 import { health, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
+import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthError, AuthManager, findAgentCli } from './auth.js';
 import type { RunCredential } from './auth.js';
@@ -53,9 +58,31 @@ import { installSetup } from './setup.js';
 delete process.env.ELECTRON_RUN_AS_NODE;
 const port = Number(process.env.PORT || 4318);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORT must be an integer from 1024 to 65535.');
-const root = path.resolve(process.env.AGENT_DESK_DATA_DIR || '.agent-desk');
-if (root.includes(',')) throw new Error('AGENT_DESK_DATA_DIR must not contain a comma (Docker mount syntax).');
-const store = new Store(root);
+const root = path.resolve(process.env.AGENT_DESK_DATA_DIR || defaultDataRoot());
+// The desktop always names the pre-redesign folder; a server started by hand from a checkout looks beside itself.
+const legacyRoot = process.env.MYBOT_LEGACY_DATA_DIR ? path.resolve(process.env.MYBOT_LEGACY_DATA_DIR) : process.env.AGENT_DESK_DATA_DIR ? undefined : legacyDataRoot(process.cwd());
+let dataRootReport: DataRootReport | undefined;
+try {
+  // Phase A runs before any database is opened, so a refused move never leaves a second, empty data folder behind.
+  // The port is not open yet, so the desktop cannot read progress here; the lines go to stderr, which it keeps.
+  if (legacyRoot) dataRootReport = await migrateDataRoot({ legacy: legacyRoot, target: root, port, log: line => console.error(`My-bot data migration: ${line}`) });
+} catch (error) {
+  if (!(error instanceof DataRootError)) throw error;
+  console.error(`My-bot data error: ${error.message}`);
+  process.exit(1);
+}
+const store = new Store(root, { cabinetRoot: cabinetRoot(), ...(process.env.MYBOT_INSTANCE_KEY ? { instanceKey: process.env.MYBOT_INSTANCE_KEY } : {}) });
+await writeServerLock(root);
+let workspaceReport: WorkspaceMoveReport;
+try { workspaceReport = await moveWorkspaces(root, new Set(store.list().map(session => session.id))); }
+catch (error) {
+  if (!(error instanceof DataRootError)) throw error;
+  console.error(`My-bot data error: ${error.message}`);
+  process.exit(1);
+}
+if (workspaceReport.moved.length) console.log(`My-bot data: moved ${workspaceReport.moved.length} workspaces to ${path.join(root, 'workspaces')} (${workspaceReport.orphans.length} without a bot, kept)`);
+const icloud = icloudDocumentsStatus(store.cabinetRoot);
+console.log(`My-bot data: ${root} (identity ${store.instanceOrigin}), workspaces ${path.join(root, 'workspaces')}, cabinet ${store.cabinetRoot} (iCloud: ${icloud})`);
 const app = express();
 app.disable('x-powered-by');
 const server = createServer(app);
@@ -68,7 +95,8 @@ const fileReaders = new Map<string, number>();
 const listeners = new Map<string, Set<Response>>();
 const auth = new AuthManager(root,
   provider => store.list().some(session => session.provider === provider && dispatcher.isBusy(session.id)),
-  provider => store.list().filter(session => session.provider === provider).map(session => store.state(session.id)));
+  provider => store.list().filter(session => session.provider === provider).map(session => store.state(session.id)),
+  { instanceKey: store.instanceKey });
 let ready = false;
 let closing = false;
 
@@ -84,7 +112,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   if (req.path.startsWith('/api/')) {
     res.setHeader('Cache-Control', 'no-store');
-    if (!ready || closing) { res.status(503).json({ error: '서버를 준비하거나 종료하는 중입니다.' }); return; }
+    if ((!ready || closing) && req.path !== '/api/storage/status') { res.status(503).json({ error: '서버를 준비하거나 종료하는 중입니다.' }); return; }
   }
   next();
 });
@@ -167,6 +195,16 @@ function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
   return (req: Request, res: Response, next: NextFunction): void => { void handler(req, res).catch(next); };
 }
 
+// The desktop checks that a server it did not start uses the same data folder before attaching to it.
+let legacyReport: LegacyReport | undefined;
+let cabinetCheck: Awaited<ReturnType<ReturnType<typeof installCabinet>['prepare']>> | undefined;
+// Startup progress the desktop polls: 'starting' until the work after listen begins, 'migrating' while it runs.
+const startup: { phase: 'starting' | 'migrating' | 'ready'; progress: { stage: 'data' | 'workspaces' | 'legacy' | 'cabinet' | 'ready'; done: number; total: number } } = {
+  phase: 'starting', progress: { stage: 'workspaces', done: workspaceReport.moved.length, total: workspaceReport.moved.length + workspaceReport.orphans.length },
+};
+app.get('/api/storage/status', (_req, res) => {
+  res.json({ dataRoot: root, cabinetRoot: store.cabinetRoot, workspacesRoot: path.join(root, 'workspaces'), phase: startup.phase, progress: startup.progress, identity: store.instanceOrigin, icloud, lastReport: dataRootReport ?? null, workspaces: workspaceReport, legacy: legacyReport ? { at: legacyReport.at, dryRun: legacyReport.dryRun, filed: legacyReport.filed.length, failed: legacyReport.failed, skipped: legacyReport.skipped } : null, cabinet: cabinetCheck ?? null });
+});
 app.get('/api/health', asyncRoute(async (_req, res) => { res.json(await health(auth)); }));
 app.get('/api/activity', (req, res) => {
   const rawCursor = req.headers['last-event-id'] ?? req.query.after;
@@ -265,7 +303,10 @@ app.post('/api/sessions/:id/messages', asyncRoute(async (req, res) => {
   if (!body || typeof body.text !== 'string' || Object.keys(body).some(key => !['text', 'replyTo', 'mode'].includes(key))) throw new FeatureError(400, '올바른 메시지 요청이 필요합니다.');
   if (body.replyTo !== undefined && !Number.isSafeInteger(body.replyTo)) throw new FeatureError(400, '올바른 답글 대상을 선택하세요.');
   if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'interrupt') throw new FeatureError(400, '올바른 실행 방식을 선택하세요.');
-  res.status(202).json(await context.submit(req.params.id, body.text, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined }));
+  const submitted = await context.submit(req.params.id, body.text, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined });
+  // Uploads made before this message belong to this request, so a later goal_set files them into its folder.
+  taskRegistry(store).claimUnboundUploads(req.params.id, submitted.turnId);
+  res.status(202).json(submitted);
 }));
 app.get('/api/sessions/:id/queue', (req, res) => { res.json({ jobs: dispatcher.pending(req.params.id) }); });
 app.delete('/api/sessions/:id/queue/:turnId', (req, res) => {
@@ -302,6 +343,7 @@ app.get('/api/sessions/:id/files', idleWorkspace, asyncRoute(async (req, res) =>
 app.post('/api/sessions/:id/files', idleWorkspace, express.raw({ type: 'application/octet-stream', limit: '20mb' }), asyncRoute(async (req, res) => {
   if (typeof req.query.name !== 'string' || !Buffer.isBuffer(req.body)) { res.status(400).json({ error: '파일명과 application/octet-stream 본문이 필요합니다.' }); return; }
   await uploadFile(store.workspace(req.params.id), req.query.name, req.body);
+  await taskRegistry(store).fileReceived(req.params.id, { name: req.query.name, bytes: req.body, source: '사용자 업로드', tool: 'upload', workspacePath: req.query.name });
   res.status(201).json({ ok: true });
 }));
 app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => {
@@ -325,6 +367,7 @@ const approvals = installApprovals(context, { review: createActionReviewer(conte
 const bridge = createToolBridge(context);
 const connectors = installConnectors(context);
 const dooray = installDooray(context);
+const cabinet = installCabinet(context);
 // Goal checks run as independent, tool-less calls on the bot's own provider and model.
 const goals = installGoalGuard(context, {
   // Judgements are short JSON verdicts; Sonnet answers them several times faster than Opus at the same rigour, while the
@@ -335,6 +378,7 @@ const goals = installGoalGuard(context, {
     return session ? runIndependentModel(auth, { provider: session.provider, model, title: 'Goal check', prompt, deadlineMs: 150_000, maxChars: 16_000, signal }) : null;
   },
   readMail: (sessionId, mailId, signal) => dooray.readMail(sessionId, mailId, signal),
+  mailTurns: sessionId => dooray.mailTurns(sessionId),
 });
 const services: FeatureService[] = [
   bridge,
@@ -345,9 +389,10 @@ const services: FeatureService[] = [
   installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
-  installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource, goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
-  installOfficeForm(context, { goalGate: (sessionId, work, signal) => goals.finalCheck(sessionId, work, signal) }),
-  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true }),
+  installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource }),
+  installOfficeForm(context), cabinet,
+  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
+    cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) }),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
 app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {
@@ -376,6 +421,18 @@ server.listen(port, '127.0.0.1', () => {
       await removeInterruptedContainers(interrupted);
       for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
     }
+    // Phase B and the cabinet check run before ready, so no turn or routine sees a half-filed workspace.
+    startup.phase = 'migrating';
+    startup.progress = { stage: 'legacy', done: 0, total: 0 };
+    legacyReport = await fileLegacy(store, {
+      dryRun: process.env.MYBOT_MIGRATION_DRY_RUN === '1',
+      onProgress: (done, total) => { startup.progress = { stage: 'legacy', done, total }; console.error(`My-bot migration: legacy files ${done}/${total}`); },
+    });
+    if (legacyReport.failed.length) console.error(`이전 작업 정리 중 ${legacyReport.failed.length}개 파일을 옮기지 못했습니다(원본 유지, 다음 시작 때 다시 시도).`);
+    startup.progress = { stage: 'cabinet', done: 0, total: 0 };
+    cabinetCheck = await cabinet.prepare((done, total) => { startup.progress = { stage: 'cabinet', done, total }; });
+    startup.progress = { stage: 'ready', done: 1, total: 1 };
+    startup.phase = 'ready';
     ready = true;
     dispatcher.start();
     void connectors.restore(port);

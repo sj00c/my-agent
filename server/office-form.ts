@@ -7,12 +7,13 @@ import { spawn } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { FeatureError, requireSession, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
-import { FileAccessError, readWorkspaceFile, scratchDir } from './files.js';
-import { DEFAULT_PYTHONS, pythonEnv, pythonResolver, reportFilename, saveReportFiles } from './hwp-report.js';
+import { scratchDir } from './files.js';
+import { DEFAULT_PYTHONS, pythonEnv, pythonResolver, reportFilename } from './hwp-report.js';
+import { DELIVERABLE_REF } from '../shared/cabinet.js';
 import { resourcePath } from './resources.js';
+import { taskRegistry } from './tasks.js';
 
 export const ENGINE = resourcePath('server', 'office-form', 'engine.py');
-export const FORMS_DIR = 'forms';
 const FORM_EXTENSIONS = ['hwp', 'hwpx', 'pptx', 'xlsx'] as const;
 const MAX_FORM_BYTES = 60 * 1024 * 1024;
 const MAX_EDITS = 400;
@@ -22,8 +23,6 @@ const MAX_PREVIEWS = 6;
 const MAX_OUTPUT_CHARS = 120_000;
 
 export interface OfficeFormOptions {
-  /** Goal gate (same as hwp_report): the filled text is judged against the bot's current goal before anything is written. */
-  goalGate?: (sessionId: string, work: string, signal: AbortSignal) => Promise<{ ok: boolean; error?: string; goal?: unknown; check?: unknown }>;
   python?: string;
   /** Test seam: skip app renders (Hancom/PowerPoint/Excel). */
   preview?: boolean;
@@ -98,22 +97,6 @@ export function parseEdits(value: unknown): FormEdit[] {
   });
 }
 
-/** The text a fill puts into the document, for the goal gate. */
-export function filledText(edits: readonly FormEdit[]): string {
-  return edits.map(edit => {
-    switch (edit.op) {
-      case 'set': return `[${edit.id}] ${edit.text}`;
-      case 'insert_after': return `[after ${edit.id}] ${edit.text}`;
-      case 'replace': return `[replace "${edit.find}"] ${edit.replace}`;
-      case 'check': return `[check ${edit.id}${edit.option ? ` ${edit.option}` : ''}] ${edit.value ? '✔' : '✘'}`;
-      case 'tick': return `[tick ${edit.id}] ${edit.option}`;
-      case 'delete': return `[delete ${edit.id}]`;
-      case 'add_slide': return `[new slide like ${edit.like}] ${Object.values(edit.set ?? {}).join('\n')}`;
-      case 'delete_slide': return `[delete slide ${edit.id}]`;
-    }
-  }).join('\n');
-}
-
 function extensionOf(relative: string): typeof FORM_EXTENSIONS[number] {
   const ext = path.extname(relative).slice(1).toLowerCase();
   return FORM_EXTENSIONS.find(item => item === ext) ?? bad(`Only ${FORM_EXTENSIONS.map(item => `.${item}`).join(', ')} forms are supported.`);
@@ -152,30 +135,30 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     if (!found) throw new FeatureError(503, `양식 채우기에는 python-hwpx가 설치된 Python이 필요합니다 (확인한 경로: ${(options.python ? [options.python] : DEFAULT_PYTHONS).join(', ')}).`);
     return found;
   };
-  /** Copies the workspace form into a private temp dir (no symlink or path tricks reach the engine). */
+  /** Copies the form (workspace file or `deliverable:` ref) into a private temp dir (no symlink or path tricks reach the engine). */
   const stage = async (sessionId: string, relative: unknown) => {
-    const name = str(relative, 'path', 500);
+    const input = str(relative, 'path', 500);
+    const registry = taskRegistry(context.store);
+    const { bytes, filename: name } = await registry.resolveOutgoing(sessionId, input, MAX_FORM_BYTES);
     const ext = extensionOf(name);
-    let bytes: Buffer;
-    try { bytes = readWorkspaceFile(context.store.workspace(sessionId), name, MAX_FORM_BYTES).bytes; }
-    catch (error) { throw new FeatureError(404, error instanceof FileAccessError ? error.message : `작업 폴더에서 ${name}을(를) 찾지 못했습니다.`); }
+    if (ext === 'hwp' || ext === 'hwpx') registry.assertKoreanSource(sessionId, name, bytes);
     const work = await scratchDir('mybot-form-');
     const file = path.join(work, `form.${ext}`);
     await writeFile(file, bytes, { mode: 0o600 });
-    return { work, file, ext, name };
+    return { work, file, ext, name, input };
   };
 
   const inspectTool: LocalTool = {
     name: 'office_inspect',
     title: '양식 구조 보기',
     risk: 'read',
-    description: 'Read a form someone sent (hwp, hwpx, pptx or xlsx file in your workspace, e.g. a mail attachment saved by dooray_mail_read saveAttachments) before filling it with office_fill. '
+    description: 'Read a form someone sent (hwp, hwpx, pptx or xlsx: a workspace path such as a received attachment under in/…, or a `deliverable:<id>` ref) before filling it with office_fill. '
       + 'Returns every fillable slot with a stable id (body paragraphs pN, table cells tK.rR.cC and their paragraphs, 누름틀 fields f:name, check boxes x:name, pptx shapes s2.sp5…, xlsx cells Sheet!B4), its current text, the label next to it, the cell size, the font, and whether it looks like a placeholder (○○, 기관명, (예시) …); '
       + 'an outline in reading order — [hdr] header cells and [deco] decorative/spacer cells are not answer cells, (caption) is a table title (tK.caption), [box] marks text-box paragraphs (bN.pK), {pic×n}/{rect×n} mark objects, and the parenthesised label is the row label / column header path; and fontCompat: whether each font of the form exists on Windows (system / Microsoft Office / Hancom) and on a Mac. '
       + 'Read the guidance text in the form (※ 작성 요령, (예시) …) — it is part of the request — and the /form skill (skills_use "form") for how forms are built and filled. preview:true also renders the first page(s) with the real app (Hancom / PowerPoint / Excel) so you can see the layout.',
     inputSchema: {
       type: 'object', required: ['path'], additionalProperties: false, properties: {
-        path: { type: 'string', description: 'Workspace-relative path of the form.' },
+        path: { type: 'string', description: 'Workspace-relative path of the form, or a `deliverable:<id>` ref.' },
         preview: { type: 'boolean', description: 'Also render the original with the real app (slower).' },
       },
     },
@@ -185,7 +168,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       const staged = await stage(call.sessionId, raw.path);
       try {
         const result = await runEngine(python, ['inspect', staged.file], null, call.signal);
-        const content: ToolResult['content'] = [text({ path: staged.name, ...result })];
+        const content: ToolResult['content'] = [text({ path: staged.input, ...result })];
         if (raw.preview === true && options.preview !== false) {
           const dir = path.join(staged.work, 'preview');
           const shown = await runEngine(python, ['preview', staged.file, dir], null, call.signal);
@@ -200,18 +183,18 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     name: 'office_fill',
     title: '양식 채우기',
     risk: 'read',
-    description: 'Fill a received form IN PLACE and save the result as a new file in forms/ (the original is never changed; existing names get -2, -3…). Call office_inspect first and use its ids. '
+    description: 'Fill a received form IN PLACE and file the result in the user\'s 서류함 결과물 folder of this request (the original is never changed; a same-named earlier result moves to its previous versions). Call office_inspect first and use its ids. '
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
-      + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels); {op:"delete", id} removes a guide/example line; '
-      + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■. '
+      + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
+      + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■. '
       + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words (including [확인 필요]) into number/amount/date cells — leave them empty and list them, or formulas break. '
       + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
       + 'Only text changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
-      + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat; and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
-      + 'Goal gate: in a goal-set turn the filled text is judged against the goal first. Never sends anything; the user reviews the file.',
+      + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
+      + 'Never sends anything; the user reviews the file. The result is returned as deliverable.ref (`deliverable:<id>`): pass that ref to a send tool as the attachment, or to office_inspect/office_fill to continue from the result; the user finds the file in 서류함.',
     inputSchema: {
       type: 'object', required: ['path', 'edits'], additionalProperties: false, properties: {
-        path: { type: 'string', description: 'Workspace-relative path of the form (hwp, hwpx, pptx, xlsx).' },
+        path: { type: 'string', description: 'Workspace-relative path of the form (hwp, hwpx, pptx, xlsx) or a `deliverable:<id>` ref.' },
         filename: { type: 'string', description: 'Output file name without extension (default: the form name + "-작성"). The extension stays the form\'s.' },
         edits: {
           type: 'array', minItems: 1, maxItems: MAX_EDITS, items: {
@@ -231,8 +214,6 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       requireSession(context, call.sessionId);
       const edits = parseEdits(raw.edits);
       const python = await interpreter();
-      const goal = options.goalGate ? await options.goalGate(call.sessionId, filledText(edits), call.signal) : undefined;
-      if (goal && !goal.ok) return { content: [text({ error: goal.error, goal: goal.goal, goalCheck: goal.check })], isError: true };
       const staged = await stage(call.sessionId, raw.path);
       try {
         const out = path.join(staged.work, `filled.${staged.ext}`);
@@ -242,15 +223,17 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         if (result.ok !== true) return { content: [text({ error: 'Nothing was written: fix the failed edits and fill again.', ...result })], isError: true };
         const stem = raw.filename === undefined ? reportFilename(`${path.basename(staged.name, path.extname(staged.name)).replace(/^mail-\d+-/, '')}-작성`) : reportFilename(raw.filename);
         call.signal.throwIfAborted();
-        const [saved] = await saveReportFiles(context.store.workspace(call.sessionId), stem, [{ format: staged.ext, bytes: await readFile(out) }], FORMS_DIR);
+        const registry = taskRegistry(context.store);
+        const saved = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${stem}.${staged.ext}`, bytes: await readFile(out), tool: 'office_fill', source: 'office_fill' });
+        const folder = saved.path ? path.dirname(saved.path) : '';
         context.changed('artifacts', call.sessionId);
         const fit = Array.isArray(result.fit) ? result.fit as { overflow?: string }[] : [];
         const overflow = fit.filter(item => item.overflow);
         const preview = typeof result.preview === 'object' && result.preview !== null ? result.preview as { note?: string } : undefined;
         const summary = {
-          file: saved, applied: result.applied, verify: result.verify, fit, fontCompat: result.fontCompat,
+          deliverable: { fileId: saved.id, ref: `${DELIVERABLE_REF}${saved.id}`, name: saved.name, folder }, applied: result.applied, verify: result.verify, fit, fontCompat: result.fontCompat,
+          ...(typeof result.hasScripts === 'boolean' ? { hasScripts: result.hasScripts } : {}),
           ...(overflow.length ? { warning: `${overflow.length} slot(s) need more lines than their cell holds; shorten them (or confirm the layout change with the user) and fill again from the ORIGINAL form.` } : {}),
-          ...(goal?.check ? { goalCheck: goal.check } : {}),
           ...(preview ? { preview: preview.note } : {}),
         };
         return { content: [text(summary), ...(wantPreview ? await previewImages(dir) : [])] };

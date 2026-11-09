@@ -4,7 +4,7 @@ import { FeatureError, route, type FeatureContext, type FeatureService } from '.
 import { platformSecrets, type SecretStorage } from './secrets.js';
 import { ghCliToken } from './gh-cli.js';
 import { automationApi } from './automation.js';
-import { providerEvents, type ListenerConnection, type ListenerGrant, type ProviderEvent, type Routine } from '../shared/automation.js';
+import { providerEvents, type ListenerConnection, type ProviderEvent, type Routine } from '../shared/automation.js';
 
 /**
  * Provider-connected routine triggers without public ingress: GitHub REST and Linear GraphQL are polled
@@ -182,7 +182,7 @@ async function inspectAccount(fetcher: typeof fetch, provider: PolledProvider, t
 
 export function installListeners(context: FeatureContext, deps: ListenerDeps = {}): FeatureService & { pollNow(connectionId?: string): Promise<void> } {
   const { db } = context.store;
-  const vault = deps.vault ?? platformSecrets(context.store.root);
+  const vault = deps.vault ?? platformSecrets(context.store);
   const fetcher = deps.fetch ?? fetch;
   const pollMs = deps.pollMs ?? 60000;
   db.exec(`CREATE TABLE IF NOT EXISTS listener_connections (id TEXT PRIMARY KEY, provider TEXT NOT NULL, data TEXT NOT NULL);

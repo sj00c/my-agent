@@ -1,5 +1,5 @@
 /** Readiness checklist of the PC My-bot runs on (Settings → 준비 상태). */
-export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'hancom', 'hancom-security', 'office', 'claude-cli', 'accounts'] as const;
+export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'cabinet', 'hancom', 'hancom-security', 'office', 'claude-cli', 'accounts'] as const;
 export type SetupId = typeof SETUP_IDS[number];
 /** "한 번에 준비" order: each step needs the ones before it (Docker needs WSL, images need Docker). */
 export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python', 'claude-cli'] as const satisfies readonly SetupId[];

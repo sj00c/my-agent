@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { simpleParser } from 'mailparser';
 import { FeatureError, requireSession, type FeatureContext, type LocalTool, type ToolContext, type ToolDraft, type ToolResult } from './feature-context.js';
 import { sanitizeMailText } from './mail.js';
-import { FileAccessError, readWorkspaceFile, uploadFile } from './files.js';
+import { taskRegistry } from './tasks.js';
 import { googleProductLabels, type GoogleProduct } from '../shared/google.js';
 
 const MAX_TEXT = 50_000;
@@ -288,6 +288,7 @@ interface ToolSpec {
   properties: Record<string, unknown>;
   required?: string[];
   draft?: ToolDraft;
+  sends?: string[];
   run(input: Record<string, unknown>, account: GoogleAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
@@ -310,6 +311,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     name: spec.name,
     risk: spec.risk,
     ...(spec.draft ? { draft: spec.draft } : {}),
+    ...(spec.sends ? { sends: spec.sends } : {}),
     get description() {
       const emails = host.accounts(spec.product).map(item => item.email);
       return emails.length ? `${spec.description} Connected account${emails.length > 1 ? 's (pass "account")' : ''}: ${emails.join(', ')}.` : spec.description;
@@ -336,17 +338,10 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     if (!body) return {} as T;
     try { return JSON.parse(body) as T; } catch { throw new FeatureError(502, `${googleProductLabels[product]} 응답을 해석할 수 없습니다.`); }
   };
-  const saveFile = async (sessionId: string, stem: string, bytes: Buffer): Promise<string> => {
-    const root = context.store.workspace(sessionId);
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const file = attempt ? stem.replace(/(\.[^.]*)?$/, `-${attempt}$1`) : stem;
-      try { await uploadFile(root, file, bytes); return file; }
-      catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'EEXIST') continue;
-        throw error instanceof FileAccessError ? new FeatureError(400, error.message) : error;
-      }
-    }
-    throw new FeatureError(409, '같은 이름의 파일이 너무 많아 저장하지 못했습니다.');
+  /** A Drive download is filed under the turn's request (else the bot's 채팅 folder); returns the workspace-relative `in/` copy. */
+  const saveDriveFile = async (tool: ToolContext, name: string, bytes: Buffer, source: string): Promise<string> => {
+    const filed = await taskRegistry(context.store).fileReceived(tool.sessionId, { turnId: tool.turnId, name, bytes, source, tool: 'gdrive_read' });
+    return filed.workspacePath!;
   };
 
   // ---------- Gmail ----------
@@ -381,17 +376,20 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     unread: (message.labelIds ?? []).includes('UNREAD'),
     hasAttachments: hasAttachment(message.payload),
   });
-  const readMessage = async (account: GoogleAccountRef, id: string, budget: number, save: { sessionId: string; remaining: number } | null, names: Map<string, string>, signal: AbortSignal) => {
+  const readMessage = async (account: GoogleAccountRef, id: string, budget: number, save: { sessionId: string; turnId: string; remaining: number } | null, names: Map<string, string>, signal: AbortSignal) => {
     const message = await call<GmailMessage>(account, 'gmail', gmail(`/messages/${encodeURIComponent(id)}`), { query: { format: 'raw' } }, signal);
     const parsed = await simpleParser(Buffer.from(message.raw ?? '', 'base64url'), { maxHtmlLengthToParse: 2 * 1024 * 1024 });
     const attachments: Record<string, unknown>[] = [];
+    const registry = taskRegistry(context.store);
+    const task = save && parsed.attachments.length ? registry.ensureTask(save.sessionId, { kind: 'gmail', key: `gmail:${message.id}`, title: parsed.subject, dated: parsed.date ?? (message.internalDate ? new Date(Number(message.internalDate)) : undefined) }) : undefined;
+    if (save && task) registry.bindTurn(save.turnId, task.id);
     for (const [index, item] of parsed.attachments.entries()) {
       const name = safeFilename(item.filename, `attachment-${index + 1}`);
       const info: Record<string, unknown> = { name, size: item.size, contentType: item.contentType.slice(0, 100) };
       if (save) {
         if (item.size > MAX_ATTACHMENT_BYTES || item.size > save.remaining) info.notSaved = '크기 제한 초과(파일당 15MB, 한 번에 25MB)';
         else {
-          try { info.path = `/workspace/${await saveFile(save.sessionId, `gmail-${message.id.slice(0, 12)}-${name}`, item.content)}`; save.remaining -= item.size; }
+          try { info.path = (await registry.fileReceived(save.sessionId, { turnId: save.turnId, task, name, bytes: item.content, source: `Gmail ${message.id}`, tool: 'gmail_read' })).workspacePath; save.remaining -= item.size; }
           catch (error) { info.notSaved = error instanceof Error ? error.message : '저장 실패'; }
         }
       }
@@ -402,24 +400,25 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
       id: message.id, threadId: message.threadId, labels: (message.labelIds ?? []).map(label => names.get(label) ?? label),
       from: oneLine(parsed.from?.text, 1000), to: oneLine(to, 2000), cc: oneLine(cc, 2000) || undefined,
       subject: oneLine(parsed.subject, 500), date: parsed.date ? parsed.date.toISOString() : null,
-      body: sanitizeMailText(parsed.text ?? '', budget), attachments,
+      body: sanitizeMailText(parsed.text ?? '', budget), attachments, ...(task ? { task: { key: task.key, folder: task.folder } } : {}),
     };
   };
-  const workspaceAttachments = (sessionId: string, value: unknown): { filename: string; contentType: string; content: Buffer }[] => {
+  /** Workspace paths and `deliverable:<id>` references, resolved (and checked) by the 서류함 registry. */
+  const outgoingAttachments = async (sessionId: string, value: unknown): Promise<{ filename: string; contentType: string; content: Buffer }[]> => {
     if (value === undefined) return [];
     if (!Array.isArray(value) || value.length > MAX_SEND_FILES) throw new FeatureError(400, `첨부 파일은 최대 ${MAX_SEND_FILES}개입니다.`);
+    const registry = taskRegistry(context.store);
     let total = 0;
-    return value.map(relative => {
-      if (typeof relative !== 'string') throw new FeatureError(400, '첨부 경로는 문자열이어야 합니다.');
-      const clean = relative.replace(/^\/workspace\//, '');
-      let snapshot;
-      try { snapshot = readWorkspaceFile(context.store.workspace(sessionId), clean, MAX_SEND_BYTES); }
-      catch (error) { throw new FeatureError(400, `첨부 파일을 읽을 수 없습니다 (${clean}): ${error instanceof Error ? error.message : ''}`); }
-      total += snapshot.size;
+    const files: { filename: string; contentType: string; content: Buffer }[] = [];
+    for (const reference of value) {
+      if (typeof reference !== 'string') throw new FeatureError(400, '첨부 경로는 문자열이어야 합니다.');
+      const outgoing = await registry.resolveOutgoing(sessionId, reference, MAX_SEND_BYTES);
+      total += outgoing.bytes.length;
       if (total > MAX_SEND_BYTES) throw new FeatureError(413, '첨부 파일 합계는 20MB 이하여야 합니다.');
-      const filename = safeFilename(clean.split('/').pop(), 'attachment');
-      return { filename, contentType: mimeTypes[filename.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream', content: snapshot.bytes };
-    });
+      const filename = safeFilename(outgoing.filename, 'attachment');
+      files.push({ filename, contentType: mimeTypes[filename.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream', content: outgoing.bytes });
+    }
+    return files;
   };
   const compose = async (account: GoogleAccountRef, input: Record<string, unknown>, tool: ToolContext, sending: boolean) => {
     const to = recipients(input.to, '받는 사람', sending), cc = recipients(input.cc, '참조', false), bcc = recipients(input.bcc, '숨은 참조', false);
@@ -438,7 +437,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
         references = [...new Set([...(headerValue(original.payload, 'References').match(/<[^<>\s]{1,500}>/g) ?? []).slice(-20), messageId])];
       }
     }
-    const attachments = workspaceAttachments(tool.sessionId, input.attachments);
+    const attachments = await outgoingAttachments(tool.sessionId, input.attachments);
     const raw = buildMimeMessage({ from: { address: account.email, name: account.name }, to, cc, bcc, subject, text: body, inReplyTo, references, attachments });
     return { raw, threadId, to, cc, bcc, subject, attachments: attachments.map(file => file.filename) };
   };
@@ -447,7 +446,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     subject: { type: 'string', maxLength: 500, description: 'For replies use "Re: <original subject>" so Gmail keeps the thread.' },
     body: { type: 'string', maxLength: 100000, description: 'Plain text.' },
     replyToMessageId: { type: 'string', description: 'Gmail message ID to reply to (threads the reply).' },
-    attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_SEND_FILES, description: 'Workspace-relative file paths (max 10 files, 20 MB total).' },
+    attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_SEND_FILES, description: 'Workspace-relative file paths or deliverable:<id> references (max 10 files, 20 MB total).' },
   };
 
   const gmailTools: LocalTool[] = [
@@ -473,11 +472,11 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     }),
     define({
       name: 'gmail_read', product: 'gmail', risk: 'read',
-      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Attachments are listed; with saveAttachments: true they are saved into /workspace (15 MB per file, 25 MB per call). ${UNTRUSTED}`,
+      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Attachments are listed; with saveAttachments: true they are filed in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call). ${UNTRUSTED}`,
       properties: { messageId: { type: 'string' }, threadId: { type: 'string' }, saveAttachments: { type: 'boolean', default: false } },
       async run(input, account, tool) {
         if ((input.messageId === undefined) === (input.threadId === undefined)) throw new FeatureError(400, 'messageId 또는 threadId 중 하나만 지정하세요.');
-        const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, remaining: MAX_SAVE_BYTES } : null;
+        const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
         const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
         if (input.messageId !== undefined) {
           const [id] = apiIds(input.messageId, 'messageId', 1);
@@ -555,8 +554,8 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'gmail_draft', product: 'gmail', risk: 'write', draft: mailDraft,
-      description: 'Save a plain-text email as a Gmail draft (it is NOT sent; the user can review and send it in Gmail). Optional replyToMessageId threads it; attachments are workspace files.',
+      name: 'gmail_draft', product: 'gmail', risk: 'write', draft: mailDraft, sends: ['attachments'],
+      description: 'Save a plain-text email as a Gmail draft (it is NOT sent; the user can review and send it in Gmail). Optional replyToMessageId threads it; attachments are workspace files or deliverable:<id> references.',
       required: ['subject', 'body'],
       properties: composeProperties,
       async run(input, account, tool) {
@@ -568,8 +567,8 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'gmail_send', product: 'gmail', risk: 'external', draft: mailDraft,
-      description: 'Send a plain-text email from the user\'s Gmail after the user approves (the approval shows recipients, subject and body, and the user may edit them). Optional replyToMessageId replies in that thread; attachments are workspace-relative paths (max 10 files, 20 MB total).',
+      name: 'gmail_send', product: 'gmail', risk: 'external', draft: mailDraft, sends: ['attachments'],
+      description: 'Send a plain-text email from the user\'s Gmail after the user approves (the approval shows recipients, subject and body, and the user may edit them). Optional replyToMessageId replies in that thread; attachments are workspace-relative paths or deliverable:<id> references (max 10 files, 20 MB total).',
       required: ['to', 'subject', 'body'],
       properties: composeProperties,
       async run(input, account, tool) {
@@ -746,7 +745,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     }),
     define({
       name: 'gdrive_read', product: 'drive', risk: 'read',
-      description: `Read a Google Drive file as text: Google Docs and Slides as plain text, Sheets as CSV (first sheet), other text files up to 2 MB; at most 50,000 characters are returned. Binary files (PDF, images, Office) are only saved into /workspace with saveToWorkspace: true (max 25 MB). ${UNTRUSTED}`,
+      description: `Read a Google Drive file as text: Google Docs and Slides as plain text, Sheets as CSV (first sheet), other text files up to 2 MB; at most 50,000 characters are returned. Binary files (PDF, images, Office) are only saved with saveToWorkspace: true (max 25 MB): filed in the user's 서류함 and copied read-only to in/<request folder>/<name>, returned as savedTo. ${UNTRUSTED}`,
       required: ['fileId'],
       properties: { fileId: { type: 'string' }, saveToWorkspace: { type: 'boolean', default: false } },
       async run(input, account, tool) {
@@ -758,7 +757,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
         if (file.mimeType.startsWith(GOOGLE_APPS) && !exported) throw new FeatureError(415, `이 Google 형식(${file.mimeType.slice(GOOGLE_APPS.length)})은 읽을 수 없습니다. 문서·스프레드시트·프레젠테이션만 텍스트로 가져올 수 있습니다.`);
         if (exported) {
           const bytes = await readBounded(await host.request(account, 'drive', drive(`/files/${encodeURIComponent(fileId!)}/export`), { query: { mimeType: exported.mimeType } }, tool.signal), MAX_EXPORT_BYTES, '내보낸 파일');
-          const savedTo = save ? `/workspace/${await saveFile(tool.sessionId, `gdrive-${safeFilename(file.name, 'file')}.${exported.extension}`, bytes)}` : undefined;
+          const savedTo = save ? await saveDriveFile(tool, `${safeFilename(file.name, 'file')}.${exported.extension}`, bytes, `Google Drive ${file.id}`) : undefined;
           return result({ ...info, format: exported.mimeType, text: sanitizeMailText(new TextDecoder().decode(bytes), MAX_TEXT), ...(savedTo ? { savedTo } : {}) });
         }
         const size = Number(file.size ?? 0);
@@ -767,7 +766,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
           return result({ ...info, text: null, note: isText ? '2MB보다 큰 텍스트 파일입니다. saveToWorkspace: true로 작업 공간에 저장해 읽으세요.' : '바이너리 파일입니다. saveToWorkspace: true로 /workspace에 저장할 수 있습니다(최대 25MB).' });
         }
         const bytes = await readBounded(await host.request(account, 'drive', drive(`/files/${encodeURIComponent(fileId!)}`), { query: { alt: 'media', supportsAllDrives: true } }, tool.signal), save ? MAX_SAVE_BYTES : MAX_DRIVE_TEXT_BYTES, 'Drive 파일');
-        const savedTo = save ? `/workspace/${await saveFile(tool.sessionId, `gdrive-${safeFilename(file.name, 'file')}`, bytes)}` : undefined;
+        const savedTo = save ? await saveDriveFile(tool, safeFilename(file.name, 'file'), bytes, `Google Drive ${file.id}`) : undefined;
         return result({ ...info, text: isText && bytes.length <= MAX_DRIVE_TEXT_BYTES ? sanitizeMailText(new TextDecoder().decode(bytes), MAX_TEXT) : null, ...(savedTo ? { savedTo } : {}) });
       },
     }),

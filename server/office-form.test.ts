@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeatureContext, LocalTool, ToolResult } from './feature-context.js';
+import { Store } from './store.js';
+import { taskRegistry } from './tasks.js';
 import { DEFAULT_PYTHONS, PYTHON_RETRY_MS, defaultPythons, findHwpPython, pythonEnv, pythonResolver } from './hwp-report.js';
 import { installOfficeForm, parseEdits, type OfficeFormOptions } from './office-form.js';
 
@@ -71,20 +74,27 @@ const py = (script: string, ...args: string[]) => {
 };
 
 async function fixture(t: test.TestContext, options: OfficeFormOptions = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'office-form-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const base = await mkdtemp(path.join(tmpdir(), 'office-form-'));
+  const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'Documents') });
+  t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
+  const bot = store.create('claude', undefined, '양식 봇').session;
+  const registry = taskRegistry(store);
+  const root = store.workspace(bot.id);
   py(FIXTURES, root);
-  const context = {
-    tools: new Map<string, LocalTool>(),
-    store: { get: (id: string) => id === 'bot' ? { id } : undefined, workspace: () => root },
-    deletingSessions: new Set<string>(),
-    changed: () => {},
-  } as unknown as FeatureContext;
+  /** Registers a Korean form in the workspace as a received original (shell- or script-made HWP is refused as a source). */
+  const receive = (name: string) => registry.fileReceived(bot.id, { name, bytes: readFileSync(path.join(root, name)), source: 'test', tool: 'test', workspacePath: name, cabinet: false });
+  for (const name of ['form.hwpx', 'form.hwp']) await receive(name);
+  const context = { tools: new Map<string, LocalTool>(), store, deletingSessions: new Set<string>(), changed: () => {} } as unknown as FeatureContext;
   const service = installOfficeForm(context, { preview: false, ...options });
   t.after(() => service.close());
   const run = (name: string, input: Record<string, unknown>): Promise<ToolResult> =>
-    context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
-  return { root, run };
+    context.tools.get(name)!.execute(input, { sessionId: bot.id, turnId: 'turn', signal: new AbortController().signal });
+  /** The cabinet file behind a filled result. */
+  const filed = (result: unknown) => {
+    const { deliverable } = result as { deliverable: { fileId: string } };
+    return registry.absolute(registry.file(deliverable.fileId)!.path!);
+  };
+  return { root, run, bot, registry, receive, filed, cabinet: store.cabinetRoot };
 }
 const json = (result: ToolResult) => {
   const first = result.content[0];
@@ -104,16 +114,23 @@ for (const ext of ['hwpx', 'hwp', 'pptx', 'xlsx'] as const) {
     const edits = [{ op: 'set', id: name.id, text: '홍길동' }, { op: 'replace', find: '기관명', replace: '한국과학기술연구원' }];
     const filled = await f.run('office_fill', { path: `form.${ext}`, edits });
     assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
-    const result = json(filled) as { file: { path: string }; verify: { reopened: boolean; textsFound: boolean; untouchedIdentical: boolean } };
-    assert.equal(result.file.path, `forms/form-작성.${ext}`);
+    const result = json(filled) as { deliverable: { fileId: string; ref: string; name: string }; verify: { reopened: boolean; textsFound: boolean; untouchedIdentical: boolean } };
+    assert.equal(result.deliverable.name, `form-작성.${ext}`);
+    assert.equal(result.deliverable.ref, `deliverable:${result.deliverable.fileId}`);
+    assert.equal(f.registry.file(result.deliverable.fileId)!.tool, 'office_fill');
+    assert.deepEqual((await readdir(f.root)).filter(name => name.includes('작성')), [], 'nothing is written into the workspace');
     assert.deepEqual([result.verify.reopened, result.verify.textsFound, result.verify.untouchedIdentical], [true, true, true]);
-    const text = py(READ_TEXT, path.join(f.root, result.file.path)).replace(/<[^>]+>/g, ' ');
+    const text = py(READ_TEXT, f.filed(result)).replace(/<[^>]+>/g, ' ');
     assert.match(text, /홍길동/);
     assert.match(text, /한국과학기술연구원/);
     assert.doesNotMatch(text, /기관명/);
     assert.deepEqual(await readFile(path.join(f.root, `form.${ext}`)), original, 'the received form is never modified');
-    const again = json(await f.run('office_fill', { path: `form.${ext}`, edits })) as { file: { path: string } };
-    assert.equal(again.file.path, `forms/form-작성-2.${ext}`);
+    const again = json(await f.run('office_fill', { path: `form.${ext}`, edits })) as { deliverable: { fileId: string; ref: string; name: string } };
+    assert.equal(again.deliverable.name, `form-작성.${ext}`);
+    assert.equal(f.registry.file(result.deliverable.fileId)!.role, 'previous', 'the earlier fill moves to the previous versions');
+    // The result is the next input: by ref, even for HWP/HWPX (a registered deliverable).
+    const reinspected = json(await f.run('office_inspect', { path: again.deliverable.ref }));
+    assert.ok((reinspected.slots as Slot[]).some(slot => slot.text.includes('홍길동')), 'inspect accepts a deliverable ref');
   });
 }
 
@@ -126,26 +143,214 @@ test('a presentation form gains slides cloned from its own slides; its last slid
     { op: 'add_slide', like: 's1', after: 'end', set: { [`${shape}.r0.c1`]: '두 번째 사본' } },
   ] });
   assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
-  const out = path.join(f.root, (json(filled) as { file: { path: string } }).file.path);
+  const out = f.filed(json(filled));
   assert.deepEqual(py(READ_TEXT, out).split('\n').filter(line => line.startsWith('성명')), ['성명 | ', '성명 | 첫 번째 사본', '성명 | 두 번째 사본'], 'clones keep the template table, in order');
   const removed = await f.run('office_fill', { path: 'form.pptx', edits: [{ op: 'delete_slide', id: 's1' }] });
   assert.equal(removed.isError, true, 'the last slide is never deleted');
+});
+
+/** A heading whose label continues in a second run of another character style: "□ AI Agent" + "명 (프로그램명)". */
+const SPLIT_RUNS = String.raw`
+import sys, os
+from hwpx import HwpxDocument
+doc = HwpxDocument.new()
+doc.add_paragraph("□ AI Agent").add_run("명 (프로그램명)", bold=True)
+doc.add_table(1, 2).set_cell_text(0, 0, "성명")
+doc.save_to_path(os.path.join(sys.argv[1], "split.hwpx"))
+doc.save_to_path(os.path.join(sys.argv[1], "split.hwp"))
+`;
+
+for (const ext of ['hwpx', 'hwp'] as const) {
+  test(`${ext}: replace finds text split across character styles, and a find that matches nothing fails`, { skip }, async t => {
+    const f = await fixture(t);
+    py(SPLIT_RUNS, f.root);
+    await f.receive(`split.${ext}`);
+    const filled = await f.run('office_fill', { path: `split.${ext}`, edits: [{ op: 'replace', find: 'Agent명 (프로그램명)', replace: 'Agent명: 마이봇' }] });
+    assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
+    const text = py(READ_TEXT, f.filed(json(filled))).replace(/<[^>]+>/g, '');
+    assert.match(text, /□ AI Agent명: 마이봇/);
+    assert.doesNotMatch(text, /프로그램명/);
+    const missing = await f.run('office_fill', { path: `split.${ext}`, edits: [{ op: 'replace', find: '없는 문구', replace: 'x' }] });
+    assert.equal(missing.isError, true, 'a replace that changes nothing is an error, not a silent success');
+  });
+}
+
+test('hwp: the last body paragraph is listed even when empty, so text can be appended after a body of tables', { skip }, async t => {
+  const f = await fixture(t);
+  py(SPLIT_RUNS, f.root);
+  await f.receive('split.hwp');
+  const slots = json(await f.run('office_inspect', { path: 'split.hwp' })).slots as (Slot & { sectionEnd?: boolean })[];
+  const end = slots.filter(slot => slot.sectionEnd);
+  assert.equal(end.length, 1, JSON.stringify(slots.map(slot => [slot.id, slot.text])));
+  const filled = await f.run('office_fill', { path: 'split.hwp', edits: [{ op: 'insert_after', id: end[0]!.id, text: '끝에 붙인 문단' }] });
+  assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
+  const text = py(READ_TEXT, f.filed(json(filled))).replace(/<[^>]+>/g, ' ').trim();
+  assert.match(text, /성명[\s\S]*끝에 붙인 문단\s*$/, 'appended after the table');
 });
 
 test('a fill with any failing edit writes nothing', { skip }, async t => {
   const f = await fixture(t);
   const result = await f.run('office_fill', { path: 'form.hwpx', edits: [{ op: 'replace', find: '기관명', replace: 'KIST' }, { op: 'set', id: 't9.r9.c9', text: 'x' }] });
   assert.equal(result.isError, true);
-  assert.deepEqual((await readdir(f.root)).filter(name => name === 'forms'), []);
+  assert.deepEqual(await readdir(f.cabinet).catch(() => []), [], 'nothing is filed');
 });
 
-test('the goal gate sees the filled text and refuses before anything is written', { skip }, async t => {
-  const seen: string[] = [];
-  const f = await fixture(t, { goalGate: async (_sessionId, work) => { seen.push(work); return { ok: false, error: 'off goal' }; } });
-  const result = await f.run('office_fill', { path: 'form.xlsx', edits: [{ op: 'set', id: '신청!B1', text: '임의 내용' }] });
-  assert.equal(result.isError, true);
-  assert.match(seen[0]!, /임의 내용/);
-  assert.deepEqual((await readdir(f.root)).filter(name => name === 'forms'), []);
+test('a Korean form the bot made itself is refused as a source; a registered one or a pptx is not', { skip }, async t => {
+  const f = await fixture(t);
+  py(SPLIT_RUNS, f.root);
+  for (const tool of ['office_inspect', 'office_fill']) {
+    const made = await f.run(tool, { path: 'split.hwp', ...(tool === 'office_fill' ? { edits: [{ op: 'replace', find: '성명', replace: 'x' }] } : {}) }).then(() => 'ran', (error: Error) => error.message);
+    assert.match(made, /한글 문서는 받은 원본이나/, `${tool}: ${made}`);
+  }
+  assert.equal((await f.run('office_inspect', { path: 'form.hwp' })).isError, undefined, 'a received original is fine');
+  assert.equal((await f.run('office_inspect', { path: 'form.pptx' })).isError, undefined, 'non-Korean forms need no registration');
+  await assert.rejects(f.run('office_inspect', { path: 'deliverable:00000000-0000-0000-0000-000000000000' }), /결과물이 아닙니다/);
+});
+
+/** Variants of one small HWPX report for the content checks: each differs from "base" in exactly one way. */
+const VARIANTS = String.raw`
+import sys, os, zipfile
+from hwpx import HwpxDocument
+out = sys.argv[1]
+def make(name, paragraphs, table=((("성명", "홍길동"), ("소속", "KIST")),)):
+    doc = HwpxDocument.new()
+    for text in paragraphs[:2]:
+        doc.add_paragraph(text)
+    for rows in table:
+        t = doc.add_table(len(rows), len(rows[0]))
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row):
+                t.set_cell_text(r, c, text)
+    for text in paragraphs[2:]:
+        doc.add_paragraph(text)
+    doc.save_to_path(os.path.join(out, name + ".hwpx"))
+body = ["1. 추진 배경", "□ 국내 AI 연구 현황 점검", "□ 연구단 입장(안)", "○ 협력 과제 발굴"]
+make("base", body)
+make("copy", body)
+make("spaced", ["1.  추진\t배경", "□ 국내\u200b AI 연구 현황 점검 ", "□ 연구단 입장(안)", "○ 협력 과제 발굴"])
+make("extra", body + ["○ 추가 문단"])
+make("reordered", [body[0], body[1], body[3], body[2]])
+make("changed", body[:3] + ["○ 협력 과제 확대"])
+make("topology", body, ((("성명", "홍길동"), ("소속", "KIST"), ("직위", "책임")),))
+make("scripted", body)
+with zipfile.ZipFile(os.path.join(out, "scripted.hwpx"), "a") as archive:
+    archive.writestr("Scripts/sourceScripts", "function OnDocument_New() {}")
+make("default-scripts", body)
+with zipfile.ZipFile(os.path.join(out, "default-scripts.hwpx"), "a") as archive:
+    archive.writestr("Scripts/headerScripts", "var Documents = XHwpDocuments;\r\nvar Document = Documents.Active_XHwpDocument;\r\n".encode("utf-16"))
+    archive.writestr("Scripts/sourceScripts", "")
+with zipfile.ZipFile(os.path.join(out, "broken.hwpx"), "w") as archive:
+    archive.writestr(zipfile.ZipInfo("mimetype"), "application/hwp+zip")
+    archive.writestr("Contents/section0.xml", "<not-xml")
+doc = HwpxDocument.new()
+doc.add_paragraph("1. 추진 배경")
+doc.save_to_path(os.path.join(out, "base.hwp"))
+`;
+
+async function variants(t: test.TestContext) {
+  const root = await mkdtemp(path.join(tmpdir(), 'office-check-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  py(VARIANTS, root);
+  const engine = (...args: string[]) => {
+    const result = spawnSync(python!, [path.resolve('server/office-form/engine.py'), ...args.map(arg => /\.(hwpx?|txt)$/.test(arg) && !path.isAbsolute(arg) ? path.join(root, arg) : arg)], { encoding: 'utf8' });
+    return { status: result.status, stderr: result.stderr, value: result.status === 0 ? JSON.parse(result.stdout) as Record<string, unknown> : undefined };
+  };
+  return { root, engine };
+}
+
+test('contentcheck: one reader for both files; equal text sequence, table topology and expected order, with named diffs', { skip }, async t => {
+  const { engine } = await variants(t);
+  const check = (other: string, expect: object = {}) => engine('contentcheck', 'base.hwpx', other, '--expect', JSON.stringify(expect)).value!;
+  const same = check('copy.hwpx', { expected: ['연구단 입장(안)', '협력 과제 발굴'] });
+  assert.deepEqual([same.ok, same.reader, same.sequence, same.topology], [true, 'hwpx', [], []]);
+  assert.equal(check('spaced.hwpx').ok, true, 'N1 whitespace runs and N2 format characters do not count');
+  const extra = check('extra.hwpx');
+  assert.equal(extra.ok, false);
+  assert.deepEqual((extra.sequence as { kind: string; other: string[] }[]).map(diff => [diff.kind, diff.other]), [['extra', ['○ 추가 문단']]]);
+  const reordered = check('reordered.hwpx');
+  assert.deepEqual([reordered.ok, reordered.reordered], [false, true]);
+  const changed = check('changed.hwpx', { expected: ['협력 과제 발굴'], deleted: ['연구단 입장(안)'] });
+  assert.deepEqual((changed.sequence as { kind: string; draft: string[]; other: string[] }[]).map(diff => [diff.kind, diff.draft, diff.other]), [['changed', ['○ 협력 과제 발굴'], ['○ 협력 과제 확대']]]);
+  assert.deepEqual(changed.expectedMissing, ['협력 과제 발굴']);
+  assert.deepEqual(changed.deletedPresent, ['연구단 입장(안)'], 'a deleted string still present is a diagnostic');
+  assert.deepEqual(check('copy.hwpx', { expected: ['협력 과제 발굴', '추진 배경'] }).expectedOutOfOrder, ['추진 배경']);
+  assert.equal(check('copy.hwpx', { expected: ['□ 연구단 입장(안)\n○ 협력 과제 발굴'] }).ok, true, 'a string spanning paragraphs is matched line by line');
+  const topology = check('topology.hwpx');
+  assert.equal(topology.ok, false);
+  assert.deepEqual(topology.topology, [{ table: 't0', draft: [2, 2], other: [2, 2, 2] }]);
+  const broken = check('broken.hwpx');
+  assert.equal(broken.ok, false);
+  assert.match(String(broken.parse_error), /\w/, 'our reader failing on the other file is a parse error, not a verdict');
+  const cross = engine('contentcheck', 'base.hwpx', 'base.hwp', '--expect', '{}');
+  assert.notEqual(cross.status, 0);
+  assert.match(cross.stderr, /one reader: hwpx vs hwp/);
+});
+
+test('pdftext: the whole draft, untouched parts included, must appear in order in Hancom\'s PDF text', { skip }, async t => {
+  const { root, engine } = await variants(t);
+  const pdf = async (name: string, text: string) => { await writeFile(path.join(root, name), text); return path.join(root, name); };
+  const run = async (text: string, expect: object = {}) => engine('pdftext', await pdf('page.txt', text), '--draft', path.join(root, 'base.hwpx'), '--expect', JSON.stringify(expect)).value!;
+  const page = '머리말\n1. 추진 배경\n□ 국내 AI 연구 현\n황 점검\n성명 홍길동\n소속 KIST\n□ 연구단 입장(안)\n○ 협력 과제\n발굴\n- 1 -';
+  const ok = await run(page, { expected: ['홍길동', '협력 과제 발굴'], deleted: ['기관명'] });
+  assert.deepEqual([ok.ok, ok.contentCheck, ok.firstUnmatched], [true, 'hancom_pdf', null], 'line wraps inside a paragraph are joined');
+  const untouched = await run(page.replace('□ 국내 AI 연구 현\n황 점검\n', ''), { expected: ['홍길동'] });
+  assert.equal(untouched.ok, false, 'an untouched paragraph missing fails although every expected string is there');
+  assert.equal((untouched.firstUnmatched as { text: string }).text, '□ 국내 AI 연구 현황 점검');
+  const disorder = await run(page.replace('□ 연구단 입장(안)\n○ 협력 과제\n발굴', '○ 협력 과제 발굴\n□ 연구단 입장(안)'));
+  assert.deepEqual([disorder.ok, (disorder.firstUnmatched as { foundEarlier: boolean }).foundEarlier], [false, true]);
+  const missing = await run(page, { expected: ['박길동'] });
+  assert.deepEqual([missing.ok, missing.expectedMissing], [false, ['박길동']]);
+  assert.equal((await run(page, { expected: ['연구단 입장(안)\n○ 협력 과제 발굴'] })).ok, true);
+  assert.equal((await run(page, { deleted: ['□ 연구단 입장(안)\n※ 지운 안내'] })).ok, true, 'a deleted block counts only whole: one of its lines may remain');
+  const deleted = await run(page, { deleted: ['연구단 입장(안)'] });
+  assert.deepEqual([deleted.ok, deleted.deletedPresent], [false, ['연구단 입장(안)']], 'a deleted string present fails the fallback');
+});
+
+test('formatinfo: HWP version, HWPX mimetype and version, extension mismatch, stored scripts', { skip }, async t => {
+  const { root, engine } = await variants(t);
+  const hwp = engine('formatinfo', 'base.hwp').value!;
+  assert.deepEqual([hwp.format, hwp.major, hwp.mismatch, hwp.hasScripts], ['hwp', 5, false, false]);
+  const hwpx = engine('formatinfo', 'base.hwpx').value!;
+  assert.deepEqual([hwpx.format, hwpx.mismatch, hwpx.hasScripts], ['hwpx', false, false]);
+  assert.match(String(hwpx.version), /^\d+(\.\d+)+$/);
+  assert.equal(engine('formatinfo', 'scripted.hwpx').value!.hasScripts, true);
+  const defaults = engine('formatinfo', 'default-scripts.hwpx').value!;
+  assert.deepEqual([defaults.hasScripts, defaults.scriptStorages], [false, ['Scripts/headerScripts', 'Scripts/sourceScripts']], 'default declarations only, as Hancom writes when converting from HWP');
+  // Every HWP carries Scripts/DefaultJScript; only code beyond Hancom's two default declarations is a script.
+  const scripts = JSON.parse(py(String.raw`
+import json, struct, sys, zlib
+sys.path.insert(0, sys.argv[1])
+import content_check
+def stream(*texts):
+    return b"".join(struct.pack("<I", len(t)) + t.encode("utf-16-le") for t in texts) + b"\xff\xff\xff\xff"
+class Ole:
+    def __init__(self, streams): self.streams = streams
+    def listdir(self): return [name.split("/") for name in self.streams]
+    def openstream(self, entry): return __import__("io").BytesIO(self.streams["/".join(entry)])
+default = "var Documents = XHwpDocuments;\r\nvar Document = Documents.Active_XHwpDocument;\r\n"
+deflate = lambda data: (lambda c: c.compress(data) + c.flush())(zlib.compressobj(wbits=-15))
+cases = {
+  "default": Ole({"Scripts/DefaultJScript": deflate(stream(default, "", "")), "Scripts/JScriptVersion": b"\x01"}),
+  "plain": Ole({"Scripts/DefaultJScript": stream(default, "", "")}),
+  "code": Ole({"Scripts/DefaultJScript": deflate(stream(default, "function OnDocument_Open() { Run(); }"))}),
+  "other": Ole({"Scripts/Macro": b"x"}),
+  "unreadable": Ole({"Scripts/DefaultJScript": b"not deflate"}),
+}
+print(json.dumps({name: content_check._hwp_has_scripts(ole, name != "plain") for name, ole in cases.items()}))
+`, path.resolve('server/office-form')));
+  assert.deepEqual(scripts, { default: false, plain: false, code: true, other: true, unreadable: true });
+  await writeFile(path.join(root, 'renamed.hwp'), await readFile(path.join(root, 'base.hwpx')));
+  assert.deepEqual([engine('formatinfo', 'renamed.hwp').value!.format, engine('formatinfo', 'renamed.hwp').value!.mismatch], ['hwpx', true]);
+  await writeFile(path.join(root, 'fake.hwpx'), 'not a document');
+  assert.deepEqual([engine('formatinfo', 'fake.hwpx').value!.format, engine('formatinfo', 'fake.hwpx').value!.hasScripts], [null, null], 'not scanned is not "no scripts"');
+});
+
+test('a filled HWP or HWPX draft reports whether it stores scripts', { skip }, async t => {
+  const f = await fixture(t);
+  for (const ext of ['hwpx', 'hwp']) {
+    const filled = json(await f.run('office_fill', { path: `form.${ext}`, edits: [{ op: 'replace', find: '기관명', replace: 'KIST' }] }));
+    assert.equal(filled.hasScripts, false, JSON.stringify(filled));
+  }
 });
 
 test('edits are validated before the engine runs', () => {

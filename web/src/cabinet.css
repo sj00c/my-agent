@@ -1,0 +1,27 @@
+/* 서류함 (cabinet) panel and deliverable card; builds on the connector card language (connectors.css). */
+.cabinet-tasks, .cabinet-files { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cabinet-task { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; width: 100%; padding: 12px 14px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-primary); text-align: left; white-space: normal; }
+.cabinet-task:hover:not(:disabled) { background: var(--sand-fill-tertiary); }
+.cabinet-task-date { grid-row: 1 / span 2; color: var(--sand-text-tertiary); font: 12px/18px var(--sand-font-mono); }
+.cabinet-task-title { font-size: 14px; font-weight: var(--sand-font-weight-medium); overflow-wrap: anywhere; }
+.cabinet-task > small { grid-column: 2; color: var(--sand-text-tertiary); }
+.cabinet-task > .cabinet-badge { grid-column: 3; grid-row: 1 / span 2; }
+.cabinet-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.cabinet-badge[data-status='done'] { background: var(--sand-fill-quaternary); color: var(--sand-text-tertiary); }
+.cabinet-badge[data-state='missing'], .cabinet-badge[data-state='conflict'] { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.cabinet-badge[data-state='changed'], .cabinet-badge[data-state='legacy'] { background: var(--sand-warning-soft, var(--sand-fill-tertiary)); color: var(--sand-warning-text, var(--sand-text-secondary)); }
+.cabinet-file { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); border: 1px solid var(--sand-border-tertiary); }
+.cabinet-file-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.cabinet-file-head strong { overflow-wrap: anywhere; font-size: 14px; }
+.cabinet-file-head small { color: var(--sand-text-tertiary); }
+.cabinet-open { display: grid; gap: 6px; min-width: 0; }
+.cabinet-path { color: var(--sand-text-tertiary); font: 11px/16px var(--sand-font-mono); overflow-wrap: anywhere; user-select: all; }
+.cabinet-deadline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; white-space: nowrap; }
+.cabinet-deadline input { width: 11em; flex: none; }
+.cabinet-draft { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+.cabinet-panel .connector-card ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 14px; }
+.cabinet-panel .connector-card ul.cabinet-files { padding-left: 0; }
+/* Card under a tool result that filed a deliverable. */
+.deliverable-card { display: grid; gap: 6px; margin: 6px 0; padding: 10px 14px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
+.deliverable-card > strong { font-size: 14px; overflow-wrap: anywhere; }
+.deliverable-card > small { color: var(--sand-text-tertiary); overflow-wrap: anywhere; }

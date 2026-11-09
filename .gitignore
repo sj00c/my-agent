@@ -1,6 +1,7 @@
 node_modules/
 dist/
-.agent-desk/
+.agent-desk*/
+.local-update/
 .env
 *.log
 __pycache__/

@@ -11,6 +11,8 @@ import { FeatureError, type FeatureContext, type SubmitOptions, type ToolResult 
 import type { SessionEvent } from '../shared/types.js';
 import { installProduct } from './product.js';
 import { installAutomation } from './automation.js';
+import { taskRegistry } from './tasks.js';
+import { sha256 } from './cabinet.js';
 
 async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-product-'));
@@ -393,4 +395,24 @@ test('a 1:1 handoff answers back in the chat it came from, as the other bot\'s r
   assert.deepEqual([reply.options?.source, reply.options?.sourceSessionId], ['handoff', helper.id]);
   finish({ type: 'status', status: 'completed' });
   assert.equal(submitted.length, 2, 'a finished handoff answers back once');
+});
+
+test('a group attachment goes through the registry: registered files stay registered for the recipient, unregistered Korean documents are refused', async t => {
+  const { store, a, b, context, request } = await fixture(t);
+  const submitted: string[] = [];
+  context.submit = async (_sessionId, text) => { submitted.push(text); return { turnId: `turn-${submitted.length}`, queued: false }; };
+  const registry = taskRegistry(store);
+  const original = Buffer.from('received-form');
+  await registry.fileReceived(a.id, { name: '서식.txt', bytes: original, source: '두레이 메일 7', tool: 'test', workspacePath: '서식.txt', cabinet: false });
+  await writeFile(path.join(store.workspace(a.id), '서식.txt'), original);
+  await writeFile(path.join(store.workspace(a.id), 'other.txt'), 'plain');
+  const group = (await (await request('/api/product/groups', 'POST', { name: '팀', members: [a.id, b.id] })).json()).group as { id: string };
+  const send = async (file: string) => (await (await request(`/api/product/groups/${group.id}/messages`, 'POST', { text: '@all 확인', recipients: [b.id], attachments: [{ sessionId: a.id, path: file }] })).json());
+  assert.equal((await send('서식.txt')).dispatches[0].error, undefined);
+  const copy = (await readdir(store.workspace(b.id))).find(name => name.endsWith('서식.txt'))!;
+  assert.equal(await readFile(path.join(store.workspace(b.id), copy), 'utf8'), 'received-form');
+  assert.equal(registry.lookup(b.id, sha256(original))?.source, '두레이 메일 7', 'the recipient inherits the registration');
+  assert.equal((await send('other.txt')).dispatches[0].error, undefined);
+  assert.equal(registry.lookup(b.id, sha256(Buffer.from('plain'))), undefined, 'a plain file gains no registration it did not have');
+  assert.equal((await request(`/api/product/groups/${group.id}/messages`, 'POST', { text: '@all 확인', recipients: [b.id], attachments: [{ sessionId: a.id, path: 'missing.txt' }] })).status, 400);
 });

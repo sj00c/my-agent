@@ -2,13 +2,13 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import path from 'node:path';
 import type { Request, Response } from 'express';
 import puppeteer from 'puppeteer-core';
 import type { Browser, CDPSession, Page, KeyInput, ElementHandle, Protocol } from 'puppeteer-core';
 import { z } from 'zod';
 import { FeatureError, requireSession, route } from './feature-context.js';
 import type { FeatureContext, FeatureService } from './feature-context.js';
+import { taskRegistry } from './tasks.js';
 import { readWorkspaceFile, uploadFile } from './files.js';
 import { fillInPage, fillableFrames, normalizeFillOrigin, secretsInPage, validateFillFields } from './computer-fill.js';
 import type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
@@ -115,7 +115,7 @@ export function installComputer(context: FeatureContext): FeatureService {
   if (!columns.includes('cdp_token')) db.exec('ALTER TABLE computer_sessions ADD COLUMN cdp_token TEXT');
   if (!columns.includes('tabs')) db.exec('ALTER TABLE computer_sessions ADD COLUMN tabs TEXT');
   const states = new Map<string, State>();
-  const namespace = createHash('sha256').update(path.resolve(context.store.root)).digest('hex').slice(0, 12);
+  const namespace = createHash('sha256').update(context.store.instanceKey).digest('hex').slice(0, 12);
   const webauthn: WebAuthnService = installWebAuthn(context);
   const binding = `__mybotKey${randomBytes(8).toString('hex')}`, resolver = `__mybotKeyResult${randomBytes(8).toString('hex')}`;
   const bridgeScript = bridgeSource(binding, resolver);
@@ -656,6 +656,7 @@ export function installComputer(context: FeatureContext): FeatureService {
       } else if (req.body?.direction === 'export') {
         const bytes = await transfer(s, 'import os,sys,stat\nf=os.open("/workspace/"+sys.argv[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)\ns=os.fstat(f)\nassert stat.S_ISREG(s.st_mode) and s.st_size<=33554432\nwith os.fdopen(f,"rb") as inp: b=inp.read(33554433)\nassert len(b)<=33554432\nsys.stdout.buffer.write(b)', [name]);
         await uploadFile(context.store.workspace(s.id), name, bytes);
+        await taskRegistry(context.store).fileReceived(s.id, { name, bytes, source: '브라우저에서 내려받음', tool: 'computer', workspacePath: name, cabinet: false });
       } else if (req.body?.direction === 'attach') {
         const handle = await currentPage(s).$(text(req.body?.selector, 1000));
         if (!handle) throw new FeatureError(404, '파일 입력란을 찾을 수 없습니다.');

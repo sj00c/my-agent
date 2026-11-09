@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import type { SessionEvent } from '../shared/types.js';
 import { threadLimits, type ThreadBranch } from '../shared/threads.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
@@ -85,7 +84,7 @@ export function installThreads(context: FeatureContext): FeatureService {
     try {
       for (const cleanup of context.beforeDeleteSession) if (cleanup !== guard) await cleanup(branchId);
       if (store.get(branchId)) store.deleteIdle(branchId);
-      await rm(path.join(store.root, 'sessions', branchId), { recursive: true, force: true });
+      for (const [, directory] of store.ownedDirectories(branchId)) await rm(directory, { recursive: true, force: true });
     } catch { console.error('Could not remove an unused thread branch.'); }
     finally { context.deletingSessions.delete(branchId); }
   }

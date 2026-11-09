@@ -1,12 +1,14 @@
 // Built-in `hwp_report` bot tool: writes a Korean report (개조식 bullets, tables, 요약 box, 참고문헌) as HWPX and HWP 5.0
-// files into <workspace>/reports/. Every reference is checked through the source verifier first, so a report never cites
+// files into the user's 서류함 (결과물 folder of the current request). Every reference is checked through the source verifier first, so a report never cites
 // a page that does not exist; citation markers like [1] must point at a listed reference.
 import { spawn } from 'node:child_process';
-import { closeSync, constants, readdirSync, writeSync } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { FeatureError, requireSession, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
-import { openWorkspaceFileSync, scratchDir } from './files.js';
+import { scratchDir } from './files.js';
+import { DELIVERABLE_REF } from '../shared/cabinet.js';
+import { taskRegistry } from './tasks.js';
 import { isPackagedApp, resourcePath } from './resources.js';
 import { HWP_BUILDER_SCRIPT } from './hwp-report/builder.js';
 import type { SourceCheck, SourceTier } from './source-check.js';
@@ -14,11 +16,6 @@ import type { SourceCheck, SourceTier } from './source-check.js';
 export type ReferenceVerifier = (input: { url: string; title?: string }, options?: { signal?: AbortSignal }) => Promise<SourceCheck>;
 export interface HwpReportOptions {
   verify: ReferenceVerifier;
-  /**
-   * Goal gate: the report text is judged against the bot's current goal (goal_set) before anything else is checked;
-   * `ok: false` refuses the call with `error` and the judgement.
-   */
-  goalGate?: (sessionId: string, work: string, signal: AbortSignal) => Promise<{ ok: boolean; error?: string; goal?: unknown; check?: unknown }>;
   /** Python with python-hwpx; otherwise the first of DEFAULT_PYTHONS that can `import hwpx`. */
   python?: string;
   /** KIST form (HWPX) supplying page setup, the title band and the table frame; DEFAULT_TEMPLATE otherwise. */
@@ -34,23 +31,6 @@ export interface HwpReportOptions {
 export const DEFAULT_TEMPLATE = resourcePath('server', 'hwp-report', 'kist-report.hwpx');
 /** The KIST 개조식 style profile: page margins, fonts, one entry per paragraph role, glyph advances, citation policy. */
 export const DEFAULT_STYLE = resourcePath('server', 'hwp-report', 'kist-style.json');
-
-/** The report as plain text (title, blocks, references) for the goal gate. */
-export function reportPlainText(report: HwpReportInput): string {
-  const bullets = (items: readonly BulletItem[], depth: number): string[] => items.flatMap(item => typeof item === 'string'
-    ? [`${'  '.repeat(depth)}- ${item}`]
-    : [`${'  '.repeat(depth)}- ${item.text}`, ...bullets(item.children ?? [], depth + 1)]);
-  const lines = [report.title, ...(report.subtitle ? [report.subtitle] : []), ''];
-  for (const block of report.blocks) {
-    if (block.type === 'heading') lines.push('', `${'#'.repeat(block.level)} ${block.text}`);
-    else if (block.type === 'paragraph' || block.type === 'quote') lines.push(block.text);
-    else if (block.type === 'bullets' || block.type === 'numbered') lines.push(...bullets(block.items, 0));
-    else if (block.type === 'table') lines.push(...(block.caption ? [block.caption] : []), block.headers.join(' | '), ...block.rows.map(row => row.join(' | ')));
-    else if (block.type === 'summary_box') lines.push(`[${block.title ?? '요약'}]`, ...bullets(block.items, 0));
-  }
-  if (report.references.length) lines.push('', '참고문헌', ...report.references.map((reference, index) => `[${index + 1}] ${reference.title}${reference.publisher ? `, ${reference.publisher}` : ''}${reference.date ? `, ${reference.date}` : ''} ${reference.url}`));
-  return lines.join('\n');
-}
 
 /** The Windows `py` launcher: probed with -3 and replaced by the interpreter it starts (sys.executable). */
 export const PY_LAUNCHER = 'py';
@@ -81,7 +61,6 @@ export function defaultPythons(platform: NodeJS.Platform = process.platform, env
   ])];
 }
 export const DEFAULT_PYTHONS: readonly string[] = defaultPythons();
-export const REPORTS_DIR = 'reports';
 export const UNVERIFIED_TAG = '[미확인]';
 export const BLOCKED_TAG = '[접근 제한·수동 확인 필요]';
 const FORMATS = ['hwpx', 'hwp'] as const;
@@ -391,42 +370,6 @@ export function buildHwpDocuments(python: string, template: string, style: strin
   return promise;
 }
 
-export interface SavedReportFile { path: string; format: string; size: number }
-
-/**
- * Writes the built files to <root>/<dir>/<stem>[-N].<ext> with one shared suffix, never replacing an existing file
- * (exclusive create) and never following a symlinked folder out of the workspace.
- */
-export async function saveReportFiles(root: string, stem: string, files: readonly { format: string; bytes: Buffer }[], folder = REPORTS_DIR): Promise<SavedReportFile[]> {
-  const base = await realpath(root);
-  const dir = path.join(base, folder);
-  try { await mkdir(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  if (!(await lstat(dir)).isDirectory()) throw new FeatureError(409, `${folder} in the workspace is not a folder.`);
-  const exists = async (name: string) => { try { await lstat(path.join(dir, name)); return true; } catch { return false; } };
-  for (let attempt = 1; attempt <= 1000; attempt++) {
-    const name = attempt === 1 ? stem : `${stem}-${attempt}`;
-    const targets = files.map(file => ({ ...file, relative: `${folder}/${name}.${file.format}` }));
-    if ((await Promise.all(targets.map(target => exists(path.basename(target.relative))))).some(Boolean)) continue;
-    const opened: { fd: number; relative: string }[] = [];
-    try {
-      for (const target of targets) opened.push({ fd: openWorkspaceFileSync(base, target.relative, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644), relative: target.relative });
-    } catch (error) {
-      for (const { fd, relative } of opened) { closeSync(fd); await rm(path.join(base, relative), { force: true }); }
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw new FeatureError(409, `Could not create ${folder}/${name}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    for (const [index, { fd }] of opened.entries()) {
-      try {
-        const bytes = targets[index]!.bytes;
-        let offset = 0;
-        while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
-      } finally { closeSync(fd); }
-    }
-    return targets.map(target => ({ path: target.relative, format: target.format, size: target.bytes.length }));
-  }
-  throw new FeatureError(409, `Too many reports named ${stem}.`);
-}
-
 const json = (value: unknown, isError = false): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }], ...(isError ? { isError } : {}) });
 
 export function installHwpReport(context: FeatureContext, options: HwpReportOptions): FeatureService {
@@ -436,13 +379,12 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
     title: '한글(HWP) 보고서 작성',
     risk: 'read',
     available: () => python.current() !== undefined,
-    description: 'Write a Korean report document (한글 HWPX and HWP files) into the workspace folder reports/ — use it when the user wants a report/검토 보고서/동향 보고 as a 한글 file. '
+    description: 'Write a Korean report document (한글 HWPX and HWP files) into the user\'s 서류함 — use it when the user wants a report/검토 보고서/동향 보고 as a 한글 file. '
       + 'Research first (web_search, then read the actual pages), and cite ONLY pages you actually opened: every reference URL is fetched and checked before writing; references that do not exist, cannot be reached or whose title does not match the page make the call fail with the list to fix or drop (allowUnverified:true writes them tagged [미확인] instead — avoid). '
       + 'Prefer authoritative sources (government/official, research institutes, papers, major news) and give each reference the real page title. Pass every source you relied on in references: they are verified even when not printed. '
       + 'Layout is the KIST 개조식 style (profile kist-style.json; you only supply text): title band with "(날짜, 부서)" under it; level-1 headings are numbered "1. / 2." automatically (give heading text without numbers); level-2 headings render as a bold □ line; bullets render □ → ○ → - → · by nesting, with wrapped lines aligned under the text; numbered items render ①②③; notes go in a paragraph starting with "※", remarks with "*"; table first column is the label column. '
       + 'Write concise 개조식 noun-ending phrases (…함, …임, …필요), one idea per item. Citations: official KIST reports carry no [n] markers or reference lists, so by default [n] markers are removed and no list is printed; set printReferences:true only when the requester asks for sources in the document (then [n] must match the references, listed under "참고 자료" with links). If a fact needs attribution in the text, write it plainly (e.g. "※ 출처: 기관명(날짜)"). '
-      + 'Goal gate: set the goal first with goal_set; the report is judged against it and refused (nothing written) if it drifts from the request or leaves an acceptance criterion unmet. '
-      + 'Never overwrites: an existing name gets -2, -3…. Returns the file paths, sizes, the goal check and each reference\'s verification verdict and source tier.',
+      + 'Each file is filed in the user\'s 서류함 결과물 folder of this request (a same-named earlier result moves to its previous versions). Returns a `deliverable:<id>` ref per file — pass it to a send tool as the attachment — plus sizes and each reference\'s verification verdict and source tier.',
     inputSchema: {
       type: 'object', required: ['filename', 'title', 'blocks'], additionalProperties: false, properties: {
         filename: { type: 'string', maxLength: MAX_FILENAME, description: 'File name without extension; letters, digits, - _ . only (e.g. "2026-업무개선-계획").' },
@@ -490,8 +432,6 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
       const cited = citedNumbers(report);
       const dangling = [...cited].filter(n => n < 1 || n > report.references.length).sort((a, b) => a - b);
       if (report.printReferences && dangling.length) return json({ error: `Citation markers without a matching reference: ${dangling.map(n => `[${n}]`).join(', ')}. There are ${report.references.length} references; add the missing references or remove the markers. Nothing was written.` }, true);
-      const goal = options.goalGate ? await options.goalGate(call.sessionId, reportPlainText(report), call.signal) : undefined;
-      if (goal && !goal.ok) return json({ error: goal.error, goal: goal.goal, goalCheck: goal.check }, true);
       const verdicts = await verifyReferences(report.references, options.verify, report.allowUnverified, call.signal);
       const failed = verdicts.filter(item => FAILING_VERDICTS.has(item.verdict));
       if (failed.length && !report.allowUnverified) {
@@ -509,13 +449,17 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
         await buildHwpDocuments(interpreter, options.template ?? DEFAULT_TEMPLATE, options.style ?? DEFAULT_STYLE, builderSpec(report, verdicts), outputs, call.signal);
         const files = await Promise.all(report.formats.map(async (format, index) => ({ format, bytes: await readFile(outputs[index]!) })));
         call.signal.throwIfAborted();
-        const saved = await saveReportFiles(context.store.workspace(call.sessionId), report.filename, files);
+        const registry = taskRegistry(context.store);
+        const saved: { fileId: string; ref: string; name: string; format: string; size: number; folder: string }[] = [];
+        for (const file of files) {
+          const entry = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${report.filename}.${file.format}`, bytes: file.bytes, tool: 'hwp_report', source: 'hwp_report' });
+          saved.push({ fileId: entry.id, ref: `${DELIVERABLE_REF}${entry.id}`, name: entry.name, format: file.format, size: entry.size, folder: entry.path ? path.dirname(entry.path) : '' });
+        }
         context.changed('artifacts', call.sessionId);
         const uncited = verdicts.filter(item => !cited.has(item.n)).map(item => item.n);
         return json({
-          files: saved,
+          deliverables: saved,
           references: verdicts,
-          ...(goal?.check ? { goalCheck: goal.check } : {}),
           ...(uncited.length ? { uncitedReferences: uncited } : {}),
           ...(failed.length ? { warning: `${failed.length} unverified reference(s) were written tagged ${UNVERIFIED_TAG}; tell the user.` } : {}),
           ...(verdicts.some(item => item.verdict === 'blocked') ? { blockedNote: `Pages that refused automated access are tagged ${BLOCKED_TAG}; the user should check them by hand.` } : {}),

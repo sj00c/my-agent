@@ -2,12 +2,15 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme,
 import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Point, Rectangle, ShortcutDetails } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { access, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
 import { constants, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import type { CabinetOpenRequest } from '../shared/cabinet.js';
+import { isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces } from '../shared/desktop.js';
+import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
 import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences } from '../shared/preferences.js';
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
@@ -15,11 +18,13 @@ import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } fro
 import { DesktopTray, type TrayBot } from './tray.js';
 
 const root = path.resolve(__dirname, '../..');
-// A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app and keeps data in
-// the per-user app data folder. The macOS launcher .app instead loads this file from the repository (data stays in
-// <repo>/.agent-desk), and so does `electron dist/desktop/main.cjs`.
+// A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
+// .app instead loads this file from the repository, and so does `electron dist/desktop/main.cjs`. Every mode keeps its
+// data in the per-user app data folder; the server moves a repository's pre-redesign `<repo>/.agent-desk` there once.
 const standalone = app.isPackaged && path.relative(process.resourcesPath, root) === 'app';
-const dataRoot = standalone ? path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('userData'), 'data')) : path.join(root, '.agent-desk');
+const dataRoot = path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('appData'), 'My-bot', 'data'));
+const legacyDataRoot = standalone ? undefined : path.join(root, '.agent-desk');
+const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
 const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
 const origin = 'http://127.0.0.1:4318';
 const stateDirectory = path.join(dataRoot, 'desktop');
@@ -61,6 +66,7 @@ let panelInteractive = false;
 let moving: { cursor: Point; orb: Point } | null = null;
 let mountGeneration = 0;
 let persistedWrites: Promise<void> = Promise.resolve();
+let storageResolved = false;
 let preferences: Preferences = structuredClone(defaultPreferences);
 let shortcut = '';
 let shortcutError = '';
@@ -83,7 +89,10 @@ let drainingLinks = false;
 
 const hardwareAccelerationAtLaunch = (() => {
   let saved: unknown;
-  try { saved = JSON.parse(readFileSync(launchFile, 'utf8')); } catch { return true; }
+  // Before the server has migrated, the launch settings still live in the legacy folder; they are only read here.
+  const files = [launchFile, ...(legacyDataRoot ? [path.join(legacyDataRoot, 'desktop', 'launch.json')] : [])];
+  for (const file of files) { try { saved = JSON.parse(readFileSync(file, 'utf8')); break; } catch { /* Try the next location. */ } }
+  if (saved === undefined) return true;
   return !(saved && typeof saved === 'object' && 'hardwareAcceleration' in saved && saved.hardwareAcceleration === false);
 })();
 if (!hardwareAccelerationAtLaunch) app.disableHardwareAcceleration();
@@ -142,8 +151,19 @@ function openCompanion(): void {
   else dispatchCommand('quick-chat');
 }
 
+/**
+ * The panel is a non-activating NSPanel: the shortcut makes it key while another app stays active. Korean typed there
+ * has been seen to commit every jamo separately (no composition), the known Electron IME failure for windows focused
+ * programmatically while the app is inactive, so the app is activated first. This does not raise the main window.
+ * Activate before focusing: called from the panel's focus event, macOS ignores it and the panel loses key.
+ */
+function activateForTyping(): void {
+  if (process.platform === 'darwin') app.focus({ steal: true });
+}
+
 function focusPanel(command: 'quick-chat' | 'companion'): void {
   if (!panelWindow) return;
+  activateForTyping();
   panelWindow.show(); panelWindow.focus(); panelWindow.setIgnoreMouseEvents(false);
   panelWindow.webContents.send('desktop:command', command);
 }
@@ -296,7 +316,7 @@ async function restartForUpdate(): Promise<void> {
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Cannot restart while tasks are active.');
     staging = await realpath(body.stagedDirectory);
-    const allowedParent = await realpath(path.join(root, '.agent-desk'));
+    const allowedParent = await realpath(path.join(root, '.local-update'));
     if (path.dirname(staging) !== allowedParent || !path.basename(staging).startsWith('local-update-')) throw new Error('Invalid staged update directory.');
     for (const name of replacements) await access(path.join(staging, 'dist', name));
     await persistState();
@@ -479,6 +499,9 @@ function publishState(): void {
 }
 
 function persistState(): Promise<void> {
+  // Nothing is written until the server has confirmed the data folder, so desktop state never lands in a folder the
+  // migration is about to replace (or in the folder of a different, older server).
+  if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
   const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
@@ -507,15 +530,30 @@ async function validateSession(value: unknown): Promise<string> {
  */
 const SERVER_REPLY_MS = 15_000;
 
-async function serverReady(): Promise<boolean> {
+/** `GET /api/storage/status` as a My-bot server answers it (it carries `dataRoot`); undefined for anything else. */
+async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) | undefined> {
+  const response = await fetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' }).catch(() => undefined);
+  const body = response?.ok ? await response.json().catch(() => null) as (StartupStatus & { dataRoot?: unknown }) | null : null;
+  return body && typeof body.dataRoot === 'string' ? body as StartupStatus & { dataRoot: string } : undefined;
+}
+
+/**
+ * `ready` once the server answers My-bot's session and health APIs. While it migrates it answers 503 on /api/sessions
+ * but still serves /api/storage/status: that is "not ready yet" and carries its progress, never an occupied port.
+ */
+async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }> {
   let response: Response;
   try {
     response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
     const cause = error instanceof Error ? error.cause : undefined;
-    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
-    if ((error as Error).name === 'TimeoutError') return false;
+    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return { ready: false };
+    if ((error as Error).name === 'TimeoutError') return { ready: false };
     throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+  }
+  if (response.status === 503) {
+    const status = await storageStatus();
+    if (status) return { ready: false, status };
   }
   const sessions = response.ok ? await response.json().catch(() => null) : null;
   if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
@@ -524,7 +562,7 @@ async function serverReady(): Promise<boolean> {
     healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
     // /api/sessions already answered as My-bot; while Docker Desktop starts, health can take longer (measured 10–15 s).
-    if ((error as Error).name === 'TimeoutError') return true;
+    if ((error as Error).name === 'TimeoutError') return { ready: true };
     throw error;
   }
   const health = healthResponse.ok ? await healthResponse.json().catch(() => null) : null;
@@ -532,8 +570,10 @@ async function serverReady(): Promise<boolean> {
     || !Array.isArray(health?.providers) || !['claude', 'codex'].every(id => health.providers.some((provider: { id?: string }) => provider?.id === id))) {
     throw new Error(`The service at ${origin} does not expose the expected My-bot health API. Restart the My-bot server.`);
   }
-  return true;
+  return { ready: true };
 }
+
+const serverReady = async (): Promise<boolean> => (await serverState()).ready;
 
 /** An installed Node.js ≥ 22.18 that is not Electron itself (repository launches). */
 async function systemNode(): Promise<string> {
@@ -553,11 +593,35 @@ async function systemNode(): Promise<string> {
   throw new Error('Install Node.js 22.18 or newer and launch with npm run desktop from the repository.');
 }
 
+/** A server this desktop did not start must use the same data folder; an older build would hide the migrated bots. */
+async function assertSameDataRoot(): Promise<void> {
+  const status = await storageStatus();
+  if (!status || path.resolve(status.dataRoot) !== dataRoot) {
+    throw new Error(`이전 버전 서버가 실행 중입니다 — 종료 후 다시 여세요.\n(실행 중인 서버의 데이터 폴더: ${status?.dataRoot ?? '알 수 없음'}, 이 앱의 데이터 폴더: ${dataRoot})`);
+  }
+  storageResolved = true;
+}
+
+/**
+ * Creates the 서류함 folder in the foreground, before the server starts, so macOS attributes the Documents permission
+ * prompt to My-bot rather than to a background Node process. An EPERM/EACCES refusal is shown once here; the server
+ * re-checks the folder itself and Settings → 준비 상태 lists it (서류함) with the fix, until it is writable.
+ */
+async function prepareCabinet(): Promise<void> {
+  try { await mkdir(cabinetRoot, { recursive: true }); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    dialog.showErrorBox('서류함을 만들 수 없습니다', `${cabinetRoot}에 접근할 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더에서 My-bot의 '문서' 접근을 허용한 뒤 다시 여세요.`);
+  }
+}
+
 async function ensureServer(): Promise<void> {
-  if (await serverReady()) return;
+  if (await serverReady()) { await assertSameDataRoot(); return; }
   await access(path.join(root, 'dist', 'server.js'));
-  const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318' };
-  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN']) delete environment[name];
+  await prepareCabinet();
+  const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
+  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR']) delete environment[name];
+  if (legacyDataRoot) environment.MYBOT_LEGACY_DATA_DIR = legacyDataRoot;
   let node: string;
   let cwd = root;
   if (standalone) {
@@ -566,7 +630,6 @@ async function ensureServer(): Promise<void> {
     node = process.execPath;
     environment.ELECTRON_RUN_AS_NODE = '1';
     environment.MYBOT_RESOURCES_DIR = root;
-    environment.AGENT_DESK_DATA_DIR = dataRoot;
     await mkdir(dataRoot, { recursive: true });
     cwd = dataRoot;
   } else node = await systemNode();
@@ -583,16 +646,23 @@ async function ensureServer(): Promise<void> {
     serverFailure = `My-bot server exited (${signal || code}).`;
     if (!quitting && !updateRestarting && mainWindow) dialog.showErrorBox('My-bot server stopped', `${serverFailure}\n${restartHint}\n\n${serverOutput}`);
   });
-  const deadline = Date.now() + 60000;
-  while (Date.now() < deadline) {
+  // 60 s while nothing answers; up to 10 min while the server reports migration progress that keeps moving.
+  let track = startupTrack(Date.now());
+  for (;;) {
     if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
-    if (await serverReady()) {
+    const state = await serverState();
+    if (state.ready) {
       if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
+      await assertSameDataRoot();
       return;
     }
+    const waited = startupWait(state.status, Date.now(), track);
+    track = waited.track;
+    if (waited.expired) break;
     await delay(200);
   }
-  throw new Error(`My-bot did not become ready at ${origin} within 60 seconds. Check Docker and the server configuration.\n${serverOutput}`);
+  const stage = track.migrating ? ' (migration stopped making progress)' : '';
+  throw new Error(`My-bot did not become ready at ${origin}${stage}. Check Docker and the server configuration.\n${serverOutput}`);
 }
 
 function secureWindow(window: BrowserWindow, panel: boolean): void {
@@ -898,6 +968,44 @@ function handoffSession(sessionId: string): void {
   }
 }
 
+const cabinetId = /^[0-9a-f-]{36}$/i;
+/**
+ * Opens a 서류함 file or request folder. The server names the location; this side re-checks that it resolves (symlinks
+ * included) inside the 서류함 and opens nothing else: Korean documents in Hancom, folders in Finder/Explorer, and a
+ * reveal for any file. Attachments are never launched with their default app (A3).
+ */
+async function openCabinet(request: CabinetOpenRequest): Promise<void> {
+  const { action, fileId, taskId } = request;
+  if (!['open-hancom', 'reveal', 'open-folder'].includes(action)) throw new Error('Unknown cabinet action.');
+  const id = fileId ?? taskId;
+  if (typeof id !== 'string' || !cabinetId.test(id) || (fileId && taskId)) throw new Error('Choose one cabinet item.');
+  const response = await fetch(`${origin}/api/cabinet/${fileId ? 'files' : 'tasks'}/${id}/location`);
+  if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error || '서류함 항목을 찾을 수 없습니다.');
+  const location = await response.json() as { path?: string; folder: string };
+  const root = await realpath(cabinetRoot);
+  const target = action === 'open-folder' ? location.folder : location.path;
+  if (typeof target !== 'string') throw new Error('서류함 항목을 찾을 수 없습니다.');
+  const real = await realpath(target);
+  if (real !== path.resolve(target) || !real.startsWith(`${root}${path.sep}`)) throw new Error('서류함 밖의 경로는 열지 않습니다.');
+  const info = await lstat(real);
+  if (action === 'open-folder') {
+    if (!info.isDirectory()) throw new Error('폴더가 아닙니다.');
+    const failure = await shell.openPath(real);
+    if (failure) throw new Error(failure);
+    return;
+  }
+  if (!info.isFile()) throw new Error('파일이 아닙니다.');
+  if (action === 'reveal') { shell.showItemInFolder(real); return; }
+  if (!isKoreanDocumentName(real)) throw new Error('한컴으로는 한글 문서만 엽니다.');
+  if (process.platform === 'darwin') {
+    await exec('/usr/bin/open', ['-a', 'Hancom Office HWP', real]).catch((error: Error & { stderr?: string }) => {
+      const detail = (error.stderr || error.message).trim();
+      throw new Error(`한컴오피스 한글로 열지 못했습니다. 설치되어 있는지 확인하세요.${detail ? `\n${detail}` : ''}`, { cause: error });
+    });
+  }
+  else { const failure = await shell.openPath(real); if (failure) throw new Error(failure); }
+}
+
 function authorize(event: IpcMainInvokeEvent | IpcMainEvent, capability: 'both' | 'main' | 'panel'): 'main' | 'panel' {
   const window = event.sender === mainWindow?.webContents ? mainWindow : event.sender === panelWindow?.webContents ? panelWindow : null;
   if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('Desktop IPC is only available to its trusted main frame.');
@@ -923,6 +1031,11 @@ function registerIPC(): void {
     authorize(event, 'both');
     if (pane !== 'notifications' && pane !== 'screen-recording') throw new Error('Unknown settings pane.');
     await openSystemSettings(pane);
+  });
+  ipcMain.handle('desktop:openCabinet', async (event, request: unknown) => {
+    authorize(event, 'main');
+    if (!request || typeof request !== 'object') throw new Error('Invalid cabinet request.');
+    await openCabinet(request as CabinetOpenRequest);
   });
   ipcMain.handle('desktop:testNotification', async event => {
     authorize(event, 'main');
@@ -1138,7 +1251,7 @@ if (!app.requestSingleInstanceLock()) {
     screen.on('display-metrics-changed', displayChanged);
   }).catch(error => {
     if (quitting) return;
-    const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}.`;
+    const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}. Data folder: ${dataRoot}.`;
     dialog.showErrorBox('My-bot could not start', `${error instanceof Error ? error.message : String(error)}\n\n${hint} An already running server is never stopped by the desktop app.`);
     app.quit();
   });

@@ -1,8 +1,12 @@
+import { useEffect, useState } from 'react';
 import { Check, ChevronDown, CircleAlert, Layers, LoaderCircle, Square, Terminal } from 'lucide-react';
 import type { SessionStatus } from '../../shared/types';
 import { artifactContentUrl } from '../../shared/artifacts';
 import type { ToolActivity } from './session-state';
 import type { Translate } from './shell-locale';
+import { CabinetOpenButtons } from './CabinetPanel';
+import { api } from './use-session';
+import './cabinet.css';
 
 interface Props {
   tool: ToolActivity;
@@ -41,8 +45,62 @@ function Thumbnails({ paths, sessionId, onArtifact, t }: { paths: string[]; sess
   </div>;
 }
 
+interface Deliverable { fileId: string; name?: string; folder?: string }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Deliverables a tool result filed in the 서류함: JSON from office_fill / hwp_report / deliver, or `deliverable:<uuid>` refs in text (kordoc patch_document). */
+function deliverables(tool: ToolActivity): Deliverable[] {
+  const output = tool.output;
+  if (tool.status !== 'completed' || !output || !output.includes('deliverable')) return [];
+  const found = new Map<string, Deliverable>();
+  const add = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    const item = value as Record<string, unknown>;
+    const ref = typeof item.ref === 'string' ? /^deliverable:([0-9a-f-]{36})$/i.exec(item.ref)?.[1] : undefined;
+    const fileId = typeof item.fileId === 'string' ? item.fileId : ref;
+    if (!fileId || !UUID.test(fileId)) return;
+    found.set(fileId, { fileId, name: typeof item.name === 'string' ? item.name : undefined, folder: typeof item.folder === 'string' ? item.folder : undefined });
+  };
+  const walk = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    const record = value as Record<string, unknown>;
+    add(record.deliverable);
+    if (Array.isArray(record.deliverables)) record.deliverables.forEach(add);
+    if (typeof record.ref === 'string') add(record);
+  };
+  const candidates = [output.trim()];
+  const start = output.indexOf('{'), end = output.lastIndexOf('}');
+  if (start > 0 && end > start) candidates.push(output.slice(start, end + 1));
+  for (const text of candidates) {
+    try { walk(JSON.parse(text)); if (found.size) break; } catch { /* Not JSON; fall back to refs. */ }
+  }
+  for (const match of output.matchAll(/deliverable:([0-9a-f-]{36})/gi)) {
+    const fileId = match[1]!;
+    if (UUID.test(fileId) && !found.has(fileId)) found.set(fileId, { fileId });
+  }
+  return [...found.values()];
+}
+
+function DeliverableCard({ fileId, name: given, folder: givenFolder, t }: Deliverable & { t: Translate }) {
+  const [located, setLocated] = useState<{ name?: string; folder?: string }>({});
+  useEffect(() => {
+    if (given && givenFolder) return;
+    let alive = true;
+    void api<{ path?: string; folder?: string }>(`/api/cabinet/files/${fileId}/location`).then(result => { if (alive) setLocated({ name: result.path?.split(/[\\/]/).pop(), folder: result.folder }); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [fileId, given, givenFolder]);
+  const name = given ?? located.name;
+  const folder = givenFolder ?? located.folder;
+  return <div className="deliverable-card">
+    <strong>{name ?? t('결과물', 'Deliverable')}</strong>
+    {folder && <small>{t('서류함', 'Cabinet')} · {folder}</small>}
+    <CabinetOpenButtons fileId={fileId} name={name} withFolder />
+  </div>;
+}
+
 export default function InlineTool({ tool, turnStatus, activeTurnId, t, locale, sessionId, onArtifact, showImages = true }: Props) {
   const { running, interrupted, failed } = state(tool, turnStatus, activeTurnId);
+  const filed = deliverables(tool);
   const label = running ? t('실행 중', 'Running') : interrupted ? t('중단됨', 'Stopped') : failed ? t('안 됨', 'Did not work') : tool.status === 'completed' ? t('완료', 'Completed') : t('완료 보고 없음', 'No completion report');
   return <>
   <details className={`inline-tool ${running ? 'running' : interrupted ? 'cancelled' : failed ? 'failed' : tool.status === 'completed' ? 'completed' : 'idle'}`}>
@@ -59,6 +117,7 @@ export default function InlineTool({ tool, turnStatus, activeTurnId, t, locale, 
       <time dateTime={tool.at}>{new Date(tool.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
     </div>
   </details>
+  {filed.map(item => <DeliverableCard key={item.fileId} {...item} t={t} />)}
   {showImages && sessionId && <Thumbnails paths={[...new Set(savedImages(tool))]} sessionId={sessionId} onArtifact={onArtifact} t={t} />}
   </>;
 }

@@ -76,7 +76,7 @@ export interface CardOptions { vault?: SecretStorage; fill?: typeof fillSecureFi
 export function installCards(context: FeatureContext, options: CardOptions = {}): FeatureService {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const fill = options.fill ?? fillSecureFields;
   const retiring = new Set<string>();
   let pending: Promise<unknown> = Promise.resolve();
