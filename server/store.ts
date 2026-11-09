@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventPayload, Provider, Session, SessionDetail, SessionEvent } from '../shared/types.js';
@@ -23,10 +23,54 @@ export class ModelChangeError extends Error {
   readonly status = 409;
 }
 
+export interface InstanceFile { instanceKey: string; createdAt: string; migratedFrom?: string; migratedAt?: string }
+export type InstanceOrigin = 'fresh' | 'adopted' | 'migrated' | 'existing' | 'override';
+
+/** `<root>/instance.json`, or undefined when absent. A malformed file is a hard error: guessing would orphan credentials. */
+export function readInstanceFile(root: string): InstanceFile | undefined {
+  const file = path.join(root, 'instance.json');
+  if (!existsSync(file)) return undefined;
+  let value: Partial<InstanceFile>;
+  try { value = JSON.parse(readFileSync(file, 'utf8')) as Partial<InstanceFile>; }
+  catch { throw new Error(`${file} 파일이 손상되었습니다. 백업에서 복구하세요.`); }
+  if (typeof value.instanceKey !== 'string' || !value.instanceKey || typeof value.createdAt !== 'string') throw new Error(`${file} 파일 형식이 올바르지 않습니다.`);
+  return value as InstanceFile;
+}
+
+export function writeInstanceFile(root: string, value: InstanceFile): void {
+  const file = path.join(root, 'instance.json');
+  writeFileSync(`${file}.partial`, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(`${file}.partial`, file);
+}
+
+export interface StoreOptions {
+  /** The human filing cabinet. A Store opened without one (tests, tools) files into `<root>/cabinet`, never Documents. */
+  cabinetRoot?: string;
+  /** Test/e2e override of the credential identity (`MYBOT_INSTANCE_KEY`). */
+  instanceKey?: string;
+}
+
 export class Store {
   readonly db: DatabaseSync;
-  constructor(readonly root: string) {
+  /**
+   * Stable identity of this data folder: it names the Keychain/Credential Manager service, the Claude login item and
+   * the Docker computer namespace. It is saved in `instance.json`, so moving the folder keeps every credential.
+   */
+  readonly instanceKey: string;
+  readonly instanceOrigin: InstanceOrigin;
+  readonly cabinetRoot: string;
+  constructor(readonly root: string, options: StoreOptions = {}) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
+    this.cabinetRoot = path.resolve(options.cabinetRoot ?? path.join(root, 'cabinet'));
+    const hadDb = existsSync(path.join(root, 'sessions.sqlite'));
+    const instance = readInstanceFile(root);
+    if (options.instanceKey) { this.instanceKey = options.instanceKey; this.instanceOrigin = 'override'; }
+    else if (instance) { this.instanceKey = instance.instanceKey; this.instanceOrigin = instance.migratedFrom ? 'migrated' : 'existing'; }
+    else {
+      this.instanceKey = path.resolve(root);
+      this.instanceOrigin = hadDb ? 'adopted' : 'fresh';
+      writeInstanceFile(root, { instanceKey: this.instanceKey, createdAt: new Date().toISOString() });
+    }
     this.db = new DatabaseSync(path.join(root, 'sessions.sqlite'));
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS sessions (
@@ -144,7 +188,12 @@ export class Store {
     this.db.prepare('DELETE FROM events WHERE session_id = ?').run(id);
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
   }
-  workspace(id: string): string { return path.join(this.root, 'sessions', id, 'workspace'); }
+  /** The bot's scratch folder, mounted as `/workspace`. Kept apart from `sessions/<id>` (app state never mounted). */
+  workspace(id: string): string { return path.join(this.root, 'workspaces', id); }
+  /** Every folder owned by one bot, as `[parent, folder]`; deleting a bot removes these and never the 서류함. */
+  ownedDirectories(id: string): [string, string][] {
+    return ['sessions', 'workspaces'].map(name => [path.join(this.root, name), path.join(this.root, name, id)]);
+  }
   state(id: string): string { return path.join(this.root, 'sessions', id, 'state'); }
   close(): void { this.db.close(); }
 }

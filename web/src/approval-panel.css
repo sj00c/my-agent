@@ -23,6 +23,12 @@
 .approval-meeting { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); font-size: 12px; }
 .approval-meeting > div { display: grid; gap: 3px; min-width: 0; }
 .approval-meeting strong { font-size: 13px; overflow-wrap: anywhere; }
+.approval-sources { display: grid; gap: 6px; padding: 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); font-size: 12px; }
+.approval-sources strong { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.approval-sources ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.approval-sources li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+.approval-sources li span { overflow-wrap: anywhere; }
+.approval-sources li small { color: var(--sand-text-secondary); }
 .approval-draft { gap: 10px; }
 .approval-draft legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .approval-revision { font-weight: var(--sand-font-weight-regular); color: var(--sand-text-tertiary); }

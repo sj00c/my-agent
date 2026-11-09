@@ -4,6 +4,9 @@ usage:
   engine.py inspect FILE                       -> JSON {format, fonts, fontCompat, slots, outline}
   engine.py fill FILE OUT [--preview DIR]      -> stdin {"edits": [...]}; JSON {ok, applied, failed, verify, fit, fontCompat, previews}
   engine.py preview FILE DIR                   -> JSON {previews: [png paths], note}
+  engine.py contentcheck DRAFT OTHER --expect JSON   -> same-reader content equality (content_check.py); {parse_error} if OTHER is unreadable
+  engine.py pdftext PDF_OR_TXT --draft DRAFT --expect JSON -> the draft sequence in Hancom's PDF text (PDFKit text file on a Mac)
+  engine.py formatinfo FILE                    -> JSON {format, extension, mismatch, version, hasScripts}
 
 Formats are handled by hwp5_patch / hwpx_patch / ooxml_patch (same inspect/fill contract). Filling never rewrites the
 document: only edited text changes, so fonts, cell sizes, merges and page setup stay exactly as in the form.
@@ -27,6 +30,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import content_check  # noqa: E402
 import fonts  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
@@ -489,6 +493,27 @@ def fit_report(applied):
     return report
 
 
+def option(name, raw=False):
+    """Value after *name* on the command line: a JSON object (an empty one when absent), or the raw string."""
+    if name not in sys.argv[3:]:
+        return None if raw else {}
+    value = sys.argv[sys.argv.index(name, 3) + 1]
+    return value if raw else json.loads(value)
+
+
+def pdf_text(path):
+    """Text of Hancom's PDF: a text file the Mac helper extracted with PDFKit, or the PDF itself through pypdfium2."""
+    if path.lower().endswith(".txt"):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    import pypdfium2 as pdfium
+    document = pdfium.PdfDocument(path)
+    try:
+        return "\n".join(page.get_textpage().get_text_range() for page in document)
+    finally:
+        document.close()
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
@@ -502,6 +527,9 @@ def main():
         out = sys.argv[3]
         edits = json.loads(sys.stdin.read()).get("edits") or []
         result = module_for(path).fill(path, out, edits)
+        if result.get("ok") and os.path.splitext(out)[1].lower() in (".hwp", ".hwpx"):
+            scripts = content_check.formatinfo(out)["hasScripts"]
+            result["hasScripts"] = True if scripts is None else scripts  # unscannable: assume a script
         if result.get("ok"):
             result["fit"] = fit_report(result.get("applied") or [])
             result["fontCompat"] = fonts.compat((module_for(path).inspect(path).get("fonts")) or [])
@@ -511,6 +539,20 @@ def main():
         if len(sys.argv) < 4:
             raise SystemExit(__doc__)
         result = preview(path, sys.argv[3])
+    elif command == "contentcheck":
+        if len(sys.argv) < 4:
+            raise SystemExit(__doc__)
+        try:
+            result = content_check.contentcheck(path, sys.argv[3], option("--expect"), lambda file: module_for(path).inspect(file))
+        except content_check.CrossFormat as error:
+            raise SystemExit(str(error)) from None
+    elif command == "pdftext":
+        draft = option("--draft", raw=True)
+        if not draft:
+            raise SystemExit(__doc__)
+        result = content_check.pdftext(pdf_text(path), draft, option("--expect"), lambda file: module_for(draft).inspect(file))
+    elif command == "formatinfo":
+        result = content_check.formatinfo(path)
     else:
         raise SystemExit(__doc__)
     sys.stdout.write(json.dumps(result, ensure_ascii=False))

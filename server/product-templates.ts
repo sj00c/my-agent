@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import path from 'node:path';
 import express from 'express';
 import { z } from 'zod';
 import { connectorCatalog } from '../shared/connectors.js';
@@ -213,7 +212,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
       if (api && (install.skills.length || install.routines.length)) api.installForBot(bot.id, install, `template:${bot.id}`);
       db.prepare('INSERT INTO product_template_installs(session_id,template_id,revision,title,state,created_at) VALUES (?,?,?,?,?,?)').run(bot.id, templateId, revision, recipe.title, 'installed', new Date().toISOString());
     } catch (error) {
-      try { store.deleteIdle(bot.id); } finally { await rm(path.join(store.root, 'sessions', bot.id), { recursive: true, force: true }); }
+      try { store.deleteIdle(bot.id); } finally { for (const [, directory] of store.ownedDirectories(bot.id)) await rm(directory, { recursive: true, force: true }); }
       context.changed('product');
       throw error;
     }

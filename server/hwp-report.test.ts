@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeatureContext, LocalTool, ToolResult } from './feature-context.js';
 import type { SourceCheck } from './source-check.js';
+import { Store } from './store.js';
+import { taskRegistry } from './tasks.js';
 import {
   BLOCKED_TAG, DEFAULT_PYTHONS, UNVERIFIED_TAG, builderSpec, citedNumbers, findHwpPython, installHwpReport, koreanDate, parseHwpReportInput,
-  reportFilename, saveReportFiles, verifyReferences, type HwpReportOptions, type ReferenceVerifier,
+  reportFilename, verifyReferences, type ReferenceVerifier,
 } from './hwp-report.js';
 
 const check = (url: string, verdict: SourceCheck['verdict'], extra: Partial<SourceCheck> = {}): SourceCheck => ({
@@ -22,21 +24,22 @@ const fakeVerify = (calls: string[] = []): ReferenceVerifier => async ({ url }) 
   return check(url, url.includes('/missing') ? 'not_found' : url.includes('/blocked') ? 'blocked' : 'verified');
 };
 
-async function fixture(t: test.TestContext, verify: ReferenceVerifier, python?: string, goalGate?: HwpReportOptions['goalGate']) {
+async function fixture(t: test.TestContext, verify: ReferenceVerifier, python?: string) {
   const root = await mkdtemp(path.join(tmpdir(), 'hwp-report-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(path.join(root, 'data'), { cabinetRoot: path.join(root, 'Documents') });
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const bot = store.create('claude', undefined, '보고서 봇').session;
+  const registry = taskRegistry(store);
   const changed: string[] = [];
   const context = {
-    tools: new Map<string, LocalTool>(),
-    store: { get: (id: string) => id === 'bot' ? { id } : undefined, workspace: () => root },
-    deletingSessions: new Set<string>(),
+    tools: new Map<string, LocalTool>(), store, deletingSessions: new Set<string>(),
     changed: (topic: string) => { changed.push(topic); },
   } as unknown as FeatureContext;
-  const service = installHwpReport(context, { verify, ...(python ? { python } : {}), ...(goalGate ? { goalGate } : {}) });
+  const service = installHwpReport(context, { verify, ...(python ? { python } : {}) });
   t.after(() => service.close());
   const tool = context.tools.get('hwp_report')!;
-  const call = (input: Record<string, unknown>): Promise<ToolResult> => tool.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
-  return { root, tool, call, changed };
+  const call = (input: Record<string, unknown>): Promise<ToolResult> => tool.execute(input, { sessionId: bot.id, turnId: 'turn', signal: new AbortController().signal });
+  return { root, store, registry, cabinet: store.cabinetRoot, bot, tool, call, changed };
 }
 const body = (result: ToolResult): Record<string, unknown> => {
   const first = result.content[0];
@@ -58,19 +61,7 @@ test('refuses references that do not exist and writes nothing', async t => {
   assert.match((parsed.failed as string[])[1]!, /unreachable \(verifier failed: boom\)/);
   assert.deepEqual((parsed.references as { verdict: string }[]).map(item => item.verdict), ['verified', 'not_found', 'unreachable']);
   assert.equal(calls.length, 3);
-  assert.deepEqual(await readdir(f.root), [], 'no reports folder or file is created');
-});
-
-test('a report that misses the goal is refused before any reference is checked; the gate sees the whole report text', async t => {
-  const calls: string[] = [], seen: string[] = [];
-  const f = await fixture(t, fakeVerify(calls), '/nonexistent/python3', async (_sessionId, work) => { seen.push(work); return { ok: false, error: 'The deliverable does not meet the goal (drifting). Nothing was written.', check: { verdict: 'drifting' } }; });
-  const result = await f.call(report([{ title: 'Real', url: 'https://example.gov/real' }], { blocks: [{ type: 'summary_box', items: ['요약 항목'] }, { type: 'bullets', items: [{ text: '상위', children: ['하위 근거[1]'] }] }] }));
-  assert.equal(result.isError, true);
-  assert.match(String(body(result).error), /does not meet the goal/);
-  assert.deepEqual(body(result).goalCheck, { verdict: 'drifting' });
-  assert.equal(calls.length, 0);
-  assert.match(seen[0]!, /보고서[\s\S]*요약 항목[\s\S]*  - 하위 근거\[1\][\s\S]*참고문헌\n\[1\] Real https:\/\/example\.gov\/real/);
-  assert.deepEqual(await readdir(f.root), []);
+  assert.deepEqual(await readdir(f.cabinet).catch(() => []), [], 'nothing is filed in the cabinet');
 });
 
 test('when references are printed, dangling [n] citations are rejected before any verification', async t => {
@@ -121,26 +112,6 @@ test('input parsing: filename sanitizing, KST date, citation forms, validation',
   assert.throws(() => parseHwpReportInput({ filename: 'r', title: 't', blocks: [], formats: ['docx'] }), /formats/);
 });
 
-test('saved reports never overwrite and never follow a symlinked reports folder', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'hwp-save-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const files = [{ format: 'hwpx' as const, bytes: Buffer.from('one') }, { format: 'hwp' as const, bytes: Buffer.from('two!') }];
-  assert.deepEqual(await saveReportFiles(root, '보고서', files), [{ path: 'reports/보고서.hwpx', format: 'hwpx', size: 3 }, { path: 'reports/보고서.hwp', format: 'hwp', size: 4 }]);
-  await writeFile(path.join(root, 'reports', '보고서-2.hwp'), 'keep');
-  const third = await saveReportFiles(root, '보고서', files);
-  assert.deepEqual(third.map(file => file.path), ['reports/보고서-3.hwpx', 'reports/보고서-3.hwp'], 'one shared suffix, skipping any taken name');
-  assert.equal(await readFile(path.join(root, 'reports', '보고서-2.hwp'), 'utf8'), 'keep');
-  assert.equal(await readFile(path.join(root, 'reports', '보고서.hwpx'), 'utf8'), 'one');
-
-  const outside = await mkdtemp(path.join(tmpdir(), 'hwp-outside-'));
-  t.after(() => rm(outside, { recursive: true, force: true }));
-  const other = await mkdtemp(path.join(tmpdir(), 'hwp-ws-'));
-  t.after(() => rm(other, { recursive: true, force: true }));
-  await symlink(outside, path.join(other, 'reports'));
-  await assert.rejects(saveReportFiles(other, 'x', files), /not a folder/);
-  assert.deepEqual(await readdir(outside), []);
-});
-
 const hwpPython = await findHwpPython(DEFAULT_PYTHONS);
 const run = (python: string, code: string, ...args: string[]) => {
   const result = spawnSync(python, ['-c', code, ...args], { encoding: 'utf8', env: { ...process.env, PYTHONWARNINGS: 'ignore' } });
@@ -166,13 +137,24 @@ test('builds HWPX and HWP that round-trip the title, 개조식 bullets, table ce
   };
   const result = await f.call(input);
   assert.notEqual(result.isError, true, JSON.stringify(result));
-  const parsed = body(result) as { files: { path: string; format: string; size: number }[]; references: { verdict: string; tag?: string }[] };
-  assert.deepEqual(parsed.files.map(file => file.path), ['reports/physical-ai-대응.hwpx', 'reports/physical-ai-대응.hwp']);
+  const parsed = body(result) as { deliverables: { fileId: string; ref: string; name: string; format: string; size: number }[]; references: { verdict: string; tag?: string }[] };
+  assert.deepEqual(parsed.deliverables.map(file => file.name), ['physical-ai-대응.hwpx', 'physical-ai-대응.hwp']);
+  assert.deepEqual(parsed.deliverables.map(file => file.ref), parsed.deliverables.map(file => `deliverable:${file.fileId}`));
+  const filed = (id: string) => f.registry.absolute(f.registry.file(id)!.path!);
+  for (const file of parsed.deliverables) {
+    const entry = f.registry.file(file.fileId)!;
+    assert.equal(entry.role, 'deliverable');
+    assert.equal(entry.tool, 'hwp_report');
+    assert.match(entry.path!, /\/결과물\/physical-ai-대응\.hwpx?$/);
+    assert.equal(f.registry.lookup(f.bot.id, entry.sha256)?.id, file.fileId, 'registered, so it can be sent');
+    assert.equal((await f.registry.resolveOutgoing(f.bot.id, file.ref, 10_000_000)).filename, file.name);
+  }
+  assert.deepEqual(await readdir(f.store.workspace(f.bot.id)), [], 'nothing is written into the bot workspace');
   assert.deepEqual(parsed.references.map(ref => [ref.verdict, ref.tag]), [['verified', undefined], ['blocked', BLOCKED_TAG]]);
   assert.deepEqual(f.changed, ['artifacts']);
-  for (const file of parsed.files) assert.equal((await stat(path.join(f.root, file.path))).size, file.size);
+  for (const file of parsed.deliverables) assert.equal((await stat(filed(file.fileId))).size, file.size);
 
-  const hwpxPath = path.join(f.root, parsed.files[0]!.path);
+  const hwpxPath = filed(parsed.deliverables[0]!.fileId);
   const plain = (file: string) => run(hwpPython!, 'import sys\nfrom hwpx.document import HwpxDocument\nprint(HwpxDocument.open(sys.argv[1]).text.plain())', file);
   const hwpx = plain(hwpxPath);
   // KIST 개조식: "1." section headings, □ / ○ / - levels, circled numbers, date-first info line.
@@ -180,7 +162,7 @@ test('builds HWPX and HWP that round-trip the title, 개조식 bullets, table ce
   // Official KIST reports carry no citation markers or reference lists: [n] is removed and no list is printed.
   assert.ok(!/\[\d\]/.test(hwpx) && !hwpx.includes('Fact Sheet'), 'no citations unless printReferences');
 
-  const hwpFile = path.join(f.root, parsed.files[1]!.path);
+  const hwpFile = filed(parsed.deliverables[1]!.fileId);
   // pyhwp's hwp5txt looks up its XSL through pkg_resources, which current setuptools no longer provides; hiding it selects pyhwp's own fallback.
   const hwpText = run(hwpPython!, "import sys\nsys.modules['pkg_resources'] = None\nfrom hwp5.hwp5txt import main\nsys.argv = ['hwp5txt', sys.argv[1]]\nmain()", hwpFile);
   for (const expected of ['□ 정책 개요', '- 세부 예산 미정']) assert.ok(hwpText.includes(expected), `hwp5txt output lacks ${expected}`);
@@ -189,9 +171,10 @@ test('builds HWPX and HWP that round-trip the title, 개조식 bullets, table ce
   assert.ok(hwpXml.includes('정책 동향과 대응 방향'), 'HWP title (in the title band)');
   assert.ok(hwpXml.includes('기관 고유사업 중심'), 'HWP table cell text');
 
-  const printed = body(await f.call({ ...input, printReferences: true })) as { files: { path: string }[] };
-  assert.deepEqual(printed.files.map(file => file.path), ['reports/physical-ai-대응-2.hwpx', 'reports/physical-ai-대응-2.hwp'], 'never overwrites');
-  const withRefs = path.join(f.root, printed.files[0]!.path);
+  const printed = body(await f.call({ ...input, printReferences: true })) as { deliverables: { fileId: string; name: string }[] };
+  assert.deepEqual(printed.deliverables.map(file => file.name), ['physical-ai-대응.hwpx', 'physical-ai-대응.hwp'], 'same name again');
+  assert.equal(f.registry.file(parsed.deliverables[0]!.fileId)!.role, 'previous', 'the earlier version moves to the previous versions');
+  const withRefs = filed(printed.deliverables[0]!.fileId);
   for (const expected of ['대규모 투자 예고[1]', '참고 자료', '“Fact Sheet”', BLOCKED_TAG]) assert.ok(plain(withRefs).includes(expected), `printed references lack ${expected}`);
   const section = run(hwpPython!, "import sys, zipfile\nprint(zipfile.ZipFile(sys.argv[1]).read('Contents/section0.xml').decode())", withRefs);
   assert.ok(section.includes('<hp:stringParam name="Path">https://www.example.gov/fact-sheet</hp:stringParam>'), 'reference hyperlink target');

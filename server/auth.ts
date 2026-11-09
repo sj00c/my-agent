@@ -223,7 +223,12 @@ export interface AuthPlatform {
   platform?: NodeJS.Platform;
   /** Windows Credential Manager; injected by tests. */
   credentials?: () => CredentialStore;
+  /** `Store.instanceKey`: names the Claude login item, so moving the data folder keeps the login. */
+  instanceKey: string;
 }
+
+/** Keychain / Credential Manager service holding the Claude login of the data folder identified by `instanceKey`. */
+export const claudeOAuthService = (instanceKey: string): string => `agent-desk.claude-oauth.${createHash('sha256').update(instanceKey).digest('hex').slice(0, 24)}`;
 
 export class AuthManager {
   private readonly directory: string;
@@ -236,11 +241,11 @@ export class AuthManager {
   private readonly platform: NodeJS.Platform;
   private readonly credentials: () => CredentialStore;
 
-  constructor(root: string, private readonly running: (provider: Provider) => boolean, private readonly states: (provider: Provider) => string[], options: AuthPlatform = {}) {
+  constructor(root: string, private readonly running: (provider: Provider) => boolean, private readonly states: (provider: Provider) => string[], options: AuthPlatform) {
     this.directory = path.join(root, 'auth');
     this.codexHome = path.join(this.directory, 'codex');
     this.hostAuthFile = process.env.AGENT_DESK_CODEX_AUTH_FILE === 'none' ? undefined : path.resolve(process.env.AGENT_DESK_CODEX_AUTH_FILE || path.join(homedir(), '.codex', 'auth.json'));
-    this.service = `agent-desk.claude-oauth.${createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 24)}`;
+    this.service = claudeOAuthService(options.instanceKey);
     this.platform = options.platform ?? process.platform;
     this.credentials = options.credentials ?? windowsCredentialStore;
   }

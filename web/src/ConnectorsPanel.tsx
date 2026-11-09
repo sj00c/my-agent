@@ -189,6 +189,7 @@ function PermissionPanel({ item, entry, scope, sessionId, busy, act }: { item: C
   if (!item.tools.length) return <section className="connector-permissions"><p className="connector-help">연결하면 이 서비스의 도구 목록과 권한 설정이 나타납니다.</p></section>;
   return <section className="connector-permissions" aria-label={`${item.name} 권한`}>
     <div className="connector-permissions-head"><strong>봇이 할 수 있는 일</strong><span>켜진 도구 {item.tools.filter(tool => tool.enabled).length}/{item.tools.length}</span></div>
+    {item.notice && <p className="connector-note" role="status"><Icon name="info" size={14} />{item.notice} <button type="button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/notice`, 'POST', {}))}>확인</button></p>}
     <div className="connector-presets" role="radiogroup" aria-label="권한 설정">
       {toolPresets.map(preset => <label key={preset} className="connector-preset" data-selected={current === preset || undefined}>
         <input type="radio" name={`preset-${item.id}`} checked={current === preset} disabled={busy} onChange={() => apply(preset)} />
@@ -444,7 +445,7 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
   const [consent, setConsent] = useState(false);
   const [host, setHost] = useState<HostDraft>(emptyHostDraft);
   /** Preset and guidance of a ready-made host connector, sent with the command it filled in. */
-  const [extras, setExtras] = useState<{ preset: ToolPreset; instructions: string } | undefined>();
+  const [extras, setExtras] = useState<{ preset: ToolPreset; instructions: string; templateId?: string } | undefined>();
   const [localConsent, setLocalConsent] = useState(false);
   const [formKey, setFormKey] = useState(0);
   return <form onSubmit={event => { event.preventDefault(); void act(async () => {
@@ -459,7 +460,7 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="내 업무 계정" /></label>
     <label>전송 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
     {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
-      setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions });
+      setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions, templateId: template.id });
       setHost({ ...emptyHostDraft, command: template.command, args: template.args.join('\n'), workspaceFiles: template.workspaceFiles });
     }}>{template.name} 채우기</button>)}</div>}
     {transport === 'stdio' ? <ContainerFields image={image} command={command} consent={consent} onImage={setImage} onCommand={setCommand} onConsent={setConsent} />

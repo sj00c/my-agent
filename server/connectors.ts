@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import type { Request } from 'express';
@@ -11,20 +11,35 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { ErrorCode, McpError, ToolListChangedNotificationSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
+import { FeatureError, listedTool, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
 import { z } from 'zod';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { ghCliStatus, ghCliToken } from './gh-cli.js';
 import { maskToolText } from './approvals.js';
 import { HostProcessTransport, hostCommandInput, isSecretEnv, loginShellPath, resolveExecutable } from './host-mcp.js';
-import { clearStaleStages, stageWorkspaceFiles, workspaceMount, writesFiles } from './workspace-files.js';
-import { appCacheDir } from './files.js';
+import { clearStaleStages, stageLimit, stageWorkspaceFiles, workspaceMount, writesFiles } from './workspace-files.js';
+import { taskRegistry, type TaskRegistry } from './tasks.js';
+import { DELIVERABLE_REF } from '../shared/cabinet.js';
+import { appCacheDir, readWorkspaceFile } from './files.js';
 import {
-  catalogRecipe, classifyConnectorTool, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
+  catalogRecipe, classifyConnectorTool, readPresetNotice, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
   formatCommandLine, hostConnectorTemplates, isLoopbackUrl, presetAllows, toolPresets,
   type ConnectorAccount, type ConnectorCatalogStatus, type ConnectorChatCard, type ConnectorConnectResult, type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo,
+  CONNECTOR_SCHEMA_BUDGET, type ConnectorUsage,
   type GitHubCliStatus, type McpConfigFile, type McpServerConfig, type ToolAccess, type ToolPreset,
 } from '../shared/connectors.js';
+
+/** The kordoc package argument, with or without a version (`kordoc`, `kordoc@4.24.56`). */
+const kordocPackage = /^kordoc(@[^\s/]+)?$/;
+/**
+ * The ready-made kordoc server: created from the `kordoc` template, still running the kordoc package, confined to the bot
+ * workspace. Only its `patch_document` outputs become deliverables; the version is deliberately not compared.
+ */
+export function isKordocConnector(item: { template_id: string; command: string; workspace_files: number }): boolean {
+  if (item.template_id !== 'kordoc' || item.workspace_files !== 1) return false;
+  const args = JSON.parse(item.command || '[]') as unknown;
+  return Array.isArray(args) && args.some(arg => typeof arg === 'string' && kordocPackage.test(arg));
+}
 
 interface ConnectorRow {
   id: string; name: string; transport: ConnectorInfo['transport']; url: string; image: string;
@@ -33,6 +48,10 @@ interface ConnectorRow {
   executable: string; env: string; secret_env: string; cwd: string; secret_owner: string; bot_only: number;
   /** Host connectors: path arguments refer to the calling bot's workspace and run through a per-call staging folder. */
   workspace_files: number;
+  /** The `hostConnectorTemplates` id this host connector was created from, or ''. */
+  template_id: string;
+  /** 1 until the user dismisses the one-time notice that the meaning of the `read` preset changed. */
+  read_notice: number;
 }
 interface AccountRow { id: string; connector_id: string; label: string; identity: string; enabled: number; credentials: number; position: number }
 interface Credentials {
@@ -56,6 +75,8 @@ interface Connection {
   credentials: Credentials;
   writes: Promise<void>;
   containerName?: string;
+  /** Marks this connection's server process as gone (once): on exit, on stop, or when a launch fails. */
+  released?: () => void;
   /** Secret values passed to a host process; redacted from tool descriptions, results, and stderr. */
   secretValues: string[];
   tools: Tool[];
@@ -69,6 +90,8 @@ export interface ConnectorSpec {
   executable: string; env: Record<string, string>; secretEnv: Record<string, string>; cwd: string;
   /** Host connectors only: path arguments are confined to the calling bot's workspace. */
   workspaceFiles?: boolean;
+  /** Host connectors created from a ready-made `hostConnectorTemplates` entry; empty otherwise. */
+  templateId?: string;
 }
 /** Explicit consents a spec needs: Docker containers, and anything that runs on or talks to this Mac (host commands, loopback URLs). */
 export interface ConnectorConsent { container?: boolean; host?: boolean }
@@ -88,6 +111,8 @@ export interface ConnectorsService extends FeatureService {
   describe(id: string): ConnectorInfo | undefined;
   /** Reconnects every enabled account that can connect without the user (stored credentials, no auth, or approved local process). */
   restore(port: number): Promise<void>;
+  /** Process and schema weight of connectors, checked against the connector weight budgets. */
+  usage(sessionId?: string): ConnectorUsage;
 }
 /** Test seams for host integrations; production uses this Mac's `gh` and the network. */
 export interface ConnectorDeps {
@@ -106,6 +131,8 @@ export interface ConnectorDeps {
    * and without dot folders (kordoc refuses to write there); defaults to ~/Library/Caches/My-bot/mcp-stage.
    */
   stageRoot?: string;
+  /** Spawn and stop log lines; defaults to the server log. */
+  log?: (line: string) => void;
 }
 
 /** Maps a connection failure to a plain-language category; never exposes provider error text. */
@@ -195,7 +222,7 @@ export function connectorSpec(body: Record<string, unknown>, consent: ConnectorC
     if (auth !== 'none') throw new FeatureError(400, '이 Mac에서 실행하는 연결은 원격 인증 없이(auth: none) 설정하고, 비밀 값은 secretEnv로 연결하세요.');
     if (!consent.host) throw new FeatureError(400, '이 Mac에서 명령을 실행하는 연결은 샌드박스 없이 사용자 권한으로 실행됩니다. 명시적으로 동의해야 추가할 수 있습니다.');
     const host = hostCommandInput(body);
-    return { name: name.trim(), transport, url: '', image: '', command: host.args, auth: 'none', instructions, catalogId, recipeId, executable: host.executable, env: host.env, secretEnv: host.secretEnv, cwd: host.cwd, workspaceFiles: body.workspaceFiles === true };
+    return { name: name.trim(), transport, url: '', image: '', command: host.args, auth: 'none', instructions, catalogId, recipeId, executable: host.executable, env: host.env, secretEnv: host.secretEnv, cwd: host.cwd, workspaceFiles: body.workspaceFiles === true, templateId: hostConnectorTemplates.find(entry => entry.id === body.templateId)?.id ?? '' };
   }
   const parsed = safeUrl(url);
   if (parsed.search) throw new FeatureError(400, 'Put tokens in secure headers, not URL query parameters. Use a service URL without a query.');
@@ -206,6 +233,49 @@ export function connectorSpec(body: Record<string, unknown>, consent: ConnectorC
 function localTarget(spec: Pick<ConnectorSpec, 'transport' | 'url' | 'executable' | 'command' | 'env' | 'secretEnv' | 'cwd' | 'workspaceFiles'>): string {
   if (spec.transport === 'host') return JSON.stringify(['host', spec.executable, spec.command, spec.env, spec.secretEnv, spec.cwd, ...(spec.workspaceFiles ? ['workspace-files'] : [])]);
   return (spec.transport === 'http' || spec.transport === 'sse') && isLoopbackUrl(spec.url) ? new URL(spec.url).origin : '';
+}
+const deliverableRef = /^deliverable:[0-9a-f-]{36}$/;
+/** Replaces `deliverable:<id>` arguments by a placeholder workspace path and keeps the verified bytes to place there once staged. */
+async function deliverableInputs(registry: TaskRegistry, owner: string, input: Record<string, unknown>): Promise<{ input: Record<string, unknown>; files: Map<string, Buffer> }> {
+  const files = new Map<string, Buffer>();
+  const walk = async (value: unknown): Promise<unknown> => {
+    if (typeof value === 'string') {
+      if (!deliverableRef.test(value)) return value;
+      const found = await registry.resolveOutgoing(owner, value, stageLimit);
+      const placeholder = `${value.replace(':', '-')}/${found.filename}`;
+      files.set(placeholder, found.bytes);
+      return placeholder;
+    }
+    if (Array.isArray(value)) return Promise.all(value.map(walk));
+    if (value && typeof value === 'object') return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, child]) => [key, await walk(child)])));
+    return value;
+  };
+  return { input: await walk(input) as Record<string, unknown>, files };
+}
+/** Writes the deliverable bytes at the staged placeholder paths (their folders exist after staging); returns the files written. */
+async function placeDeliverables(staged: unknown, files: Map<string, Buffer>, check: (relative: string, bytes: Buffer) => void, written: string[] = []): Promise<string[]> {
+  if (typeof staged === 'string') {
+    for (const [placeholder, bytes] of files) {
+      if (!staged.endsWith(`${path.sep}${placeholder.split('/').join(path.sep)}`)) continue;
+      check(placeholder, bytes);
+      await writeFile(staged, bytes, { mode: 0o600 });
+      written.push(staged);
+    }
+  } else if (Array.isArray(staged)) for (const child of staged) await placeDeliverables(child, files, check, written);
+  else if (staged && typeof staged === 'object') for (const child of Object.values(staged)) await placeDeliverables(child, files, check, written);
+  return written;
+}
+/** Files kordoc's Korean outputs of `patch_document` as deliverables; `.rewrite.hwpx` replacements are never registered. */
+async function fileKordocOutputs(registry: TaskRegistry, workspace: string, context: ToolContext, saved: string[]): Promise<{ deliverables: { id: string; name: string }[]; unregistered: string[] }> {
+  const deliverables: { id: string; name: string }[] = [], unregistered: string[] = [];
+  for (const shown of saved) {
+    if (!/\.hwpx?$/i.test(shown)) continue;
+    if (/\.rewrite\.hwpx$/i.test(shown)) { unregistered.push(shown); continue; }
+    const relative = shown.slice(workspaceMount.length + 1);
+    const file = await registry.saveDeliverable(context.sessionId, { turnId: context.turnId, name: path.posix.basename(relative), bytes: readWorkspaceFile(workspace, relative, stageLimit).bytes, tool: 'kordoc:patch_document', source: 'kordoc patch_document' });
+    deliverables.push({ id: file.id, name: file.name });
+  }
+  return { deliverables, unregistered };
 }
 function rowSpec(item: ConnectorRow): ConnectorSpec {
   return {
@@ -319,7 +389,7 @@ export function parseMcpConfig(config: unknown, consent: ConnectorConsent, secre
   });
 }
 
-export function installConnectors(context: FeatureContext, vault: SecretStorage = platformSecrets(context.store.root), deps: ConnectorDeps = {}): ConnectorsService {
+export function installConnectors(context: FeatureContext, vault: SecretStorage = platformSecrets(context.store), deps: ConnectorDeps = {}): ConnectorsService {
   const { app, store } = context;
   const stageRoot = deps.stageRoot ?? path.join(appCacheDir(), 'mcp-stage');
   // Copies of bot files left by a crash mid-call must not linger in the cache folder.
@@ -331,6 +401,10 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const mutations = new Map<string, { promise: Promise<void>; resolve(): void }>();
   const cancelling = new Set<string>();
   let closing = false;
+  /** Server process launches per account since this service started, the ones still running, and launches made by boot. */
+  const spawned = new Map<string, number>(), live = new Map<string, number>();
+  let bootSpawns = 0;
+  const log = deps.log ?? ((line: string) => console.log(line));
   function beginMutation(accountId: string, connectorId: string): void {
     if (changing.has(accountId) || cancelling.has(accountId) || changingConnectors.has(connectorId) || closing) throw new FeatureError(409, 'Connector operation is in progress.');
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -365,6 +439,18 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     for (const column of ['catalog_id', 'recipe_id', 'instructions', 'owner', 'preset', 'executable', 'env', 'secret_env', 'cwd', 'secret_owner']) if (!columns.has(column)) store.db.exec(`ALTER TABLE feature_connectors ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
     if (!columns.has('bot_only')) store.db.exec('ALTER TABLE feature_connectors ADD COLUMN bot_only INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('workspace_files')) store.db.exec('ALTER TABLE feature_connectors ADD COLUMN workspace_files INTEGER NOT NULL DEFAULT 0');
+    // Which ready-made template created the connector (kordoc's deliverable registration keys on it). Rows made before the column
+    // existed are recognised once by their exact shape: `npx -y kordoc[@version] mcp` confined to the bot workspace.
+    if (!columns.has('template_id')) {
+      store.db.exec(`ALTER TABLE feature_connectors ADD COLUMN template_id TEXT NOT NULL DEFAULT ''`);
+      for (const item of store.db.prepare("SELECT id, command FROM feature_connectors WHERE transport = 'host' AND workspace_files = 1 AND executable = 'npx'").all() as { id: string; command: string }[]) {
+        const args = JSON.parse(item.command || '[]') as unknown;
+        if (Array.isArray(args) && args.includes('-y') && args.includes('mcp') && args.some(arg => typeof arg === 'string' && kordocPackage.test(arg))) store.db.prepare("UPDATE feature_connectors SET template_id = 'kordoc' WHERE id = ?").run(item.id);
+      }
+    }
+    // Connectors already on `read` when its meaning widened to "may create new result files" are told once.
+    if (!columns.has('read_notice')) store.db.exec(`ALTER TABLE feature_connectors ADD COLUMN read_notice INTEGER NOT NULL DEFAULT 0;
+      UPDATE feature_connectors SET read_notice = 1 WHERE preset = 'read' AND workspace_files = 1;`);
     const toolColumns = new Set((store.db.prepare('PRAGMA table_info(feature_connector_tools)').all() as { name: string }[]).map(column => column.name));
     if (!toolColumns.has('access')) store.db.exec(`ALTER TABLE feature_connector_tools ADD COLUMN access TEXT NOT NULL DEFAULT ''`);
     if (columns.has('credentials')) {
@@ -474,6 +560,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       })),
       accounts, instructions: item.instructions, catalogId: item.catalog_id || null, recipeId: item.recipe_id || null, owner: item.owner || null,
       preset: (toolPresets as string[]).includes(item.preset) ? item.preset as ToolPreset : null,
+      ...(item.read_notice ? { notice: readPresetNotice } : {}),
     };
   }
   function current(accountId: string, connection: Connection): void {
@@ -547,7 +634,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const names = new Set<string>();
     const label = `${item.name} · 계정 "${owner.label}"${owner.identity ? ` (${owner.identity})` : ''}`;
     for (const tool of connection.tools) {
-      const setting = store.db.prepare('SELECT description, enabled FROM feature_connector_tools WHERE connector_id = ? AND name = ?').get(item.id, tool.name) as { description: string; enabled: number } | undefined;
+      const setting = store.db.prepare('SELECT description, enabled, access FROM feature_connector_tools WHERE connector_id = ? AND name = ?').get(item.id, tool.name) as { description: string; enabled: number; access: string } | undefined;
       if (!setting?.enabled) continue;
       const name = `${prefix(accountId)}${createHash('sha256').update(tool.name).digest('hex').slice(0, 16)}`;
       names.add(name);
@@ -562,15 +649,31 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           current(accountId, connection);
           requireSession(context, toolContext.sessionId);
           if (!permitted(item.id, accountId, tool.name, toolContext.sessionId)) throw new FeatureError(403, 'This connector tool is disabled for this bot.');
+          const registry = taskRegistry(store);
+          // Only kordoc's patch_document (input-checked: it edits a received original or a registered result) files Korean outputs.
+          const patching = tool.name === 'patch_document' && isKordocConnector(item);
+          // A tool that may send or publish gets a Korean document only as a received original or a registered deliverable; patch_document starts only from one.
+          const checkInput = (relative: string, bytes: Buffer) => {
+            if (setting.access !== 'read') registry.assertSendable(toolContext.sessionId, relative, bytes);
+            if (patching) registry.assertKoreanSource(toolContext.sessionId, relative, bytes);
+          };
+          const refs = item.workspace_files ? await deliverableInputs(registry, toolContext.sessionId, input) : undefined;
           // Path arguments are checked and staged before the server sees the call; a refused path never reaches it.
           const staging = item.workspace_files
-            ? await stageWorkspaceFiles({ workspace: store.workspace(toolContext.sessionId), stageRoot, schema: tool.inputSchema, input, hide: [[store.root, '[My-bot 데이터]'], [homedir(), '~']] })
+            ? await stageWorkspaceFiles({
+              workspace: store.workspace(toolContext.sessionId), stageRoot, schema: tool.inputSchema, input: refs!.input, hide: [[store.root, '[My-bot 데이터]'], [store.cabinetRoot, '[서류함]'], [homedir(), '~']],
+              ...(setting.access === 'read' && !patching ? {} : { sendable: checkInput }),
+            })
             : undefined;
           try {
+            // Placed inputs are removed again after the call so that collecting results never copies them back as new files.
+            const placed = staging && refs?.files.size ? await placeDeliverables(staging.arguments, refs.files, checkInput) : [];
             const result = await connection.client.callTool({ name: tool.name, arguments: staging?.arguments ?? input }, undefined, { signal: AbortSignal.any([connection.controller.signal, toolContext.signal]), timeout: 120000 })
               .then(value => { current(accountId, connection); return value; })
               .catch(() => { throw new FeatureError(502, 'MCP tool call failed or was cancelled. Check connector status and account permissions.'); });
+            await Promise.all(placed.map(file => rm(file, { force: true })));
             const files = await staging?.collect();
+            const filed = patching && files ? await fileKordocOutputs(registry, store.workspace(toolContext.sessionId), toolContext, files.saved) : undefined;
             const redact = credentialsValues(connection.credentials, connection.secretValues);
             const clean = (text: string) => redactSecrets(staging ? staging.text(text) : text, redact);
             const content: ToolResult['content'] = [];
@@ -581,7 +684,11 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
             }
             if (result.structuredContent) content.push({ type: 'text', text: clean(JSON.stringify(result.structuredContent)) });
             if (files?.saved.length) content.push({ type: 'text', text: `작업 폴더에 저장한 파일: ${files.saved.join(', ')}` });
-            if (files?.skipped.length) content.push({ type: 'text', text: `작업 폴더에 저장하지 못한 파일(그 자리에 바로가기나 같은 이름의 파일·폴더가 있음): ${files.skipped.join(', ')}` });
+            if (filed?.deliverables.length) content.push({ type: 'text', text: `서류함 결과물로 등록한 한글 문서(보낼 때는 이 참조를 써야 합니다): ${filed.deliverables.map(entry => `${entry.name} → ${DELIVERABLE_REF}${entry.id}`).join(', ')}` });
+            if (filed?.unregistered.length) content.push({ type: 'text', text: `결과물로 등록하지 않은 파일(.rewrite.hwpx 대체본은 보낼 수 없음; HWP에 문단을 더하려면 office_fill): ${filed.unregistered.join(', ')}` });
+            if (files?.skipped.length) content.push({ type: 'text', text: `작업 폴더에 저장하지 못한 파일(그 자리에 바로가기나 폴더가 있음): ${files.skipped.join(', ')}` });
+            if (files?.refused.length) content.push({ type: 'text', text: `작업 폴더에 넣지 않은 파일(연결 도구가 쓸 수 없는 폴더입니다, 다른 폴더에 저장하세요): ${files.refused.join(', ')}` });
+            if (files?.discarded.length) content.push({ type: 'text', text: `서버가 입력 파일을 직접 고쳤지만 작업 폴더의 원본은 그대로 두었습니다(변경 버림): ${files.discarded.join(', ')}` });
             return { content, isError: result.isError === true };
           } finally { await staging?.dispose(); }
         },
@@ -614,10 +721,14 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       connection.tools.push(tool);
       // Workspace-file connectors only touch the calling bot's workspace, so a tool's output-path parameter decides read vs write.
       const access = classifyConnectorTool(discoveredTool, workspaceFiles ? { writes: writesFiles(discoveredTool.inputSchema) } : undefined);
-      // New tools follow the connector's permission preset; existing switches are never changed by discovery.
-      const enabled = (toolPresets as string[]).includes(preset) ? presetAllows(preset as ToolPreset, access) : true;
-      store.db.prepare('INSERT INTO feature_connector_tools (connector_id, name, description, access, enabled) VALUES (?, ?, ?, ?, ?) ON CONFLICT(connector_id, name) DO UPDATE SET description = excluded.description, access = excluded.access')
-        .run(connection.connectorId, tool.name, tool.description ?? '', access, enabled ? 1 : 0);
+      // New tools follow the connector's permission preset. An existing switch is kept unless the tool's tier changed (a new
+      // rule or a changed schema); then the preset decides again, so a tool never stays on under a tier its preset excludes.
+      const hasPreset = (toolPresets as string[]).includes(preset);
+      const enabled = hasPreset ? presetAllows(preset as ToolPreset, access) : true;
+      store.db.prepare(`INSERT INTO feature_connector_tools (connector_id, name, description, access, enabled) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(connector_id, name) DO UPDATE SET description = excluded.description, access = excluded.access,
+        enabled = CASE WHEN ? AND feature_connector_tools.access IS NOT excluded.access THEN excluded.enabled ELSE feature_connector_tools.enabled END`)
+        .run(connection.connectorId, tool.name, tool.description ?? '', access, enabled ? 1 : 0, hasPreset ? 1 : 0);
     }
     register(accountId, connection);
     context.changed('connectors');
@@ -628,6 +739,25 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       const connection = connections.get(entry.id);
       if (connection?.status === 'connected' && !connection.controller.signal.aborted) register(entry.id, connection);
     }
+  }
+  /**
+   * Counts a server process launch (a container or a process on this Mac) before it starts, and keeps it counted as live
+   * until its transport closes, the connection is stopped, or the launch fails; then logs its exit. Set before
+   * client.connect, which chains this onclose.
+   */
+  function recordSpawn(item: ConnectorRow, accountId: string, connection: Connection, transport: StdioClientTransport | HostProcessTransport, boot: boolean): void {
+    spawned.set(accountId, (spawned.get(accountId) ?? 0) + 1);
+    live.set(accountId, (live.get(accountId) ?? 0) + 1);
+    if (boot) bootSpawns++;
+    log(`[connectors] spawn ${item.transport === 'host' ? 'host' : 'container'} "${item.name}" account ${accountId}${boot ? ' (boot)' : ''}`);
+    let gone = false;
+    connection.released = () => {
+      if (gone) return;
+      gone = true;
+      live.set(accountId, (live.get(accountId) ?? 1) - 1);
+      log(`[connectors] exit "${item.name}" account ${accountId}`);
+    };
+    transport.onclose = connection.released;
   }
   async function stop(accountId: string, removeCredentials: boolean): Promise<void> {
     const connection = connections.get(accountId);
@@ -645,6 +775,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         child.once('close', () => { clearTimeout(timer); resolve(); });
         await promise;
       }
+      connection.released?.();
       connections.delete(accountId);
     }
     unregister(accountId);
@@ -703,7 +834,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const tail = maskToolText(redactSecrets(connection.transport.stderr, connection.secretValues)).trim().slice(-600);
     return tail ? `\n서버 출력(stderr) 끝부분:\n${tail}` : '';
   }
-  async function connect(item: ConnectorRow, owner: AccountRow, callbackUrl: string): Promise<void> {
+  async function connect(item: ConnectorRow, owner: AccountRow, callbackUrl: string, boot = false): Promise<void> {
     if (!item.enabled) throw new FeatureError(409, '이 연결이 꺼져 있습니다. 먼저 켜 주세요.');
     if (!owner.enabled) throw new FeatureError(409, '이 계정을 먼저 활성화하세요.');
     beginMutation(owner.id, item.id);
@@ -724,8 +855,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       if (item.transport === 'stdio') {
         connection.containerName = `my-bot-mcp-${item.id}-${randomBytes(4).toString('hex')}`;
         connection.transport = new StdioClientTransport({ command: 'docker', args: ['run', '--rm', '-i', '--init', '--name', connection.containerName, '--network', 'bridge', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '512m', '--cpus', '1', '--user', '65534:65534', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', item.image, ...JSON.parse(item.command) as string[]], env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '' }, stderr: 'ignore' });
+        recordSpawn(item, owner.id, connection, connection.transport, boot);
       } else if (item.transport === 'host') {
-        try { connection.transport = new HostProcessTransport(await hostLaunch(item, connection)); } catch (error) {
+        try { connection.transport = new HostProcessTransport(await hostLaunch(item, connection)); recordSpawn(item, owner.id, connection, connection.transport, boot); } catch (error) {
           const kind = error instanceof HostLaunchError ? error.kind : 'host';
           connection.status = 'error'; connection.errorKind = kind; connection.message = error instanceof HostLaunchError ? error.message : connectorErrorMessages.host;
           connection.connecting = false; context.changed('connectors');
@@ -761,6 +893,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           connection.status = 'error'; connection.errorKind = kind;
           connection.message = kind === 'auth' && item.auth === 'oauth' ? '로그인이 만료되었거나 권한이 부족합니다. 다시 로그인하세요.' : `${connectorErrorMessages[kind]}${stderrNote(connection)}`;
           await connection.transport.close().catch(() => {});
+          connection.released?.();
         }
       } finally { connection.connecting = false; context.changed('connectors'); }
     } finally { endMutation(owner.id); }
@@ -775,9 +908,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }
   function insert(spec: ConnectorSpec, owner = '', scope: { secretOwner?: string; botOnly?: boolean } = {}): string {
     const id = randomUUID();
-    store.db.prepare('INSERT INTO feature_connectors (id, name, transport, url, image, command, auth, catalog_id, recipe_id, instructions, owner, executable, env, secret_env, cwd, secret_owner, bot_only, workspace_files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    store.db.prepare('INSERT INTO feature_connectors (id, name, transport, url, image, command, auth, catalog_id, recipe_id, instructions, owner, executable, env, secret_env, cwd, secret_owner, bot_only, workspace_files, template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, spec.name, spec.transport, spec.url, spec.image, JSON.stringify(spec.command), spec.auth, spec.catalogId ?? '', spec.recipeId ?? '', spec.instructions, owner,
-        spec.executable, JSON.stringify(spec.env), JSON.stringify(spec.secretEnv), spec.cwd, scope.secretOwner ?? '', scope.botOnly ? 1 : 0, spec.workspaceFiles ? 1 : 0);
+        spec.executable, JSON.stringify(spec.env), JSON.stringify(spec.secretEnv), spec.cwd, scope.secretOwner ?? '', scope.botOnly ? 1 : 0, spec.workspaceFiles ? 1 : 0, spec.templateId ?? '');
     return id;
   }
   async function storeCredentials(accountId: string, credentials: Credentials): Promise<void> {
@@ -841,7 +974,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         const access = (tool.access || classifyConnectorTool({ name: tool.name })) as ToolAccess;
         store.db.prepare('UPDATE feature_connector_tools SET enabled = ? WHERE connector_id = ? AND name = ?').run(presetAllows(preset, access) ? 1 : 0, connectorId, tool.name);
       }
-      store.db.prepare('UPDATE feature_connectors SET preset = ? WHERE id = ?').run(preset, connectorId);
+      store.db.prepare('UPDATE feature_connectors SET preset = ?, read_notice = 0 WHERE id = ?').run(preset, connectorId);
       store.db.exec('COMMIT');
     } catch (error) { store.db.exec('ROLLBACK'); throw error; }
     reregister(connectorId);
@@ -868,6 +1001,39 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     context.changed('connectors');
     return login;
   }
+  /** Serialized size of each registered connector tool as a bot's tool list carries it. */
+  const schemaBytes = new WeakMap<LocalTool, number>();
+  const toolBytes = (tool: LocalTool): number => {
+    let bytes = schemaBytes.get(tool);
+    if (bytes === undefined) { bytes = Buffer.byteLength(JSON.stringify(listedTool(tool))); schemaBytes.set(tool, bytes); }
+    return bytes;
+  };
+  /**
+   * Weight of connectors against the budgets that decide when connector start-up needs a lazy, cached lifecycle:
+   * no server started at boot (there is no tool schema cache yet, so every connected local server starts), at most one
+   * live process per account, and at most CONNECTOR_SCHEMA_BUDGET bytes of connector tool schemas for one Codex bot (Codex
+   * gets every schema in its tool list; Claude loads them through ToolSearch). With a Codex bot, that bot's bytes; with
+   * another bot, none apply; without one, the heaviest Codex bot.
+   */
+  function usage(sessionId?: string): ConnectorUsage {
+    const accounts = (store.db.prepare('SELECT a.id, a.label, c.id AS connector_id, c.name, c.transport FROM feature_connector_accounts a JOIN feature_connectors c ON c.id = a.connector_id ORDER BY c.name, a.position').all() as { id: string; label: string; connector_id: string; name: string; transport: string }[])
+      .map(entry => ({ accountId: entry.id, connectorId: entry.connector_id, name: entry.name, label: entry.label, transport: entry.transport as ConnectorInfo['transport'], liveProcesses: live.get(entry.id) ?? 0, spawns: spawned.get(entry.id) ?? 0 }));
+    const tools = [...registered.values()].flatMap(names => [...names]).flatMap(name => { const tool = context.tools.get(name); return tool ? [tool] : []; });
+    const exposed = (id: string) => tools.filter(tool => tool.available?.(id) !== false);
+    const codex = (sessionId ? [context.store.get(sessionId)] : context.store.list()).filter(item => item?.provider === 'codex').map(item => exposed(item!.id));
+    const total = (list: LocalTool[]) => list.reduce((sum, tool) => sum + toolBytes(tool), 0);
+    const heaviest = codex.reduce<LocalTool[]>((best, list) => total(list) > total(best) ? list : best, []);
+    const exposedSchemaBytes = total(heaviest);
+    const livePerAccount = Math.max(0, ...accounts.map(entry => entry.liveProcesses));
+    return {
+      bootSpawns, exposedTools: heaviest.length, exposedSchemaBytes, accounts,
+      budgets: [
+        { id: 'bootSpawns', limit: 0, value: bootSpawns, ok: bootSpawns <= 0 },
+        { id: 'livePerAccount', limit: 1, value: livePerAccount, ok: livePerAccount <= 1 },
+        ...(codex.length ? [{ id: 'exposedSchemaBytes' as const, limit: CONNECTOR_SCHEMA_BUDGET, value: exposedSchemaBytes, ok: exposedSchemaBytes <= CONNECTOR_SCHEMA_BUDGET }] : []),
+      ],
+    };
+  }
   /** Shown in the browser tab that finishes OAuth; fixed text only. */
   const callbackPage = (title: string, text: string): string => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>My-bot</title><meta name="color-scheme" content="light dark"></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif"><main style="max-width:420px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">${title}</h1><p style="margin:0;opacity:.7">${text}</p></main></body></html>`;
   const callbackUrl = (req: Request): string => `http://127.0.0.1:${req.socket.localPort}/api/connectors/oauth/callback`;
@@ -878,7 +1044,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   app.get('/api/connectors', route((req, res) => {
     const sessionId = session(req.query.sessionId);
     const rows = store.db.prepare('SELECT * FROM feature_connectors ORDER BY name').all() as unknown as ConnectorRow[];
-    res.set('Cache-Control', 'no-store').json({ connectors: rows.map(item => info(item, sessionId)), callbackUrl: callbackUrl(req) });
+    res.set('Cache-Control', 'no-store').json({ connectors: rows.map(item => info(item, sessionId)), callbackUrl: callbackUrl(req), ...(req.query.usage === '1' ? { usage: usage(sessionId) } : {}) });
   }));
   app.get('/api/connectors/catalog', route((_req, res) => {
     res.set('Cache-Control', 'no-store').json({ entries: connectorCatalog, status: connectorCatalog.map(entry => catalogStatus(entry.id)) });
@@ -965,6 +1131,12 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       await rollback();
       res.status(kind === 'auth' || kind === 'cancelled' ? 400 : kind === 'timeout' ? 504 : 502).json({ error: message, kind });
     }
+  }));
+  app.post('/api/connectors/:id/notice', route((req, res) => {
+    const item = row(String(req.params.id));
+    store.db.prepare('UPDATE feature_connectors SET read_notice = 0 WHERE id = ?').run(item.id);
+    context.changed('connectors');
+    res.json(info(row(item.id)));
   }));
   app.put('/api/connectors/:id/preset', route((req, res) => {
     const item = row(String(req.params.id));
@@ -1310,7 +1482,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       const template = hostConnectorTemplates.find(entry => entry.id === input.template);
       if (!template) throw new FeatureError(400, `알 수 없는 template입니다. ${hostConnectorTemplates.map(entry => entry.id).join(', ')} 중 하나를 쓰세요.`);
       // A template fixes what runs (pinned version) and its file confinement; the approval card shows it like any host command.
-      body = { name: input.name || template.name, transport: 'host', auth: 'none', command: template.command, args: template.args, workspaceFiles: template.workspaceFiles, instructions: template.instructions };
+      body = { name: input.name || template.name, transport: 'host', auth: 'none', command: template.command, args: template.args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
       preset = template.preset;
     } else if (input.transport === 'host') {
       body = { name: input.name, transport: 'host', auth: 'none', command: input.command, args: input.args, env: input.env, secretEnv: input.secretEnv, cwd: input.cwd, workspaceFiles: input.workspaceFiles };
@@ -1365,6 +1537,10 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     return { item, spec, scope, local, changes };
   }
   const scopeLabel = (scope: 'bot' | 'all'): string => scope === 'bot' ? '이 봇에만 적용' : '모든 봇에 적용';
+  /** What My-bot can and cannot enforce for a server running on this Mac, stated on the consent card. */
+  const hostConnectorBoundary = (confined: boolean): string => (confined
+    ? '봇이 넘긴 경로는 작업 폴더 안으로 제한하고 결과 파일은 새 이름으로만 가져옵니다(받은 파일 사본 in/ 폴더와 서류함에는 쓰지 않음). 다만 서버 프로그램 자체는 샌드박스 없이 실행되므로, 작업 폴더 밖에 직접 쓰는 파일은 막거나 확인할 수 없습니다.'
+    : '샌드박스 없이 사용자 권한으로 실행되므로 이 Mac의 파일을 직접 읽고 쓸 수 있습니다. 이렇게 만든 파일은 My-bot이 막거나 확인할 수 없고, 한글(HWP·HWPX) 결과물로 인정되지 않습니다.');
   const noDraft = { fields: [] };
   const chatTools: LocalTool[] = [{
     name: 'connectors_list', risk: 'read',
@@ -1405,7 +1581,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     },
   }, {
     name: 'connectors_add', risk: 'write', draft: noDraft,
-    description: 'Add an MCP connector after the user approves: catalog {catalogId, recipeId?}; remote {name, transport:"http"|"sse", url, auth?}; Docker {name, transport:"stdio", image, command:[args]}; on this Mac {name, transport:"host", command, args, env?, secretEnv?, cwd?, workspaceFiles?}; or a ready-made server on this Mac {template:"kordoc"} (Korean HWP/HWPX/PDF/Office documents: read, fill forms, generate HWPX, compare, lint, render). Host commands and http://127.0.0.1/localhost URLs run unsandboxed with the user\'s privileges and are refused in automated turns. command = one program (absolute path or a name on PATH such as "npx"); args are literal strings, never shell syntax. workspaceFiles:true limits file-path arguments to the calling bot\'s workspace. Credentials only via secretEnv {ENV_NAME: secretId} from list_secret_references (request_secret first; never ask for values in chat). preset "read"|"write"|"full" sets the tool switches. scope "bot" (default) = only this bot, "all" = every bot. Connects immediately; tools are usable from the next user message. Login or token entry happens in a card shown in this chat.',
+    description: 'Add an MCP connector after the user approves: catalog {catalogId, recipeId?}; remote {name, transport:"http"|"sse", url, auth?}; Docker {name, transport:"stdio", image, command:[args]}; on this Mac {name, transport:"host", command, args, env?, secretEnv?, cwd?, workspaceFiles?}; or a ready-made server on this Mac {template:"kordoc"} (Korean HWP/HWPX/PDF/Office documents: read, compare, lint, render; patch_document on a received original or a `deliverable:<id>` files the edited copy as a deliverable in the 서류함, and a `.rewrite.hwpx` is never registered). Host commands and http://127.0.0.1/localhost URLs run unsandboxed with the user\'s privileges and are refused in automated turns. command = one program (absolute path or a name on PATH such as "npx"); args are literal strings, never shell syntax. workspaceFiles:true limits file-path arguments to the calling bot\'s workspace. Credentials only via secretEnv {ENV_NAME: secretId} from list_secret_references (request_secret first; never ask for values in chat). preset "read"|"write"|"full" sets the tool switches. scope "bot" (default) = only this bot, "all" = every bot. Connects immediately; tools are usable from the next user message. Login or token entry happens in a card shown in this chat.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       catalogId: { type: 'string' }, recipeId: { type: 'string' }, name: { type: 'string', maxLength: 120 },
       transport: { type: 'string', enum: ['http', 'sse', 'stdio', 'host'] }, url: { type: 'string' }, auth: { type: 'string', enum: ['none', 'oauth', 'headers'] },
@@ -1426,6 +1602,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           secretReferences: Object.entries(spec.secretEnv).map(([env, id]) => `${env} ← 비밀 "${secretRow(id)?.name ?? id}"`),
           ...(spec.cwd ? { cwd: spec.cwd } : {}), workingFolder: spec.cwd || 'My-bot 데이터 폴더 안의 이 연결 전용 폴더',
           workspaceFiles: spec.workspaceFiles === true, fileAccess: spec.workspaceFiles ? '경로 인자는 호출한 봇의 작업 폴더 안으로 제한(호출마다 복사본에서 실행)' : '경로 제한 없음: 이 Mac의 사용자 파일 전체',
+          boundary: hostConnectorBoundary(spec.workspaceFiles === true),
         }
         : spec.transport === 'stdio' ? { image: spec.image, command: spec.command } : { url: spec.url, auth: spec.auth };
       return {
@@ -1582,10 +1759,13 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           if (!owner.enabled || connections.has(owner.id) || changing.has(owner.id)) continue;
           // Remote accounts that need a credential stay disconnected until the user signs in; never open a login on startup.
           if (item.transport !== 'stdio' && item.transport !== 'host' && item.auth !== 'none' && !owner.credentials) continue;
-          await connect(item, owner, callback).catch(() => undefined);
+          await connect(item, owner, callback, true).catch(() => undefined);
         }
       }
+      const weight = usage();
+      if (weight.budgets.some(budget => !budget.ok)) log(`[connectors] over budget: ${weight.budgets.filter(budget => !budget.ok).map(budget => `${budget.id} ${budget.value}/${budget.limit}`).join(', ')}`);
     },
+    usage,
     async close() {
       closing = true;
       context.promptTransforms.delete(prompt);

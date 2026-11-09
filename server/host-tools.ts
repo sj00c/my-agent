@@ -5,9 +5,15 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
 import { resolveSecret, redactSecrets } from './secrets.js';
-import { copyWorkspaceFileAtomic } from './files.js';
+import { copyWorkspaceFileAtomic, readWorkspaceFile } from './files.js';
+import { taskRegistry } from './tasks.js';
 import { isLocalUpdateBusy } from './preferences.js';
+import { isReadOnlyInput, isReadOnlyInputRelative } from './workspace-files.js';
 
+const inputTransferRefusal = 'in/ holds read-only copies of received files; host_transfer cannot copy into it. Copy into another workspace folder instead.';
+const cabinetRefusal = '서류함과 My-bot 데이터 폴더는 앱만 씁니다. 서류함 파일은 deliverable:<id> 참조로 쓰세요.';
+
+const transferLimit = 100 * 1024 * 1024;
 const activeHosts = new WeakMap<FeatureContext, Map<AbortController, string>>();
 export function isHostBusy(context: FeatureContext, sessionId: string): boolean {
   for (const id of activeHosts.get(context)?.values() || []) if (id === sessionId) return true;
@@ -32,6 +38,14 @@ export function installHostTools(context: FeatureContext): FeatureService {
   const controllers = new Map<AbortController, string>();
   const pending = new Set<Promise<void>>();
   let closing = false;
+  /** A resolved host path inside the 서류함 or the My-bot data folder (both resolved through symlinks, e.g. ~/Documents in iCloud). */
+  const appOwned = async (target: string): Promise<boolean> => {
+    for (const root of [context.store.root, context.store.cabinetRoot]) {
+      const real = await realpath(root).catch(() => path.resolve(root));
+      if (target === real || inside(real, target)) return true;
+    }
+    return false;
+  };
   activeHosts.set(context, controllers);
   const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
   context.beforeDeleteSession.add(beforeDelete);
@@ -54,6 +68,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
     requireSession(context, execution.sessionId);
     const input = commandInput(raw);
     const cwd = await realpath(input.cwd);
+    if (await appOwned(cwd)) throw new FeatureError(403, cabinetRefusal);
     if (!(await stat(cwd)).isDirectory() || cwd === path.parse(cwd).root || cwd === await realpath(homedir())) throw new FeatureError(400, 'Choose a specific working directory, not the filesystem or home root.');
     if (execution.signal.aborted) throw new FeatureError(409, 'Command cancelled.');
     const secrets: string[] = [];
@@ -107,6 +122,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
     const workspacePath = text(raw.workspacePath, 'workspace relative file path', 4096);
     if (!path.isAbsolute(hostPath) || path.isAbsolute(workspacePath) || workspacePath.split(/[\\/]/).includes('..')) throw new FeatureError(400, 'Host path must be absolute; workspace path must stay inside the workspace.');
     if (raw.overwrite !== undefined && typeof raw.overwrite !== 'boolean') throw new FeatureError(400, 'overwrite must be boolean.');
+    if (raw.direction === 'to-workspace' && isReadOnlyInputRelative(workspacePath)) throw new FeatureError(403, inputTransferRefusal);
     return { direction: raw.direction, hostPath: path.resolve(hostPath), workspacePath, overwrite: raw.overwrite === true };
   }
   async function transfer(raw: Record<string, unknown>, execution: ToolContext): Promise<ToolResult> {
@@ -123,6 +139,10 @@ export function installHostTools(context: FeatureContext): FeatureService {
     if (input.direction === 'from-workspace' && !inside(workspace, resolvedSource)) throw new FeatureError(400, 'Source symlink escapes the workspace.');
     if (input.direction === 'to-workspace' && resolvedParent !== workspace && !inside(workspace, resolvedParent)) throw new FeatureError(400, 'Destination symlink escapes the workspace.');
     const resolvedTarget = path.join(resolvedParent, path.basename(target));
+    if (input.direction === 'to-workspace' && isReadOnlyInput(workspace, resolvedTarget)) throw new FeatureError(403, inputTransferRefusal);
+    // The 서류함 and the data folder are written only by the app (registry, sha, request notes).
+    if (input.direction === 'from-workspace' && await appOwned(resolvedTarget)) throw new FeatureError(403, cabinetRefusal);
+    if (input.direction === 'to-workspace' && await appOwned(resolvedSource)) throw new FeatureError(403, cabinetRefusal);
     try { if (await realpath(resolvedTarget) !== resolvedTarget) throw new FeatureError(400, 'Destination must not be a symlink.'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     if (execution.signal.aborted) throw new FeatureError(409, 'Transfer cancelled.');
     if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
@@ -131,11 +151,18 @@ export function installHostTools(context: FeatureContext): FeatureService {
     const targetRoot = input.direction === 'to-workspace' ? workspace : path.parse(resolvedTarget).root;
     // files.ts takes '/'-separated workspace-relative paths on every platform.
     const relative = (from: string, to: string) => path.relative(from, to).split(path.sep).join('/');
-    const bytes = copyWorkspaceFileAtomic(sourceRoot, relative(sourceRoot, resolvedSource), targetRoot, relative(targetRoot, resolvedTarget), { overwrite: input.overwrite, maxBytes: 100 * 1024 * 1024 });
+    // A Korean document leaves the workspace only as a Hancom final or the received original, byte for byte.
+    if (input.direction === 'from-workspace') taskRegistry(context.store).assertSendable(execution.sessionId, relative(workspace, resolvedSource), readWorkspaceFile(workspace, relative(workspace, resolvedSource), transferLimit).bytes);
+    const bytes = copyWorkspaceFileAtomic(sourceRoot, relative(sourceRoot, resolvedSource), targetRoot, relative(targetRoot, resolvedTarget), { overwrite: input.overwrite, maxBytes: transferLimit });
+    // A file the user approved bringing in from this Mac is a received original, as copied.
+    if (input.direction === 'to-workspace') {
+      const landed = relative(workspace, resolvedTarget);
+      await taskRegistry(context.store).fileReceived(execution.sessionId, { name: path.basename(landed), bytes: readWorkspaceFile(workspace, landed, transferLimit).bytes, source: `이 Mac의 ${input.hostPath}`, tool: 'host_transfer', workspacePath: landed, cabinet: false });
+    }
     return { content: [{ type: 'text', text: `Copied ${bytes} bytes from ${source} to ${target}.` }] };
   }
-  const command: LocalTool = { name: 'host_command', risk: 'host', description: 'Execute the exact visible /bin/sh -c command on the host, only after host approval. Provide an absolute specific cwd (not home/root), timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. Host commands are NOT sandboxed; shell syntax can access the host.', inputSchema: { type: 'object', required: ['command', 'cwd'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } } } }, execute: runCommand };
-  const files: LocalTool = { name: 'host_transfer', risk: 'host', description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path, after approval. Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, execute: transfer };
+  const command: LocalTool = { name: 'host_command', risk: 'host', description: 'Execute the exact visible /bin/sh -c command on the host, only after host approval. Provide an absolute specific cwd (not home/root), timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. A cwd inside the user\'s 서류함 or the My-bot data folder is refused, but host commands are NOT sandboxed: shell syntax can still reach any host path, including those folders, so only approve commands you have read.', inputSchema: { type: 'object', required: ['command', 'cwd'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } } } }, execute: runCommand };
+  const files: LocalTool = { name: 'host_transfer', risk: 'host', description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path, after approval. Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. Cannot copy into in/ (read-only received copies), and cannot copy to or from the user\'s 서류함 or the My-bot data folder (use deliverable:<id> refs with send tools instead); a .hwp/.hwpx leaves the workspace only as a registered deliverable or the unchanged received original. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, execute: transfer };
   context.tools.set(command.name, command); context.tools.set(files.name, files);
   for (const [name, tool, normalize] of [['command', command, commandInput], ['transfer', files, transferInput]] as const) {
     context.app.post(`/api/host/:sessionId/${name}`, route(async (req, res) => {

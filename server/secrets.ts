@@ -6,7 +6,7 @@ import { FeatureError, requireSession, route, type FeatureContext, type FeatureS
 import { CREDENTIAL_BLOB_LIMIT, CredentialStoreError, ERROR_NO_SUCH_LOGON_SESSION, windowsCredentialStore, type CredentialStore } from './windows-credentials.js';
 import type { SecretInfo, SecretRequest } from '../shared/connectors.js';
 
-function keychainCommand(args: string[], input?: string): Promise<{ code: number | null; value: string }> {
+export function keychainCommand(args: string[], input?: string): Promise<{ code: number | null; value: string }> {
   if (process.platform !== 'darwin') throw new FeatureError(503, 'Secure storage requires macOS Keychain.');
   const { promise, resolve, reject } = Promise.withResolvers<{ code: number | null; value: string }>();
   const child = spawn('/usr/bin/security', args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -28,8 +28,10 @@ export interface SecretStorage {
   delete(id: string): Promise<void>;
 }
 
-/** Per data root, so two My-bot data folders never share credentials. */
-const featureService = (root: string) => `My-bot.features.${createHash('sha256').update(root).digest('hex').slice(0, 24)}`;
+/** Per data folder identity (`Store.instanceKey`), so two My-bot data folders never share credentials. */
+export const featureService = (instanceKey: string) => `My-bot.features.${createHash('sha256').update(instanceKey).digest('hex').slice(0, 24)}`;
+/** What a credential store is keyed by: the data folder's identity, and where Windows keeps sealed blobs. */
+export interface DataIdentity { readonly root: string; readonly instanceKey: string }
 const credentialId = (id: string) => {
   if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id)) throw new FeatureError(400, 'Invalid credential ID.');
   return id;
@@ -40,7 +42,7 @@ const MAX_SECRET_BYTES = 75000;
 /** Only app-owned values are read; secrets are never command-line arguments. */
 export class KeychainSecrets implements SecretStorage {
   private readonly service: string;
-  constructor(root: string) { this.service = featureService(root); }
+  constructor(instanceKey: string) { this.service = featureService(instanceKey); }
   async get<T>(id: string): Promise<T | undefined> {
     const result = await keychainCommand(['find-generic-password', '-s', this.service, '-a', credentialId(id), '-w']);
     if (result.code === 44) return undefined;
@@ -67,7 +69,7 @@ const INLINE = 1, SEALED = 2;
 const SEALED_RECORD_BYTES = 1 + 32 + 16;
 
 /**
- * Windows backend: one generic credential per value in Credential Manager, target `My-bot.features.<root hash>/<id>`.
+ * Windows backend: one generic credential per value in Credential Manager, target `My-bot.features.<instance key hash>/<id>`.
  * A value that fits CRED_MAX_CREDENTIAL_BLOB_SIZE (2560 bytes) is stored inline. A larger one (OAuth token sets, service
  * account JSON) is sealed with AES-256-GCM into `<root>/secure-blobs/<file id>.bin`; only its random key and file ID go
  * into the credential. One CredWriteW therefore still commits a replacement atomically (no multi-credential chunks that
@@ -77,9 +79,9 @@ const SEALED_RECORD_BYTES = 1 + 32 + 16;
 export class WindowsSecrets implements SecretStorage {
   private readonly prefix: string;
   private readonly blobs: string;
-  constructor(root: string, private readonly credentials: () => CredentialStore = windowsCredentialStore) {
-    this.prefix = `${featureService(root)}/`;
-    this.blobs = path.join(root, 'secure-blobs');
+  constructor(identity: DataIdentity, private readonly credentials: () => CredentialStore = windowsCredentialStore) {
+    this.prefix = `${featureService(identity.instanceKey)}/`;
+    this.blobs = path.join(identity.root, 'secure-blobs');
   }
   private native<T>(action: (store: CredentialStore) => T): T {
     try { return action(this.credentials()); } catch (error) {
@@ -145,9 +147,9 @@ export class WindowsSecrets implements SecretStorage {
   }
 }
 
-/** The OS credential store for this data root: Windows Credential Manager on win32, macOS Keychain elsewhere. */
-export function platformSecrets(root: string, platform: NodeJS.Platform = process.platform): SecretStorage {
-  return platform === 'win32' ? new WindowsSecrets(root) : new KeychainSecrets(root);
+/** The OS credential store for this data folder: Windows Credential Manager on win32, macOS Keychain elsewhere. */
+export function platformSecrets(identity: DataIdentity, platform: NodeJS.Platform = process.platform): SecretStorage {
+  return platform === 'win32' ? new WindowsSecrets(identity) : new KeychainSecrets(identity.instanceKey);
 }
 
 /** Whether `platformSecrets` has a real OS backend here; there is never a plaintext fallback. */
@@ -181,7 +183,7 @@ export async function resolveSecret(context: FeatureContext, id: string, session
   for (const [prefix, resolver] of resolvers.get(context) ?? []) if (id.startsWith(prefix)) return resolver(id, sessionId);
   const row = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
   if (!row || (row.session_id && row.session_id !== sessionId)) throw new FeatureError(404, 'Secret is not available to this bot.');
-  const value = await platformSecrets(context.store.root).get<string>(`vault-${id}`);
+  const value = await platformSecrets(context.store).get<string>(`vault-${id}`);
   requireSession(context, sessionId);
   const current = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
   if (!current || current.session_id !== row.session_id) throw new FeatureError(404, 'Secret is no longer available to this bot.');
@@ -189,7 +191,7 @@ export async function resolveSecret(context: FeatureContext, id: string, session
   return value;
 }
 
-export function installSecrets(context: FeatureContext, vault: SecretStorage = platformSecrets(context.store.root)): FeatureService {
+export function installSecrets(context: FeatureContext, vault: SecretStorage = platformSecrets(context.store)): FeatureService {
   const { app, store } = context;
   let pending: Promise<unknown> = Promise.resolve();
   let closing = false;

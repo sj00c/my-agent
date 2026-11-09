@@ -102,6 +102,9 @@ export interface DoorayService extends FeatureService {
   poll(): Promise<number>;
   /** One mail as plain text: headers plus the body with its quoted thread history (the request's whole context). */
   readMail(sessionId: string, mailId: string, signal: AbortSignal): Promise<string>;
+  /** The turn this bot was handed the alert for a mail in, while the delivery record is kept. */
+  /** mailId → the turn of this session that delivered its alert (only turns the session still has). */
+  mailTurns(sessionId: string): Map<string, string>;
 }
 /** Mail text handed to the goal guard; long enough for a quoted thread. */
 const MAIL_SOURCE_MAX = 60_000;
@@ -149,7 +152,7 @@ function tenantOf(value: unknown): string | null {
 export function installDooray(context: FeatureContext, options: DoorayOptions = {}): DoorayService {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const fetcher = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const autoPoll = options.autoPoll ?? true;
@@ -688,6 +691,11 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   schedule(5000);
   return {
     poll,
+    mailTurns(sessionId) {
+      const turns = new Set(context.store.events(sessionId).map(event => event.turnId));
+      const rows = db.prepare("SELECT item, turn_id FROM dooray_delivered WHERE item LIKE 'mail:%' AND turn_id IS NOT NULL").all() as { item: string; turn_id: string }[];
+      return new Map(rows.filter(row => turns.has(row.turn_id)).map(row => [row.item.slice('mail:'.length), row.turn_id]));
+    },
     async readMail(sessionId, mailId, signal) {
       if (!/^\d{1,30}$/.test(mailId)) throw new FeatureError(400, 'mailId는 숫자 ID여야 합니다.');
       const web = options.web ?? webRequest;

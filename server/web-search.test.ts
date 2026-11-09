@@ -283,7 +283,7 @@ test('AuthManager.codexAccess is read-only and picks the freshest same-account t
   await writeFile(path.join(sessionB, 'codex', 'auth.json'), authDocument(otherAccount, 'refresh-b-synthetic'), { mode: 0o600 });
 
   let states = [sessionA, sessionB];
-  const manager = new AuthManager(path.join(root, 'data'), () => false, () => states);
+  const manager = new AuthManager(path.join(root, 'data'), () => false, () => states, { instanceKey: path.join(root, 'data') });
   t.after(() => manager.close());
   const access = manager.codexAccess(now)!;
   assert.equal(access.accessToken, fresh);

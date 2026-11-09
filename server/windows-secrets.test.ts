@@ -29,7 +29,7 @@ async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-win-secrets-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const credentials = new FakeCredentials();
-  const vault = new WindowsSecrets(root, () => credentials);
+  const vault = new WindowsSecrets({ root, instanceKey: root }, () => credentials);
   const prefix = `My-bot.features.${createHash('sha256').update(root).digest('hex').slice(0, 24)}/`;
   const blobs = async () => { try { return await readdir(path.join(root, 'secure-blobs')); } catch { return []; } };
   return { root, credentials, vault, prefix, blobs };
@@ -128,9 +128,9 @@ test('a failed or unconfirmed write keeps the previous value and leaves no orpha
   assert.deepEqual(await blobs(), []);
 });
 
-test('data roots never share credentials', async t => {
+test('data folder identities never share credentials', async t => {
   const first = await fixture(t);
-  const second = new WindowsSecrets(path.join(first.root, 'other'), () => first.credentials);
+  const second = new WindowsSecrets({ root: first.root, instanceKey: path.join(first.root, 'other') }, () => first.credentials);
   await first.vault.set('same', 'a');
   await second.set('same', 'b');
   assert.equal(await first.vault.get('same'), 'a');
@@ -138,9 +138,10 @@ test('data roots never share credentials', async t => {
 });
 
 test('the backend is chosen by platform at one construction point', () => {
-  assert.ok(platformSecrets('/tmp/root', 'win32') instanceof WindowsSecrets);
-  assert.ok(platformSecrets('/tmp/root', 'darwin') instanceof KeychainSecrets);
-  assert.ok(platformSecrets('/tmp/root', 'linux') instanceof KeychainSecrets);
+  const identity = { root: '/tmp/root', instanceKey: '/tmp/root' };
+  assert.ok(platformSecrets(identity, 'win32') instanceof WindowsSecrets);
+  assert.ok(platformSecrets(identity, 'darwin') instanceof KeychainSecrets);
+  assert.ok(platformSecrets(identity, 'linux') instanceof KeychainSecrets);
   assert.equal(secureStorageSupported('darwin'), true);
   assert.equal(secureStorageSupported('win32'), true);
   assert.equal(secureStorageSupported('linux'), false);

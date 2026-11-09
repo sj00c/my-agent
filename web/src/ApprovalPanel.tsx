@@ -61,6 +61,12 @@ function meetingSummary(values: Record<string, unknown>, locale: string, tr: Tra
   return { target, when, location: text('location') ?? '' };
 }
 
+/** The server-made list of files a send tool attaches and where each came from (read-only on the card). */
+function attachmentSources(values: Record<string, unknown>): { name: string; source: string }[] {
+  const list = values.attachmentSources;
+  return Array.isArray(list) ? list.filter((item): item is { name: string; source: string } => !!item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string' && typeof (item as { source?: unknown }).source === 'string') : [];
+}
+
 /**
  * One approval card: typed draft editors, revision highlights, meeting/schedule summary, exact input,
  * allow/deny actions, and an optional allow-instruction suggestion that is saved only by its own button.
@@ -83,6 +89,7 @@ export function InlineApprovalCard({ sessionId, request: item, botName, autoRevi
   try { const parsed: unknown = JSON.parse(item.preview); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) values = { ...parsed as Record<string, unknown>, ...finalInput }; } catch { /* Preview is always JSON from the server; fall back to raw text. */ }
   const exact = dirty.length ? JSON.stringify(values, null, 2) : item.preview;
   const meeting = meetingSummary(values, locale, tr);
+  const sources = attachmentSources(values);
   const proposal = item.proposal;
   const resolve = async (decision: 'allow-once' | 'deny' | 'always') => {
     setBusy(decision); setError('');
@@ -109,6 +116,10 @@ export function InlineApprovalCard({ sessionId, request: item, botName, autoRevi
     {meeting && <section className="approval-meeting" aria-label={tr('회의·일정', 'Meeting and schedule')}>
       <Icon name="calendar-clock" size={16} />
       <div><strong>{meeting.target}</strong>{meeting.when.map(line => <span key={line}>{line}</span>)}{meeting.location && <span>{tr('장소', 'Location')}: {meeting.location}</span>}</div>
+    </section>}
+    {sources.length > 0 && <section className="approval-sources" aria-label={tr('보내는 파일과 출처', 'Files sent and where they came from')}>
+      <strong><Icon name="paperclip" size={13} /> {tr('보내는 파일', 'Files sent')}</strong>
+      <ul>{sources.map(file => <li key={file.name}><span>{file.name}</span><small>{file.source}</small></li>)}</ul>
     </section>}
     {fields.length > 0 && <fieldset className="approval-draft" disabled={Boolean(busy)}>
       <legend><Icon name="pencil" size={13} /> {tr('실행 전에 편집할 수 있는 항목', 'Editable before running')}{item.draft && item.draft.revision > 1 && <span className="approval-revision">{tr(`수정본 ${item.draft.revision}`, `Revision ${item.draft.revision}`)}{changed.size > 0 ? ` · ${tr('에이전트가 바꾼 항목', 'Changed by the agent')}: ${fields.filter(field => changed.has(field.key)).map(label).join(', ')}` : ` · ${tr('이전 초안과 같음', 'Same as previous draft')}`}</span>}</legend>

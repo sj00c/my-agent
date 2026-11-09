@@ -1320,7 +1320,69 @@ class _Editor:
                     if p is not None:
                         self._strip_layout(p)
                         self._mark(sec, p)
+            # Then matches split across runs (a label partly in another character style): the replacement takes the
+            # first run's style, the matched text leaves the following runs.
+            for p in list(sec.root.iter(_P)):
+                n = _replace_across_runs(p, find, replace)
+                if n:
+                    count += n
+                    self._strip_layout(p)
+                    self._mark(sec, p)
+        if not count:
+            raise HwpxError(f"replace: {find!r} not found")
         return {"lines": [], "font": None, "box": None, "lineSpacing": None, "count": count}
+
+
+def _text_pieces(p) -> list:
+    """The paragraph's own text as [element, attribute] pieces in reading order ('text' of an hp:t, 'tail' of a child
+    inside it), with None where a control, tab or other non-text element interrupts the text."""
+    pieces: list = []
+    for run in p.iterchildren(_RUN):
+        for ch in run:
+            if ch.tag != _T:
+                pieces.append(None)
+                continue
+            pieces.append([ch, "text"])
+            for sub in ch:
+                pieces.append(None)
+                pieces.append([sub, "tail"])
+    return pieces
+
+
+def _replace_across_runs(p, find: str, replace: str) -> int:
+    """Replaces occurrences of find that span two or more consecutive text pieces of one paragraph (single-piece
+    matches are already replaced). Returns the number replaced."""
+    n = 0
+    while n < 10000:  # one match per pass; the bound stops a replacement that keeps re-forming a match
+        pieces = _text_pieces(p)
+        spans, text = [], ""
+        for piece in pieces:
+            if piece is None:
+                text += "\0"
+                spans.append(None)
+                continue
+            s = getattr(piece[0], piece[1]) or ""
+            spans.append((len(text), len(text) + len(s), piece))
+            text += s
+        found = None
+        start = 0
+        while (i := text.find(find, start)) >= 0:
+            covered = [sp for sp in spans if sp and sp[0] < i + len(find) and sp[1] > i]
+            if len(covered) > 1:
+                found = (i, covered)
+                break
+            start = i + 1
+        if found is None:
+            return n
+        i, covered = found
+        end = i + len(find)
+        for k, (a, b, (el, attr)) in enumerate(covered):
+            s = getattr(el, attr) or ""
+            head = s[: max(0, i - a)] if k == 0 else ""
+            tail = s[end - a:] if b > end else ""
+            setattr(el, attr, (head + (replace if k == 0 else "") + tail) or None)
+        n += 1
+    return n
 
 
 # --------------------------------------------------------------------------------------------------------- splicing

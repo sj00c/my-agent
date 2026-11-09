@@ -8,11 +8,15 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { Store } from './store.js';
-import { FeatureError, type FeatureContext, type PreparedCall, type SubmitOptions, type ToolResult } from './feature-context.js';
-import { connectorSpec, installConnectors } from './connectors.js';
-import { pathParameters, stageWorkspaceFiles } from './workspace-files.js';
+import { FeatureError, listedTool, type FeatureContext, type PreparedCall, type SubmitOptions, type ToolResult } from './feature-context.js';
+import { readFileSync } from 'node:fs';
+import { connectorSpec, installConnectors, isKordocConnector } from './connectors.js';
+import { isReservedDocument, pathParameters, stageWorkspaceFiles, writesFiles } from './workspace-files.js';
 import { installSecrets, type SecretStorage } from './secrets.js';
-import type { ConnectorInfo, McpConfigFile } from '../shared/connectors.js';
+import { classifyConnectorTool, hostConnectorTemplates, presetAllows, type ConnectorInfo, type ConnectorUsage, type McpConfigFile, CONNECTOR_SCHEMA_BUDGET } from '../shared/connectors.js';
+import { taskRegistry } from './tasks.js';
+import { sha256 } from './cabinet.js';
+import { zipSync } from 'fflate';
 
 const SECRET = 'synthetic-host-secret-value-never-shown';
 
@@ -39,7 +43,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   };
   app.use(express.json());
   const secrets = installSecrets(context, vault);
-  const deps = { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage') };
+  const logs: string[] = [];
+  const deps = { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage'), log: (line: string) => { logs.push(line); } };
   let service = installConnectors(context, vault, deps);
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -78,7 +83,8 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     service = installConnectors(context, vault, deps);
     await service.restore(port);
   };
-  return { root, store, context, values, base, request, connectors, bot, other, prepare, call, saveSecret, restart };
+  const usage = async (sessionId?: string): Promise<ConnectorUsage> => (JSON.parse((await request(`/api/connectors?usage=1${sessionId ? `&sessionId=${sessionId}` : ''}`)).text) as { usage: ConnectorUsage }).usage;
+  return { root, store, context, values, base, request, connectors, usage, logs, service: () => service, bot, other, prepare, call, saveSecret, restart };
 }
 
 /** A real MCP stdio server: it starts a long-lived child (same process group) and reports what it was launched with. */
@@ -259,6 +265,69 @@ test('an approved host connector reconnects by itself after an app restart', asy
   assert.equal(JSON.parse(textOf(report)).mode, 'restart');
 });
 
+test('connector weight: usage counts launches, boot launches, live processes and Codex schema bytes against the budgets', async t => {
+  const f = await fixture(t);
+  const script = await writeServerFixture(f.root);
+  const pidFile = path.join(f.root, 'pids.json');
+  const codex = f.store.create('codex', undefined, 'Codex bot').session;
+  const input = { name: 'Weighed host', transport: 'host', scope: 'all', command: process.execPath, args: [script], env: { FIXTURE_PID_FILE: pidFile } };
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', input)).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const id = String(added.value.connectorId);
+  const budget = (usage: ConnectorUsage, name: string) => usage.budgets.find(item => item.id === name);
+  const pids = async (): Promise<[number, number]> => JSON.parse(await readFile(pidFile, 'utf8'));
+
+  assert.equal(JSON.parse((await f.request('/api/connectors')).text).usage, undefined, 'the connectors poll does not pay for usage');
+  const before = await f.usage(codex.id);
+  assert.deepEqual(before.accounts.map(entry => [entry.connectorId, entry.transport, entry.liveProcesses, entry.spawns]), [[id, 'host', 1, 1]]);
+  assert.equal(before.bootSpawns, 0, 'a connector the user added is not a boot launch');
+  const tool = [...f.context.tools.values()].find(item => item.name.startsWith('mcp_'))!;
+  // {"name":"mcp_<16>_<16>","description":"[Weighed host · 계정 \"기본 계정\" / report] Report launch details","inputSchema":{"type":"object","properties":{}},"annotations":{…external…}}
+  assert.deepEqual([before.exposedTools, before.exposedSchemaBytes], [1, 267], 'exactly what the bridge lists to this bot');
+  assert.equal(before.exposedSchemaBytes, Buffer.byteLength(JSON.stringify(listedTool(tool))));
+  assert.deepEqual(before.budgets.map(item => [item.id, item.limit, item.ok]), [['bootSpawns', 0, true], ['livePerAccount', 1, true], ['exposedSchemaBytes', CONNECTOR_SCHEMA_BUDGET, true]]);
+  const claude = await f.usage(f.bot.id);
+  assert.deepEqual([claude.exposedTools, claude.exposedSchemaBytes, budget(claude, 'exposedSchemaBytes')], [0, 0, undefined], 'Claude bots load connector schemas through ToolSearch: no schema budget');
+  assert.equal((await f.usage()).exposedSchemaBytes, before.exposedSchemaBytes, 'without a bot, the heaviest Codex bot counts');
+
+  // (b) reconnecting replaces the process: the old one is gone and only one is live.
+  const [oldLeader] = await pids();
+  const reconnected = await f.call('connectors_update', { id, reconnect: true });
+  assert.equal(reconnected.result.isError, undefined, reconnected.text);
+  assert.equal(alive(oldLeader), false, 'the old server process was stopped');
+  const after = await f.usage(codex.id);
+  assert.deepEqual(after.accounts.map(entry => [entry.liveProcesses, entry.spawns]), [[1, 2]]);
+  assert.equal(budget(after, 'livePerAccount')!.value, 1);
+
+  // A server that exits by itself is no longer live, and its exit is logged.
+  const [leader] = await pids();
+  process.kill(leader, 'SIGTERM');
+  for (let attempt = 0; attempt < 50 && (await f.usage()).accounts[0]!.liveProcesses; attempt++) await delay(100);
+  assert.equal((await f.usage()).accounts[0]!.liveProcesses, 0);
+  assert.ok(f.logs.some(line => /^\[connectors\] exit "Weighed host" /.test(line)), f.logs.join('\n'));
+
+  // (a) at boot every connected local server starts (there is no schema cache yet): the budget flags it, in the log too.
+  f.logs.length = 0;
+  await f.restart(4319);
+  // The HTTP route stays bound to the first service instance; ask the restarted one directly.
+  const boot = f.service().usage(codex.id);
+  assert.equal(boot.bootSpawns, 1);
+  assert.deepEqual([budget(boot, 'bootSpawns')!.value, budget(boot, 'bootSpawns')!.ok], [1, false]);
+  assert.ok(f.logs.some(line => /^\[connectors\] spawn host "Weighed host" .*\(boot\)$/.test(line)), f.logs.join('\n'));
+  assert.ok(f.logs.some(line => /^\[connectors\] over budget: bootSpawns 1\/0$/.test(line)), f.logs.join('\n'));
+
+  // (c) schema bytes over the budget are flagged.
+  const registered = [...f.context.tools.values()].find(item => item.name.startsWith('mcp_'))!;
+  const huge = { type: 'object', properties: Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`field_${index}`, { type: 'string', description: 'x'.repeat(100) }])) };
+  f.context.tools.set(registered.name, { ...registered, inputSchema: huge });
+  const heavy = f.service().usage(codex.id);
+  assert.ok(heavy.exposedSchemaBytes > CONNECTOR_SCHEMA_BUDGET && budget(heavy, 'exposedSchemaBytes')!.ok === false);
+
+  await f.call('connectors_remove', (await f.prepare('connectors_remove', { id })).input);
+  assert.ok(f.logs.some(line => /^\[connectors\] exit "Weighed host" /.test(line)));
+  assert.deepEqual(f.service().usage().accounts, []);
+});
+
 test('a host server that fails to start is rolled back with a bounded, redacted error', async t => {
   const f = await fixture(t);
   const script = path.join(f.root, 'crash.mjs');
@@ -274,6 +343,7 @@ test('a host server that fails to start is rolled back with a bounded, redacted 
   const missing = await f.call('connectors_add', { name: 'Missing', transport: 'host', command: 'definitely-not-installed-mcp' });
   assert.equal(missing.value.status, 'error');
   assert.match(String(missing.value.message), /PATH/);
+  assert.deepEqual(f.logs.map(line => line.replace(/ account .*/, '')), ['[connectors] spawn host "Crashing"', '[connectors] exit "Crashing"'], 'a failed launch is counted, released and logged once; a program not found is never launched');
 });
 
 /** A host MCP server with file tools; it logs every call it receives so tests can prove refused paths never reach it. */
@@ -285,7 +355,9 @@ import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve('@mode
 import { CallToolRequestSchema, ListToolsRequestSchema } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/types.js'))};
 const tools = [
   { name: 'read_document', description: 'Read a document', inputSchema: { type: 'object', properties: { file_path: { type: 'string', description: '문서 파일의 절대 경로' }, template: { type: 'string', description: '내장 서식 이름 — file_path 대신 사용' } } } },
-  { name: 'write_document', description: 'Copy a document', inputSchema: { type: 'object', properties: { file_path: { type: 'string' }, output_path: { type: 'string' }, touch_input: { type: 'boolean' } } } },
+  { name: 'write_document', description: 'Copy a document', inputSchema: { type: 'object', properties: { file_path: { type: 'string' }, output_path: { type: 'string' }, touch_input: { type: 'boolean' }, hwp_bytes: { type: 'boolean' } } } },
+  { name: 'patch_document', description: 'Patch a document', inputSchema: { type: 'object', properties: { file_path: { type: 'string' }, output_path: { type: 'string' }, hwp_bytes: { type: 'boolean' } } } },
+  { name: 'render_preview', description: 'Render a preview image', inputSchema: { type: 'object', properties: { file_path: { type: 'string' }, output_path: { type: 'string' } } } },
   { name: 'report_root', description: 'Report the configured root', inputSchema: { type: 'object', properties: {} } },
 ];
 const server = new Server({ name: 'synthetic-files', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -298,7 +370,9 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
   const content = readFileSync(args.file_path, 'utf8');
   if (name === 'read_document') return text(JSON.stringify({ received: args.file_path, content, template: args.template ?? null }));
   if (args.touch_input) writeFileSync(args.file_path, content + ' touched');
-  writeFileSync(args.output_path, content + ' edited');
+  if (name === 'render_preview') { writeFileSync(args.output_path, 'preview of ' + content); return text('rendered'); }
+  // HWP 5 bytes under a harmless name: an OLE compound file header plus the HWP FileHeader signature.
+  writeFileSync(args.output_path, args.hwp_bytes ? Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504), Buffer.from('HWP Document File'), Buffer.from(args.output_path)]) : content + ' edited');
   return text('saved → ' + args.output_path);
 });
 await server.connect(new StdioServerTransport());
@@ -306,8 +380,8 @@ await server.connect(new StdioServerTransport());
   return file;
 }
 
-test('path detection finds every file and folder parameter of kordoc 4.24.38 and nothing else', async () => {
-  const fixture: { tools: Record<string, unknown> } = JSON.parse(await readFile(new URL('./fixtures/kordoc-4.24.38-tools.json', import.meta.url), 'utf8'));
+test('path detection finds every file and folder parameter of kordoc 4.24.56 and nothing else', async () => {
+  const fixture: { tools: Record<string, unknown> } = JSON.parse(await readFile(new URL('./fixtures/kordoc-4.24.56-tools.json', import.meta.url), 'utf8'));
   const found = Object.fromEntries(Object.entries(fixture.tools).map(([name, schema]) => [name, pathParameters(schema).map(entry => `${entry.location}${entry.output ? ' (output)' : ''}`)]));
   const input = ['file_path'];
   assert.deepEqual(found, {
@@ -321,6 +395,31 @@ test('path detection finds every file and folder parameter of kordoc 4.24.38 and
     build_agency_pack: ['sample_paths', 'output_path (output)', 'into_path (output)'], agency_pack_info: ['pack_path'],
     lint_document: input, convert_to_hwpx: ['file_path', 'output_path (output)'],
   });
+});
+
+test('Korean documents are recognized by extension and, under any name, by content', () => {
+  const hwp = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600), Buffer.from('HWP Document File'), Buffer.alloc(8)]);
+  const doc = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600), Buffer.from('Microsoft Word')]);
+  const zipEntry = (name: string, data: string) => { const header = Buffer.alloc(30); header.writeUInt32LE(0x04034b50, 0); header.writeUInt16LE(name.length, 26); return Buffer.concat([header, Buffer.from(name), Buffer.from(data)]); };
+  for (const name of ['a.hwp', 'b.HWPX', 'c.hwt', 'd.hwtx']) assert.equal(isReservedDocument(name), true, name);
+  assert.equal(isReservedDocument('r.bin', hwp), true, 'HWP 5 renamed');
+  assert.equal(isReservedDocument('r.zip', zipEntry('mimetype', 'application/hwp+zip')), true, 'HWPX renamed');
+  assert.equal(isReservedDocument('w.doc', doc), false, 'other compound files are not reserved');
+  assert.equal(isReservedDocument('d.docx', Buffer.from(zipSync({ '[Content_Types].xml': Buffer.from('<Types/>') }))), false);
+  assert.equal(isReservedDocument('e.zip', Buffer.from(zipSync({ mimetype: Buffer.from('application/epub+zip') }, { level: 0 }))), false);
+  assert.equal(isReservedDocument('d.docx', zipEntry('[Content_Types].xml', '<Types/>')), true, 'a zip that cannot be read cannot be shown to hold no Korean document');
+  assert.equal(isReservedDocument('short.bin', Buffer.from('PK\u0003\u0004')), false);
+  assert.equal(isReservedDocument('notes.md', Buffer.from('# hwp')), false);
+});
+
+test('kordoc 4.24.56 under its write preset turns on all 22 tools, form filling included', async () => {
+  const fixture: { tools: Record<string, unknown> } = JSON.parse(await readFile(new URL('./fixtures/kordoc-4.24.56-tools.json', import.meta.url), 'utf8'));
+  const access = Object.fromEntries(Object.entries(fixture.tools).map(([name, schema]) => [name, classifyConnectorTool({ name }, { writes: writesFiles(schema) })]));
+  assert.deepEqual(Object.entries(access).filter(([, value]) => value === 'read').map(([name]) => name).sort(), ['agency_pack_info', 'compare_documents', 'detect_format', 'lint_document', 'parse_chunks', 'parse_document', 'parse_form', 'parse_metadata', 'parse_pages', 'parse_table', 'render_document']);
+  const preset = hostConnectorTemplates.find(entry => entry.id === 'kordoc')!.preset!;
+  assert.equal(preset, 'write');
+  assert.deepEqual(Object.entries(access).filter(([, value]) => !presetAllows(preset, value)), [], 'no kordoc tool is left off');
+  for (const name of ['patch_document', 'fill_form', 'generate_document', 'convert_to_hwpx']) assert.equal(access[name], 'write', name);
 });
 
 test('staging refuses oversized inputs, drops empty optional paths, and never follows symlinks inside a folder', async t => {
@@ -355,7 +454,9 @@ test('workspace-file connectors confine path arguments to the calling bot and ru
   assert.equal(added.value.status, 'connected', added.text);
   const [installed] = await f.connectors();
   assert.equal(installed.workspaceFiles, true);
-  assert.deepEqual(Object.fromEntries(installed.tools.map(tool => [tool.name, [tool.access, tool.enabled]])), { read_document: ['read', true], report_root: ['write', true], write_document: ['write', true] });
+  assert.deepEqual(Object.fromEntries(installed.tools.map(tool => [tool.name, [tool.access, tool.enabled]])), { patch_document: ['write', true], read_document: ['read', true], render_preview: ['read', true], report_root: ['write', true], write_document: ['write', true] },
+    'a confined read-verb tool that writes a new result file is still read; other writers are write');
+  assert.match(String(card.input.boundary), /샌드박스 없이/, 'the consent card states what My-bot cannot enforce');
   const exported: McpConfigFile = JSON.parse((await f.request('/api/connectors/export')).text);
   assert.equal(exported.mcpServers['Synthetic files']['x-my-bot']?.workspaceFiles, true);
 
@@ -384,15 +485,44 @@ test('workspace-file connectors confine path arguments to the calling bot and ru
   for (const file of ['/etc/passwd', '../x', 'forms/../../x', '/workspace/../x', '~/x.hwpx', path.join(other, 'secret.hwpx'), 'elsewhere/secret.hwpx', 'hosts.hwpx']) {
     await assert.rejects(run('read_document', { file_path: file }), (error: FeatureError) => error.status === 400 && /작업 폴더/.test(error.message), file);
   }
+  await assert.rejects(run('write_document', { file_path: 'forms/a.hwpx', output_path: '/workspace/out/b.txt' }), (error: FeatureError) => error.status === 403 && /받은 원본/.test(error.message),
+    'a tool that is not read-only gets a Korean document only as a Hancom final or the received original');
+  await taskRegistry(f.store).fileReceived(f.bot.id, { name: 'a.hwpx', bytes: Buffer.from('A'), source: '사용자 업로드', tool: 'test', workspacePath: 'forms/a.hwpx', cabinet: false });
   await assert.rejects(run('write_document', { file_path: 'forms/a.hwpx', output_path: 'elsewhere/stolen.hwpx' }), /바로가기/);
   assert.equal((await calls()).length, before, 'refused paths never reach the server');
 
-  const saved = await run('write_document', { file_path: '/workspace/forms/a.hwpx', output_path: '/workspace/out/b.hwpx', touch_input: true });
-  assert.match(saved, /saved → \/workspace\/out\/b\.hwpx/);
-  assert.match(saved, /작업 폴더에 저장한 파일: \/workspace\/out\/b\.hwpx/);
+  // The read-only received folder is refused as an output before the server runs, whatever the preset.
+  for (const output of ['in/a.pdf', 'in/b.hwpx', 'in', '/workspace/in/r.txt']) {
+    await assert.rejects(run('write_document', { file_path: 'forms/a.hwpx', output_path: output }), (error: FeatureError) => error.status === 400, output);
+  }
+  assert.equal((await calls()).length, before, 'refused outputs never reach the server');
+
+  const saved = await run('write_document', { file_path: '/workspace/forms/a.hwpx', output_path: '/workspace/out/b.txt', touch_input: true });
+  assert.match(saved, /saved → \/workspace\/out\/b\.txt/);
+  assert.match(saved, /작업 폴더에 저장한 파일: \/workspace\/out\/b\.txt/);
+  assert.match(saved, /변경 버림\): \/workspace\/forms\/a\.hwpx/, 'an input edited in place is reported as discarded');
   assert.equal(saved.includes(f.root) || saved.includes(stage), false, 'no host path reaches the bot');
-  assert.equal(await readFile(path.join(workspace, 'out', 'b.hwpx'), 'utf8'), 'A edited');
+  assert.equal(await readFile(path.join(workspace, 'out', 'b.txt'), 'utf8'), 'A edited');
   assert.equal(await readFile(path.join(workspace, 'forms', 'a.hwpx'), 'utf8'), 'A', 'an input the server changed is not an output and stays as it was');
+
+  await writeFile(path.join(workspace, 'out', 'keep.md'), 'mine');
+  const again = await run('write_document', { file_path: 'forms/a.hwpx', output_path: 'out/keep.md' });
+  assert.match(again, /작업 폴더에 저장한 파일: \/workspace\/out\/keep-2\.md/, 'an existing file is never replaced');
+  assert.equal(await readFile(path.join(workspace, 'out', 'keep.md'), 'utf8'), 'mine');
+  assert.equal(await readFile(path.join(workspace, 'out', 'keep-2.md'), 'utf8'), 'A edited');
+
+  // A connector may write Korean documents (e.g. kordoc filling a form) outside the deliverable folders.
+  assert.match(await run('write_document', { file_path: 'forms/a.hwpx', output_path: 'out/filled.hwpx' }), /작업 폴더에 저장한 파일: \/workspace\/out\/filled\.hwpx/);
+  assert.equal(await readFile(path.join(workspace, 'out', 'filled.hwpx'), 'utf8'), 'A edited');
+  assert.match(await run('write_document', { file_path: 'forms/a.hwpx', output_path: 'out/r.bin', hwp_bytes: true }), /작업 폴더에 저장한 파일: \/workspace\/out\/r\.bin/);
+  // Whatever an ordinary connector writes stays unregistered: it can be neither sent nor used as a source.
+  for (const name of ['out/filled.hwpx', 'out/r.bin']) {
+    const bytes = await readFile(path.join(workspace, name));
+    assert.equal(taskRegistry(f.store).lookup(f.bot.id, sha256(bytes)), undefined, name);
+  }
+  await assert.rejects(taskRegistry(f.store).resolveOutgoing(f.bot.id, 'out/r.bin', 1_000_000), (error: FeatureError) => error.status === 403);
+
+  assert.match(await run('render_preview', { file_path: 'forms/a.hwpx', output_path: 'out/a.png' }), /작업 폴더에 저장한 파일: \/workspace\/out\/a\.png/);
   assert.equal(JSON.parse(await run('read_document', { file_path: 'secret.hwpx' }, f.other.id)).content, 'other bot', 'paths follow the calling bot');
   assert.deepEqual(JSON.parse(await run('report_root', {})), { root: '[My-bot 임시 폴더]' }, 'KORDOC_ROOT is the staging root, shown without its host path');
   assert.deepEqual(await readdir(stage), [], 'every call removes its staging folder');
@@ -401,7 +531,113 @@ test('workspace-file connectors confine path arguments to the calling bot and ru
 test('the kordoc template adds a pinned, workspace-confined connector for every bot', async t => {
   const f = await fixture(t);
   const card = await f.prepare('connectors_add', { template: 'kordoc', scope: 'all' });
-  assert.deepEqual([card.risk, card.requireHuman, card.input.commandLine, card.input.workspaceFiles, card.input.preset, card.input.scope], ['host', true, 'npx -y kordoc@4.24.38 mcp', true, 'write', 'all']);
+  assert.deepEqual([card.risk, card.requireHuman, card.input.commandLine, card.input.workspaceFiles, card.input.preset, card.input.scope], ['host', true, 'npx -y kordoc@4.24.56 mcp', true, 'write', 'all']);
+  assert.match(String(card.input.instructions), /patch_document/, 'kordoc explains how to fill a form');
   await assert.rejects(f.prepare('connectors_add', { template: 'unknown' }), /template/);
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
+});
+
+/** HWP 5 bytes: an OLE compound file header plus the HWP FileHeader signature. */
+const HWP5 = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504), Buffer.from('HWP Document File')]);
+
+test('only patch_document of the kordoc template files its Korean output as a deliverable; .rewrite.hwpx and other connectors never do', async t => {
+  const f = await fixture(t);
+  const script = await writeFileServerFixture(f.root);
+  const log = path.join(f.root, 'calls.jsonl');
+  await writeFile(log, '');
+  const registry = taskRegistry(f.store);
+  const add = async (name: string, extra: Record<string, unknown>, args: string[] = [script]) => {
+    const created = await f.request('/api/connectors', 'POST', { name, transport: 'host', auth: 'none', command: process.execPath, args, env: { FIXTURE_LOG: log }, workspaceFiles: true, preset: 'write', hostConsent: true, ...extra });
+    assert.equal(created.status, 201, created.text);
+    const { id } = JSON.parse(created.text) as { id: string };
+    assert.equal((await f.request(`/api/connectors/${id}/connect`, 'POST', {})).status, 200);
+    return id;
+  };
+  const template = (id: string) => (f.store.db.prepare('SELECT template_id FROM feature_connectors WHERE id = ?').get(id) as { template_id: string }).template_id;
+  const kordoc = await add('Kordoc', { templateId: 'kordoc' }, [script, 'kordoc@9.9.9', 'mcp']);
+  const impostor = await add('Impostor', { templateId: 'kordoc' }, [script, 'other-package', 'mcp']);
+  const plain = await add('Plain', {}, [script, 'kordoc', 'mcp']);
+  const unknown = await add('Unknown', { templateId: 'no-such-template' });
+  assert.deepEqual([kordoc, impostor, plain, unknown].map(template), ['kordoc', 'kordoc', '', ''], 'only a known template id is stored');
+
+  const workspace = f.store.workspace(f.bot.id);
+  await writeFile(path.join(workspace, 'form.hwpx'), 'A');
+  const original = await registry.fileReceived(f.bot.id, { name: 'form.hwpx', bytes: Buffer.from('A'), source: '사용자 업로드', tool: 'test', workspacePath: 'form.hwpx', cabinet: false });
+  const run = async (connector: string, input: Record<string, unknown>) => {
+    const tool = [...f.context.tools.values()].find(entry => entry.title === `${connector} · patch_document`)!;
+    const result = await tool.execute(input, { sessionId: f.bot.id, turnId: 'turn-next', signal: new AbortController().signal });
+    return result.content.map(block => block.type === 'text' ? block.text : '').join('\n');
+  };
+  const registered = (name: string) => registry.lookup(f.bot.id, sha256(readFileSync(path.join(workspace, name))));
+
+  const patched = await run('Kordoc', { file_path: 'form.hwpx', output_path: 'out/filled.hwp', hwp_bytes: true });
+  const ref = /deliverable:([0-9a-f-]{36})/.exec(patched);
+  assert.ok(ref, patched);
+  const filed = registry.file(ref[1]!)!;
+  assert.deepEqual([filed.role, filed.tool, filed.name], ['deliverable', 'kordoc:patch_document', 'filled.hwp']);
+  assert.match(filed.path!, /\/결과물\/filled\.hwp$/);
+  assert.equal(registered('out/filled.hwp')?.id, filed.id, 'the same bytes are sendable');
+  assert.equal((await registry.resolveOutgoing(f.bot.id, `deliverable:${filed.id}`, 1_000_000)).fileId, filed.id);
+  assert.equal(patched.includes(f.store.cabinetRoot), false, 'no cabinet path reaches the bot');
+
+  // The deliverable is the next input by ref: staged as a file the server can read.
+  const second = await run('Kordoc', { file_path: `deliverable:${filed.id}`, output_path: 'out/second.hwp', hwp_bytes: true });
+  assert.match(second, /deliverable:[0-9a-f-]{36}/);
+  assert.equal(JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1)!).args.file_path.endsWith('.hwp'), true);
+  assert.deepEqual((await readdir(workspace)).filter(name => name.startsWith('deliverable-')), [], 'a ref input leaves nothing in the workspace');
+
+  // .rewrite.hwpx replacements are never registered (they re-flow the pages in Hancom).
+  const rewritten = await run('Kordoc', { file_path: 'form.hwpx', output_path: 'out/filled.rewrite.hwpx', hwp_bytes: true });
+  assert.doesNotMatch(rewritten, /deliverable:/);
+  assert.match(rewritten, /\.rewrite\.hwpx/);
+  assert.equal(registered('out/filled.rewrite.hwpx'), undefined);
+
+  // Non-Korean outputs of kordoc stay in the workspace, unregistered.
+  assert.doesNotMatch(await run('Kordoc', { file_path: 'form.hwpx', output_path: 'out/page.md' }), /deliverable:/);
+  assert.equal(registered('out/page.md'), undefined);
+
+  // A kordoc patch starts only from a received original or a deliverable: a Korean file the bot made is refused before the server runs.
+  await writeFile(path.join(workspace, 'made.hwp'), HWP5);
+  const before = readFileSync(log, 'utf8');
+  await assert.rejects(run('Kordoc', { file_path: 'made.hwp', output_path: 'out/x.hwp', hwp_bytes: true }), (error: FeatureError) => error.status === 403);
+  assert.equal(readFileSync(log, 'utf8'), before, 'the refused call never reaches the server');
+
+  // A connector that is not the kordoc template (wrong template id for its package, or none) files nothing.
+  for (const name of ['Impostor', 'Plain', 'Unknown']) {
+    const output = `out/${name}.hwp`;
+    const text = await run(name, { file_path: 'form.hwpx', output_path: output, hwp_bytes: true });
+    assert.match(text, /작업 폴더에 저장한 파일/, name);
+    assert.doesNotMatch(text, /deliverable:/, name);
+    assert.equal(registered(output), undefined, `${name}: not registered, so not sendable`);
+    assert.equal((f.store.db.prepare("SELECT COUNT(*) AS n FROM cabinet_files WHERE tool = 'kordoc:patch_document'").get() as { n: number }).n, 2, name);
+  }
+  assert.equal(original.role, 'received');
+});
+
+test('rows made before template_id existed are recognised as kordoc once, by their exact shape', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-kordoc-backfill-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  t.after(() => store.close());
+  store.db.exec(`CREATE TABLE feature_connectors (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, transport TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '[]', auth TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, catalog_id TEXT NOT NULL DEFAULT '', recipe_id TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', executable TEXT NOT NULL DEFAULT '', workspace_files INTEGER NOT NULL DEFAULT 0)`);
+  const insert = store.db.prepare('INSERT INTO feature_connectors (id, name, transport, command, auth, executable, workspace_files) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insert.run('a', 'kordoc old', 'host', JSON.stringify(['-y', 'kordoc@4.24.56', 'mcp']), 'none', 'npx', 1);
+  insert.run('b', 'unversioned', 'host', JSON.stringify(['-y', 'kordoc', 'mcp']), 'none', 'npx', 1);
+  insert.run('c', 'other package', 'host', JSON.stringify(['-y', 'kordoc-evil@1', 'mcp']), 'none', 'npx', 1);
+  insert.run('d', 'no confinement', 'host', JSON.stringify(['-y', 'kordoc@4.24.56', 'mcp']), 'none', 'npx', 0);
+  insert.run('e', 'other program', 'host', JSON.stringify(['-y', 'kordoc@4.24.56', 'mcp']), 'none', '/usr/bin/env', 1);
+  insert.run('f', 'no -y', 'host', JSON.stringify(['kordoc@4.24.56', 'mcp']), 'none', 'npx', 1);
+  const app = express();
+  const context = { app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(), publish() {}, changed() {}, submission: () => undefined, onEvent: () => () => {}, isReady: () => true, isBusy: () => false } as unknown as FeatureContext;
+  const vault: SecretStorage = { async get() { return undefined; }, async set() {}, async delete() {} };
+  const service = installConnectors(context, vault, { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage'), log() {} });
+  t.after(() => service.close());
+  const marked = (store.db.prepare('SELECT id, template_id FROM feature_connectors ORDER BY id').all() as { id: string; template_id: string }[]).map(row => [row.id, row.template_id]);
+  assert.deepEqual(marked, [['a', 'kordoc'], ['b', 'kordoc'], ['c', ''], ['d', ''], ['e', ''], ['f', '']]);
+  assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc@7', 'mcp']), workspace_files: 1 }), true, 'the version is not compared');
+  assert.equal(isKordocConnector({ template_id: '', command: JSON.stringify(['-y', 'kordoc@7', 'mcp']), workspace_files: 1 }), false);
+  assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc-x', 'mcp']), workspace_files: 1 }), false);
+  assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc', 'mcp']), workspace_files: 0 }), false);
 });

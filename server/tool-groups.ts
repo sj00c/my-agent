@@ -7,7 +7,8 @@ import { toolGroupIds, type ToolGroupId } from '../shared/product.js';
  * grouped here: they keep the per-bot connector switches in connectors.ts.
  */
 export const toolGroupDefinitions: Record<ToolGroupId, { label: string; description: string }> = {
-  core: { label: '기본 기능', description: '작업 파일, 웹 검색, 한글(HWP) 보고서 작성, 메모리, 루틴, 스킬, 참고 자료, 연결 관리, 다른 봇과 협업 — 항상 켜져 있습니다.' },
+  core: { label: '기본 기능', description: '작업 파일, 웹 검색, 요청 목표 점검, 메모리, 루틴, 스킬, 참고 자료, 연결 관리, 다른 봇과 협업 — 항상 켜져 있습니다.' },
+  documents: { label: '한글·오피스 문서', description: '한글(HWP·HWPX) 보고서를 만들고, 받은 한글·PowerPoint·Excel 양식을 확인하고 채웁니다.' },
   browser: { label: '봇 전용 브라우저', description: '이 봇의 브라우저로 웹페이지를 열고 클릭·입력합니다.' },
   mac_apps: { label: 'Mac 앱 조작', description: '이 Mac의 앱 화면을 보고 클릭·입력합니다.' },
   host: { label: 'Mac 명령·파일 전달', description: '이 Mac에서 명령을 실행하거나 파일을 작업 폴더와 주고받습니다.' },
@@ -22,7 +23,7 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
 };
 
 const exact: Record<string, ToolGroupId> = {
-  workspace_read: 'core', workspace_write: 'core', workspace_shell: 'core', web_search: 'core', web_fetch: 'core', verify_sources: 'core',
+  workspace_read: 'core', workspace_write: 'core', deliver: 'core', workspace_shell: 'core', web_search: 'core', web_fetch: 'core', verify_sources: 'core',
   remember: 'core', forget_memory: 'core', list_memories: 'core', list_bots: 'core', send_to_bot: 'core',
   request_secret: 'core', list_secret_references: 'core', event_sources_list: 'core',
   host_command: 'host', host_transfer: 'host',
@@ -31,7 +32,7 @@ const exact: Record<string, ToolGroupId> = {
   list_saved_logins: 'logins', login_fill: 'logins',
 };
 const prefixes: [string, ToolGroupId][] = [
-  ['routines_', 'core'], ['skills_', 'core'], ['reference_', 'core'], ['connectors_', 'core'], ['hwp_', 'core'], ['goal_', 'core'], ['office_', 'core'],
+  ['routines_', 'core'], ['skills_', 'core'], ['reference_', 'core'], ['connectors_', 'core'], ['hwp_', 'documents'], ['goal_', 'core'], ['office_', 'documents'],
   ['browser_', 'browser'], ['computer_', 'mac_apps'],
   ['gmail_', 'google'], ['gcal_', 'google'], ['gdrive_', 'google'],
   ['dooray_', 'dooray'], ['mail_', 'mail'], ['naver_booking_', 'naver_booking'], ['daangn_', 'daangn'], ['onepassword_', 'onepassword'],

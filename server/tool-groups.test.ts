@@ -36,6 +36,9 @@ import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
 import { installWebSearch } from './web-search.js';
 import { installChatImages } from './chat-images.js';
+import { installHwpReport } from './hwp-report.js';
+import { installOfficeForm } from './office-form.js';
+import { installGoalGuard } from './goal-guard.js';
 import type { ToolGroupInfo } from '../shared/product.js';
 
 async function fixture(t: TestContext) {
@@ -66,7 +69,8 @@ test('every registered built-in tool belongs to a feature group', async t => {
   services.push(installPreferences(context), installSecrets(context, vault), installComputer(context), connectors, installProduct(context), installAutomation(context),
     installListeners(context), installSlack(context), installPlugins(context, connectors), installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
     installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context), installNaverBooking(context), installDaangn(context), installGoogle(context), installDooray(context),
-    installWebSearch(context, { resolve: async () => { throw new Error('No credentials in tests.'); }, codexAccess: () => undefined }), installChatImages(context));
+    installWebSearch(context, { resolve: async () => { throw new Error('No credentials in tests.'); }, codexAccess: () => undefined }), installChatImages(context),
+    installGoalGuard(context, { judge: async () => null }), installHwpReport(context, { verify: async () => { throw new Error('No network in tests.'); } }), installOfficeForm(context));
   defer(async () => { for (const service of services.toReversed()) await service.close(); });
   const names = [...context.tools.keys()];
   assert.ok(names.length > 100, `expected the full built-in tool set, got ${names.length}`);
@@ -78,6 +82,8 @@ test('every registered built-in tool belongs to a feature group', async t => {
   assert.equal(classifyTool('fill_payment_card'), 'payments');
   assert.equal(classifyTool('list_saved_logins'), 'logins');
   assert.equal(classifyTool('login_fill'), 'logins');
+  for (const name of ['hwp_report', 'office_inspect', 'office_fill']) assert.ok(names.includes(name) && classifyTool(name) === 'documents', `${name} is a documents tool`);
+  for (const name of ['goal_set', 'goal_check']) assert.ok(names.includes(name) && classifyTool(name) === 'core', `${name} stays core: request work is checked whatever the bot can write`);
   assert.equal(classifyTool('mcp_0123456789abcdef_0123456789abcdef'), undefined);
 });
 
@@ -85,7 +91,7 @@ test('disabled groups are hidden from the bridge list and refused on call', asyn
   const { context, bot, reviews, defer } = await fixture(t);
   let executed = 0;
   const local = (name: string) => ({ name, description: name, risk: 'read' as const, inputSchema: { type: 'object' }, async execute(): Promise<ToolResult> { executed++; return { content: [{ type: 'text', text: 'ok' }] }; } });
-  for (const name of ['browser_navigate', 'gmail_search', 'remember', 'mcp_0123456789abcdef_0123456789abcdef']) context.tools.set(name, local(name));
+  for (const name of ['browser_navigate', 'gmail_search', 'remember', 'goal_set', 'hwp_report', 'office_fill', 'mcp_0123456789abcdef_0123456789abcdef']) context.tools.set(name, local(name));
   const bridge = createToolBridge(context);
   defer(() => bridge.close());
   const groups = toolGroupSettings(context.store.db);
@@ -97,6 +103,8 @@ test('disabled groups are hidden from the bridge list and refused on call', asyn
   assert.ok(listed.includes('gmail_search') && listed.includes('remember') && listed.includes('workspace_read'));
   assert.ok(listed.includes('mcp_0123456789abcdef_0123456789abcdef'), 'connector tools follow their own switches');
   assert.equal(listed.includes('browser_navigate'), false);
+  assert.ok(listed.includes('goal_set') && !listed.includes('hwp_report') && !listed.includes('office_fill'), 'the documents group is off, goal tools stay');
+  assert.equal((await call({ tool: 'office_fill', input: {} }) as ToolResult).isError, true);
   const refused = await call({ tool: 'browser_navigate', input: {} }) as ToolResult;
   assert.equal(refused.isError, true);
   const notice = refused.content[0];

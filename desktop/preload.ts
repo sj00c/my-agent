@@ -30,6 +30,7 @@ if (process.argv.includes('--my-bot-capture-overlay')) {
     relaunch: () => ipcRenderer.invoke('desktop:relaunch'),
     capture: () => ipcRenderer.invoke('desktop:capture'),
     openSystemSettings: pane => ipcRenderer.invoke('desktop:openSystemSettings', pane),
+    openCabinet: request => ipcRenderer.invoke('desktop:openCabinet', request),
     testNotification: () => ipcRenderer.invoke('desktop:testNotification'),
     onCommand: (listener: (command: DesktopCommand) => void) => {
       const receive = (_event: IpcRendererEvent, command: DesktopCommand) => listener(command);

@@ -2,14 +2,59 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
-import { mkdir, open, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { FeatureContext, FeatureService, LocalTool, ToolContext, ToolResult } from './feature-context.js';
-import { FeatureError, requireSession } from './feature-context.js';
+import { FeatureError, listedTool, requireSession } from './feature-context.js';
 import { safeToolValue } from './approvals.js';
 import { toolGroupSettings } from './tool-groups.js';
+import { DELIVERABLE_DIR } from '../shared/cabinet.js';
+import { sha256 } from './cabinet.js';
+import { taskRegistry } from './tasks.js';
+import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
+
+/** Most read-only mounts one shell sandbox gets; beyond it the shell is refused rather than run with unprotected documents. */
+export const shellReadOnlyBindLimit = 400;
+/** One `--mount` value; fields with commas, quotes, or spaces are CSV-quoted as Docker parses them. */
+export const mountValue = (fields: string[]) => fields.map(field => /[",\s]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field).join(',');
+/**
+ * The `docker create` arguments of one workspace shell: the workspace read-write, then each of `readOnlyBinds`
+ * (workspace-relative folders and files) mounted over it read-only, so received copies in `in/` and Korean documents cannot be
+ * changed, replaced, or removed from inside the sandbox (the 서류함 itself is never mounted).
+ */
+export function shellContainerArgs(workspaceReal: string, name: string, command: string, uid: number, gid: number, readOnlyBinds: readonly string[], sessionId: string, image = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local'): string[] {
+  const binds = readOnlyBinds.flatMap(relative => ['--mount', mountValue(['type=bind', `src=${path.join(workspaceReal, relative)}`, `dst=${path.posix.join('/workspace', ...relative.split(path.sep))}`, 'readonly'])]);
+  return ['create', '--rm', '--init', '--name', name, '--label', 'app=my-bot-tool', '--label', `session=${sessionId}`, '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=1g', '--cpus=1', '--user', `${uid}:${gid}`,
+    '--tmpfs', '/tmp:rw,nosuid,size=134217728,mode=1777', '--mount', mountValue(['type=bind', `src=${workspaceReal}`, 'dst=/workspace']), ...binds,
+    '--workdir', '/workspace', '--entrypoint', '/bin/sh', image, '-c', command];
+}
+/**
+ * Workspace-relative paths a shell sandbox must see read-only: the received-file folder `in/` (created when missing) and every
+ * Korean document elsewhere. An `in` that is a symlink or not a folder is refused; symlinks are never followed.
+ */
+export async function shellReadOnlyBinds(workspaceReal: string): Promise<string[]> {
+  const binds: string[] = [];
+  for (const folder of readOnlyInputDirs) {
+    const target = path.join(workspaceReal, folder);
+    try { await mkdir(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const info = await lstat(target);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new FeatureError(409, `작업 폴더의 ${folder}/가 일반 폴더가 아닙니다(바로가기 또는 파일). 받은 파일 사본을 보호할 수 없어 셸 명령을 실행하지 않습니다.`);
+    binds.push(folder);
+  }
+  const walk = async (relative: string): Promise<void> => {
+    for (const entry of await readdir(path.join(workspaceReal, relative), { withFileTypes: true })) {
+      const child = path.join(relative, entry.name);
+      if (entry.isDirectory()) { if (!isReadOnlyInputRelative(child)) await walk(child); continue; }
+      if (!entry.isFile() || !hasReservedExtension(entry.name)) continue;
+      binds.push(child);
+      if (binds.length > shellReadOnlyBindLimit) throw new FeatureError(413, `작업 폴더에 한글 문서가 너무 많아(${shellReadOnlyBindLimit - readOnlyInputDirs.length}개 초과) 모두 보호할 수 없으므로 셸 명령을 실행하지 않습니다. 쓰지 않는 문서를 정리하세요.`);
+    }
+  };
+  await walk('');
+  return binds;
+}
 
 export const bridgeRequestSchema = z.object({
   type: z.literal('bridge-request'), id: z.string().min(1).max(100),
@@ -21,7 +66,13 @@ export interface BridgeRun { capability: string; handle(request: BridgeRequest):
 export interface ToolBridge extends FeatureService { openRun(sessionId: string, turnId: string, signal: AbortSignal): BridgeRun }
 const textResult = (text: string, isError = false): ToolResult => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
 const objectSchema = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
+const workspaceWriteRefusal = 'in/ holds read-only copies of received files, and .hwp/.hwpx files are Korean documents that become results only through office_fill, hwp_report or kordoc patch_document: workspace_write cannot write either. Fill a form with office_fill, write a report with hwp_report; to hand over any other workspace file as a result use deliver.';
+const deliverRefusal = '한글 문서는 office_fill·hwp_report·kordoc patch_document로만 결과물이 됩니다';
 const imageExtensions: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+
+/** Above every send tool's own attachment limits (10 files, 20 MB in total), which refuse anything larger themselves. */
+const sendCheckLimit = 25 * 1024 * 1024, sendCheckFiles = 20;
+const withoutSources = ({ attachmentSources: _shown, ...input }: Record<string, unknown>) => input;
 
 export function createToolBridge(context: FeatureContext): ToolBridge {
   const groups = toolGroupSettings(context.store.db);
@@ -34,6 +85,47 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
     executions.set(scope.sessionId, promise);
     try { await previous; scope.signal.throwIfAborted(); return await work(); }
     finally { resolve(); if (executions.get(scope.sessionId) === promise) executions.delete(scope.sessionId); }
+  };
+  /**
+   * The files named by a tool's `sends` keys (workspace paths or `deliverable:` refs) with where each came from. A Korean
+   * document that is neither a received original nor a registered deliverable is refused (403), and so is a file that cannot be read.
+   */
+  const outgoing = async (sessionId: string, tool: LocalTool, input: Record<string, unknown>): Promise<{ name: string; source: string; taskId?: string }[]> => {
+    if (!tool.sends?.length) return [];
+    const registry = taskRegistry(context.store);
+    const paths = tool.sends.flatMap(key => {
+      const value = input[key];
+      return (typeof value === 'string' ? [value] : Array.isArray(value) ? value : []).filter((item): item is string => typeof item === 'string');
+    });
+    if (paths.length > sendCheckFiles) throw new FeatureError(400, `한 번에 보낼 수 있는 파일은 최대 ${sendCheckFiles}개입니다.`);
+    let total = 0;
+    const budget = { left: archiveScanLimit };
+    const found: { name: string; source: string; taskId?: string }[] = [];
+    for (const raw of paths) {
+      const file = await registry.resolveOutgoing(sessionId, raw, sendCheckLimit - total, budget);
+      total += file.bytes.length;
+      // The request a registered file (received original or deliverable) belongs to: a send that includes one delivers it.
+      const registered = file.fileId ? registry.file(file.fileId) : registry.lookup(sessionId, sha256(file.bytes));
+      found.push({ name: file.fileId ? file.filename : raw.replace(/^\/workspace\//, ''), source: file.source, ...(registered ? { taskId: registered.taskId } : {}) });
+    }
+    return found;
+  };
+  /**
+   * After a send succeeded: each request whose received file or deliverable went out is `delivered` (a request the user
+   * already closed stays done), keeps the sent text as its reply draft, and gets 요청.md rewritten. The message is already
+   * out, so a cabinet failure is logged and never turned into a tool error.
+   */
+  const markDelivered = async (sent: { taskId?: string }[], input: Record<string, unknown>) => {
+    const registry = taskRegistry(context.store);
+    const body = [input.body, input.text].find((value): value is string => typeof value === 'string' && value.trim() !== '');
+    for (const id of new Set(sent.flatMap(item => item.taskId ? [item.taskId] : []))) {
+      try {
+        const task = registry.task(id);
+        if (!task) continue;
+        const updated = registry.updateTask(id, { ...(task.status === 'done' ? {} : { status: 'delivered' as const }), ...(body ? { replyDraft: body } : {}) });
+        await registry.writeRequestNote(updated);
+      } catch (error) { console.error(`서류함 전달 기록 실패 (${id}): ${error instanceof Error ? error.message : String(error)}`); }
+    }
   };
   const confinedPath = async (sessionId: string, relative: unknown, writing: boolean) => {
     if (typeof relative !== 'string' || !relative || relative.includes('\0') || path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) throw new FeatureError(400, 'Use a relative workspace path without traversal.');
@@ -87,18 +179,37 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
     { name: 'workspace_write', description: 'Write exact UTF-8 content to a relative workspace file. Creates parent directories. Requires approval of the entire path and content.', risk: 'write', inputSchema: objectSchema({ path: { type: 'string' }, content: { type: 'string', maxLength: 60000 } }, ['path','content']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       if (typeof input.content !== 'string' || Buffer.byteLength(input.content) > 60000) throw new FeatureError(400, 'Content must be text up to 60000 bytes.');
+      if (typeof input.path === 'string' && (isReadOnlyInputRelative(input.path) || hasReservedExtension(input.path))) throw new FeatureError(403, workspaceWriteRefusal);
       const target = await confinedPath(scope.sessionId, input.path, true);
+      if (isReadOnlyInput(await realpath(context.store.workspace(scope.sessionId)), target)) throw new FeatureError(403, workspaceWriteRefusal);
       const file = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
       try { const stat = await file.stat(); if (!stat.isFile() || stat.nlink !== 1) throw new FeatureError(403, 'Refusing nonregular or multiply-linked workspace file.'); scope.signal.throwIfAborted(); await file.truncate(); await file.writeFile(input.content); } finally { await file.close(); }
       return textResult(`Wrote ${String(input.path)}.`);
     } },
-    { name: 'workspace_shell', description: 'Run an approved shell command in a separate disposable Docker sandbox with ONLY this session workspace mounted. No OAuth state, host files, credentials, or network. Timeout at most 120 seconds. Every command requires approval; no shell command is classified read-only.', risk: 'write', inputSchema: objectSchema({ command: { type: 'string', maxLength: 16000 }, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 120 } }, ['command']), async execute(input, scope) {
+    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (${DELIVERABLE_DIR} folder of this request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
+      scope.signal.throwIfAborted();
+      if (typeof input.path !== 'string' || !input.path.trim()) throw new FeatureError(400, 'path is required.');
+      if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) throw new FeatureError(400, 'name must be a non-empty string.');
+      const given = input.path.trim(), chosen = typeof input.name === 'string' ? input.name.trim() : path.posix.basename(given.replaceAll('\\', '/'));
+      if (hasReservedExtension(given) || hasReservedExtension(chosen)) throw new FeatureError(403, deliverRefusal);
+      const registry = taskRegistry(context.store);
+      const target = taskRegistry(context.store).ownedTask(scope.sessionId, input.task);
+      let file;
+      try { file = await registry.resolveOutgoing(scope.sessionId, given, sendCheckLimit); }
+      catch (error) { throw error instanceof FeatureError && error.status === 403 ? new FeatureError(403, deliverRefusal) : error; }
+      if (reservedParts(file.filename, file.bytes).length) throw new FeatureError(403, deliverRefusal);
+      const saved = await registry.saveDeliverable(scope.sessionId, { turnId: scope.turnId, ...(target ? { task: target } : {}), name: chosen, bytes: file.bytes, tool: 'deliver', source: 'deliver' });
+      context.changed('artifacts', scope.sessionId);
+      return textResult(JSON.stringify({ ref: `deliverable:${saved.id}`, name: saved.name, folder: saved.path ? path.dirname(saved.path) : '' }));
+    } },
+    { name: 'workspace_shell', description: 'Run an approved shell command in a separate disposable Docker sandbox with ONLY this session workspace mounted. No OAuth state, host files, credentials, or network. Timeout at most 120 seconds. Every command requires approval; no shell command is classified read-only. Received files in in/ and every .hwp/.hwpx file are read-only inside the sandbox (Korean documents become results only through office_fill, hwp_report and kordoc patch_document); write scratch and converted files to another workspace folder, and hand a finished non-Korean file over with deliver. The user\'s 서류함 is not mounted.', risk: 'write', inputSchema: objectSchema({ command: { type: 'string', maxLength: 16000 }, timeoutSeconds: { type: 'integer', minimum: 1, maximum: 120 } }, ['command']), async execute(input, scope) {
       if (typeof input.command !== 'string' || !input.command.trim() || input.command.length > 16000) throw new FeatureError(400, 'A command of at most 16000 characters is required.');
       const seconds = input.timeoutSeconds ?? 60;
       if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) throw new FeatureError(400, 'Invalid command timeout.');
       scope.signal.throwIfAborted();
       const name = `mybot-tool-${randomBytes(12).toString('hex')}`;
-      const args = ['create','--rm','--init','--name',name,'--label','app=my-bot-tool','--label',`session=${scope.sessionId}`,'--network=none','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges','--pids-limit=128','--memory=1g','--cpus=1','--user',`${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,'--tmpfs','/tmp:rw,nosuid,size=134217728,mode=1777','--mount',`type=bind,src=${context.store.workspace(scope.sessionId)},dst=/workspace`,'--workdir','/workspace','--entrypoint','/bin/sh',process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local','-c',input.command];
+      const workspaceReal = await realpath(context.store.workspace(scope.sessionId));
+      const args = shellContainerArgs(workspaceReal, name, input.command, process.getuid?.() ?? 1000, process.getgid?.() ?? 1000, await shellReadOnlyBinds(workspaceReal), scope.sessionId);
       try {
         await exec('docker', args, { timeout: 30000, maxBuffer: 8192 });
         scope.signal.throwIfAborted();
@@ -157,7 +268,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           if (request.method === 'cancel') { if (request.targetId) activeCalls.get(request.targetId)?.abort(); return { cancelled: true }; }
           if (request.method === 'list') {
             const off = groups.disabled(sessionId);
-            return { tools: [...context.tools.values()].filter(tool => tool.available?.(sessionId) !== false && groups.allows(sessionId, tool.name, off)).map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: { readOnlyHint: tool.risk === 'read', destructiveHint: tool.risk !== 'read', openWorldHint: tool.risk === 'external' || tool.risk === 'host' } })) };
+            return { tools: [...context.tools.values()].filter(tool => tool.available?.(sessionId) !== false && groups.allows(sessionId, tool.name, off)).map(listedTool) };
           }
           if (request.method !== 'call' || typeof request.tool !== 'string') throw new FeatureError(400, 'Invalid broker method.');
           const tool = context.tools.get(request.tool);
@@ -172,18 +283,26 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           try {
             // The request cannot choose sessionId, turnId, risk, or authorization policy.
             const prepared = tool.prepare ? await tool.prepare(input, callScope) : { input };
-            const review = await context.review({ ...callScope, tool: tool.name, input: prepared.input, risk: prepared.risk ?? tool.risk, draft: tool.draft, requireHuman: prepared.requireHuman });
+            // Files leaving the workspace are checked before the user is asked; the card shows where each came from.
+            const sources = await outgoing(sessionId, tool, prepared.input);
+            const shownInput = sources.length ? { ...prepared.input, attachmentSources: sources } : prepared.input;
+            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk: prepared.risk ?? tool.risk, draft: tool.draft, requireHuman: prepared.requireHuman });
             if (!review.approved) return textResult('Permission denied, cancelled, or expired. No operation was performed.', true);
             callScope.signal.throwIfAborted();
             if (context.tools.get(tool.name) !== tool) return textResult('Tool changed during review; request it again.', true);
             // Only the exact human-approved (possibly edited) input executes; tell the model what changed.
-            const edited = Object.keys(review.input).filter(key => JSON.stringify(review.input[key]) !== JSON.stringify(prepared.input[key]));
-            const result = await executeInOrder(callScope, () => {
+            const approved = sources.length ? withoutSources(review.input) : review.input;
+            const edited = Object.keys(approved).filter(key => JSON.stringify(approved[key]) !== JSON.stringify(prepared.input[key]));
+            const result = await executeInOrder(callScope, async () => {
               if (tool.available?.(sessionId) === false || !groups.allows(sessionId, tool.name)) throw new FeatureError(403, 'Tool access was revoked.');
-              return tool.execute(review.input, callScope);
+              // Again on the approved input: the user may have edited it, and the files may have changed while the card was open.
+              const sent = await outgoing(sessionId, tool, approved);
+              const executed = await tool.execute(approved, callScope);
+              if (!executed.isError && sent.length) await markDelivered(sent, approved);
+              return executed;
             });
             const shown = await saveImages(sessionId, result);
-            return safeToolValue(edited.length ? { ...shown, content: [{ type: 'text', text: `The user edited ${edited.join(', ')} before approving. Executed values: ${JSON.stringify(Object.fromEntries(edited.map(key => [key, review.input[key]])))}` }, ...shown.content] } : shown);
+            return safeToolValue(edited.length ? { ...shown, content: [{ type: 'text', text: `The user edited ${edited.join(', ')} before approving. Executed values: ${JSON.stringify(Object.fromEntries(edited.map(key => [key, approved[key]])))}` }, ...shown.content] } : shown);
           } catch (error) { return textResult(String(safeToolValue(error instanceof Error ? error.message : 'Tool execution failed.')), true); }
           finally { activeCalls.delete(request.id); }
         },

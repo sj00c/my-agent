@@ -22,12 +22,22 @@ export interface LocalTool {
   /** Fields the human may edit on the approval card before execution (email/slack/calendar-like inputs). */
   draft?: ToolDraft;
   /**
+   * Input keys holding workspace file paths that leave the workspace (mail attachments). The tool bridge checks each file's
+   * provenance before approval and again before execute, and shows `attachmentSources` on the approval card.
+   */
+  sends?: string[];
+  /**
    * Validates and resolves the raw input before review. The approval card shows, and execute() receives, exactly the
    * returned input; `risk` overrides the declared risk for this call. execute() must still validate its input.
    */
   prepare?(input: Record<string, unknown>, context: ToolContext): Promise<PreparedCall> | PreparedCall;
   execute(input: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 }
+/** A tool as a bot's tool list carries it (the tool bridge serves exactly this). */
+export const listedTool = (tool: LocalTool) => ({
+  name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
+  annotations: { readOnlyHint: tool.risk === 'read', destructiveHint: tool.risk !== 'read', openWorldHint: tool.risk === 'external' || tool.risk === 'host' },
+});
 export interface PreparedCall {
   input: Record<string, unknown>;
   risk?: LocalTool['risk'];

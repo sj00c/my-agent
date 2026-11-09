@@ -143,7 +143,7 @@ const memberId = /^[UW][A-Z0-9]{2,30}$/;
 
 export function installSlack(context: FeatureContext, deps: SlackDeps = {}): FeatureService & { status(): SlackStatus } {
   const { db } = context.store;
-  const vault = deps.vault ?? platformSecrets(context.store.root);
+  const vault = deps.vault ?? platformSecrets(context.store);
   const factory = deps.transport ?? slackTransport;
   const retryMs = deps.retryMs ?? 60000;
   db.exec(`CREATE TABLE IF NOT EXISTS slack_config (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);

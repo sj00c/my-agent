@@ -43,6 +43,8 @@ export interface SetupDeps {
   /** The interpreter shipped with the app; it is repaired by reinstalling, never by pip. */
   bundledPython?: string;
   accounts(): Promise<ProviderReadiness[]>;
+  /** The 서류함 folder and whether the startup check could write to it (undefined: not checked yet); absent in tests that skip the item. */
+  cabinet?(): { root: string; writable: boolean | undefined };
   /** The login flow's own CLI discovery (auth.ts findAgentCli). */
   findCli(name: 'claude'): Promise<string | undefined>;
   images: Record<ImageKind, string>;
@@ -445,6 +447,16 @@ async function checkClaudeCli(deps: SetupDeps, cli: string | undefined, winget: 
   };
 }
 
+function checkCabinet(deps: SetupDeps, cabinet: { root: string; writable: boolean | undefined }): Checked {
+  const label = '서류함';
+  if (cabinet.writable) return { item: item('cabinet', label, 'ok', `${cabinet.root} — 받은 파일과 봇이 만든 문서를 요청별로 모아 두는 폴더입니다.`, { optional: true }) };
+  const hint = deps.platform === 'darwin'
+    ? '시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더에서 My-bot의 문서 접근을 허용하세요.'
+    : deps.platform === 'win32' ? '문서 폴더가 있는지, OneDrive를 쓴다면 OneDrive에 연결되어 있는지 확인하세요.' : '문서 폴더가 있고 쓸 수 있는지 확인하세요.';
+  const state = cabinet.writable === undefined ? '아직 확인하지 못했습니다' : '폴더가 없거나 쓸 수 없습니다';
+  return { item: item('cabinet', label, 'action', `${cabinet.root} — ${state}. ${hint}`, { optional: true }) };
+}
+
 async function checkAccounts(deps: SetupDeps, claudeCli: string | undefined): Promise<Checked> {
   const providers = await deps.accounts();
   const detail = providers.map(provider => `${provider.name}: ${provider.configured ? '연결됨' : '로그인 필요'}`).join(' · ');
@@ -462,6 +474,7 @@ export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>
   const claudeCli = want('claude-cli') || want('accounts') ? await deps.findCli('claude') : undefined;
   let wingetProbe: Promise<boolean> | undefined;
   const winget = () => wingetProbe ??= probeWinget(deps);
+  const cabinet = want('cabinet') && deps.cabinet ? checkCabinet(deps, deps.cabinet()) : undefined;
   const [dockerItem, wsl, images, python, hancom, office, cli, accounts] = await Promise.all([
     want('docker') ? checkDocker(deps, docker!, winget) : undefined,
     want('wsl') && windows ? checkWsl(deps, docker!) : undefined,
@@ -472,7 +485,7 @@ export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>
     want('claude-cli') ? checkClaudeCli(deps, claudeCli, winget) : undefined,
     want('accounts') ? checkAccounts(deps, claudeCli) : undefined,
   ]);
-  const checked = [dockerItem, wsl, images, python, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, cli, accounts]
+  const checked = [dockerItem, wsl, images, python, cabinet, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, cli, accounts]
     .filter((entry): entry is Checked => Boolean(entry));
   return { items: checked.map(entry => entry.item), plans: Object.fromEntries(checked.flatMap(entry => entry.plan ? [[entry.item.id, entry.plan]] : [])) };
 }
@@ -778,6 +791,8 @@ export interface SetupOptions {
   accounts: () => Promise<ProviderReadiness[]>;
   findCli: SetupDeps['findCli'];
   images: Record<ImageKind, string>;
+  /** The 서류함 location and the startup write check; the app server passes it, so the checklist shows the item. */
+  cabinet?: SetupDeps['cabinet'];
   /** Test seam: replaces the real platform effects. */
   deps?: Partial<SetupDeps>;
   /** Run the no-prompt steps (AUTO_PREPARE_ORDER) right away: the app server sets it, tests do not. */
@@ -789,7 +804,7 @@ export function systemSetupDeps(options: SetupOptions): SetupDeps {
   return {
     platform, env: process.env, run: runProcess, launch: launchDetached, exists: existsSync, resources: resourcePath,
     pythons: DEFAULT_PYTHONS, bundledPython: platform === 'win32' ? resourcePath('python', 'python.exe') : undefined,
-    accounts: options.accounts, findCli: options.findCli, images: options.images, pickFile: pickDllWindows, sleep,
+    accounts: options.accounts, findCli: options.findCli, images: options.images, cabinet: options.cabinet, pickFile: pickDllWindows, sleep,
     ...options.deps,
   };
 }

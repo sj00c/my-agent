@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { zipSync } from 'fflate';
+import { formatDeadline } from '../shared/cabinet.js';
+import { cleanFileName, cleanTitle, previousName, removeStalePartials, requestFolder, setCabinetRuntime, sha256 } from './cabinet.js';
+import { FeatureError } from './feature-context.js';
+import { Store } from './store.js';
+import { foldReceivedDocuments, taskRegistry } from './tasks.js';
+
+async function fixture(t: TestContext) {
+  const base = await mkdtemp(path.join(tmpdir(), 'mybot-tasks-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'Documents', 'My-bot') });
+  t.after(() => store.close());
+  const bot = store.create('claude', undefined, '두레이 봇').session;
+  const registry = taskRegistry(store);
+  registry.setTimeZone(() => 'Asia/Seoul');
+  return { base, store, bot, registry, cabinet: store.cabinetRoot };
+}
+
+const HWP = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504)]);
+const forbidden = (status: number) => (error: unknown) => error instanceof FeatureError && error.status === status;
+
+test('folder names: YYYY-MM/MM-DD title, prefixes and tags stripped, never a sender, Windows-safe', () => {
+  const dated = new Date('2026-11-08T16:30:00Z'); // 11-09 01:30 in Seoul
+  assert.equal(requestFolder(dated, 'RE: Fwd: [외부] 공성형 FW 신청서 제출', 'Asia/Seoul'), path.join('2026-11', '11-09 공성형 FW 신청서 제출'));
+  assert.equal(cleanTitle('답장: 전달: a/b:c*d?"e"<f>|g'), 'a b c d e f g');
+  assert.equal(cleanTitle('   '), '제목 없음');
+  assert.equal(cleanTitle('CON'), '제목 없음');
+  assert.equal(cleanTitle('가'.repeat(80)).length, 60);
+  assert.equal(cleanFileName('../../evil/서식.hwp'), '서식.hwp');
+  assert.equal(cleanFileName('nul.txt'), '파일 nul.txt');
+  assert.equal(previousName('보고서.hwp', new Date('2026-11-09T05:07:00Z'), 'Asia/Seoul'), '보고서 (2026-11-09 1407).hwp');
+  assert.equal(formatDeadline('2026-11-12T09:00:00Z', 'Asia/Seoul'), '11월 12일(목) 18:00');
+});
+
+test('a mail request files attachments in 받은 파일 and gives the bot a read copy under in/', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: 'RE: RFP 서식 작성 요청', dated: new Date('2026-11-05T01:00:00Z') });
+  assert.equal(task.folder, path.join('2026-11', '11-05 RFP 서식 작성 요청'));
+  assert.equal(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: '다른 제목' }).id, task.id, 'same key, same request');
+  registry.bindTurn('turn-1', task.id);
+  const file = await registry.fileReceived(bot.id, { turnId: 'turn-1', name: 'RFP 서식.hwp', bytes: HWP, source: '두레이 메일 1', tool: 'dooray_mail_read' });
+  assert.equal(file.path, path.join(task.folder, '받은 파일', 'RFP 서식.hwp'));
+  assert.equal(file.workspacePath, 'in/11-05 RFP 서식 작성 요청/RFP 서식.hwp');
+  assert.deepEqual(await readFile(path.join(cabinet, file.path!)), HWP);
+  assert.deepEqual(await readFile(path.join(store.workspace(bot.id), file.workspacePath!)), HWP);
+  assert.equal((await registry.fileReceived(bot.id, { turnId: 'turn-1', name: 'RFP 서식.hwp', bytes: HWP, source: '두레이 메일 1', tool: 'dooray_mail_read' })).id, file.id, 'reading the mail again does not duplicate');
+  const other = await registry.fileReceived(bot.id, { turnId: 'turn-1', name: 'RFP 서식.hwp', bytes: Buffer.from('other'), source: '두레이 메일 1', tool: 'dooray_mail_read' });
+  assert.equal(path.basename(other.path!), 'RFP 서식 (2).hwp');
+  assert.equal(registry.assertSendable(bot.id, file.workspacePath!, HWP), '받은 원본(두레이 메일 1)');
+});
+
+test('files without a request go to 채팅/<봇> and move when the turn becomes a request', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const file = await registry.fileReceived(bot.id, { turnId: 'turn-2', name: 'memo.txt', bytes: Buffer.from('m'), source: '사용자 업로드', tool: 'upload', workspacePath: 'memo.txt' });
+  assert.equal(file.path, path.join('채팅', '두레이 봇', '받은 파일', 'memo.txt'));
+  const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:turn-2', title: '견적서 정리' });
+  assert.equal(await registry.refileTurn(bot.id, 'turn-2', task), 1);
+  const moved = registry.file(file.id)!;
+  assert.equal(moved.taskId, task.id);
+  assert.ok(existsSync(path.join(cabinet, moved.path!)));
+  assert.equal(moved.workspacePath, 'memo.txt');
+});
+
+test('deliverables: only registered results are sendable; a re-save keeps the old one in .이전 판', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:2', title: '보고서' });
+  const first = await registry.saveDeliverable(bot.id, { task, name: '보고서.hwp', bytes: HWP, tool: 'office_fill', source: 'office_fill' });
+  assert.equal(first.path, path.join(task.folder, '결과물', '보고서.hwp'));
+  const second = Buffer.concat([HWP, Buffer.from('v2')]);
+  const replaced = await registry.saveDeliverable(bot.id, { task, name: '보고서.hwp', bytes: second, tool: 'office_fill', source: 'office_fill' });
+  assert.equal(replaced.path, first.path);
+  const old = registry.file(first.id)!;
+  assert.equal(old.role, 'previous');
+  assert.match(old.path!, /\.이전 판/);
+  assert.deepEqual(await readFile(path.join(cabinet, old.path!)), HWP);
+  assert.equal(registry.task(task.id)!.status, 'in_progress');
+
+  const sent = await registry.resolveOutgoing(bot.id, `deliverable:${replaced.id}`, 1e6);
+  assert.deepEqual(sent.bytes, second);
+  assert.equal(sent.filename, '보고서.hwp');
+  assert.match(sent.source, /등록된 결과물/);
+  await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${first.id}`, 1e6), forbidden(404), 'a previous version is not sendable');
+  assert.throws(() => registry.assertSendable(bot.id, 'x.hwp', HWP), forbidden(403), 'previous bytes are no longer registered as sendable');
+
+  await writeFile(path.join(cabinet, replaced.path!), Buffer.concat([second, Buffer.from('edited by hand')]));
+  await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${replaced.id}`, 1e6), forbidden(403));
+  assert.equal(registry.file(replaced.id)!.state, 'changed');
+  const confirmed = await registry.reregister(replaced.id);
+  assert.equal(confirmed.tool, 'user-confirmed');
+  assert.ok((await registry.resolveOutgoing(bot.id, `deliverable:${confirmed.id}`, 1e6)).bytes.length);
+});
+
+test('Korean documents made in the workspace are neither sendable nor a valid fill source; refs are per bot', async t => {
+  const { bot, registry, store } = await fixture(t);
+  const other = store.create('codex').session;
+  assert.throws(() => registry.assertKoreanSource(bot.id, 'made.hwp', HWP), forbidden(403));
+  assert.doesNotThrow(() => registry.assertKoreanSource(bot.id, 'notes.txt', Buffer.from('x')));
+  assert.equal(registry.assertSendable(bot.id, 'notes.txt', Buffer.from('x')), '일반 파일');
+  await writeFile(path.join(store.workspace(bot.id), 'made.hwp'), HWP);
+  await assert.rejects(registry.resolveOutgoing(bot.id, '/workspace/made.hwp', 1e6), forbidden(403));
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:3', title: 't' });
+  const result = await registry.saveDeliverable(bot.id, { task, name: 'r.hwp', bytes: HWP, tool: 'hwp_report', source: 'hwp_report' });
+  assert.equal((await registry.resolveOutgoing(bot.id, '/workspace/made.hwp', 1e6)).source, '등록된 결과물(hwp_report)', 'the same bytes are now registered');
+  await assert.rejects(registry.resolveOutgoing(other.id, `deliverable:${result.id}`, 1e6), forbidden(404));
+});
+
+test('reconcile marks hand-edited and missing files; stale partials are removed', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:4', title: 't' });
+  const a = await registry.saveDeliverable(bot.id, { task, name: 'a.txt', bytes: Buffer.from('a'), tool: 'deliver', source: 'deliver' });
+  const b = await registry.saveDeliverable(bot.id, { task, name: 'b.txt', bytes: Buffer.from('b'), tool: 'deliver', source: 'deliver' });
+  await writeFile(path.join(cabinet, a.path!), 'changed');
+  await unlink(path.join(cabinet, b.path!));
+  await writeFile(path.join(cabinet, task.folder, '결과물', '.c.txt.partial'), 'x');
+  assert.deepEqual(await registry.reconcile(), { checked: 2, changed: 1, missing: 1, evicted: 0, conflict: 0 });
+  const c = await registry.saveDeliverable(bot.id, { task, name: 'c.hwp', bytes: Buffer.from('c'), tool: 'office_fill', source: 'office_fill' });
+  await writeFile(path.join(cabinet, task.folder, '결과물', 'c 2.hwp'), 'other side');
+  assert.equal((await registry.reconcile()).conflict, 1);
+  assert.equal(registry.file(c.id)!.state, 'conflict');
+  await unlink(path.join(cabinet, task.folder, '결과물', 'c 2.hwp'));
+  assert.equal(await removeStalePartials(cabinet), 1);
+  assert.deepEqual((await readdir(path.join(cabinet, task.folder, '결과물'))).sort(), ['a.txt', 'c.hwp']);
+});
+
+test('request note and pre-registry received documents are folded in once', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.updateTask(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:5', title: '공문' }).id, { summary: '서식 작성', proposed: ['예산 400백만원'], confirm: ['담당자 연락처'], deadline: '2026-11-12T09:00:00Z' });
+  await registry.writeRequestNote(task);
+  const note = await readFile(path.join(cabinet, task.folder, '요청.md'), 'utf8');
+  assert.ok(note.startsWith('자동 생성 — 직접 고치지 마세요\n'));
+  assert.match(note, /# 공문/);
+  assert.match(note, /마감: 11월 12일\(목\) 18:00/);
+  assert.match(note, /예산 400백만원/);
+
+  store.db.exec("CREATE TABLE received_documents(session_id TEXT, sha256 TEXT, path TEXT, source TEXT, received_at TEXT); PRAGMA user_version = 1");
+  store.db.prepare('INSERT INTO received_documents VALUES (?, ?, ?, ?, ?)').run(bot.id, 'ab'.repeat(32), 'mail-1-a.hwp', '두레이 메일 1', '2026-11-05T00:00:00Z');
+  assert.equal(foldReceivedDocuments(store), 1);
+  assert.equal(foldReceivedDocuments(store), 0);
+  assert.equal(registry.lookup(bot.id, 'ab'.repeat(32))?.source, '두레이 메일 1');
+});
+
+test('reconcile is stat-only: it hashes only when size or mtime changed, never reads evicted files, and recovers missing ones', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:6', title: 't' });
+  const a = await registry.saveDeliverable(bot.id, { task, name: 'a.txt', bytes: Buffer.from('aaaa'), tool: 'deliver', source: 'deliver' });
+  const full = path.join(cabinet, a.path!);
+  const stamp = new Date('2026-11-01T00:00:00Z');
+  await utimes(full, stamp, stamp);
+  await registry.reconcile(); // one hash records the new stat
+  await writeFile(full, 'bbbb'); // same size...
+  await utimes(full, stamp, stamp); // ...and same mtime: invisible to a stat-only check
+  assert.equal((await registry.reconcile()).changed, 0, 'unchanged metadata is not hashed');
+  assert.equal(registry.file(a.id)!.state, 'ok');
+  await utimes(full, stamp, new Date(stamp.getTime() + 5000));
+  assert.equal((await registry.reconcile()).changed, 1, 'a new mtime triggers one hash');
+  await writeFile(full, 'aaaa');
+  assert.equal((await registry.reconcile()).changed, 0, 'same bytes again: ok, stat refreshed');
+  assert.equal(registry.file(a.id)!.state, 'ok');
+
+  await unlink(full);
+  assert.equal((await registry.reconcile()).missing, 1);
+  await writeFile(full, 'aaaa');
+  await registry.reconcile();
+  assert.equal(registry.file(a.id)!.state, 'ok', 'a restored file recovers from missing');
+
+  const probes: string[][] = [];
+  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_file, args) => { probes.push(args); return { stdout: '40000000\n', stderr: '' }; } });
+  try {
+    await writeFile(full, 'zzzzzzzz');
+    assert.equal((await registry.reconcile()).evicted, 1, 'a placeholder is reported without reading it');
+  } finally { restore(); }
+  assert.equal(probes.length, 1);
+  assert.equal(registry.file(a.id)!.state, 'evicted');
+});
+
+test('a failed re-save leaves the last good deliverable in place and its row ok', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:7', title: 't' });
+  const first = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
+  const folder = path.join(cabinet, task.folder, '결과물');
+  store.db.exec("CREATE TRIGGER boom BEFORE INSERT ON cabinet_files WHEN NEW.role = 'deliverable' BEGIN SELECT RAISE(ABORT, 'boom'); END");
+  await assert.rejects(registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v2'), tool: 'deliver', source: 'deliver' }), /boom/);
+  store.db.exec('DROP TRIGGER boom');
+  assert.deepEqual(await readdir(folder), ['r.txt'], 'no partial, no extra copy');
+  assert.equal(await readFile(path.join(folder, 'r.txt'), 'utf8'), 'v1');
+  assert.equal(registry.file(first.id)!.role, 'deliverable');
+  assert.equal(registry.file(first.id)!.state, 'ok');
+  assert.equal(existsSync(path.join(cabinet, task.folder, '.이전 판')) ? (await readdir(path.join(cabinet, task.folder, '.이전 판'))).length : 0, 0, 'the moved version went back');
+
+  // A blocked .이전 판 stops the save before anything moved; the staged file is removed.
+  await rm(path.join(cabinet, task.folder, '.이전 판'), { recursive: true, force: true });
+  await writeFile(path.join(cabinet, task.folder, '.이전 판'), 'not a folder');
+  await assert.rejects(registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v3'), tool: 'deliver', source: 'deliver' }), (error: unknown) => error instanceof FeatureError && /실제 폴더가 아닙니다/.test(error.message));
+  assert.deepEqual(await readdir(folder), ['r.txt']);
+  assert.equal(await readFile(path.join(folder, 'r.txt'), 'utf8'), 'v1');
+});
+
+test('a hand-edited deliverable moved by 수정본 등록 keeps the hash of the bytes that moved', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:8', title: 't' });
+  const first = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
+  await writeFile(path.join(cabinet, first.path!), 'edited');
+  await registry.reregister(first.id);
+  const old = registry.file(first.id)!;
+  assert.equal(old.role, 'previous');
+  assert.equal(old.sha256, sha256(Buffer.from('edited')));
+  assert.equal(old.size, 6);
+});
+
+test('registry paths must resolve inside the cabinet', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:9', title: 't' });
+  const file = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
+  await writeFile(path.join(path.dirname(cabinet), 'outside.txt'), 'secret');
+  assert.throws(() => registry.absolute('../outside.txt'), forbidden(409));
+  assert.throws(() => registry.absolute(path.join(cabinet, 'x')), forbidden(409));
+  assert.equal(registry.absolute('a/b.txt'), path.join(cabinet, 'a', 'b.txt'));
+  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(path.join('..', 'outside.txt'), file.id);
+  await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${file.id}`, 1e6), forbidden(409));
+  await assert.rejects(registry.reregister(file.id), forbidden(409));
+  const warnings: string[] = [];
+  const restore = setCabinetRuntime({ warn: message => warnings.push(message) });
+  try { await registry.reconcile(); } finally { restore(); }
+  assert.equal(warnings.length, 1, 'a bad row is logged and skipped, not followed');
+  assert.match(warnings[0]!, /outside\.txt/);
+  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(path.join(task.folder, '결과물', 'r.txt'), file.id);
+  store.db.prepare('UPDATE cabinet_tasks SET folder = ? WHERE id = ?').run(path.join('..', 'elsewhere'), task.id);
+  await assert.rejects(registry.saveDeliverable(bot.id, { task: registry.task(task.id)!, name: 'x.txt', bytes: Buffer.from('x'), tool: 'deliver', source: 'deliver' }), forbidden(409));
+  assert.equal(existsSync(path.join(path.dirname(cabinet), 'elsewhere')), false);
+});
+
+test('uploads that came in without a turn are claimed by the next user message and refiled at goal_set', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const other = store.create('codex').session;
+  const upload = await registry.fileReceived(bot.id, { name: 'memo.txt', bytes: Buffer.from('m'), source: '사용자 업로드', tool: 'upload', workspacePath: 'memo.txt' });
+  const mail = await registry.fileReceived(bot.id, { name: 'dl.txt', bytes: Buffer.from('d'), source: '브라우저', tool: 'computer', workspacePath: 'dl.txt' });
+  await registry.fileReceived(other.id, { name: 'o.txt', bytes: Buffer.from('o'), source: '사용자 업로드', tool: 'upload', workspacePath: 'o.txt' });
+  assert.equal(registry.claimUnboundUploads(bot.id, 'turn-9'), 1, 'only this bot\'s unbound upload');
+  assert.equal(registry.claimUnboundUploads(bot.id, 'turn-10'), 0);
+  assert.equal(registry.file(upload.id)!.turnId, 'turn-9');
+  assert.equal(registry.file(mail.id)!.turnId, null);
+  const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:turn-9', title: '견적서 정리' });
+  assert.equal(await registry.refileTurn(bot.id, 'turn-9', task), 1);
+  assert.equal(registry.file(upload.id)!.taskId, task.id);
+  assert.ok(existsSync(path.join(cabinet, registry.file(upload.id)!.path!)));
+  assert.match(registry.file(upload.id)!.path!, /견적서 정리/);
+});
+
+test('a zip is filed whole and every file in it is filed as a received original of its own', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const zip = Buffer.from(zipSync({ '서식/a.txt': Buffer.from('A'), 'b.hwp': HWP, '../evil.txt': Buffer.from('E') }));
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:10', title: '압축 요청', dated: new Date('2026-11-05T01:00:00Z') });
+  const filed = await registry.fileReceived(bot.id, { task, name: '자료.zip', bytes: zip, source: '두레이 메일 10', tool: 'dooray_mail_read' });
+  assert.equal(filed.path, path.join(task.folder, '받은 파일', '자료.zip'));
+  assert.equal(filed.archive?.files, 2);
+  assert.ok(filed.archive!.skipped.some(item => item.path.includes('evil')), 'the unsafe entry is listed as skipped');
+  const detail = registry.detail(task.id)!.files;
+  assert.equal(detail.length, 3);
+  const inner = detail.find(file => file.name === 'a.txt')!;
+  assert.equal(inner.path, path.join(task.folder, '받은 파일', '자료', '서식', 'a.txt'));
+  assert.equal(inner.source, '자료.zip 안의 파일');
+  assert.equal(inner.role, 'received');
+  assert.equal(inner.workspacePath, 'in/11-05 압축 요청/자료/서식/a.txt');
+  assert.equal(await readFile(path.join(cabinet, inner.path!), 'utf8'), 'A');
+  assert.equal(await readFile(path.join(store.workspace(bot.id), inner.workspacePath!), 'utf8'), 'A');
+  assert.equal(registry.assertSendable(bot.id, 'x.hwp', HWP), '받은 원본(자료.zip 안의 파일)');
+  assert.equal(existsSync(path.join(path.dirname(cabinet), 'evil.txt')), false);
+  assert.equal((await registry.fileReceived(bot.id, { task, name: '자료.zip', bytes: zip, source: '두레이 메일 10', tool: 'dooray_mail_read' })).id, filed.id, 'reading again files nothing twice');
+  assert.equal(registry.detail(task.id)!.files.length, 3);
+
+  // The same archive arriving before its request exists keeps its folders when the request is recognised.
+  const chatZip = Buffer.from(zipSync({ 'x/y.txt': Buffer.from('Y') }));
+  await registry.fileReceived(bot.id, { turnId: 'turn-z', name: 'p.zip', bytes: chatZip, source: '사용자 업로드', tool: 'upload', workspacePath: 'p.zip' });
+  const request = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:turn-z', title: '압축 정리' });
+  assert.equal(await registry.refileTurn(bot.id, 'turn-z', request), 2);
+  const y = registry.detail(request.id)!.files.find(file => file.name === 'y.txt')!;
+  assert.equal(y.path, path.join(request.folder, '받은 파일', 'p', 'x', 'y.txt'));
+  assert.equal(await readFile(path.join(cabinet, y.path!), 'utf8'), 'Y');
+});
+
+test('received HWPX and DOCX forms are filed as one document each, never unpacked into their parts', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:11', title: '서식 요청', dated: new Date('2026-11-05T01:00:00Z') });
+  const hwpx = Buffer.from(zipSync({ mimetype: [Buffer.from('application/hwp+zip'), { level: 0 }], 'Contents/section0.xml': Buffer.from('<hs:sec/>'), 'BinData/image1.png': Buffer.from('png') }));
+  const docx = Buffer.from(zipSync({ '[Content_Types].xml': Buffer.from('<Types/>'), 'word/document.xml': Buffer.from('<w:document/>') }));
+  for (const [name, bytes] of [['신청서.hwpx', hwpx], ['안내.docx', docx]] as const) {
+    const filed = await registry.fileReceived(bot.id, { task, name, bytes, source: '두레이 메일 11', tool: 'dooray_mail_read' });
+    assert.equal(filed.archive, undefined, name);
+  }
+  assert.deepEqual(registry.detail(task.id)!.files.map(file => file.name).sort(), ['신청서.hwpx', '안내.docx']);
+  assert.deepEqual((await readdir(path.join(cabinet, task.folder, '받은 파일'))).sort(), ['신청서.hwpx', '안내.docx']);
+  assert.deepEqual((await readdir(path.join(store.workspace(bot.id), 'in', '11-05 서식 요청'))).sort(), ['신청서.hwpx', '안내.docx']);
+});
+
+test('a corrupt archive is still filed whole, with the reason it was not unpacked', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:12', title: '깨진 압축', dated: new Date('2026-11-05T01:00:00Z') });
+  const good = Buffer.from(zipSync({ 'a.txt': Buffer.from('hello world hello world') }));
+  const broken = Buffer.from(good);
+  const directory = broken.readUInt32LE(broken.lastIndexOf(Buffer.from('504b0506', 'hex')) + 16);
+  broken.writeUInt32LE(3, directory + 24); // the declared uncompressed size no longer matches the data
+  const filed = await registry.fileReceived(bot.id, { task, name: '자료.zip', bytes: broken, source: '두레이 메일 12', tool: 'dooray_mail_read' });
+  assert.equal(filed.archive?.files, 0);
+  assert.match(filed.archive!.skipped[0].reason, /압축을 풀 수 없어 파일 그대로 보관했습니다/);
+  assert.deepEqual(await readFile(path.join(cabinet, filed.path!)), broken);
+  assert.equal(registry.detail(task.id)!.files.length, 1);
+});
+
+test('reconcile reports progress up to the number of filed files', async t => {
+  const { bot, registry } = await fixture(t);
+  for (const name of ['a.txt', 'b.txt', 'c.txt']) await registry.fileReceived(bot.id, { turnId: 'turn-p', name, bytes: Buffer.from(name), source: '사용자 업로드', tool: 'upload' });
+  const seen: [number, number][] = [];
+  await registry.reconcile((done, total) => seen.push([done, total]));
+  assert.deepEqual(seen, [[0, 3], [1, 3], [2, 3], [3, 3]]);
+});
+
+test('ownedTask: 400 for a bad id, 404 when unknown, 403 for another bot, the request otherwise', async t => {
+  const { bot, registry, store } = await fixture(t);
+  const other = store.create('claude', undefined, '다른 봇').session;
+  const mine = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:o1', title: '내 요청' });
+  const theirs = registry.ensureTask(other.id, { kind: 'message', key: 'turn:o2', title: '남의 요청' });
+  assert.equal(registry.ownedTask(bot.id, undefined), undefined);
+  assert.throws(() => registry.ownedTask(bot.id, ' '), forbidden(400));
+  assert.throws(() => registry.ownedTask(bot.id, 42), forbidden(400));
+  assert.throws(() => registry.ownedTask(bot.id, 'nope'), forbidden(404));
+  assert.throws(() => registry.ownedTask(bot.id, theirs.id), forbidden(403));
+  assert.equal(registry.ownedTask(bot.id, ` ${mine.id} `)?.id, mine.id);
+});
+
+test('Windows reconcile finds OneDrive placeholders with one PowerShell walk, whatever the number of files', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  const files = [];
+  for (let index = 0; index < 25; index++) files.push(await registry.fileReceived(bot.id, { turnId: 'turn-w', name: `f${index}.txt`, bytes: Buffer.from(`x${index}`), source: '사용자 업로드', tool: 'upload' }));
+  const evicted = path.join(cabinet, files[3].path!);
+  const calls: string[][] = [];
+  const restore = setCabinetRuntime({ platform: 'win32', exec: async (command, args) => {
+    calls.push([command, ...args]);
+    return { stdout: `${evicted.toUpperCase()}\r\n`, stderr: '' };
+  } });
+  try {
+    const counts = await registry.reconcile();
+    assert.equal(calls.length, 1, 'one PowerShell call for 25 files');
+    assert.equal(counts.evicted, 1);
+    assert.equal(registry.file(files[3].id)!.state, 'evicted');
+    assert.equal(registry.file(files[4].id)!.state, 'ok');
+  } finally { restore(); }
+
+  const warnings: string[] = [];
+  const failing = setCabinetRuntime({ platform: 'win32', exec: async () => { throw new Error('powershell blocked'); }, warn: message => warnings.push(message) });
+  try {
+    const seen: [number, number][] = [];
+    const counts = await registry.reconcile((done, total) => seen.push([done, total]));
+    assert.equal(counts.checked, 0);
+    assert.deepEqual(seen.at(-1), [25, 25]);
+    assert.equal(registry.file(files[3].id)!.state, 'evicted', 'a failed walk leaves every row as it was');
+    assert.ok(warnings.some(message => message.includes('OneDrive 자리표시 목록 실패')));
+  } finally { failing(); }
+});

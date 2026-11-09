@@ -5,7 +5,8 @@ import { simpleParser } from 'mailparser';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool } from './feature-context.js';
 import { platformSecrets, redactSecrets, secureStorageSupported, type SecretStorage } from './secrets.js';
 import { maskToolText } from './approvals.js';
-import { FileAccessError, readWorkspaceFile, uploadFile } from './files.js';
+import { FileAccessError } from './files.js';
+import { taskRegistry } from './tasks.js';
 import type { MailAttachmentInfo, MailEndpoint, MailInboxInfo, MailMessageInfo } from '../shared/credentials.js';
 
 const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
@@ -175,7 +176,7 @@ export interface MailService extends FeatureService { poll(inboxId: string): Pro
 export function installMail(context: FeatureContext, options: MailOptions = {}): MailService {
   const { app, store } = context;
   const db = store.db;
-  const vault = options.vault ?? platformSecrets(store.root);
+  const vault = options.vault ?? platformSecrets(store);
   const connectors = options.connectors ?? imapConnectors;
   const autoPoll = options.autoPoll ?? true;
   const lifetime = new AbortController();
@@ -214,19 +215,22 @@ export function installMail(context: FeatureContext, options: MailOptions = {}):
     timer.unref(); timers.set(id, timer);
   };
 
-  async function saveAttachments(row: InboxRow, uid: number, attachments: { filename?: string; size: number; contentType: string; content: Buffer }[]): Promise<MailAttachmentInfo[]> {
+  const imapKey = (row: InboxRow, uid: number) => `imap:${row.address}#${uid}`;
+  /** Files a mail's attachments under its own request folder (no turn exists yet; the alert turn is bound in `deliver`). */
+  async function saveAttachments(row: InboxRow, uid: number, subject: string, date: string | null, attachments: { filename?: string; size: number; contentType: string; content: Buffer }[]): Promise<MailAttachmentInfo[]> {
     const saved: MailAttachmentInfo[] = [];
     let total = 0;
+    const registry = taskRegistry(store);
+    const task = attachments.length ? registry.ensureTask(row.session_id, { kind: 'imap', key: imapKey(row, uid), title: subject, ...(date ? { dated: new Date(date) } : {}) }) : undefined;
     for (const [index, attachment] of attachments.entries()) {
       const name = safeFilename(attachment.filename, `attachment-${index + 1}`);
       const info: MailAttachmentInfo = { name, size: attachment.content.length, contentType: attachment.contentType.slice(0, 100), path: null };
       if (index >= MAX_ATTACHMENTS) { saved.push({ ...info, skipped: '첨부 파일 수 제한(20개) 초과' }); continue; }
       if (attachment.content.length > MAX_ATTACHMENT_BYTES || total + attachment.content.length > MAX_SOURCE_BYTES) { saved.push({ ...info, skipped: '크기 제한 초과' }); continue; }
-      const stem = `mail-${uid}-${row.id.slice(0, 8)}-${name}`;
-      for (let attempt = 0; attempt < 20 && !info.path; attempt++) {
-        const file = attempt ? stem.replace(/(\.[^.]*)?$/, `-${attempt}$1`) : stem;
-        try { await uploadFile(store.workspace(row.session_id), file, attachment.content); info.path = file; total += attachment.content.length; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { info.skipped = error instanceof FileAccessError ? error.message : '저장 실패'; break; } }
+      try { info.path = (await registry.fileReceived(row.session_id, { task, name, bytes: attachment.content, source: `메일 ${row.address} #${uid}`, tool: 'mail' })).workspacePath; total += attachment.content.length; }
+      catch (error) {
+        if (error instanceof FileAccessError || error instanceof FeatureError) info.skipped = error.message;
+        else { console.error(`[mail] attachment not saved (${name}, ${row.address} #${uid})`, error); info.skipped = `저장 실패: ${error instanceof Error ? error.message : String(error)}`; }
       }
       saved.push(info);
     }
@@ -250,6 +254,8 @@ export function installMail(context: FeatureContext, options: MailOptions = {}):
     try {
       const submitted = await context.submit(row.session_id, text, { source: 'mail', modelInstructions });
       db.prepare('UPDATE mail_messages SET turn_id = ?, route_error = NULL WHERE id = ?').run(submitted.turnId, message.id);
+      const registry = taskRegistry(store), task = registry.taskByKey(row.session_id, imapKey(row, message.uid));
+      if (task) registry.bindTurn(submitted.turnId, task.id);
     } catch (error) {
       db.prepare('UPDATE mail_messages SET route_error = ? WHERE id = ?').run(error instanceof Error ? error.message.slice(0, 300) : '봇에 전달하지 못했습니다.', message.id);
     }
@@ -290,7 +296,7 @@ export function installMail(context: FeatureContext, options: MailOptions = {}):
             subject = sanitizeMailText(parsed.subject ?? subject, 500); date = parsed.date ? parsed.date.toISOString() : date;
             messageId = typeof parsed.messageId === 'string' ? parsed.messageId.slice(0, 500) : null;
             body = sanitizeMailText(parsed.text ?? '', MAX_STORED_TEXT);
-            attachments = await saveAttachments(row, summary.uid, parsed.attachments.map(item => ({ filename: item.filename, size: item.size, contentType: item.contentType, content: item.content })));
+            attachments = await saveAttachments(row, summary.uid, subject, date, parsed.attachments.map(item => ({ filename: item.filename, size: item.size, contentType: item.contentType, content: item.content })));
           }
         }
         const message: MessageRow = { id: randomUUID(), inbox_id: id, uid_validity: session.uidValidity, uid: summary.uid, message_id: messageId, direction: 'incoming', from_addr: sanitizeMailText(from, 1000), to_addr: sanitizeMailText(to, 1000), subject: sanitizeMailText(subject, 500), date, body, attachments: JSON.stringify(attachments), turn_id: null, route_error: null, received_at: new Date().toISOString() };
@@ -472,9 +478,9 @@ export function installMail(context: FeatureContext, options: MailOptions = {}):
     },
   };
   const sendTool: LocalTool = {
-    name: 'mail_send', risk: 'external', available,
+    name: 'mail_send', risk: 'external', available, sends: ['attachments'],
     draft: { fields: [{ key: 'to', label: '받는 사람', kind: 'list' }, { key: 'cc', label: '참조', kind: 'list' }, { key: 'subject', label: '제목', kind: 'text' }, { key: 'body', label: '본문', kind: 'textarea' }] },
-    description: 'Send a plain-text email from one of this bot\'s connected inboxes after the user approves (the approval shows the sender address, recipients, subject and body; the user may edit them). "from" must be the exact inbox address. Optional replyToMessageId threads a reply; attachments are workspace-relative file paths (max 10 files, 20 MB total).',
+    description: 'Send a plain-text email from one of this bot\'s connected inboxes after the user approves (the approval shows the sender address, recipients, subject and body; the user may edit them). "from" must be the exact inbox address. Optional replyToMessageId threads a reply; attachments are workspace-relative file paths or deliverable:<id> references (max 10 files, 20 MB total).',
     inputSchema: { type: 'object', required: ['from', 'to', 'subject', 'body'], additionalProperties: false, properties: {
       from: { type: 'string', description: 'Sending inbox address (shown to the approver).' }, to: { type: 'array', items: { type: 'string' }, maxItems: 20 }, cc: { type: 'array', items: { type: 'string' }, maxItems: 20 },
       subject: { type: 'string', maxLength: 500 }, body: { type: 'string', maxLength: 100000 }, replyToMessageId: { type: 'string' }, attachments: { type: 'array', items: { type: 'string' }, maxItems: 10 },
@@ -494,15 +500,12 @@ export function installMail(context: FeatureContext, options: MailOptions = {}):
       if (input.attachments !== undefined) {
         if (!Array.isArray(input.attachments) || input.attachments.length > 10) throw new FeatureError(400, '첨부 파일은 최대 10개입니다.');
         let total = 0;
-        for (const relative of input.attachments) {
-          if (typeof relative !== 'string') throw new FeatureError(400, '첨부 경로는 문자열이어야 합니다.');
-          const clean = relative.replace(/^\/workspace\//, '');
-          let snapshot;
-          try { snapshot = readWorkspaceFile(store.workspace(tool.sessionId), clean, MAX_SEND_ATTACHMENT_BYTES); }
-          catch (error) { throw new FeatureError(400, `첨부 파일을 읽을 수 없습니다 (${clean}): ${error instanceof Error ? error.message : ''}`); }
-          total += snapshot.size;
+        for (const reference of input.attachments) {
+          if (typeof reference !== 'string') throw new FeatureError(400, '첨부 경로는 문자열이어야 합니다.');
+          const outgoing = await taskRegistry(store).resolveOutgoing(tool.sessionId, reference, MAX_SEND_ATTACHMENT_BYTES);
+          total += outgoing.bytes.length;
           if (total > MAX_SEND_ATTACHMENT_BYTES) throw new FeatureError(413, '첨부 파일 합계는 20MB 이하여야 합니다.');
-          files.push({ filename: safeFilename(clean.split('/').pop(), 'attachment'), content: snapshot.bytes });
+          files.push({ filename: safeFilename(outgoing.filename, 'attachment'), content: outgoing.bytes });
         }
       }
       const secrets = await credentials(row.id);

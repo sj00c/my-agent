@@ -4,16 +4,30 @@ export type ToolPreset = ToolAccess;
 export const toolPresets: ToolPreset[] = ['read', 'write', 'full'];
 export const toolPresetLabels: Record<ToolPreset, string> = { read: '읽기만', write: '읽기 + 작성(댓글·이슈)', full: '전체' };
 export const toolPresetDescriptions: Record<ToolPreset, string> = {
-  read: '조회·검색만 할 수 있습니다. 아무것도 바꾸지 않습니다.',
+  read: '조회·검색·미리보기만 합니다. 기존 파일은 바꾸지 않고 새 결과 파일(미리보기 등)만 만들 수 있습니다.',
   write: '조회에 더해 댓글·이슈처럼 되돌리기 쉬운 작성만 합니다. 병합·삭제·푸시·저장소 생성·포크는 꺼집니다.',
   full: '서비스가 제공하는 모든 도구를 켭니다. 병합·삭제 같은 위험한 작업도 포함됩니다.',
 };
+/** Shown once on connectors already set to `read` when the meaning of `read` changed. */
+export const readPresetNotice = '읽기 권한 설명이 바뀌었습니다: 작업 폴더 연결의 읽기 도구는 기존 파일을 바꾸지 않고 새 결과 파일(미리보기 등)만 만들 수 있습니다.';
+/**
+ * Korean word-processor documents (HWP 5 binary and HWPX/OWPML) that only Hancom Office may write as deliverables.
+ * Recognized by extension or by content (a renamed file is still reserved).
+ */
+export const reservedDocuments = {
+  extensions: ['hwp', 'hwpx', 'hwt', 'hwtx'],
+  /** HWP 5: an OLE compound file whose FileHeader stream starts with this signature. */
+  hwpSignature: 'HWP Document File',
+  /** HWPX: a zip whose first stored entry is `mimetype` with this content. */
+  hwpxMimetype: 'application/hwp+zip',
+  label: '한글 문서(HWP·HWPX)',
+} as const;
 export const toolAccessLabels: Record<ToolAccess, string> = { read: '읽기', write: '작성', full: '위험' };
 const toolRank: Record<ToolAccess, number> = { read: 0, write: 1, full: 2 };
 export const presetAllows = (preset: ToolPreset, access: ToolAccess): boolean => toolRank[access] <= toolRank[preset];
 
 const wordTable = (words: string): Record<string, true> => Object.fromEntries(words.split(' ').map(word => [word, true]));
-const readVerbs = wordTable('get list search read fetch find query describe view show lookup retrieve download whoami check count explain summarize summarise browse inspect preview parse detect compare lint validate analyze analyse');
+const readVerbs = wordTable('get list search read fetch find query describe view show lookup retrieve download whoami check count explain summarize summarise browse inspect preview render parse detect compare lint validate analyze analyse');
 const mutatingWords = wordTable('create update delete remove merge push write add set edit post send close assign fork move archive run trigger execute cancel approve dispatch upload publish deploy rename transfer revoke star unstar dismiss mark submit reply save manage resolve reopen invite refund pay charge rerun enable disable patch put insert drop');
 /** Words that put a write tool in the `full` tier even when it also touches issues or comments. */
 const riskyWords = wordTable('delete remove merge push fork repo repository branch file content deploy deployment release secret admin transfer archive destroy drop revoke refund payment charge payout invoice subscription execute run workflow dispatch member permission webhook key token copilot gist tag collaborator team org organization project database dns zone worker bucket');
@@ -21,8 +35,10 @@ const riskyWords = wordTable('delete remove merge push fork repo repository bran
 const writeWords = wordTable('comment issue review label discussion note reply reaction notification ticket task todo conversation');
 /**
  * Classifies a tool by MCP annotations (readOnlyHint/destructiveHint) when present, otherwise by name. Unknown writes are `full`.
- * `files` is given for connectors confined to the calling bot's workspace: a tool that names an output file or folder is never
- * `read`, and a write without risky words is `write` because its effects stay in that workspace.
+ * `files` is given for connectors confined to the calling bot's workspace. There a read-verb tool stays `read` even when it names
+ * an output file or folder: it runs on per-call copies and existing workspace files are never replaced (results are copied back
+ * under new names), so its only effect is new result files such as previews. Any other
+ * tool that names an output is never `read`, and a write without risky words is `write` because its effects stay in that workspace.
  */
 export function classifyConnectorTool(tool: { name: string; annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } | null }, files?: { writes: boolean }): ToolAccess {
   const hints = tool.annotations ?? {};
@@ -31,7 +47,8 @@ export function classifyConnectorTool(tool: { name: string; annotations?: { read
   const words = tool.name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
     .map(word => word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word);
   const has = (table: Record<string, true>) => words.some(word => Object.hasOwn(table, word));
-  if (hints.readOnlyHint !== false && (Object.hasOwn(readVerbs, words[0] ?? '') || words.at(-1) === 'read' || words.at(-1) === 'info') && !has(mutatingWords) && !files?.writes) return 'read';
+  const readVerb = Object.hasOwn(readVerbs, words[0] ?? '');
+  if (hints.readOnlyHint !== false && (readVerb || words.at(-1) === 'read' || words.at(-1) === 'info') && !has(mutatingWords) && (!files?.writes || readVerb)) return 'read';
   if (has(riskyWords)) return 'full';
   return has(writeWords) || files ? 'write' : 'full';
 }
@@ -124,6 +141,8 @@ export interface ConnectorInfo {
   owner: string | null;
   /** Permission preset last applied to the tool switches; null when tools were set individually or never preset. */
   preset: ToolPreset | null;
+  /** One-time notice to show until the user dismisses it (`readPresetNotice` when the meaning of `read` changed). */
+  notice?: string;
 }
 export interface SecretInfo {
   id: string;
@@ -244,6 +263,19 @@ export function formatCommandLine(executable: string, args: readonly string[]): 
   return [executable, ...args].map(part => part && /^[A-Za-z0-9_@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'\\''`)}'`).join(' ');
 }
 export interface ConnectorCatalogStatus { catalogId: string; installed: number; connected: number }
+/** Bytes of connector tool schemas one bot may be given up front (Codex gets every schema in its tool list). */
+export const CONNECTOR_SCHEMA_BUDGET = 40_000;
+export interface ConnectorBudget { id: 'bootSpawns' | 'livePerAccount' | 'exposedSchemaBytes'; limit: number; value: number; ok: boolean }
+/** Connector weight on `GET /api/connectors?usage=1`; a budget that is not ok calls for a lazy, cached connector lifecycle. The schema budget is listed only when a Codex bot is in scope. */
+export interface ConnectorUsage {
+  /** Local server processes started while restoring connections at boot. */
+  bootSpawns: number;
+  /** Connector tools and their serialized bytes for the heaviest (or the given) Codex bot; 0 without one. */
+  exposedTools: number;
+  exposedSchemaBytes: number;
+  accounts: { accountId: string; connectorId: string; name: string; label: string; transport: ConnectorInfo['transport']; liveProcesses: number; spawns: number }[];
+  budgets: ConnectorBudget[];
+}
 
 const verifiedAt = '2026-10-26';
 /** Only remote MCP servers whose official documentation states URL and authentication. Never add unverified endpoints. */
@@ -484,9 +516,9 @@ export interface HostConnectorTemplate {
 }
 export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   id: 'kordoc', name: 'kordoc', docsUrl: 'https://github.com/chrisryugj/kordoc',
-  description: 'HWP·HWPX·PDF·Office 문서를 Markdown으로 읽고, 서식 채우기·HWPX 공문서 생성·비교·검수·미리보기 렌더링을 합니다(MIT, npm kordoc 4.24.38). 봇 작업 폴더의 파일만 다룹니다.',
-  command: 'npx', args: ['-y', 'kordoc@4.24.38', 'mcp'], workspaceFiles: true, preset: 'write',
-  instructions: '한글(HWP·HWPX)·PDF·Office 문서를 읽거나 만들 때 씁니다. 파일 경로는 /workspace/... 로 주고, 결과 파일도 /workspace 아래 경로(예: /workspace/reports/결과.hwpx)로 지정하세요.',
+  description: 'HWP·HWPX·PDF·Office 문서를 Markdown으로 읽고, 양식을 채우고(patch_document), 새 HWPX를 쓰고, 비교·검수·미리보기 렌더링을 합니다(MIT, npm kordoc 4.24.56). 봇 작업 폴더의 파일만 다룹니다.',
+  command: 'npx', args: ['-y', 'kordoc@4.24.56', 'mcp'], workspaceFiles: true, preset: 'write',
+  instructions: '한글(HWP·HWPX)·PDF·Office 문서 읽기·양식 채우기·작성·렌더·검수·비교에 씁니다. 파일 경로는 /workspace/... 로 주세요. 양식 채우기: parse_document(keep_layout_tables: true)로 읽고, 맨 위 "[포맷: …]" 줄을 뺀 뒤 표 칸·문구를 고쳐 patch_document로 저장합니다(끝 빈 칸은 keep_trailing_empty_cols: true). 결과는 out/ 같은 폴더에 저장하세요: 받은 원본이나 서류함 결과물(deliverable:<id>)에서 patch_document로 만든 .hwp/.hwpx는 자동으로 서류함 결과물이 되고 돌려주는 deliverable:<id> 참조로 보냅니다. HWP에 문단을 더하거나 지우면 kordoc은 .rewrite.hwpx 대체본을 내는데, 한글에서 표가 늘어나 쪽 수가 몇 배가 되므로 결과물로 쓰지 마세요: .hwp에 문단을 더할 때는 office_fill을 쓰세요. 채운 뒤에는 render_document로 쪽 수가 원본과 같은지 확인하세요(좁은 칸에 긴 값을 넣으면 줄이 늘어 쪽이 넘어갈 수 있습니다).',
 }];
 
 /** Documented `mcpServers` interchange format (Claude Code `.mcp.json` / Claude Desktop style). Never contains credentials. */

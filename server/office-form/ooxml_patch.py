@@ -1077,6 +1077,8 @@ def _pptx_fill(path: str, out: str, edits: list[dict]) -> dict:
                             cnt += t.text.count(find)
                             t.text = t.text.replace(find, rep)
                             dirty.add(part)
+                if not cnt:
+                    raise ValueError(f"replace: {find!r} not found")
                 applied.append({"id": None, "op": op, "lines": [rep], "font": None, "box": None,
                                 "lineSpacing": None, "count": cnt})
                 expect = [t.replace(find, rep) for t in expect]
@@ -1940,6 +1942,8 @@ def _xlsx_fill(path: str, out: str, edits: list[dict]) -> dict:
                 if not find:
                     raise ValueError("replace needs a non-empty 'find'")
                 cnt, parts = w.replace_all(find, rep)
+                if not cnt:
+                    raise ValueError(f"replace: {find!r} not found")
                 touched |= parts
                 applied.append({"id": None, "op": op, "lines": [rep], "font": None, "box": None,
                                 "lineSpacing": None, "count": cnt})

@@ -105,6 +105,12 @@ npm run computer:build
 npm run desktop
 ```
 
+### 데이터 위치
+
+- **서류함** `~/Documents/My-bot`(Windows `문서\My-bot`): 요청마다 `YYYY-MM/MM-DD 제목/` 폴더가 생기고 그 안에 `받은 파일`·`결과물`·`요청.md`가 쌓입니다. 앱만 쓰는 폴더이며, 봇을 지워도 남습니다. 문서 폴더가 iCloud에 있으면 파일이 내려받아질 때까지 잠시 기다릴 수 있습니다. 처음 실행할 때 macOS가 문서 폴더 접근을 물으면 허용하세요.
+- **앱 데이터** `~/Library/Application Support/My-bot/data`(Windows `%APPDATA%\My-bot\data`): 대화·봇 작업 폴더·설정. 예전 저장소 안 `.agent-desk`는 처음 시작할 때 자동으로 옮겨지고 `.agent-desk.migrated-<시각>`으로 남습니다.
+- **복구**: 앱을 끄고 `npx tsx server/storage-migration-cli.ts --legacy <.agent-desk> --data <앱 데이터> --cabinet <서류함> --dry-run`으로 옮기기를 미리 확인합니다. 자세한 내용은 [docs/TECHNICAL.md](docs/TECHNICAL.md)의 "동작 및 저장".
+
 <br>
 
 ## English
@@ -192,6 +198,12 @@ npm run runner:build
 npm run computer:build
 npm run desktop
 ```
+
+### Where files live
+
+- **Cabinet** `~/Documents/My-bot` (Windows `Documents\My-bot`): one `YYYY-MM/MM-DD title/` folder per request with `받은 파일` (received), `결과물` (results) and `요청.md`. Only the app writes there, and deleting a bot keeps it. With Documents in iCloud, files may take a moment to download. Allow Documents access when macOS asks on first launch.
+- **App data** `~/Library/Application Support/My-bot/data` (Windows `%APPDATA%\My-bot\data`): conversations, bot workspaces, settings. An old in-repo `.agent-desk` is moved there on first start and kept as `.agent-desk.migrated-<time>`.
+- **Recovery**: quit the app and preview a move with `npx tsx server/storage-migration-cli.ts --legacy <.agent-desk> --data <app data> --cabinet <cabinet> --dry-run`. Details: "동작 및 저장" in [docs/TECHNICAL.md](docs/TECHNICAL.md).
 
 <br>
 
