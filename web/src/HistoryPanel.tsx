@@ -1,0 +1,117 @@
+import { useEffect, useState } from 'react';
+import { historySourceLabels, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../../shared/agent-history';
+import { Icon } from './Icon';
+import MessageMarkdown from './MessageMarkdown';
+import type { Translate } from './shell-locale';
+import { api, errorMessage } from './use-session';
+import './history-panel.css';
+
+const PAGE = 50;
+const formatTime = (value: string, t: Translate) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(t('ko-KR', 'en-US'), { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+const json = (body: unknown): RequestInit => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+/** Settings › 지난 대화 기록: turn local Claude Code / Codex session indexing on or off, then search and read past sessions. */
+export function HistoryPanel({ t }: { t: Translate }) {
+  const [sources, setSources] = useState<HistorySourceStatus[] | null>(null);
+  const [busy, setBusy] = useState<HistorySource | 'sync' | null>(null);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<HistorySource | ''>('');
+  const [list, setList] = useState<{ sessions: HistorySessionSummary[]; hasMore: boolean } | null>(null);
+  const [open, setOpen] = useState<HistorySessionDetail | null>(null);
+  const enabled = sources?.some(source => source.enabled) ?? false;
+
+  useEffect(() => { void api<{ sources: HistorySourceStatus[] }>('/api/history/sources').then(result => setSources(result.sources)).catch(cause => setError(errorMessage(cause))); }, []);
+  const load = async (offset: number, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset), ...(query.trim() ? { q: query.trim() } : {}), ...(filter ? { source: filter } : {}) });
+    const result = await api<{ sessions: HistorySessionSummary[]; hasMore: boolean }>(`/api/history/sessions?${params}`, { signal });
+    setList(current => offset && current ? { sessions: [...current.sessions, ...result.sessions], hasMore: result.hasMore } : result);
+  };
+  useEffect(() => {
+    if (!enabled) { setList(null); return; }
+    const controller = new AbortController();
+    const timer = setTimeout(() => { void load(0, controller.signal).catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); }); }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [enabled, query, filter, sources]);
+
+  const toggle = async (source: HistorySourceStatus, on: boolean) => {
+    if (on && !window.confirm(t(
+      `${source.label}의 지난 세션을 모두 읽어 이 앱에 색인합니다. 모든 프로젝트의 대화가 포함되며, 켜 둔 동안 봇도 검색할 수 있습니다(봇별로 끌 수 있음). 원본이 지워져도 색인은 남고, 끄면 색인을 지웁니다.`,
+      `This reads every past ${source.label} session and indexes it in this app. It includes conversations from all projects, and bots can search it while on (switchable per bot). The index outlives deleted originals and is erased when turned off.`,
+    ))) return;
+    setBusy(source.id); setError('');
+    try { setSources((await api<{ sources: HistorySourceStatus[] }>(`/api/history/sources/${source.id}`, json({ enabled: on }))).sources); setOpen(null); }
+    catch (cause) { setError(errorMessage(cause)); } finally { setBusy(null); }
+  };
+  const refresh = async () => {
+    setBusy('sync'); setError('');
+    try { setSources((await api<{ sources: HistorySourceStatus[] }>('/api/history/sync', { method: 'POST' })).sources); }
+    catch (cause) { setError(errorMessage(cause)); } finally { setBusy(null); }
+  };
+  const show = async (id: string, offset = 0) => {
+    setError('');
+    try {
+      const detail = await api<HistorySessionDetail>(`/api/history/sessions/${encodeURIComponent(id)}?offset=${offset}&limit=200`);
+      setOpen(current => offset && current ? { ...detail, messages: [...current.messages, ...detail.messages] } : detail);
+    } catch (cause) { setError(errorMessage(cause)); }
+  };
+
+  if (open) {
+    const { session } = open;
+    return <section className="native-panel history-panel" aria-label={t('지난 대화', 'Past session')}>
+      <div className="history-head">
+        <button type="button" className="gk-icon-button" onClick={() => setOpen(null)} aria-label={t('목록으로', 'Back to list')} title={t('목록으로', 'Back to list')}><Icon name="arrow-left" size={16} /></button>
+        <div><strong className="history-title">{session.title}</strong><small>{historySourceLabels[session.source]} · {session.cwd || t('폴더 정보 없음', 'No folder')}{session.branch ? ` · ${session.branch}` : ''} · {formatTime(session.updatedAt, t)}</small></div>
+      </div>
+      {error && <p role="alert" className="native-error">{error}</p>}
+      <ol className="history-messages">
+        {open.messages.map((message, index) => <li key={index} className={message.role}>
+          <small>{message.role === 'user' ? t('사용자', 'User') : historySourceLabels[session.source]}{message.at ? ` · ${formatTime(message.at, t)}` : ''}</small>
+          {message.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={message.text} t={t} /> : <div className="message-content message-text">{message.text}</div>}
+        </li>)}
+      </ol>
+      {open.messages.length < open.total && <button type="button" onClick={() => void show(session.id, open.messages.length)}>{t(`더 보기 (${open.total - open.messages.length}개 남음)`, `Show more (${open.total - open.messages.length} left)`)}</button>}
+    </section>;
+  }
+
+  return <section className="native-panel history-panel" aria-label={t('지난 대화 기록', 'Past sessions')}>
+    <p>{t('이 컴퓨터에서 Claude Code·Codex로 나눈 지난 세션을 읽기 전용으로 모아 찾아봅니다. 켠 출처만 처음에 한 번 모두 읽고, 그 뒤에는 새로 추가된 부분만 읽습니다. 기본적으로 Claude Code는 30일이 지난 세션 파일을 지우지만 이미 색인한 내용은 남습니다. 일반 Claude 채팅처럼 서버에만 있는 대화는 포함되지 않습니다.', 'Collects past Claude Code and Codex sessions from this computer, read-only. A source is read in full once when turned on; later only appended parts are read. Claude Code deletes session files after 30 days by default, but indexed sessions remain. Server-only chats (such as regular Claude chats) are not included.')}</p>
+    {error && <p role="alert" className="native-error">{error}</p>}
+    {!sources ? <p role="status">{t('불러오는 중…', 'Loading…')}</p> : <div className="gk-card product-toggles">
+      {sources.map(source => <label key={source.id}>
+        <span>
+          <strong>{source.label} {source.enabled && <span className="gk-badge ok">{t(`세션 ${source.sessions}개`, `${source.sessions} sessions`)}</span>}{!source.exists && <span className="gk-badge">{t('기록 폴더 없음', 'No folder')}</span>}</strong>
+          <small><code>{source.root}</code>{source.syncedAt ? ` · ${t('마지막 확인', 'Checked')} ${formatTime(source.syncedAt, t)}` : ''}</small>
+          {source.error && <small className="history-error">{source.error}</small>}
+        </span>
+        <input type="checkbox" checked={source.enabled} disabled={busy !== null} onChange={event => void toggle(source, event.target.checked)} />
+      </label>)}
+    </div>}
+    {busy && busy !== 'sync' && <p role="status">{t('세션 파일을 읽는 중…', 'Reading session files…')}</p>}
+    {enabled && <>
+      <div className="native-actions">
+        <label>{t('검색', 'Search')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('제목, 폴더, 대화 내용 (띄어 쓴 단어 모두 포함)', 'Title, folder or text (all words)')} /></label>
+        <label>{t('출처', 'Source')}<select value={filter} onChange={event => setFilter(event.target.value as HistorySource | '')}>
+          <option value="">{t('전체', 'All')}</option>
+          {sources?.filter(source => source.enabled).map(source => <option key={source.id} value={source.id}>{source.label}</option>)}
+        </select></label>
+        <button type="button" onClick={() => void refresh()} disabled={busy !== null}><Icon name="refresh" size={14} /> {t('새로 읽기', 'Refresh')}</button>
+      </div>
+      {!list ? <p role="status">{t('불러오는 중…', 'Loading…')}</p> : !list.sessions.length ? <p className="gk-empty">{query.trim() ? t('찾는 세션이 없습니다.', 'No matching sessions.') : t('색인된 세션이 없습니다.', 'No indexed sessions.')}</p> : <ul className="history-list">
+        {list.sessions.map(session => <li key={session.id}><button type="button" onClick={() => void show(session.id)}>
+          <strong>{session.title}</strong>
+          <small>
+            <span className="gk-badge">{historySourceLabels[session.source]}</span>
+            {session.missing && <span className="gk-badge warn" title={t('원본 파일은 지워졌고 색인한 사본만 남아 있습니다.', 'The original file was deleted; the indexed copy remains.')}>{t('원본 삭제됨', 'Original deleted')}</span>}
+            {formatTime(session.updatedAt, t)} · {t(`메시지 ${session.messageCount}개`, `${session.messageCount} messages`)} · {session.cwd}
+          </small>
+          {session.snippet && <span className="history-snippet">{session.snippet}</span>}
+        </button></li>)}
+      </ul>}
+      {list?.hasMore && <button type="button" onClick={() => void load(list.sessions.length).catch(cause => setError(errorMessage(cause)))}>{t('더 보기', 'Show more')}</button>}
+    </>}
+  </section>;
+}

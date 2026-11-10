@@ -32,6 +32,7 @@ import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from '
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
+import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
 import { installSlack } from './slack.js';
 import { installOnePassword } from './onepassword.js';
@@ -390,7 +391,7 @@ const services: FeatureService[] = [
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource }),
-  installOfficeForm(context), cabinet,
+  installOfficeForm(context), cabinet, installAgentHistory(context),
   installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
     cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) }),
 ];

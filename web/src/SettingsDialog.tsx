@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Health } from '../../shared/types';
 import type { ProductBot } from '../../shared/product';
 import { ApprovalPanel } from './ApprovalPanel';
+import { HistoryPanel } from './HistoryPanel';
 import { HostPanel } from './HostPanel';
 import { Icon, type IconName } from './Icon';
 import { NativeAppsPanel } from './NativeAppsPanel';
@@ -13,7 +14,7 @@ import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
 import './grok-panels.css';
 
-export type SettingsPage = 'general' | 'setup' | 'notifications' | 'approvals' | 'vault' | 'apps' | 'voice' | 'host' | 'usage' | 'accounts';
+export type SettingsPage = 'general' | 'setup' | 'notifications' | 'approvals' | 'vault' | 'apps' | 'voice' | 'host' | 'history' | 'usage' | 'accounts';
 export const settingsPages: { id: SettingsPage; ko: string; en: string; icon: IconName }[] = [
   { id: 'general', ko: '일반', en: 'General', icon: 'settings-gear' },
   { id: 'setup', ko: '준비 상태', en: 'Readiness', icon: 'check-circle' },
@@ -23,6 +24,7 @@ export const settingsPages: { id: SettingsPage; ko: string; en: string; icon: Ic
   { id: 'apps', ko: '이 Mac의 앱', en: 'This Mac — Apps', icon: 'display' },
   { id: 'voice', ko: '음성', en: 'Voice', icon: 'mic' },
   { id: 'host', ko: '로컬 파일과 명령', en: 'Local files & commands', icon: 'terminal-rectangle' },
+  { id: 'history', ko: '지난 대화 기록', en: 'Past agent sessions', icon: 'history' },
   { id: 'usage', ko: '사용량 및 업데이트', en: 'Usage & updates', icon: 'chart-bars' },
   { id: 'accounts', ko: '계정', en: 'Accounts', icon: 'account' },
 ];
@@ -79,6 +81,7 @@ function SettingsSheet({ onClose, initialPage, sessionId, health, onAccounts, t 
         {page === 'approvals' && (botId ? <ApprovalPanel key={botId} sessionId={botId} /> : <p className="gk-empty">{t('봇을 만들면 승인 정책을 설정할 수 있습니다.', 'Create a bot to configure approval policies.')}</p>)}
         {page === 'vault' && <SecretsPanel sessionId={sessionId ?? undefined} />}
         {page === 'setup' && <SetupPanel t={t} onAccounts={onAccounts} />}
+        {page === 'history' && <HistoryPanel t={t} />}
         {page === 'apps' && <NativeAppsPanel key={botId} sessionId={botId || null} t={t} />}
         {page === 'host' && (botId ? <HostPanel key={botId} sessionId={botId} /> : <p className="gk-empty">{t('봇을 만들면 호스트 접근을 요청할 수 있습니다.', 'Create a bot to request host access.')}</p>)}
         {page === 'accounts' && <section className="settings-accounts" aria-label={t('계정', 'Accounts')}>

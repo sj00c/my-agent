@@ -1,0 +1,22 @@
+.history-panel > p { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.history-panel code { overflow-wrap: anywhere; font-size: 11px; }
+.history-panel .product-toggles > label > span { min-width: 0; }
+.history-panel .product-toggles strong { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.history-error { color: var(--sand-danger-text); }
+.history-list { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.history-list li { min-width: 0; }
+.gk .history-panel .history-list button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; width: 100%; min-width: 0; white-space: normal; padding: 10px 12px; border: 0; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-primary); text-align: left; cursor: pointer; }
+.gk .history-panel .history-list button:hover { background: var(--sand-fill-tertiary); }
+.history-list strong { overflow: hidden; font-size: 13px; font-weight: var(--sand-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.history-list small { display: block; color: var(--sand-text-tertiary); font-size: 11px; line-height: 20px; overflow-wrap: anywhere; }
+.history-list .gk-badge { height: 18px; margin-right: 6px; font-size: 10px; vertical-align: middle; }
+.history-snippet { color: var(--sand-text-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.history-head { display: flex; align-items: flex-start; gap: 10px; }
+.history-head > div { display: grid; gap: 4px; min-width: 0; }
+.history-title { font-size: 15px; font-weight: var(--sand-font-weight-medium); overflow-wrap: anywhere; }
+.history-head small { color: var(--sand-text-tertiary); font-size: 11px; overflow-wrap: anywhere; }
+.history-messages { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.history-messages li { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); }
+.history-messages li.user { background: var(--sand-accent-soft); }
+.history-messages small { color: var(--sand-text-tertiary); font-size: 11px; }
+.history-messages .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }

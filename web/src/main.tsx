@@ -18,6 +18,7 @@ import './product-panels.css';
 import './computer-panel.css';
 import './connectors.css';
 import './cabinet.css';
+import './history-panel.css';
 import './google-panel.css';
 import './dooray-panel.css';
 import './grok-panels.css';
