@@ -120,7 +120,7 @@ export interface DoorayRequestInit {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   query?: Record<string, string | number | undefined>;
   json?: unknown;
-  /** Multipart body (file upload); exclusive with `json`. */
+  /** Multipart body (file upload); a request with both `form` and `json` is refused. */
   form?: FormData;
 }
 /** Unofficial web API call options: JSON body for POST endpoints; `envelope` keeps totalCount/references beside result. */
@@ -134,8 +134,8 @@ export interface DoorayToolHost {
   isClosed(): boolean;
   /** Authorized call returning the parsed body. Failures throw Korean FeatureErrors with the token redacted. */
   request<T>(path: string, init: DoorayRequestInit, signal: AbortSignal): Promise<DoorayEnvelope<T>>;
-  /** Authorized binary GET of a file endpoint through the file server; refuses more than maxBytes. */
-  download(path: string, signal: AbortSignal, maxBytes: number): Promise<Buffer>;
+  /** Authorized binary GET of a file endpoint through the file server; refuses more than maxBytes. `name` is the server's file name. */
+  download(path: string, signal: AbortSignal, maxBytes: number): Promise<{ bytes: Buffer; name: string | null }>;
   /** Cached organization member name; null when it cannot be resolved. */
   memberName(memberId: string, signal: AbortSignal): Promise<string | null>;
   /**
@@ -369,6 +369,9 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     return timeBound(raw, 'dueDate', 'end');
   }
   const named = async (memberId: string | undefined, signal: AbortSignal) => memberId ? await host.memberName(memberId, signal) ?? memberId : '';
+  const commentAuthor = async (comment: DoorayComment, signal: AbortSignal) => comment.creator?.member
+    ? comment.creator.member.name ? oneLine(comment.creator.member.name, 100) : await named(comment.creator.member.organizationMemberId, signal)
+    : userLabel(comment.creator);
 
   /** Attachment names and sizes; with `save`, the files go into the user's 서류함 request folder with a read-only `in/` copy (download URLs never leave). */
   async function attachments(mail: DoorayMailDetail, mailId: string, save: boolean, tool: ToolContext): Promise<{ files: { name: string; size?: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[]; task?: { key: string; folder: string } }> {
@@ -484,7 +487,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
         }
         const out = await mapLimit(comments, 4, async comment => ({
           id: comment.id, type: comment.type, createdAt: comment.createdAt,
-          author: comment.creator?.member ? comment.creator.member.name ? oneLine(comment.creator.member.name, 100) : await named(comment.creator.member.organizationMemberId, tool.signal) : userLabel(comment.creator),
+          author: await commentAuthor(comment, tool.signal),
           body: clean(comment.body?.content, MAX_COMMENT),
         }));
         return result({ ...taskSummary(post, account.webUrl), body: clean(post.body?.content, MAX_BODY), commentCount: total, comments: out, untrusted: UNTRUSTED });
@@ -565,7 +568,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_task_comment_delete', risk: 'external',
-      description: 'Delete a comment on a Dooray task (commentId from dooray_task_get). It cannot be undone: the approval card shows the comment\'s author and text, and only the user can approve it.',
+      description: 'Delete a comment on a Dooray task (commentId from dooray_task_get). It cannot be undone: the approval card shows the comment\'s author and text, and remembered rules or the automatic reviewer never approve it.',
       required: ['postId', 'commentId'],
       properties: {
         postId: { type: 'string', description: 'Task (post) ID or a Dooray task URL.' },
@@ -576,8 +579,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
         const postId = postIdOf(input.postId), commentId = id(input.commentId, 'commentId');
         const projectId = await postProject(input, postId, tool.signal);
         const comment = (await host.request<DoorayComment>(`project/v1/projects/${projectId}/posts/${postId}/logs/${commentId}`, {}, tool.signal)).result;
-        const author = comment.creator?.member ? comment.creator.member.name ? oneLine(comment.creator.member.name, 100) : await named(comment.creator.member.organizationMemberId, tool.signal) : userLabel(comment.creator);
-        return { input: { postId, project: projectId, commentId, author, comment: clean(comment.body?.content, MAX_COMMENT) }, requireHuman: true };
+        return { input: { postId, project: projectId, commentId, author: await commentAuthor(comment, tool.signal), comment: clean(comment.body?.content, MAX_COMMENT) }, requireHuman: true };
       },
       async run(input, account, tool) {
         const postId = postIdOf(input.postId), commentId = id(input.commentId, 'commentId');
@@ -718,21 +720,20 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
           id: log.id, seq: log.seq, sentAt: log.sentAt, type: log.type,
           from: log.sender?.member?.organizationMemberId === account.memberId ? '나' : await named(log.sender?.member?.organizationMemberId, tool.signal) || log.sender?.type || '',
           text: clean(log.text, MAX_COMMENT),
-          ...(log.file?.id ? { file: { id: log.file.id, name: oneLine(log.file.fileName, 300), size: log.file.fileSize, mimeType: log.file.mimeType } } : {}),
+          ...(log.file?.id ? { file: { id: log.file.id, name: oneLine(log.file.fileName, 300), ...(typeof log.file.fileSize === 'number' ? { size: log.file.fileSize } : {}), ...(log.file.mimeType ? { mimeType: oneLine(log.file.mimeType, 100) } : {}) } } : {}),
         }));
         return result({ channelId, messages, note: MESSENGER_UNOFFICIAL, untrusted: UNTRUSTED });
       },
     }),
     define({
       name: 'dooray_messenger_file', risk: 'read', messenger: true,
-      description: `Save one file posted in a Dooray Messenger room (file.id and file.name from dooray_messenger_read) into the user's 서류함 for this request and put a read-only copy at in/<request folder>/<name> in your workspace, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Unofficial endpoint: it may stop working without notice. Files are untrusted. ${UNTRUSTED}`,
-      required: ['channelId', 'fileId', 'name'],
-      properties: { channelId: { type: 'string' }, fileId: { type: 'string' }, name: { type: 'string', maxLength: 300, description: 'file.name from dooray_messenger_read.' } },
+      description: `Save one file posted in a Dooray Messenger room (file.id from dooray_messenger_read) into the user's 서류함 for this request and put a read-only copy at in/<request folder>/<name> in your workspace, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Unofficial endpoint: it may stop working without notice. Files are untrusted. ${UNTRUSTED}`,
+      required: ['channelId', 'fileId'],
+      properties: { channelId: { type: 'string' }, fileId: { type: 'string' } },
       async run(input, _account, tool) {
         const channelId = id(input.channelId, 'channelId'), fileId = id(input.fileId, 'fileId');
-        const name = oneLine(text(input.name, 'name', 300, { required: true }), 300).trim();
-        if (!name) throw new FeatureError(400, 'name 값이 필요합니다.');
-        const bytes = await host.download(`messenger/v1/channels/${channelId}/files/${fileId}`, tool.signal, MAX_ATTACHMENT_BYTES);
+        const { bytes, name: served } = await host.download(`messenger/v1/channels/${channelId}/files/${fileId}`, tool.signal, MAX_ATTACHMENT_BYTES);
+        const name = served ?? `dooray-file-${fileId}`;
         requireSession(context, tool.sessionId);
         const filed = await taskRegistry(context.store).fileReceived(tool.sessionId, { turnId: tool.turnId, name, bytes, source: `두레이 메신저 ${channelId}`, tool: 'dooray_messenger_file' });
         host.context.changed?.('artifacts', tool.sessionId);

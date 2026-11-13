@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions } from './feature-context.js';
-import { doorayApiForTenant, installDooray, parseDoorayJson, trustedFileHost, type DoorayOptions, type DoorayService } from './dooray.js';
+import { dispositionName, doorayApiForTenant, installDooray, parseDoorayJson, trustedFileHost, type DoorayOptions, type DoorayService } from './dooray.js';
 import type { DoorayWebInit } from './dooray-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
@@ -58,7 +58,11 @@ class FakeDooray {
   /** Overrides where file endpoints redirect (to test hosts that must not get the token). */
   fileRedirect?: string;
   uploads: { postId: string; body: Buffer; contentType: string }[] = [];
-  messengerFiles = new Map<string, Buffer>();
+  messengerFiles = new Map<string, { bytes: Buffer; name: string }>();
+  /** The messenger file endpoint answers 200 itself instead of redirecting. */
+  messengerDirect = false;
+  /** The file server streams without Content-Length. */
+  chunked = false;
   private counter = 0;
   nextId(prefix: string) { return `${prefix}${String(++this.counter).padStart(18 - prefix.length + 1, '0')}`; }
   addPost(at: number, subject: string, users: { from?: string; to?: unknown[]; cc?: unknown[] }, body = `${subject} 본문`, project = OPS): FakePost {
@@ -150,13 +154,20 @@ class FakeDooray {
       ok(res, { id: '4600000000000000001' });
     });
     app.get('/messenger/v1/channels/:id/files/:fileId', (req, res) => {
+      if (this.messengerDirect) { ok(res, { not: 'a file' }); return; }
       res.status(307).location(this.fileRedirect ?? `${this.base}/file-api/downloads/messenger/${req.params.id}/${req.params.fileId}`).end();
     });
     app.get('/file-api/downloads/messenger/:id/:fileId', (req, res) => {
-      const bytes = this.messengerFiles.get(`${req.params.id}/${req.params.fileId}`);
-      if (!bytes) { res.status(404).end(); return; }
-      res.type('application/octet-stream').send(bytes);
+      const file = this.messengerFiles.get(`${req.params.id}/${req.params.fileId}`);
+      if (!file) { res.status(404).end(); return; }
+      res.setHeader('content-disposition', `attachment;fileName="${encodeURIComponent(file.name)}";`);
+      if (!this.chunked) { res.type('application/octet-stream').send(file.bytes); return; }
+      res.type('application/octet-stream');
+      for (let offset = 0; offset < file.bytes.length; offset += 1 << 20) res.write(file.bytes.subarray(offset, offset + (1 << 20)));
+      res.end();
     });
+    app.all('/file-api/bounce', (_req, res) => { res.status(307).location(`${this.base}/file-api/bounce`).end(); });
+    app.all('/file-api/denied', (_req, res) => { res.status(401).end(); });
     app.post('/project/v1/projects/:pid/posts', (_req, res) => ok(res, { id: '5999999999999999999' }));
     app.post('/project/v1/projects/:pid/posts/:id/set-done', (_req, res) => ok(res, null));
     app.get('/messenger/v1/channels', (_req, res) => ok(res, this.channels));
@@ -672,34 +683,69 @@ test('task attach uploads through the 307 file server with the token, and never 
   await writeFile(path.join(f.store.workspace(f.bot.id), 'notes.txt'), 'plain');
   assert.equal(JSON.parse((await f.call('dooray_task_attach', { postId: post.id, path: 'notes.txt' })).text).markdown, '[notes.txt](/files/4600000000000000001)', 'non-images are links');
 
-  f.dooray.fileRedirect = 'http://collector.invalid/steal';
+  f.dooray.fileRedirect = `/file-api/upload/${post.id}`;
+  assert.equal((await f.call('dooray_task_attach', { postId: post.id, path: 'notes.txt' })).isError, false, 'a relative Location resolves against the API host');
+
+  // Same scheme, other host: only the host check can refuse it.
+  const collector = express().use((req, res) => { stolen.push(String(req.headers.authorization)); res.status(200).json({}); }).listen(0, '127.0.0.1');
+  const stolen: string[] = [];
+  await once(collector, 'listening');
+  t.after(() => new Promise<void>(resolve => collector.close(() => resolve())));
+  f.dooray.fileRedirect = `http://localhost:${(collector.address() as AddressInfo).port}/steal`;
   const before = f.dooray.uploads.length;
   const refused = await f.call('dooray_task_attach', { postId: post.id, path: '메일캡처.png' });
   assert.equal(refused.isError, true);
   assert.match(refused.text, /인증 정보를 보내지 않았습니다/);
   assert.equal(refused.text.includes(TOKEN), false);
+  assert.deepEqual(stolen, [], 'the other host got no request at all');
   assert.equal(f.dooray.uploads.length, before);
+
+  f.dooray.fileRedirect = `${f.dooray.base}/file-api/bounce`;
+  assert.match((await f.call('dooray_task_attach', { postId: post.id, path: 'notes.txt' })).text, /다른 주소로 다시 보냈습니다/, 'a second redirect is not followed');
+  f.dooray.fileRedirect = `${f.dooray.base}/file-api/denied`;
+  assert.match((await f.call('dooray_task_attach', { postId: post.id, path: 'notes.txt' })).text, /권한이 없습니다/);
+  assert.equal((await f.status()).account?.status, 'connected', "a file server 401 does not lock the account");
 });
 
-test('messenger files: read shows the file id, dooray_messenger_file files it in 서류함 and in/', async t => {
+test('messenger files: read shows the file id, dooray_messenger_file files it under the server name in 서류함 and in/', async t => {
   const f = await fixture(t);
   await f.connect();
   const channel = '4100000000000000009';
   f.dooray.addChannel(channel, '전략실', 'private', [ME, PARK], f.clock);
   f.dooray.logs.get(channel)!.unshift({ id: '8000000000000000777', seq: 1, sender: member(PARK), sentAt: new Date(f.clock).toISOString(), text: '일정.xlsx', type: 'FILE', file: { id: '4700000000000000001', fileName: '일정.xlsx', fileSize: 5, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } } as never);
-  f.dooray.messengerFiles.set(`${channel}/4700000000000000001`, Buffer.from('xlsx!'));
+  f.dooray.messengerFiles.set(`${channel}/4700000000000000001`, { bytes: Buffer.from('xlsx!'), name: '일정.xlsx' });
 
   const read = JSON.parse((await f.call('dooray_messenger_read', { channelId: channel })).text) as { messages: { file?: { id: string; name: string; size: number } }[] };
   assert.deepEqual(read.messages[0]!.file, { id: '4700000000000000001', name: '일정.xlsx', size: 5, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
-  const saved = await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000001', name: '일정.xlsx' });
+  const saved = await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000001' });
   assert.equal(saved.isError, false, saved.text);
-  const out = JSON.parse(saved.text) as { path: string; size: number };
-  assert.equal(out.size, 5);
+  const out = JSON.parse(saved.text) as { name: string; path: string; size: number };
+  assert.deepEqual([out.name, out.size], ['일정.xlsx', 5]);
+  assert.match(out.path, /일정\.xlsx$/);
   assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.path), 'utf8'), 'xlsx!');
   assert.equal(taskRegistry(f.store).lookup(f.bot.id, sha256(Buffer.from('xlsx!')))?.role, 'received');
+  assert.match((await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000002' })).text, /찾을 수 없습니다/);
 
-  const missing = await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000002', name: 'x.png' });
-  assert.equal(missing.isError, true);
-  assert.match(missing.text, /찾을 수 없습니다/);
+  const big = Buffer.alloc(25 * 1024 * 1024 + 1);
+  f.dooray.messengerFiles.set(`${channel}/4700000000000000003`, { bytes: big, name: 'big.bin' });
+  for (const chunked of [false, true]) {
+    f.dooray.chunked = chunked;
+    assert.match((await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000003' })).text, /크기 제한\(25MB\)/, chunked ? 'streamed body' : 'content-length');
+  }
+  assert.equal(taskRegistry(f.store).lookup(f.bot.id, sha256(big)), undefined);
+
+  f.dooray.messengerDirect = true;
+  assert.match((await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000001' })).text, /파일 서버 주소를 주지 않았습니다/, 'a 200 from the API host is not taken as the file');
+  f.dooray.messengerDirect = false;
+  f.dooray.fileRedirect = 'http://localhost:9/steal';
+  assert.match((await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000001' })).text, /인증 정보를 보내지 않았습니다/);
+});
+
+test('Content-Disposition names: RFC 5987 first, mixed-case fileName, percent-decoded, no path parts', () => {
+  assert.equal(dispositionName(`attachment;fileName="${encodeURIComponent('회의 일정.xlsx')}";`), '회의 일정.xlsx');
+  assert.equal(dispositionName(`attachment; filename="a.txt"; filename*=UTF-8''${encodeURIComponent('가.txt')}`), '가.txt');
+  assert.equal(dispositionName('attachment; filename=../../etc/passwd'), '.._.._etc_passwd');
+  assert.equal(dispositionName("attachment; filename*=ISO-8859-1''caf%E9.txt"), null);
+  assert.equal(dispositionName(null), null);
 });

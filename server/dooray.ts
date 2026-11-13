@@ -26,6 +26,28 @@ const NETWORK = '두레이 서버에 연결할 수 없습니다. 인터넷 연�
 const NOT_CONNECTED = '연결된 두레이 계정이 없습니다. 플러그인 → 두레이에서 인증 토큰을 등록하세요.';
 /** File uploads and downloads move up to 25 MB, so they get longer than the 60 s of a JSON call. */
 const FILE_TIMEOUT_MS = 180_000;
+const CANCELLED = '두레이 요청이 취소되었습니다.';
+/** Why a fetch or body read stopped: the caller or app cancelled, the deadline passed, or the network failed. */
+const interrupted = (call: AbortSignal, deadline: AbortSignal) =>
+  call.aborted ? new FeatureError(409, CANCELLED) : deadline.aborted ? new FeatureError(504, '두레이가 제한 시간 안에 응답하지 않았습니다. 잠시 후 다시 시도하세요.') : new FeatureError(502, NETWORK);
+/** A Dooray `resultMessage` fit for an error shown to the bot: token redacted, `+` as space, one line. */
+const resultMessage = (body: DoorayEnvelope<unknown> | null, secret: string) =>
+  maskToolText(redactSecrets(String(body?.header?.resultMessage ?? '').replace(/\+/g, ' '), [secret])).replace(/\s+/g, ' ').trim().slice(0, 300);
+/**
+ * The file name of a Content-Disposition header: `filename*=UTF-8''…` first, else `filename="…"`/`fileName=…` (the key is
+ * mixed-case on Dooray's file server, dooray-cli ADR-067/072), percent-decoded and NFC. Null when absent or not decodable.
+ */
+export function dispositionName(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*([\w-]+)''([^;]+)/i.exec(header);
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
+  const raw = extended ? extended[2]!.trim() : plain ? (plain[1] ?? plain[2] ?? '').trim() : '';
+  if (extended && !/^utf-8$/i.test(extended[1]!)) return null;
+  let name: string;
+  try { name = decodeURIComponent(raw); } catch { name = raw; }
+  name = oneLine(name.normalize('NFC'), 300).replace(/[/\\]/g, '_').trim();
+  return name && name !== '.' && name !== '..' ? name : null;
+}
 
 /**
  * Whether the Authorization header may follow a file endpoint's 307 to `location` (dooray-cli ADR-074). For an API host
@@ -245,21 +267,17 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   /**
    * One authorized call. File endpoints answer 307 to the file server (`file-api.<domain>`), and a plain redirect would drop
    * the Authorization header and the body, so the 307 is followed once by hand with both, only to a host trusted for this API
-   * address (dooray-cli ADR-015/074). `timeoutMs` bounds the whole exchange.
+   * address (dooray-cli ADR-015/074). `deadline` covers both hops and, for a download, reading the body.
    */
-  async function send(target: URL, base: URL, secret: string, init: { method: string; headers: Record<string, string>; body?: string | FormData }, signal: AbortSignal, timeoutMs: number): Promise<Response> {
-    const call = AbortSignal.any([signal, lifetime.signal]);
+  async function send(target: URL, base: URL, secret: string, init: { method: string; headers: Record<string, string>; body?: string | FormData }, call: AbortSignal, deadline: AbortSignal): Promise<{ response: Response; fileServer: boolean }> {
     const exchange = async (url: URL) => {
       try {
-        return await fetcher(url, { ...init, headers: { Authorization: `dooray-api ${secret}`, ...init.headers }, redirect: 'manual', signal: AbortSignal.any([call, AbortSignal.timeout(timeoutMs)]) });
-      } catch {
-        if (call.aborted) throw new FeatureError(409, '두레이 요청이 취소되었습니다.');
-        throw new FeatureError(502, NETWORK);
-      }
+        return await fetcher(url, { ...init, headers: { Authorization: `dooray-api ${secret}`, ...init.headers }, redirect: 'manual', signal: deadline });
+      } catch { throw interrupted(call, deadline); }
     };
-    await take(call).catch(() => { throw new FeatureError(409, '두레이 요청이 취소되었습니다.'); });
+    await take(call).catch(() => { throw new FeatureError(409, CANCELLED); });
     const first = await exchange(target);
-    if (first.status !== 307) return first;
+    if (first.status !== 307) return { response: first, fileServer: false };
     await first.body?.cancel();
     const location = first.headers.get('location');
     const next = location ? URL.parse(location, target) : null;
@@ -267,55 +285,62 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (!trustedFileHost(next, base)) throw new FeatureError(502, `두레이가 API 주소와 다른 곳(${next.origin})으로 보내서 인증 정보를 보내지 않았습니다.`);
     const second = await exchange(next);
     if (second.status >= 300 && second.status < 400) { await second.body?.cancel(); throw new FeatureError(502, `두레이 파일 서버가 다른 주소로 다시 보냈습니다(HTTP ${second.status}).`); }
-    return second;
+    return { response: second, fileServer: true };
   }
   /** Authorized request; `credentials` checks a token that is not saved yet. Every error message has the token redacted. */
   async function request<T>(path: string, init: DoorayRequestInit, signal: AbortSignal, credentials?: { baseUrl: string; token: string }): Promise<DoorayEnvelope<T>> {
+    if (init.form && init.json !== undefined) throw new FeatureError(500, '두레이 요청에 JSON과 파일을 함께 보낼 수 없습니다.');
     const { secret, target, base } = await authorized(path, init.query, credentials);
-    const redact = (text: string) => maskToolText(redactSecrets(text, [secret])).replace(/\s+/g, ' ').trim().slice(0, 300);
     const headers: Record<string, string> = { Accept: 'application/json', ...(init.json !== undefined ? { 'Content-Type': 'application/json; charset=UTF-8' } : {}) };
     const payload = init.form ?? (init.json !== undefined ? JSON.stringify(init.json) : undefined);
+    const call = AbortSignal.any([signal, lifetime.signal]);
     for (let attempt = 0; ; attempt++) {
-      const call = AbortSignal.any([signal, lifetime.signal]);
       // An upload's response only comes after the whole body is sent, so its bound is the transfer time.
-      const response = await send(target, base, secret, { method: init.method ?? 'GET', headers, ...(payload !== undefined ? { body: payload } : {}) }, signal, init.form ? FILE_TIMEOUT_MS : 60_000);
+      const deadline = AbortSignal.any([call, AbortSignal.timeout(init.form ? FILE_TIMEOUT_MS : 60_000)]);
+      const { response, fileServer } = await send(target, base, secret, { method: init.method ?? 'GET', headers, ...(payload !== undefined ? { body: payload } : {}) }, call, deadline);
       const raw = await response.text().catch(() => '');
       let body: DoorayEnvelope<T> | null = null;
       try { body = raw ? parseDoorayJson(raw.slice(0, 20 * 1024 * 1024)) as DoorayEnvelope<T> : null; } catch { /* Non-JSON error page. */ }
       // An exhausted bucket answers list calls with an empty page while totalCount stays non-zero (dooray-cli ADR-037).
       const throttled = response.status === 429 || response.ok && Array.isArray(body?.result) && !body.result.length && Number(body.totalCount) > 0 && !Number(init.query?.page ?? 0);
       if (throttled) {
-        if (attempt < 2) { try { await delay(1000 * (attempt + 1), undefined, { signal: call }); } catch { throw new FeatureError(409, '두레이 요청이 취소되었습니다.'); } continue; }
+        if (attempt < 2) { try { await delay(1000 * (attempt + 1), undefined, { signal: call }); } catch { throw new FeatureError(409, CANCELLED); } continue; }
         throw new FeatureError(429, '두레이 요청 한도를 넘었습니다. 잠시 후 다시 시도하세요.');
       }
-      const message = redact(String(body?.header?.resultMessage ?? '').replace(/\+/g, ' '));
-      if (!response.ok) throw failure(response.status, message, !!credentials);
+      const message = resultMessage(body, secret);
+      if (!response.ok) throw failure(response.status, message, credentials ? 'new-token' : fileServer ? 'file-server' : 'saved-token');
       if (!body || body.header?.isSuccessful === false) throw new FeatureError(400, `두레이 요청이 거부되었습니다(HTTP ${response.status})${message ? `: ${message}` : '.'}`);
       return body;
     }
   }
-  /** The error for a non-2xx answer; a rejected saved token also marks the account. */
-  function failure(status: number, message: string, checkingNewToken: boolean): FeatureError {
-    if (status === 401) {
-      if (!checkingNewToken) setStatus('auth_failed', TOKEN_REJECTED);
-      return new FeatureError(401, checkingNewToken ? '인증 토큰이 올바르지 않습니다. 두레이 웹 설정 → API → 인증 토큰에서 만든 값을 그대로 붙여 넣으세요.' : TOKEN_REJECTED);
-    }
-    if (status === 403) return new FeatureError(403, `두레이에서 이 항목에 접근할 권한이 없습니다${message ? `: ${message}` : '.'}`);
+  /**
+   * The error for a non-2xx answer. Only the API host rejecting the saved token marks the account: the file server is reached
+   * after the API host accepted the token, so its 401 is about this file.
+   */
+  function failure(status: number, message: string, by: 'saved-token' | 'new-token' | 'file-server'): FeatureError {
+    if (status === 401 && by === 'new-token') return new FeatureError(401, '인증 토큰이 올바르지 않습니다. 두레이 웹 설정 → API → 인증 토큰에서 만든 값을 그대로 붙여 넣으세요.');
+    if (status === 401 && by === 'saved-token') { setStatus('auth_failed', TOKEN_REJECTED); return new FeatureError(401, TOKEN_REJECTED); }
+    if (status === 401 || status === 403) return new FeatureError(403, `두레이에서 이 항목에 접근할 권한이 없습니다${message ? `: ${message}` : '.'}`);
     if (status === 404) return new FeatureError(404, `두레이에서 해당 항목을 찾을 수 없습니다${message ? `: ${message}` : '.'}`);
     if (status === 413) return new FeatureError(413, `두레이가 파일 크기를 받아들이지 않았습니다${message ? `: ${message}` : '.'}`);
     if (status >= 500) return new FeatureError(502, `두레이 서버 오류입니다(HTTP ${status})${message ? `: ${message}` : ''}. 잠시 후 다시 시도하세요.`);
     return new FeatureError(400, `두레이 요청이 거부되었습니다(HTTP ${status})${message ? `: ${message}` : '.'}`);
   }
-  /** Binary GET of a file endpoint (answered through the file server); more than `maxBytes` is refused, not truncated. */
-  async function download(path: string, signal: AbortSignal, maxBytes: number): Promise<Buffer> {
+  /**
+   * Binary GET of a file endpoint, which always answers 307 to the file server (dooray-cli ADR-072); anything else is refused
+   * rather than taken as the file. More than `maxBytes` is refused, not truncated. `name` is the server's Content-Disposition name.
+   */
+  async function download(path: string, signal: AbortSignal, maxBytes: number): Promise<{ bytes: Buffer; name: string | null }> {
     const { secret, target, base } = await authorized(path, undefined);
-    const response = await send(target, base, secret, { method: 'GET', headers: {} }, signal, FILE_TIMEOUT_MS);
+    const call = AbortSignal.any([signal, lifetime.signal]), deadline = AbortSignal.any([call, AbortSignal.timeout(FILE_TIMEOUT_MS)]);
+    const { response, fileServer } = await send(target, base, secret, { method: 'GET', headers: {} }, call, deadline);
     if (!response.ok) {
       const raw = await response.text().catch(() => '');
-      let message = '';
-      try { message = String((parseDoorayJson(raw.slice(0, 64 * 1024)) as DoorayEnvelope<unknown>).header?.resultMessage ?? ''); } catch { /* The file server answers errors without a body. */ }
-      throw failure(response.status, maskToolText(redactSecrets(message, [secret])).replace(/\s+/g, ' ').trim().slice(0, 300), false);
+      let body: DoorayEnvelope<unknown> | null = null;
+      try { body = raw ? parseDoorayJson(raw.slice(0, 64 * 1024)) as DoorayEnvelope<unknown> : null; } catch { /* The file server answers errors without a body. */ }
+      throw failure(response.status, resultMessage(body, secret), fileServer ? 'file-server' : 'saved-token');
     }
+    if (!fileServer) { await response.body?.cancel(); throw new FeatureError(502, `두레이가 파일 서버 주소를 주지 않았습니다(HTTP ${response.status}).`); }
     const tooLarge = () => new FeatureError(413, `파일이 크기 제한(${Math.round(maxBytes / 1024 / 1024)}MB)을 넘습니다.`);
     if (Number(response.headers.get('content-length') ?? 0) > maxBytes) { await response.body?.cancel(); throw tooLarge(); }
     const chunks: Buffer[] = [];
@@ -329,10 +354,9 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       }
     } catch (error) {
       if (error instanceof FeatureError) throw error;
-      if (signal.aborted) throw new FeatureError(409, '두레이 요청이 취소되었습니다.');
-      throw new FeatureError(502, NETWORK);
+      throw interrupted(call, deadline);
     }
-    return Buffer.concat(chunks);
+    return { bytes: Buffer.concat(chunks), name: dispositionName(response.headers.get('content-disposition')) };
   }
   function memberName(memberId: string, signal: AbortSignal): Promise<string | null> {
     let cached = names.get(memberId);

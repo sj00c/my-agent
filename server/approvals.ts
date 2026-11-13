@@ -195,7 +195,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     // requireHuman calls are never allowed by remembered rules, read autopermission, or the automatic reviewer.
     const human = input.requireHuman === true;
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
-    let reason = status === 'pending' ? human ? 'This change runs on this Mac and needs your explicit decision' : 'Awaiting exact-input review' : rule ? 'Exact input rule' : 'Explicit read-only policy';
+    let reason = status === 'pending' ? human ? 'This action needs your explicit decision' : 'Awaiting exact-input review' : rule ? 'Exact input rule' : 'Explicit read-only policy';
     if (status === 'pending' && allowAll()) { status = 'allowed'; reason = 'All actions allowed without asking (global setting)'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
