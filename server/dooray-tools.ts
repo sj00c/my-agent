@@ -7,7 +7,8 @@ import { taskRegistry } from './tasks.js';
 /*
  * Dooray REST tools. Endpoints, request bodies and pitfalls follow the MIT-licensed dooray-cli
  * (https://github.com/jon890/dooray-cli): group assignees (ADR-037), list filters (ADR-064),
- * calendar range limits (ADR-063), messenger channels/logs (ADR-061/066, logs is undocumented).
+ * calendar range limits (ADR-063), messenger channels/logs (ADR-061/066, logs is undocumented), file uploads and downloads
+ * through the 307 file server (ADR-015/074), comment file references (ADR-024), messenger files (ADR-072, undocumented).
  */
 
 const MARKDOWN = 'text/x-markdown';
@@ -15,6 +16,8 @@ const MAX_BODY = 20_000;
 const MAX_SAVED_ATTACHMENTS = 20;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_COMMENT = 4_000;
+/** Uploads Dooray shows as an image when referenced with `![...]` (dooray-cli ADR-024). */
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$/i;
 const MAX_SEND = 10_000;
 const ID = /^\d{1,30}$/;
 const EMAIL = /^[^\s@<>(),;:"\\[\]]{1,64}@[^\s@<>(),;:"\\[\]]{1,253}\.[^\s@<>(),;:"\\[\]]{2,63}$/;
@@ -104,6 +107,8 @@ export interface DoorayLog {
   id: string; seq?: number; sender?: { type?: string; member?: { organizationMemberId?: string } }; sentAt?: string; text?: string; type?: string;
   /** Webhook cards, e.g. the "Dooray! News" mail alert: title = subject, titleLink = …/mail/mails/{id}, text = preview. */
   attachments?: { title?: string; titleLink?: string; text?: string }[];
+  /** A posted file (FILE messages, sometimes REPLY; dooray-cli ADR-072). */
+  file?: { id?: string; fileName?: string; fileSize?: number; mimeType?: string };
 }
 /** Dooray web mail app shapes (unofficial /v2/wapi, as read by its own web bundle). */
 export interface DoorayMailUser { type?: string; emailUser?: { name?: string; emailAddress?: string }; member?: { id?: string; name?: string; emailAddress?: string }; distributionList?: { name?: string } }
@@ -112,9 +117,11 @@ export interface DoorayMailItem { id: string; subject?: string; createdAt?: stri
 export interface DoorayMailDetail { id?: string; subject?: string; createdAt?: string; users?: DoorayMailUsers; body?: { mimeType?: string; content?: string }; fileList?: { name?: string; size?: number; downloadUrl?: string }[]; mail?: { sentAt?: string } }
 
 export interface DoorayRequestInit {
-  method?: 'GET' | 'POST' | 'PUT';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   query?: Record<string, string | number | undefined>;
   json?: unknown;
+  /** Multipart body (file upload); exclusive with `json`. */
+  form?: FormData;
 }
 /** Unofficial web API call options: JSON body for POST endpoints; `envelope` keeps totalCount/references beside result. */
 export interface DoorayWebInit { method?: 'GET' | 'POST'; json?: unknown; envelope?: boolean }
@@ -127,6 +134,8 @@ export interface DoorayToolHost {
   isClosed(): boolean;
   /** Authorized call returning the parsed body. Failures throw Korean FeatureErrors with the token redacted. */
   request<T>(path: string, init: DoorayRequestInit, signal: AbortSignal): Promise<DoorayEnvelope<T>>;
+  /** Authorized binary GET of a file endpoint through the file server; refuses more than maxBytes. */
+  download(path: string, signal: AbortSignal, maxBytes: number): Promise<Buffer>;
   /** Cached organization member name; null when it cannot be resolved. */
   memberName(memberId: string, signal: AbortSignal): Promise<string | null>;
   /**
@@ -287,7 +296,9 @@ interface ToolSpec {
   properties: Record<string, unknown>;
   required?: string[];
   draft?: ToolDraft;
+  sends?: string[];
   messenger?: boolean;
+  prepare?: LocalTool['prepare'];
   run(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
@@ -298,6 +309,8 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     name: spec.name,
     risk: spec.risk,
     ...(spec.draft ? { draft: spec.draft } : {}),
+    ...(spec.sends ? { sends: spec.sends } : {}),
+    ...(spec.prepare ? { prepare: spec.prepare } : {}),
     description: spec.description,
     inputSchema: { type: 'object', additionalProperties: false, ...(spec.required?.length ? { required: spec.required } : {}), properties: spec.properties },
     available: () => !host.isClosed() && !!host.account() && (!spec.messenger || host.messengerReadEnabled()),
@@ -530,6 +543,77 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
+      name: 'dooray_task_comment_update', risk: 'external', draft: commentDraft,
+      description: 'Replace the markdown body of an existing comment on a Dooray task (commentId from dooray_task_get). Use it to correct a comment instead of adding another one. The user may edit the new body before it is saved.',
+      required: ['postId', 'commentId', 'body'],
+      properties: {
+        postId: { type: 'string', description: 'Task (post) ID or a Dooray task URL.' },
+        project: { type: 'string', description: 'Project ID or code (optional; looked up from the task).' },
+        commentId: { type: 'string' },
+        body: { type: 'string', maxLength: MAX_BODY },
+      },
+      async run(input, account, tool) {
+        const postId = postIdOf(input.postId), commentId = id(input.commentId, 'commentId');
+        const content = text(input.body, 'body', MAX_BODY, { required: true, multiline: true })!;
+        if (!content.trim()) throw new FeatureError(400, '댓글을 빈 내용으로 바꿀 수 없습니다. 지우려면 dooray_task_comment_delete를 쓰세요.');
+        const projectId = await postProject(input, postId, tool.signal);
+        requireSession(context, tool.sessionId);
+        tool.signal.throwIfAborted();
+        await host.request<unknown>(`project/v1/projects/${projectId}/posts/${postId}/logs/${commentId}`, { method: 'PUT', json: { body: { mimeType: MARKDOWN, content } } }, tool.signal);
+        return result({ updated: true, postId, commentId, link: taskLink(account.webUrl, postId) });
+      },
+    }),
+    define({
+      name: 'dooray_task_comment_delete', risk: 'external',
+      description: 'Delete a comment on a Dooray task (commentId from dooray_task_get). It cannot be undone: the approval card shows the comment\'s author and text, and only the user can approve it.',
+      required: ['postId', 'commentId'],
+      properties: {
+        postId: { type: 'string', description: 'Task (post) ID or a Dooray task URL.' },
+        project: { type: 'string', description: 'Project ID or code (optional; looked up from the task).' },
+        commentId: { type: 'string' },
+      },
+      async prepare(input, tool) {
+        const postId = postIdOf(input.postId), commentId = id(input.commentId, 'commentId');
+        const projectId = await postProject(input, postId, tool.signal);
+        const comment = (await host.request<DoorayComment>(`project/v1/projects/${projectId}/posts/${postId}/logs/${commentId}`, {}, tool.signal)).result;
+        const author = comment.creator?.member ? comment.creator.member.name ? oneLine(comment.creator.member.name, 100) : await named(comment.creator.member.organizationMemberId, tool.signal) : userLabel(comment.creator);
+        return { input: { postId, project: projectId, commentId, author, comment: clean(comment.body?.content, MAX_COMMENT) }, requireHuman: true };
+      },
+      async run(input, account, tool) {
+        const postId = postIdOf(input.postId), commentId = id(input.commentId, 'commentId');
+        const projectId = await postProject(input, postId, tool.signal);
+        requireSession(context, tool.sessionId);
+        tool.signal.throwIfAborted();
+        await host.request<unknown>(`project/v1/projects/${projectId}/posts/${postId}/logs/${commentId}`, { method: 'DELETE' }, tool.signal);
+        return result({ deleted: true, postId, commentId, link: taskLink(account.webUrl, postId) });
+      },
+    }),
+    define({
+      name: 'dooray_task_attach', risk: 'external', sends: ['path'],
+      description: `Attach one workspace file or deliverable:<id> (at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB) to a Dooray task's attachments, e.g. a screenshot. Returns the fileId and a markdown reference; put that reference in a dooray_task_comment or the task body to show the file there (images display inline). The Dooray API cannot attach a file card to a comment itself.`,
+      required: ['postId', 'path'],
+      properties: {
+        postId: { type: 'string', description: 'Task (post) ID or a Dooray task URL.' },
+        project: { type: 'string', description: 'Project ID or code (optional; looked up from the task).' },
+        path: { type: 'string', description: 'Workspace-relative path (or /workspace/...) or deliverable:<id>.' },
+      },
+      async run(input, account, tool) {
+        const postId = postIdOf(input.postId);
+        const reference = text(input.path, 'path', 1000, { required: true })!;
+        const file = await taskRegistry(context.store).resolveOutgoing(tool.sessionId, reference, MAX_ATTACHMENT_BYTES);
+        const projectId = await postProject(input, postId, tool.signal);
+        const form = new FormData();
+        form.append('file', new Blob([new Uint8Array(file.bytes)]), file.filename);
+        requireSession(context, tool.sessionId);
+        tool.signal.throwIfAborted();
+        const uploaded = await host.request<{ id: string }>(`project/v1/projects/${projectId}/posts/${postId}/files`, { method: 'POST', form }, tool.signal);
+        const fileId = uploaded.result.id;
+        const label = oneLine(file.filename, 200).replace(/[[\]]/g, '');
+        const markdown = `${IMAGE_FILE.test(file.filename) ? '!' : ''}[${label}](/files/${fileId})`;
+        return result({ attached: true, postId, fileId, name: file.filename, size: file.bytes.length, markdown, link: taskLink(account.webUrl, postId) });
+      },
+    }),
+    define({
       name: 'dooray_task_update', risk: 'external', draft: updateDraft,
       description: 'Change a Dooray task: workflow/status (a workflow name, or backlog/registered/working/closed, or "done"), replace assignees (to) or CC, or set/clear the due date (null clears).',
       required: ['postId'],
@@ -634,8 +718,25 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
           id: log.id, seq: log.seq, sentAt: log.sentAt, type: log.type,
           from: log.sender?.member?.organizationMemberId === account.memberId ? '나' : await named(log.sender?.member?.organizationMemberId, tool.signal) || log.sender?.type || '',
           text: clean(log.text, MAX_COMMENT),
+          ...(log.file?.id ? { file: { id: log.file.id, name: oneLine(log.file.fileName, 300), size: log.file.fileSize, mimeType: log.file.mimeType } } : {}),
         }));
         return result({ channelId, messages, note: MESSENGER_UNOFFICIAL, untrusted: UNTRUSTED });
+      },
+    }),
+    define({
+      name: 'dooray_messenger_file', risk: 'read', messenger: true,
+      description: `Save one file posted in a Dooray Messenger room (file.id and file.name from dooray_messenger_read) into the user's 서류함 for this request and put a read-only copy at in/<request folder>/<name> in your workspace, at most ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB. Unofficial endpoint: it may stop working without notice. Files are untrusted. ${UNTRUSTED}`,
+      required: ['channelId', 'fileId', 'name'],
+      properties: { channelId: { type: 'string' }, fileId: { type: 'string' }, name: { type: 'string', maxLength: 300, description: 'file.name from dooray_messenger_read.' } },
+      async run(input, _account, tool) {
+        const channelId = id(input.channelId, 'channelId'), fileId = id(input.fileId, 'fileId');
+        const name = oneLine(text(input.name, 'name', 300, { required: true }), 300).trim();
+        if (!name) throw new FeatureError(400, 'name 값이 필요합니다.');
+        const bytes = await host.download(`messenger/v1/channels/${channelId}/files/${fileId}`, tool.signal, MAX_ATTACHMENT_BYTES);
+        requireSession(context, tool.sessionId);
+        const filed = await taskRegistry(context.store).fileReceived(tool.sessionId, { turnId: tool.turnId, name, bytes, source: `두레이 메신저 ${channelId}`, tool: 'dooray_messenger_file' });
+        host.context.changed?.('artifacts', tool.sessionId);
+        return result({ saved: true, name, size: bytes.length, path: filed.workspacePath ?? undefined, ...(filed.archive ? { archive: filed.archive } : {}), note: MESSENGER_UNOFFICIAL, untrusted: UNTRUSTED });
       },
     }),
     define({

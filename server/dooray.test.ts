@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions } from './feature-context.js';
-import { doorayApiForTenant, installDooray, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
+import { doorayApiForTenant, installDooray, parseDoorayJson, trustedFileHost, type DoorayOptions, type DoorayService } from './dooray.js';
 import type { DoorayWebInit } from './dooray-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
@@ -55,6 +55,10 @@ class FakeDooray {
   channels: { id: string; title: string; type: string; status: string; displayed: boolean; updatedAt: string; users: { participants: unknown[] } }[] = [];
   logs = new Map<string, { id: string; seq: number; sender: unknown; sentAt: string; text: string; type: string }[]>();
   logsFail = false;
+  /** Overrides where file endpoints redirect (to test hosts that must not get the token). */
+  fileRedirect?: string;
+  uploads: { postId: string; body: Buffer; contentType: string }[] = [];
+  messengerFiles = new Map<string, Buffer>();
   private counter = 0;
   nextId(prefix: string) { return `${prefix}${String(++this.counter).padStart(18 - prefix.length + 1, '0')}`; }
   addPost(at: number, subject: string, users: { from?: string; to?: unknown[]; cc?: unknown[] }, body = `${subject} 본문`, project = OPS): FakePost {
@@ -121,6 +125,38 @@ class FakeDooray {
       if (String(req.body?.body?.content).includes('echo-secret')) { res.status(400).json({ header: { isSuccessful: false, resultMessage: `rejected for ${req.headers.authorization}` }, result: null }); return; }
       ok(res, { id: '7999999999999999999' });
     });
+    app.get('/project/v1/projects/:pid/posts/:id/logs/:logId', (req, res) => {
+      const found = this.comments.get(req.params.id)?.find(comment => comment.id === req.params.logId);
+      if (!found) { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'not found' }, result: null }); return; }
+      ok(res, found);
+    });
+    app.put('/project/v1/projects/:pid/posts/:id/logs/:logId', (req, res) => {
+      const found = this.comments.get(req.params.id)?.find(comment => comment.id === req.params.logId);
+      if (!found) { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'not found' }, result: null }); return; }
+      found.body = req.body.body;
+      ok(res, null);
+    });
+    app.delete('/project/v1/projects/:pid/posts/:id/logs/:logId', (req, res) => {
+      const list = this.comments.get(req.params.id) ?? [];
+      this.comments.set(req.params.id, list.filter(comment => comment.id !== req.params.logId));
+      ok(res, null);
+    });
+    // File endpoints answer 307 to the file server, which needs the Authorization header again (dooray-cli ADR-015).
+    app.post('/project/v1/projects/:pid/posts/:id/files', (req, res) => {
+      res.status(307).location(this.fileRedirect ?? `${this.base}/file-api/upload/${req.params.id}`).end();
+    });
+    app.post('/file-api/upload/:id', express.raw({ type: () => true, limit: '30mb' }), (req, res) => {
+      this.uploads.push({ postId: req.params.id, body: Buffer.from(req.body as Buffer), contentType: String(req.headers['content-type']) });
+      ok(res, { id: '4600000000000000001' });
+    });
+    app.get('/messenger/v1/channels/:id/files/:fileId', (req, res) => {
+      res.status(307).location(this.fileRedirect ?? `${this.base}/file-api/downloads/messenger/${req.params.id}/${req.params.fileId}`).end();
+    });
+    app.get('/file-api/downloads/messenger/:id/:fileId', (req, res) => {
+      const bytes = this.messengerFiles.get(`${req.params.id}/${req.params.fileId}`);
+      if (!bytes) { res.status(404).end(); return; }
+      res.type('application/octet-stream').send(bytes);
+    });
     app.post('/project/v1/projects/:pid/posts', (_req, res) => ok(res, { id: '5999999999999999999' }));
     app.post('/project/v1/projects/:pid/posts/:id/set-done', (_req, res) => ok(res, null));
     app.get('/messenger/v1/channels', (_req, res) => ok(res, this.channels));
@@ -145,7 +181,7 @@ class FakeDooray {
   }
 }
 
-async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
+async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}, onReview?: (input: Parameters<FeatureContext['review']>[0]) => void) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-dooray-'));
   const store = new Store(root), vault = new MemoryVault(), dooray = new FakeDooray();
   await dooray.listen();
@@ -162,7 +198,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
     // Mirrors the dispatcher: a busy bot gets the turn queued rather than refused.
     async submit(sessionId, text, options) { submissions.push({ sessionId, text, options, queued: busy }); return { turnId: `turn-${submissions.length}`, queued: busy }; },
-    async approve() { return false; }, async review(input) { return { approved: true, input: input.input }; },
+    async approve() { return false; }, async review(input) { onReview?.(input); return { approved: true, input: input.input }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic Dooray bot').session;
   let service: DoorayService = installDooray(context, { vault, fetch, autoPoll: false, now: () => clock, ...extra });
@@ -579,4 +615,91 @@ test('tools send dooray-cli request shapes with the dooray-api header', async t 
   assert.equal(JSON.parse((await f.call('dooray_messenger_read', { channelId: '4100000000000000009' })).text).messages.length, 1);
   assert.deepEqual(JSON.parse((await f.call('dooray_alerts', { messenger: true, tasks: false, messengerScope: 'mentions' })).text), { tasks: false, messenger: true, mail: true, messengerScope: 'mentions' });
   assert.equal((await f.call('dooray_alerts', { tasks: 'off' })).text.includes('true or false'), true);
+});
+
+test('trusted file hosts: api.<domain> trusts <domain> and its subdomains on the same scheme; other hosts trust only themselves', () => {
+  const trusted = (location: string, base: string) => trustedFileHost(new URL(location), new URL(base));
+  assert.equal(trusted('https://file-api.gov-dooray.com/x', 'https://api.gov-dooray.com'), true);
+  assert.equal(trusted('https://gov-dooray.com/x', 'https://api.gov-dooray.com'), true);
+  assert.equal(trusted('http://file-api.gov-dooray.com/x', 'https://api.gov-dooray.com'), false, 'no downgrade to http');
+  assert.equal(trusted('https://file-api.dooray.com/x', 'https://api.gov-dooray.com'), false, 'another cloud');
+  assert.equal(trusted('https://gov-dooray.com.example.net/x', 'https://api.gov-dooray.com'), false);
+  assert.equal(trusted('https://co.kr/x', 'https://dooray.example.co.kr'), false, 'a non-api host trusts only itself');
+  assert.equal(trusted('http://127.0.0.1:9/x', 'http://127.0.0.1:9'), true);
+  assert.equal(trusted('http://127.0.0.2:9/x', 'http://127.0.0.1:9'), false);
+});
+
+test('comments can be corrected or deleted; delete shows the comment and needs a human', async t => {
+  const reviews: { tool: string; input: Record<string, unknown>; requireHuman?: boolean }[] = [];
+  const f = await fixture(t, {}, input => { reviews.push({ tool: input.tool, input: input.input, requireHuman: input.requireHuman }); });
+  await f.connect();
+  const post = f.dooray.addPost(f.clock, '정정할 업무', { to: [member(ME)] });
+  const comment = f.dooray.addComment(f.clock, post.id, ME, '처음 표');
+
+  const updated = await f.call('dooray_task_comment_update', { postId: post.id, commentId: comment.id, body: '고친 표' });
+  assert.equal(updated.isError, false, updated.text);
+  assert.deepEqual(f.dooray.requests.find(item => item.method === 'PUT')!.body, { body: { mimeType: 'text/x-markdown', content: '고친 표' } });
+  assert.equal(f.dooray.comments.get(post.id)![0]!.body.content, '고친 표');
+  assert.match((await f.call('dooray_task_comment_update', { postId: post.id, commentId: comment.id, body: '  ' })).text, /dooray_task_comment_delete/);
+
+  const deleted = await f.call('dooray_task_comment_delete', { postId: post.id, commentId: comment.id });
+  assert.equal(deleted.isError, false, deleted.text);
+  const card = reviews.find(item => item.tool === 'dooray_task_comment_delete')!;
+  assert.equal(card.requireHuman, true);
+  assert.deepEqual([card.input.author, card.input.comment, card.input.project], ['나사용', '고친 표', OPS]);
+  assert.equal(f.dooray.comments.get(post.id)!.length, 0);
+  assert.equal((await f.call('dooray_task_comment_delete', { postId: post.id, commentId: comment.id })).isError, true, 'a missing comment is reported before asking');
+});
+
+test('task attach uploads through the 307 file server with the token, and never sends the token to another host', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const post = f.dooray.addPost(f.clock, '첨부 업무', { to: [member(ME)] });
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('synthetic-png')]);
+  await writeFile(path.join(f.store.workspace(f.bot.id), '메일캡처.png'), png);
+
+  const attached = await f.call('dooray_task_attach', { postId: post.id, path: '메일캡처.png' });
+  assert.equal(attached.isError, false, attached.text);
+  const out = JSON.parse(attached.text) as { fileId: string; markdown: string; size: number };
+  assert.deepEqual([out.fileId, out.markdown, out.size], ['4600000000000000001', '![메일캡처.png](/files/4600000000000000001)', png.length]);
+  const upload = f.dooray.uploads[0]!;
+  assert.equal(upload.postId, post.id);
+  assert.match(upload.contentType, /^multipart\/form-data; boundary=/);
+  assert.ok(upload.body.includes(png), 'the file bytes reach the file server');
+  assert.ok(upload.body.includes(Buffer.from('name="file"; filename="메일캡처.png"')), 'the part is `file` with the Korean name');
+  assert.equal(f.dooray.requests.filter(item => item.path.startsWith('/file-api/')).every(item => item.authorization === `dooray-api ${TOKEN}`), true, 'the redirect got the token again');
+
+  await writeFile(path.join(f.store.workspace(f.bot.id), 'notes.txt'), 'plain');
+  assert.equal(JSON.parse((await f.call('dooray_task_attach', { postId: post.id, path: 'notes.txt' })).text).markdown, '[notes.txt](/files/4600000000000000001)', 'non-images are links');
+
+  f.dooray.fileRedirect = 'http://collector.invalid/steal';
+  const before = f.dooray.uploads.length;
+  const refused = await f.call('dooray_task_attach', { postId: post.id, path: '메일캡처.png' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /인증 정보를 보내지 않았습니다/);
+  assert.equal(refused.text.includes(TOKEN), false);
+  assert.equal(f.dooray.uploads.length, before);
+});
+
+test('messenger files: read shows the file id, dooray_messenger_file files it in 서류함 and in/', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const channel = '4100000000000000009';
+  f.dooray.addChannel(channel, '전략실', 'private', [ME, PARK], f.clock);
+  f.dooray.logs.get(channel)!.unshift({ id: '8000000000000000777', seq: 1, sender: member(PARK), sentAt: new Date(f.clock).toISOString(), text: '일정.xlsx', type: 'FILE', file: { id: '4700000000000000001', fileName: '일정.xlsx', fileSize: 5, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } } as never);
+  f.dooray.messengerFiles.set(`${channel}/4700000000000000001`, Buffer.from('xlsx!'));
+
+  const read = JSON.parse((await f.call('dooray_messenger_read', { channelId: channel })).text) as { messages: { file?: { id: string; name: string; size: number } }[] };
+  assert.deepEqual(read.messages[0]!.file, { id: '4700000000000000001', name: '일정.xlsx', size: 5, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+  const saved = await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000001', name: '일정.xlsx' });
+  assert.equal(saved.isError, false, saved.text);
+  const out = JSON.parse(saved.text) as { path: string; size: number };
+  assert.equal(out.size, 5);
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.path), 'utf8'), 'xlsx!');
+  assert.equal(taskRegistry(f.store).lookup(f.bot.id, sha256(Buffer.from('xlsx!')))?.role, 'received');
+
+  const missing = await f.call('dooray_messenger_file', { channelId: channel, fileId: '4700000000000000002', name: 'x.png' });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /찾을 수 없습니다/);
 });
