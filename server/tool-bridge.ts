@@ -12,6 +12,8 @@ import { toolGroupSettings } from './tool-groups.js';
 import { DELIVERABLE_DIR } from '../shared/cabinet.js';
 import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
+import { imageMimeType } from './files.js';
+import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
 
@@ -170,11 +172,23 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
     return { ...result, content: [{ type: 'text', text: note }, ...result.content] };
   };
   const owned: LocalTool[] = [
-    { name: 'workspace_read', description: 'Read a UTF-8 text file in this session workspace, at most 256 KiB. No private SDK state or host files.', risk: 'read', inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
+    { name: 'workspace_read', description: `Read a file in this session workspace: UTF-8 text up to 256 KiB, or a PNG/JPEG/WebP/GIF image up to ${referenceLimits.imageBytes / 1024 / 1024} MiB returned as an image you can look at (screenshots, received pictures). No private SDK state or host files.`, risk: 'read', inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       const target = await confinedPath(scope.sessionId, input.path, false);
       const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { const stat = await file.stat(); if (!stat.isFile() || stat.size > 262144) throw new FeatureError(400, 'Only regular text files up to 256 KiB can be read.'); return textResult(await file.readFile('utf8')); } finally { await file.close(); }
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile()) throw new FeatureError(400, 'Only regular files can be read.');
+        const head = Buffer.alloc(Math.min(stat.size, 12));
+        await file.read(head, 0, head.length, 0);
+        const image = imageMimeType(head);
+        if (image) {
+          if (stat.size > referenceLimits.imageBytes) throw new FeatureError(400, `Images up to ${referenceLimits.imageBytes / 1024 / 1024} MiB can be read; this one is ${(stat.size / 1024 / 1024).toFixed(1)} MiB.`);
+          return { content: [{ type: 'text', text: JSON.stringify({ path: input.path, size: stat.size, mimeType: image }) }, { type: 'image', data: (await file.readFile()).toString('base64'), mimeType: image }] };
+        }
+        if (stat.size > 262144) throw new FeatureError(400, 'Only text files up to 256 KiB or images can be read.');
+        return textResult(await file.readFile('utf8'));
+      } finally { await file.close(); }
     } },
     { name: 'workspace_write', description: 'Write exact UTF-8 content to a relative workspace file. Creates parent directories. Requires approval of the entire path and content.', risk: 'write', inputSchema: objectSchema({ path: { type: 'string' }, content: { type: 'string', maxLength: 60000 } }, ['path','content']), async execute(input, scope) {
       scope.signal.throwIfAborted();
@@ -301,7 +315,8 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
               if (!executed.isError && sent.length) await markDelivered(sent, approved);
               return executed;
             });
-            const shown = await saveImages(sessionId, result);
+            // workspace_read images are workspace files already; copying them to screenshots/ would duplicate them.
+            const shown = tool.name === 'workspace_read' ? result : await saveImages(sessionId, result);
             return safeToolValue(edited.length ? { ...shown, content: [{ type: 'text', text: `The user edited ${edited.join(', ')} before approving. Executed values: ${JSON.stringify(Object.fromEntries(edited.map(key => [key, approved[key]])))}` }, ...shown.content] } : shown);
           } catch (error) { return textResult(String(safeToolValue(error instanceof Error ? error.message : 'Tool execution failed.')), true); }
           finally { activeCalls.delete(request.id); }
