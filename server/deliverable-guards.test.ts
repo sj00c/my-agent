@@ -176,3 +176,21 @@ test('the shell is refused rather than run with Korean documents it cannot prote
   for (let index = 0; index <= shellReadOnlyBindLimit - 1; index++) await writeFile(path.join(f.workspace, 'many', `${index}.hwp`), '');
   await assert.rejects(shellReadOnlyBinds(f.workspace), (error: FeatureError) => error.status === 413);
 });
+
+test('workspace_read returns an image block for pictures and stays text-only for everything else', async t => {
+  const f = await fixture(t);
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('synthetic')]);
+  await mkdir(path.join(f.workspace, 'in'), { recursive: true });
+  await writeFile(path.join(f.workspace, 'in', '캡처.png'), png);
+  const image = await f.run('workspace_read', { path: 'in/캡처.png' });
+  assert.deepEqual(image.content[1], { type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
+  assert.deepEqual(JSON.parse((image.content[0] as { text: string }).text), { path: 'in/캡처.png', size: png.length, mimeType: 'image/png' });
+
+  await writeFile(path.join(f.workspace, 'notes.md'), '# 메모');
+  assert.deepEqual((await f.run('workspace_read', { path: 'notes.md' })).content, [{ type: 'text', text: '# 메모' }]);
+
+  await writeFile(path.join(f.workspace, 'big.png'), Buffer.concat([png, Buffer.alloc(4 * 1024 * 1024)]));
+  await assert.rejects(f.run('workspace_read', { path: 'big.png' }), /Images up to 4 MiB/);
+  await writeFile(path.join(f.workspace, 'big.txt'), 'a'.repeat(262145));
+  await assert.rejects(f.run('workspace_read', { path: 'big.txt' }), /256 KiB/);
+});

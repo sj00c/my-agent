@@ -4,7 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { referenceLimits, type ReferenceFile, type ReferenceLibrary } from '../shared/product.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
-import { FileAccessError, decodeWorkspaceText, listFiles, openWorkspaceFileSync, readWorkspaceFile, uploadFile } from './files.js';
+import { FileAccessError, decodeWorkspaceText, imageMimeType, listFiles, openWorkspaceFileSync, readWorkspaceFile, uploadFile } from './files.js';
 
 /** Hidden, partial-copy, path-like and control-character names are rejected (original library rejects hidden names). */
 export function referenceName(value: unknown): string {
@@ -14,13 +14,6 @@ export function referenceName(value: unknown): string {
   return value;
 }
 
-const imageType = (bytes: Buffer): string | null => {
-  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
-  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
-  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  if (bytes.toString('ascii', 0, 6) === 'GIF87a' || bytes.toString('ascii', 0, 6) === 'GIF89a') return 'image/gif';
-  return null;
-};
 const fileError = (error: unknown): never => {
   if (error instanceof FileAccessError) throw new FeatureError('code' in error && error.code === 'EEXIST' ? 409 : 400, error.message);
   throw error;
@@ -148,7 +141,7 @@ export function installReferenceLibrary(context: FeatureContext): ReferenceLibra
         const size = fstatSync(fd).size;
         const head = Buffer.alloc(Math.min(size, 12));
         readSync(fd, head, 0, head.length, 0);
-        const image = imageType(head);
+        const image = imageMimeType(head);
         if (image) {
           if (size > referenceLimits.imageBytes) return toolText({ name, size, binary: true, mimeType: image, message: 'Image is too large to return; ask the user for a smaller copy.' });
           const bytes = Buffer.alloc(size);
