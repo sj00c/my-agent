@@ -16,8 +16,13 @@ export interface GoalGuardOptions {
   judge: GoalJudgeModel;
   /** Plain text of a Dooray mail (headers + body with its quoted thread); absent when Dooray is not available. */
   readMail?: (sessionId: string, mailId: string, signal: AbortSignal) => Promise<string>;
-  /** mailId → the turn that delivered its Dooray mail alert to this bot, for alerts whose record and turn are kept. */
-  mailTurns?: (sessionId: string) => Map<string, string>;
+  /** Plain text of a Dooray task (headers, body and its comments); absent when Dooray is not available. */
+  readTask?: (sessionId: string, postId: string, signal: AbortSignal) => Promise<string>;
+  /**
+   * The latest turn that delivered each Dooray alert to this bot, keyed `mail:<mailId>`, `task:<postId>` or
+   * `messenger:<channelId>`, for alerts whose record and turn are kept.
+   */
+  alertTurns?: (sessionId: string) => Map<string, string>;
 }
 export interface GoalGuardService extends FeatureService {
   /**
@@ -34,16 +39,16 @@ export interface GoalGuardService extends FeatureService {
 export type DeliverableReview = { status: 'no_goal' | 'unavailable' } | ({ status: 'reviewed' } & ProgressCheck);
 
 /*
- * JUDGE BUDGET, per goal (one goal_set lineage: keyed by mailId for a mail request, else by the turn that set it):
+ * JUDGE BUDGET, per goal (one goal_set lineage: keyed by mailId or postId for a Dooray request, else by the turn that set it):
  * goal_set refusals ≤ 2 (after 2 refusals the next audit is accepted with its findings), goal_check ≤ 2 judge calls per stage
  * that did not come back on_track (a further call returns the last result, exhausted), and 1 review per finalized document.
  */
 const AUDIT_REFUSALS = 2;
 const STAGE_RETRIES = 2;
 const SOURCE_MAX = 60_000;
-/** The user's own instructions about a mail request, newest kept. */
+/** The user's own instructions about a Dooray request, newest kept. */
 const INSTRUCTIONS_MAX = 4000;
-const INSTRUCTIONS_LABEL = '[이 메일에 대한 사용자 지시]';
+const INSTRUCTIONS_LABEL = '[이 요청에 대한 사용자 지시]';
 const WORK_MAX = 60_000;
 const STAGES = ['plan', 'evidence', 'draft', 'final'] as const;
 /** Slash commands whose turns are request work: research there waits for goal_set and a plan check. */
@@ -74,7 +79,7 @@ const goalSchema = z.object({
   id: z.string(), sessionId: z.string(), turnId: z.string(), createdAt: z.number(),
   /** The goal lineage the judge budget counts against. */
   key: z.string(),
-  source: z.object({ kind: z.enum(['mail', 'message']), mailId: z.string().optional(), text: z.string() }),
+  source: z.object({ kind: z.enum(['mail', 'task', 'message']), mailId: z.string().optional(), postId: z.string().optional(), text: z.string() }),
   request: z.string(), deliverable: z.string(), criteria: z.array(z.string()), outOfScope: z.array(z.string()), constraints: z.array(z.string()),
   audit: auditSchema,
   /** Set when the goal was accepted after the audit refusal cap: the last audit's findings, to keep in mind. */
@@ -186,13 +191,14 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
     event.type === 'user' && (event.source === undefined || event.source === 'user' || event.source === 'voice');
 
   /**
-   * The user's own messages about a mail request: from the turn after its alert up to the next Dooray mail alert turn,
-   * plus this turn's messages in any case, newest kept within INSTRUCTIONS_MAX. Without a delivery record, this turn only.
+   * The user's own messages about a Dooray request (`mail:<id>` or `task:<id>`): from the turn after its latest alert up to
+   * the next Dooray alert turn, plus this turn's messages in any case, newest kept within INSTRUCTIONS_MAX. Without a
+   * delivery record, this turn only.
    */
-  const instructions = (sessionId: string, turnId: string, mailId: string): string => {
+  const instructions = (sessionId: string, turnId: string, key: string): string => {
     const events = context.store.events(sessionId);
-    const deliveries = options.mailTurns?.(sessionId) ?? new Map<string, string>();
-    const delivered = deliveries.get(mailId);
+    const deliveries = options.alertTurns?.(sessionId) ?? new Map<string, string>();
+    const delivered = deliveries.get(key);
     const alerts = new Set(deliveries.values());
     const start = delivered ? events.findIndex(event => event.turnId === delivered) : -1;
     const messages: string[] = [];
@@ -240,11 +246,12 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
   const goalSet: LocalTool = {
     name: 'goal_set', title: '목표 설정', risk: 'read',
     description: 'Fix the goal of a request BEFORE doing the work (research, report, reply). Restate exactly what the requester asks: request (their core ask, in their terms), deliverable, acceptance criteria (concrete, checkable against the finished deliverable), outOfScope and constraints (deadline, format, length, audience). '
-      + 'Pass mailId when the request came by Dooray mail: the mail itself, with its quoted thread history, plus what the user said about it since it arrived, is the whole context — do not gather other mails, tasks or wiki pages for it. Without mailId, the user message of this turn is the source. '
+      + 'Pass mailId when the request came by Dooray mail, or postId when it came as a Dooray task: that mail (with its quoted thread history) or that task (with its comments), plus what the user said about it since it arrived, is the whole context — do not gather other mails, tasks or wiki pages for it. Otherwise the user message of this turn is the source, or, for a Dooray Messenger alert, the alert itself. '
       + 'An independent auditor compares your goal with the source and refuses it when anything is missing, added or misread; fix and call again (after two refusals the next goal is accepted with the auditor\'s findings attached). The accepted goal replaces any earlier one for this bot. Then call goal_check at each checkpoint. The goal never stops a document from being saved; a finished document gets one review whose drift, missing and proposed items you report.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['request', 'deliverable', 'criteria'], properties: {
         mailId: { type: 'string', description: 'Dooray mail ID of the request (from the mail alert or dooray_mail_list).' },
+        postId: { type: 'string', description: 'Dooray task (post) ID of the request (from the task alert or dooray_tasks). Not with mailId.' },
         request: { type: 'string', maxLength: 2000, description: 'The core ask in the requester\'s own terms.' },
         deliverable: { type: 'string', maxLength: 1000, description: 'What will be handed over (e.g. "HWP 보고서 2쪽: 동향 요약 + 우리 연구단 입장(안)").' },
         criteria: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string', maxLength: 500 }, description: 'Acceptance criteria, each checkable.' },
@@ -262,9 +269,11 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       const deadline = deadlineText ? new Date(deadlineText) : undefined;
       if (deadline && Number.isNaN(deadline.getTime())) throw new FeatureError(400, 'deadline은 ISO 날짜/시각으로 쓰세요 (예: 2026-11-12T18:00:00+09:00).');
       const mailId = text(input.mailId, 'mailId', 2000, false).replace(/^.*\/mail\/mails\/(\d+).*$/, '$1');
+      const postId = text(input.postId, 'postId', 2000, false).replace(/^.*\/tasks\/(\d+).*$/, '$1');
+      if (mailId && postId) throw new FeatureError(400, 'mailId와 postId 중 하나만 넣으세요.');
       const chosen = taskRegistry(context.store).ownedTask(call.sessionId, input.task);
       const goal: Goal = {
-        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : `turn:${call.turnId}`,
+        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : postId ? `task:${postId}` : `turn:${call.turnId}`,
         source: { kind: 'message', text: '' },
         request: text(input.request, 'request', 2000), deliverable: text(input.deliverable, 'deliverable', 1000),
         criteria: texts(input.criteria, 'criteria', 10, 1), outOfScope: texts(input.outOfScope, 'outOfScope', 10), constraints: texts(input.constraints, 'constraints', 10),
@@ -273,12 +282,25 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       if (mailId) {
         if (!options.readMail) throw new FeatureError(409, '두레이가 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
         const mail = (await options.readMail(call.sessionId, mailId, call.signal)).slice(0, SOURCE_MAX);
-        const said = instructions(call.sessionId, call.turnId, mailId);
+        const said = instructions(call.sessionId, call.turnId, `mail:${mailId}`);
         goal.source = { kind: 'mail', mailId, text: said.trim() ? `${mail}\n\n${INSTRUCTIONS_LABEL}\n${said}` : mail };
+      } else if (postId) {
+        if (!options.readTask) throw new FeatureError(409, '두레이가 연결되어 있지 않아 업무 원문을 읽을 수 없습니다.');
+        const task = (await options.readTask(call.sessionId, postId, call.signal)).slice(0, SOURCE_MAX);
+        const said = instructions(call.sessionId, call.turnId, `task:${postId}`);
+        goal.source = { kind: 'task', postId, text: said.trim() ? `${task}\n\n${INSTRUCTIONS_LABEL}\n${said}` : task };
       } else {
-        // The request itself: this turn's message (not a mail alert), whole.
-        const message = context.store.events(call.sessionId).flatMap(event => event.type === 'user' && event.turnId === call.turnId && event.source !== 'mail' ? [event.text] : []).join('\n\n');
-        if (!message.trim()) throw new FeatureError(400, '이 턴의 요청 메시지를 찾지 못했습니다. 메일 요청이면 mailId를 넣으세요.');
+        // The request itself: this turn's message, whole. A messenger alert carries its whole request (the mention and the
+        // lead-up); a mail or task alert only previews it, so those need mailId/postId.
+        const events = context.store.events(call.sessionId).flatMap(event => event.type === 'user' && event.turnId === call.turnId ? [event] : []);
+        let message = events.filter(event => event.source !== 'mail').map(event => event.text).join('\n\n');
+        if (!message.trim()) {
+          const alerts = [...(options.alertTurns?.(call.sessionId) ?? new Map<string, string>())].filter(([, turn]) => turn === call.turnId).map(([key]) => key);
+          if (alerts.some(key => key.startsWith('mail:'))) throw new FeatureError(400, '메일 요청입니다. mailId를 넣으세요.');
+          if (alerts.some(key => key.startsWith('task:'))) throw new FeatureError(400, '두레이 업무 요청입니다. postId를 넣으세요.');
+          if (alerts.length) message = events.map(event => event.text).join('\n\n');
+        }
+        if (!message.trim()) throw new FeatureError(400, '이 턴의 요청 메시지를 찾지 못했습니다. 메일 요청이면 mailId, 업무 요청이면 postId를 넣으세요.');
         goal.source = { kind: 'message', text: message.slice(0, SOURCE_MAX) };
       }
       const refusals = Number((db.prepare("SELECT COUNT(*) AS count FROM task_goal_audits WHERE session_id=? AND goal_key=? AND json_extract(data,'$.verdict')='needs_fix'").get(goal.sessionId, goal.key) as { count: number }).count);
@@ -294,7 +316,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       const filed = await fileRequest(goal, title, deadline, chosen);
       return result({
         ...(filed ? { folder: filed } : {}),
-        accepted: true, goal: summary(goal), source: goal.source.kind === 'mail' ? `mail ${goal.source.mailId}` : 'this turn\'s message', note: audit.note,
+        accepted: true, goal: summary(goal), source: goal.source.kind === 'mail' ? `mail ${goal.source.mailId}` : goal.source.kind === 'task' ? `task ${goal.source.postId}` : 'this turn\'s message', note: audit.note,
         ...(goal.auditFindings ? { auditFindings: { missing: audit.missing, added: audit.added, misread: audit.misread }, auditNote: '감사 거절이 두 번을 넘어 이 목표로 진행합니다. 위 지적은 작업과 보고에서 직접 따져 보세요.' } : {}),
         next: 'Work only toward these criteria. Call goal_check with stage "plan" before searching, "evidence" after gathering sources, and "draft" before writing the deliverable.',
       });
@@ -348,7 +370,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
         // Request-driven turns (/report, /research, /mail, or a delivered mail) must fix the goal before researching.
         const request = context.store.events(sessionId).find(event => event.type === 'user' && event.turnId === turnId);
         const needsGoal = request?.type === 'user' && (request.source === 'mail' || GOAL_COMMANDS.test(request.text.trimStart()));
-        return needsGoal ? 'This is a request turn: fix the goal first with goal_set (mailId for a Dooray mail request), then goal_check with stage "plan", and only then search along that plan.' : undefined;
+        return needsGoal ? 'This is a request turn: fix the goal first with goal_set (mailId for a Dooray mail request, postId for a Dooray task), then goal_check with stage "plan", and only then search along that plan.' : undefined;
       }
       const plans = stageChecks(goal, 'plan');
       // Bounded like goal_check itself: an on-track plan, or a plan stage whose judge budget ran out, lifts the gate.

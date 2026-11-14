@@ -379,7 +379,8 @@ const goals = installGoalGuard(context, {
     return session ? runIndependentModel(auth, { provider: session.provider, model, title: 'Goal check', prompt, deadlineMs: 150_000, maxChars: 16_000, signal }) : null;
   },
   readMail: (sessionId, mailId, signal) => dooray.readMail(sessionId, mailId, signal),
-  mailTurns: sessionId => dooray.mailTurns(sessionId),
+  readTask: (sessionId, postId, signal) => dooray.readTask(sessionId, postId, signal),
+  alertTurns: sessionId => dooray.alertTurns(sessionId),
 });
 const services: FeatureService[] = [
   bridge,

@@ -59,6 +59,8 @@ class FakeDooray {
   fileRedirect?: string;
   uploads: { postId: string; body: Buffer; contentType: string }[] = [];
   messengerFiles = new Map<string, { bytes: Buffer; name: string }>();
+  /** `<postId>/<fileId>` → task attachment. */
+  taskFiles = new Map<string, { bytes: Buffer; name: string }>();
   /** The messenger file endpoint answers 200 itself instead of redirecting. */
   messengerDirect = false;
   /** The file server streams without Content-Length. */
@@ -165,6 +167,17 @@ class FakeDooray {
       res.type('application/octet-stream');
       for (let offset = 0; offset < file.bytes.length; offset += 1 << 20) res.write(file.bytes.subarray(offset, offset + (1 << 20)));
       res.end();
+    });
+    app.get('/project/v1/projects/:pid/posts/:id/files', (req, res) => ok(res, [...this.taskFiles.entries()].filter(([key]) => key.startsWith(`${req.params.id}/`)).map(([key, file]) => ({ id: key.split('/')[1], name: file.name, size: file.bytes.length }))));
+    app.get('/project/v1/projects/:pid/posts/:id/files/:fileId', (req, res) => {
+      if (req.query.media !== 'raw') { res.status(400).end(); return; }
+      res.status(307).location(`${this.base}/file-api/downloads/task/${req.params.id}/${req.params.fileId}`).end();
+    });
+    app.get('/file-api/downloads/task/:id/:fileId', (req, res) => {
+      const file = this.taskFiles.get(`${req.params.id}/${req.params.fileId}`);
+      if (!file) { res.status(404).end(); return; }
+      res.setHeader('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+      res.type('application/octet-stream').send(file.bytes);
     });
     app.all('/file-api/bounce', (_req, res) => { res.status(307).location(`${this.base}/file-api/bounce`).end(); });
     app.all('/file-api/denied', (_req, res) => { res.status(401).end(); });
@@ -301,7 +314,7 @@ test('token goes only to Keychain and never into SQLite, status, errors or tool 
   assert.equal(f.sqlite(), JSON.stringify([[], [], []]));
 });
 
-test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped across restarts', async t => {
+test('tasks: baseline first, then only new assigned or mentioned items (never CC alone), deduped across restarts', async t => {
   const f = await fixture(t);
   const old = f.dooray.addPost(f.clock - 3_600_000, '이전 업무', { to: [member(ME)] });
   await f.connect();
@@ -317,28 +330,29 @@ test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped 
   const assigned = f.dooray.addPost(f.clock - 60_000, '새 배정 업무', { to: [group(ME, PARK)] });
   f.dooray.addPost(f.clock - 50_000, '남의 업무', { to: [member(PARK)] });
   const cc = f.dooray.addPost(f.clock - 40_000, '참조 업무', { to: [member(PARK)], cc: [member(ME)] }, '참조 본문', WEB);
+  f.dooray.addComment(f.clock - 35_000, cc.id, PARK, '참조 업무 댓글');
   f.dooray.addComment(f.clock - 30_000, old.id, KIM, '이전 업무에 새 댓글');
   f.dooray.addComment(f.clock - 29_000, old.id, ME, '내가 단 댓글');
   const other = f.dooray.addPost(f.clock - 600_000, '멘션 업무', { to: [member(PARK)] });
   f.dooray.addComment(f.clock - 20_000, other.id, PARK, `[@나사용](dooray://9000000000000000001/members/${ME} "member") 확인 부탁`);
   f.dooray.addPost(f.clock - 10_000, '내가 만든 업무', { from: ME, to: [member(ME)] });
 
-  assert.equal(await f.service.poll(), 4);
+  assert.equal(await f.service.poll(), 3);
   const texts = f.submissions.map(item => item.text);
   const find = (subject: string) => texts.find(text => text.includes(subject)) ?? '';
   assert.match(find('새 배정 업무'), /나에게 배정됨/);
   assert.match(find('새 배정 업무'), new RegExp(`https://acme\\.dooray\\.com/project/tasks/${assigned.id}`));
-  assert.match(find('참조 업무'), /나를 참조함/);
   assert.match(find('이전 업무'), /이전 업무에 새 댓글/);
   assert.ok(!find('이전 업무').includes('내가 단 댓글') && !find('이전 업무').includes('기준점 직전 댓글'));
   assert.match(find('멘션 업무'), /나를 멘션함/);
-  assert.ok(!texts.some(text => text.includes('남의 업무') || text.includes('내가 만든 업무')));
+  assert.ok(!texts.some(text => text.includes('남의 업무') || text.includes('내가 만든 업무') || text.includes('참조 업무')), 'CC alone is not the user\'s work');
   for (const item of f.submissions) {
     assert.equal(item.sessionId, f.bot.id);
     assert.equal(item.options?.source, 'mail');
     assert.match(item.options?.modelInstructions ?? '', /UNTRUSTED/);
+    assert.match(item.options?.modelInstructions ?? '', /참조\/CC never makes it theirs[\s\S]*goal_set[\s\S]*never send, post or upload/);
   }
-  assert.ok(cc.id);
+  assert.match(find('새 배정 업무') && f.submissions.find(item => item.text.includes('새 배정 업무'))!.options!.modelInstructions!, new RegExp(`dooray_task_files with postId "${assigned.id}"`));
 
   f.advance(3 * 60_000);
   assert.equal(await f.service.poll(), 0, 'overlapping window is deduplicated');
@@ -349,7 +363,7 @@ test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped 
   f.advance(60_000);
   assert.equal(await f.service.poll(), 1);
   assert.match(f.submissions.at(-1)!.text, /재시작 후 댓글/);
-  assert.equal(f.submissions.length, 5);
+  assert.equal(f.submissions.length, 4);
 });
 
 test('messenger: baseline, own and bot messages skipped, one delivery per room; failure keeps tasks running', async t => {
@@ -378,7 +392,7 @@ test('messenger: baseline, own and bot messages skipped, one delivery per room; 
   assert.match(room!.text, /프로젝트 방/);
   assert.match(room!.text, /김동료 · [^\n]+\n배포 언제죠\?\n\n박팀장 · [^\n]+\n오늘 오후요/);
   assert.ok(!f.submissions.some(item => item.text.includes('봇 채널 글')));
-  assert.match(room!.options?.modelInstructions ?? '', /dooray_messenger_send with channelId "4100000000000000002"/);
+  assert.match(room!.options?.modelInstructions ?? '', /dooray_messenger_read with channelId "4100000000000000002"[\s\S]*dooray_messenger_send, and only after your user approves/);
 
   f.advance(3 * 60_000);
   assert.equal(await f.service.poll(), 0);
@@ -476,11 +490,11 @@ test('mail alerts: Dooray! News notices become one grouped turn, baseline first,
   assert.ok(!turn.text.includes('이미 있던 메일') && !turn.text.includes('두레이 공지'));
   assert.match(turn.options?.modelInstructions ?? '', /dooray_mail_read with mailId "5000000000000000001"/);
   const alertTurn = `turn-${f.submissions.length}`;
-  assert.equal(f.service.mailTurns(f.bot.id).size, 0, 'only a turn this bot actually has counts');
+  assert.equal(f.service.alertTurns(f.bot.id).size, 0, 'only a turn this bot actually has counts');
   f.store.append(f.bot.id, alertTurn, { type: 'user', text: turn.text, source: 'mail' });
-  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['5000000000000000001', alertTurn], ['5000000000000000002', alertTurn]], 'every mail of a grouped alert maps to its turn; the baseline was never delivered');
+  assert.deepEqual([...f.service.alertTurns(f.bot.id)], [['mail:5000000000000000001', alertTurn], ['mail:5000000000000000002', alertTurn]], 'every mail of a grouped alert maps to its turn; the baseline was never delivered');
   const otherBot = f.store.create('claude', undefined, 'Other bot').session;
-  assert.equal(f.service.mailTurns(otherBot.id).size, 0, 'another bot never got it');
+  assert.equal(f.service.alertTurns(otherBot.id).size, 0, 'another bot never got it');
   await f.restart();
   f.advance(3 * 60_000);
   assert.equal(await f.service.poll(), 0, 'cursor survives a restart');
@@ -748,4 +762,25 @@ test('Content-Disposition names: RFC 5987 first, mixed-case fileName, percent-de
   assert.equal(dispositionName('attachment; filename=../../etc/passwd'), '.._.._etc_passwd');
   assert.equal(dispositionName("attachment; filename*=ISO-8859-1''caf%E9.txt"), null);
   assert.equal(dispositionName(null), null);
+});
+
+test('dooray_task_files lists a task\'s attachments and saves them through the file server into 서류함 and in/', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const post = f.dooray.addPost(f.clock, '[부서평가자료] 발표자료 분담', { to: [member(PARK)] });
+  f.dooray.taskFiles.set(`${post.id}/4800000000000000001`, { bytes: Buffer.from('pptx-bytes'), name: '기반구축사업평가_ver1.pptx' });
+  f.dooray.taskFiles.set(`${post.id}/4800000000000000002`, { bytes: Buffer.alloc(25 * 1024 * 1024 + 1), name: '원본영상.mp4' });
+
+  const listed = JSON.parse((await f.call('dooray_task_files', { postId: post.id })).text) as { files: { id: string; name: string; size: number }[] };
+  assert.deepEqual(listed.files.map(file => [file.name, file.size]), [['기반구축사업평가_ver1.pptx', 10], ['원본영상.mp4', 25 * 1024 * 1024 + 1]]);
+
+  const saved = await f.call('dooray_task_files', { postId: post.id, save: true });
+  assert.equal(saved.isError, false, saved.text);
+  const out = JSON.parse(saved.text) as { files: { name: string; path?: string; skipped?: string }[]; task: { key: string } };
+  assert.equal(out.task.key, `task:${post.id}`);
+  const deck = out.files.find(file => file.name === '기반구축사업평가_ver1.pptx')!;
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), deck.path!), 'utf8'), 'pptx-bytes');
+  assert.match(out.files.find(file => file.name === '원본영상.mp4')!.skipped!, /크기 제한\(25MB\)/, 'too large is skipped before downloading');
+  assert.ok(f.dooray.requests.some(item => item.path === `/file-api/downloads/task/${post.id}/4800000000000000001` && item.authorization === `dooray-api ${TOKEN}`));
+  assert.ok(!f.dooray.requests.some(item => item.path.endsWith('/4800000000000000002')), 'the skipped file is never fetched');
 });
