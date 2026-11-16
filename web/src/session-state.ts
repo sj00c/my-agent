@@ -21,8 +21,8 @@ export interface ToolActivity {
   order: number;
 }
 export interface TurnUsage { inputTokens: number; outputTokens: number; costUsd?: number }
-/** Transcript divider: the model starts a fresh context after this point. */
-export interface ContextReset { key: string; at: string; order: number }
+/** Transcript divider: the model starts a fresh context after this point, or (`summarized`) continues from a summary of it. */
+export interface ContextReset { key: string; at: string; order: number; summarized?: { beforeTokens: number; afterTokens?: number } }
 export interface SessionState {
   session: Session | null;
   cursor: number;
@@ -94,6 +94,9 @@ function applyEvent(state: SessionState, event: SessionEvent): SessionState {
     case 'context-reset':
       next.session = { ...state.session, sdkSessionId: undefined };
       next.contextResets = [...state.contextResets, { key: `reset:${event.id}`, at: event.at, order: event.id }];
+      break;
+    case 'compacted':
+      next.contextResets = [...state.contextResets, { key: `compacted:${event.id}`, at: event.at, order: event.id, summarized: { beforeTokens: event.beforeTokens, ...(event.afterTokens !== undefined ? { afterTokens: event.afterTokens } : {}) } }];
       break;
     case 'error':
       next.messages = [...state.messages, { key: `error:${event.id}`, role: 'error', text: event.message, turnId: event.turnId, at: event.at, order: event.id }];

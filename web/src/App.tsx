@@ -945,7 +945,11 @@ export default function App() {
             {displayTranscript.map(entry => {
               if (entry.kind === 'reset') {
                 previousAt = Date.parse(entry.value.at);
-                return <p className="date-separator context-reset" role="note" key={entry.value.key}><time dateTime={entry.value.at}>{dayLabel(previousAt, locale, t)}</time>{t('새 맥락으로 시작 — 이전 대화는 화면에 남지만 모델은 기억하지 않습니다', 'Fresh context — earlier messages stay on screen, but the model no longer remembers them')}</p>;
+                const summarized = entry.value.summarized;
+                const size = (tokens: number) => `${Math.round(tokens / 1000).toLocaleString(locale)}k`;
+                return <p className="date-separator context-reset" role="note" key={entry.value.key}><time dateTime={entry.value.at}>{dayLabel(previousAt, locale, t)}</time>{summarized
+                  ? t(`맥락을 요약했습니다 (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} 토큰) — 이전 세부 내용은 요약으로만 기억합니다`, `Context summarized (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} tokens) — earlier details are remembered only as a summary`)
+                  : t('새 맥락으로 시작 — 이전 대화는 화면에 남지만 모델은 기억하지 않습니다', 'Fresh context — earlier messages stay on screen, but the model no longer remembers them')}</p>;
               }
               const at = Date.parse(entry.value.at);
               const separator = !previousAt || new Date(previousAt).toDateString() !== new Date(at).toDateString() || at - previousAt > 3_600_000 ? dayLabel(at, locale, t) : '';

@@ -52,7 +52,8 @@ export async function health(auth: AuthManager): Promise<Health> {
 
 export interface RunningTurn { completion: Promise<{ cancelled: boolean; success: boolean; error?: string }>; stop(): Promise<void> }
 
-function parseEvent(value: unknown): RunnerEvent | undefined {
+/** One runner stdout line, validated; anything malformed or unknown is dropped. */
+export function parseEvent(value: unknown): RunnerEvent | undefined {
   if (!value || typeof value !== 'object') return;
   const e = value as Record<string, unknown>;
   switch (e.type) {
@@ -61,6 +62,11 @@ function parseEvent(value: unknown): RunnerEvent | undefined {
     case 'text': if (typeof e.text === 'string' && typeof e.messageId === 'string' && (e.mode === 'delta' || e.mode === 'replace')) return { type: e.type, text: e.text, messageId: e.messageId.slice(0, 200), mode: e.mode }; break;
     case 'tool': if (typeof e.toolId === 'string' && typeof e.name === 'string' && ['running', 'completed', 'failed'].includes(String(e.status))) return { type: e.type, toolId: e.toolId.slice(0, 200), name: e.name.slice(0, 200), status: e.status as 'running' | 'completed' | 'failed', ...(typeof e.input === 'string' ? { input: e.input.slice(0, 16384) } : {}), ...(typeof e.output === 'string' ? { output: e.output.slice(0, 16384) } : {}) }; break;
     case 'usage': if (typeof e.inputTokens === 'number' && Number.isFinite(e.inputTokens) && e.inputTokens >= 0 && typeof e.outputTokens === 'number' && Number.isFinite(e.outputTokens) && e.outputTokens >= 0) return { type: e.type, inputTokens: e.inputTokens, outputTokens: e.outputTokens, ...(typeof e.costUsd === 'number' && Number.isFinite(e.costUsd) && e.costUsd >= 0 ? { costUsd: e.costUsd } : {}) }; break;
+    case 'compacted': {
+      const tokens = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+      if ((e.trigger === 'auto' || e.trigger === 'manual') && tokens(e.beforeTokens)) return { type: e.type, trigger: e.trigger, beforeTokens: e.beforeTokens as number, ...(tokens(e.afterTokens) ? { afterTokens: e.afterTokens as number } : {}) };
+      break;
+    }
     case 'error': if (typeof e.message === 'string') return { type: e.type, message: e.message.slice(0, 8000) }; break;
     case 'done': return { type: e.type };
   }

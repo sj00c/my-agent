@@ -18,6 +18,8 @@ export type RunnerEvent =
   | { type: 'text'; text: string; messageId: string; mode: 'delta' | 'replace' }
   | { type: 'tool'; toolId: string; name: string; status: 'running' | 'completed' | 'failed'; input?: string; output?: string }
   | { type: 'usage'; inputTokens: number; outputTokens: number; costUsd?: number }
+  /** The model summarized its earlier conversation to stay within the compaction window (Claude only). */
+  | { type: 'compacted'; trigger: 'auto' | 'manual'; beforeTokens: number; afterTokens?: number }
   | { type: 'error'; message: string }
   | { type: 'done' };
 export type EventPayload = RunnerEvent

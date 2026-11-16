@@ -54,3 +54,22 @@ test('approval events track which requests are still pending, for the quick-chat
   const expired = sessionReducer(hydrated, { type: 'event', event: { id: 4, turnId: 'turn', at: '2026-01-02', type: 'approval', approvalId: 'second', status: 'expired', tool: 'Bash', risk: 'write' } });
   assert.deepEqual(expired.pendingApprovals, []);
 });
+
+test('a compaction from the runner is validated and shown as a summary divider that keeps the SDK conversation', async () => {
+  const { parseEvent } = await import('./runtime.js');
+  assert.deepEqual(parseEvent({ type: 'compacted', trigger: 'auto', beforeTokens: 201_532, afterTokens: 18_204 }), { type: 'compacted', trigger: 'auto', beforeTokens: 201_532, afterTokens: 18_204 });
+  assert.deepEqual(parseEvent({ type: 'compacted', trigger: 'auto', beforeTokens: 201_532, afterTokens: -1 }), { type: 'compacted', trigger: 'auto', beforeTokens: 201_532 }, 'a bad optional size is dropped');
+  assert.equal(parseEvent({ type: 'compacted', trigger: 'sometimes', beforeTokens: 1 }), undefined);
+  assert.equal(parseEvent({ type: 'compacted', trigger: 'auto', beforeTokens: Number.NaN }), undefined);
+
+  const hydrated = sessionReducer(emptySessionState(), {
+    type: 'hydrate', detail: {
+      session: { id: 'session', title: 'Conversation', provider: 'claude', status: 'running', activeTurnId: 'turn', sdkSessionId: 'sdk', createdAt: '2026-01-01', updatedAt: '2026-01-01' },
+      events: [{ id: 1, turnId: 'turn', at: '2026-01-01', type: 'text', messageId: 'answer', text: '...', mode: 'replace' }],
+    },
+  });
+  const compacted = sessionReducer(hydrated, { type: 'event', event: { id: 2, turnId: 'turn', at: '2026-01-02', type: 'compacted', trigger: 'auto', beforeTokens: 201_532, afterTokens: 18_204 } });
+  assert.deepEqual(compacted.contextResets, [{ key: 'compacted:2', at: '2026-01-02', order: 2, summarized: { beforeTokens: 201_532, afterTokens: 18_204 } }]);
+  assert.equal(compacted.session?.sdkSessionId, 'sdk', 'unlike a reset, the model keeps the same conversation');
+  assert.equal(compacted.messages, hydrated.messages);
+});
