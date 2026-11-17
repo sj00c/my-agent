@@ -87,6 +87,8 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
   const [replacing, setReplacing] = useState(account.status === 'auth_failed');
   const chip = statusChips[account.status];
   const routeMissing = account.routeSessionId !== null && !bots.some(bot => bot.id === account.routeSessionId);
+  const mailRouteMissing = account.mailRouteSessionId !== null && !bots.some(bot => bot.id === account.mailRouteSessionId);
+  const routed = !!(account.routeSessionId ?? account.mailRouteSessionId);
   const settings = (body: Record<string, unknown>) => act(() => api('/api/dooray/settings', json('PUT', body)));
   const disconnect = () => {
     if (!window.confirm(`두레이 연결을 해제할까요?\n${SECURE_STORE}의 인증 토큰과 확인 기록이 삭제되고, 봇이 더 이상 두레이를 쓸 수 없어요.`)) return;
@@ -113,6 +115,14 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
     <fieldset className="dooray-toggles" disabled={busy}>
       <label className="connector-check"><input type="checkbox" checked={account.deliverTasks} onChange={event => void settings({ deliverTasks: event.target.checked })} />업무: 나에게 배정·참조된 새 업무, 내 업무의 새 댓글, 나를 멘션한 글</label>
       <label className="connector-check"><input type="checkbox" checked={account.deliverMail} onChange={event => void settings({ deliverMail: event.target.checked })} />메일 알림: 새 메일(보낸 사람·제목·미리보기)을 봇에게 보내기</label>
+      {account.deliverMail && <label className="dooray-interval">메일을 받을 봇
+        <select value={account.mailRouteSessionId ?? ''} onChange={event => void settings({ mailRouteSessionId: event.target.value || null })}>
+          <option value="">{account.routeSessionId ? '업무·메시지를 받는 봇과 같은 봇' : '전달 안 함'}</option>
+          {mailRouteMissing && <option value={account.mailRouteSessionId ?? ''}>찾을 수 없는 봇</option>}
+          {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}{bot.id === sessionId ? ' (현재 봇)' : ''}</option>)}
+        </select>
+        <small className="connect-hint">조사·보고서 요청처럼 오래 걸리는 메일을 전용 봇에게 보내면, 그동안 업무·메신저 알림이 기다리지 않아요. 메일은 한 통마다 따로 맡겨요.</small>
+      </label>}
       <small className="connect-hint">메일 알림은 메신저의 "Dooray! News" 알림방을 읽어요(비공식 경로). 본문은 봇이 필요할 때 봇 브라우저의 두레이 웹 로그인으로 열어 읽어요. 비밀 저장소 → 웹 로그인에 회사 로그인(SSO)이 저장돼 있어야 해요.</small>
       <label className="connector-check"><input type="checkbox" checked={account.deliverMessenger} onChange={event => void settings({ deliverMessenger: event.target.checked })} />메신저 알림: 새 메신저 메시지를 봇에게 보내기</label>
       {account.deliverMessenger && <label className="dooray-interval">메신저 중 봇에게 보낼 것
@@ -130,14 +140,14 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
         </select>
       </label>
     </fieldset>
-    {account.routeSessionId && <ul className="dooray-streams" aria-label="마지막 확인 상태">
+    {routed && <ul className="dooray-streams" aria-label="마지막 확인 상태">
       <StreamLine label="업무" stream={account.tasks} />
       <StreamLine label="메신저" stream={account.messenger} />
       <StreamLine label="메일" stream={account.mail} />
     </ul>}
     {replacing && <TokenForm initial={account} onSaved={next => { setReplacing(false); onStatus(next); }} onCancel={account.status === 'auth_failed' ? undefined : () => setReplacing(false)} />}
     <div className="connector-account-actions">
-      <button type="button" disabled={busy || !account.routeSessionId || account.status === 'auth_failed'} onClick={() => void act(() => api('/api/dooray/poll', json('POST')))}><Icon name="refresh" size={14} />지금 확인</button>
+      <button type="button" disabled={busy || !routed || account.status === 'auth_failed'} onClick={() => void act(() => api('/api/dooray/poll', json('POST')))}><Icon name="refresh" size={14} />지금 확인</button>
       {!replacing && <button type="button" disabled={busy} onClick={() => setReplacing(true)}><Icon name="key" size={14} />토큰 교체</button>}
       <button type="button" className="gk-danger" disabled={busy} onClick={disconnect}>연결 해제</button>
     </div>

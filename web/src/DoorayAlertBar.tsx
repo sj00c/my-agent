@@ -10,7 +10,7 @@ const SWITCHES = [
 ] as const;
 
 /**
- * Dooray alert switches in the chat header of the bot that receives Dooray work (same settings as Plugins → 두레이).
+ * Dooray alert switches in the chat header of each bot that receives Dooray work (same settings as Plugins → 두레이).
  * Off only stops pushing new items to the bot; the bot can still read tasks, messenger and mail on request.
  */
 export function DoorayAlertBar({ sessionId }: { sessionId: string }) {
@@ -30,7 +30,11 @@ export function DoorayAlertBar({ sessionId }: { sessionId: string }) {
     });
     return () => { controller.abort(); activity.close(); };
   }, [refresh]);
-  if (!account || account.routeSessionId !== sessionId) return null;
+  if (!account) return null;
+  // Each bot shows the switches for what it receives: mail may go to its own bot.
+  const mailBot = account.mailRouteSessionId ?? account.routeSessionId;
+  const switches = SWITCHES.filter(item => (item.field === 'deliverMail' ? mailBot : account.routeSessionId) === sessionId);
+  if (!switches.length) return null;
   const toggle = async (field: (typeof SWITCHES)[number]['field']) => {
     setBusy(true); setError('');
     try {
@@ -40,7 +44,7 @@ export function DoorayAlertBar({ sessionId }: { sessionId: string }) {
   };
   return <div className="dooray-alert-bar" role="group" aria-label="두레이 알림">
     <span className="dooray-alert-title">두레이 알림</span>
-    {SWITCHES.map(item => <button key={item.field} type="button" role="switch" aria-checked={account[item.field]} disabled={busy} onClick={() => void toggle(item.field)}
+    {switches.map(item => <button key={item.field} type="button" role="switch" aria-checked={account[item.field]} disabled={busy} onClick={() => void toggle(item.field)}
       title={`${item.hint} · ${account[item.field] ? '끄면 봇에게 보내지 않습니다(봇이 직접 읽는 건 계속 됨)' : '켜면 지금부터 오는 것만 봇에게 보냅니다'}`}>
       <i aria-hidden="true" />{item.label}
     </button>)}

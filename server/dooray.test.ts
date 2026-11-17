@@ -201,7 +201,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   };
   const sqlite = () => JSON.stringify(['dooray_account', 'dooray_channels', 'dooray_delivered'].map(table => store.db.prepare(`SELECT * FROM ${table}`).all()));
   return {
-    store, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite,
+    store, context, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite,
     get service() { return service; },
     advance(ms: number) { clock += ms; },
     get clock() { return clock; },
@@ -395,7 +395,50 @@ test('messenger scope: by default only mentions of me (plus 1:1) reach the bot, 
   assert.equal(f.submissions.length, before);
 });
 
-test('mail alerts: Dooray! News notices become one grouped turn, baseline first, no repeats; mail tools use the web session', async t => {
+test('mail can go to its own bot: tasks stay with the routed bot, bot deletion falls back, no route means no polling', async t => {
+  const f = await fixture(t);
+  const research = f.store.create('claude', undefined, 'Research bot').session;
+  const notice = (mailId: string, subject: string, at: number) => {
+    const list = f.dooray.logs.get(ME) ?? [];
+    list.unshift({ id: f.dooray.nextId('8'), seq: list.length + 1, sender: { type: 'member' }, sentAt: new Date(at).toISOString(), text: 'Mail 김동료 <kim@example.invalid>', type: 'WEBHOOK', attachments: [{ title: subject, titleLink: `https://acme.dooray.com/mail/mails/${mailId}`, text: '' }] } as never);
+    f.dooray.logs.set(ME, list);
+  };
+  await f.connect();
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { mailRouteSessionId: 'missing-bot' })).status, 404, 'an unknown bot is refused');
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { mailRouteSessionId: 7 })).status, 400);
+
+  // Mail only, to the research bot, with nothing else routed: mail is polled, tasks are off.
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { mailRouteSessionId: research.id, deliverMessenger: false })).status, 200);
+  let account = (await f.status()).account!;
+  assert.deepEqual([account.routeSessionId, account.mailRouteSessionId, account.tasks.state, account.mail.state], [null, research.id, 'off', 'idle']);
+  assert.equal(await f.service.poll(), 0, 'mail baseline');
+  assert.equal((await f.request('/api/dooray/poll', 'POST')).status, 200, 'manual check works with only a mail bot');
+
+  await f.route({ deliverMessenger: false });
+  assert.equal(await f.service.poll(), 0, 'tasks baseline');
+  f.advance(3 * 60_000);
+  f.dooray.addPost(f.clock - 60_000, '배정 업무', { to: [member(ME)] });
+  notice('5000000000000000011', '시장 조사 요청', f.clock - 30_000);
+  assert.equal(await f.service.poll(), 2);
+  assert.deepEqual(f.submissions.map(item => [item.sessionId, item.text.includes('배정 업무') ? 'task' : item.text.includes('시장 조사 요청') ? 'mail' : '?']), [[f.bot.id, 'task'], [research.id, 'mail']]);
+
+  // Deleting the mail bot hands mail back to the routed bot without re-baselining.
+  for (const cleanup of f.context.beforeDeleteSession) cleanup(research.id);
+  account = (await f.status()).account!;
+  assert.deepEqual([account.routeSessionId, account.mailRouteSessionId, account.mail.baselined], [f.bot.id, null, true]);
+  f.advance(3 * 60_000);
+  notice('5000000000000000012', '두 번째 조사', f.clock - 10_000);
+  assert.equal(await f.service.poll(), 1);
+  assert.equal(f.submissions.at(-1)!.sessionId, f.bot.id);
+
+  // No bot at all: every stream is off and starts over from "now" when routed again.
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { routeSessionId: null })).status, 200);
+  account = (await f.status()).account!;
+  assert.deepEqual([account.tasks.state, account.mail.state, account.mail.baselined], ['off', 'off', false]);
+  assert.equal((await f.request('/api/dooray/poll', 'POST')).status, 409);
+});
+
+test('mail alerts: Dooray! News notices become one turn per mail, baseline first, no repeats; mail tools use the web session', async t => {
   const web: { sessionId: string; path: string }[] = [];
   const downloads: string[] = [];
   const f = await fixture(t, {
@@ -423,15 +466,18 @@ test('mail alerts: Dooray! News notices become one grouped turn, baseline first,
   notice('5000000000000000001', '김동료 <kim@example.invalid>', '회의 자료', f.clock - 60_000);
   notice('5000000000000000002', '박팀장 <park@example.invalid>', '일정 변경', f.clock - 30_000);
   f.dooray.logs.get(ME)!.unshift({ id: f.dooray.nextId('8'), seq: 99, sender: { type: 'member' }, sentAt: new Date(f.clock).toISOString(), text: '두레이 공지', type: 'WEBHOOK' });
-  assert.equal(await f.service.poll(), 1);
-  const turn = f.submissions.at(-1)!;
-  assert.match(turn.text, /^\[두레이 메일\] 새 메일 2통\n\n김동료 <kim@example\.invalid> · [^\n]+\n제목: 회의 자료\n회의 자료 미리보기\n\n박팀장/);
-  assert.ok(!turn.text.includes('이미 있던 메일') && !turn.text.includes('두레이 공지'));
-  assert.match(turn.options?.modelInstructions ?? '', /dooray_mail_read with mailId "5000000000000000001"/);
-  const alertTurn = `turn-${f.submissions.length}`;
+  assert.equal(await f.service.poll(), 2, 'one turn per mail');
+  const [first, second] = f.submissions.slice(-2) as [typeof f.submissions[number], typeof f.submissions[number]];
+  assert.match(first.text, /^\[두레이 메일\] 새 메일\n\n김동료 <kim@example\.invalid> · [^\n]+\n제목: 회의 자료\n회의 자료 미리보기$/);
+  assert.match(second.text, /^\[두레이 메일\] 새 메일\n\n박팀장 <park@example\.invalid> · [^\n]+\n제목: 일정 변경\n/);
+  assert.ok(f.submissions.every(item => !item.text.includes('이미 있던 메일') && !item.text.includes('두레이 공지')));
+  assert.match(first.options?.modelInstructions ?? '', /dooray_mail_read with mailId "5000000000000000001"/);
+  assert.ok(!(first.options?.modelInstructions ?? '').includes('5000000000000000002'), 'a mail turn names only its own mail');
+  const firstTurn = `turn-${f.submissions.length - 1}`, secondTurn = `turn-${f.submissions.length}`;
   assert.equal(f.service.mailTurns(f.bot.id).size, 0, 'only a turn this bot actually has counts');
-  f.store.append(f.bot.id, alertTurn, { type: 'user', text: turn.text, source: 'mail' });
-  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['5000000000000000001', alertTurn], ['5000000000000000002', alertTurn]], 'every mail of a grouped alert maps to its turn; the baseline was never delivered');
+  f.store.append(f.bot.id, firstTurn, { type: 'user', text: first.text, source: 'mail' });
+  f.store.append(f.bot.id, secondTurn, { type: 'user', text: second.text, source: 'mail' });
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['5000000000000000001', firstTurn], ['5000000000000000002', secondTurn]], 'each mail maps to its own turn; the baseline was never delivered');
   const otherBot = f.store.create('claude', undefined, 'Other bot').session;
   assert.equal(f.service.mailTurns(otherBot.id).size, 0, 'another bot never got it');
   await f.restart();

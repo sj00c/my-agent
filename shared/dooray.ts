@@ -25,6 +25,8 @@ export interface DoorayAccountInfo {
   error: string | null;
   /** Bot that receives new Dooray work, or null. */
   routeSessionId: string | null;
+  /** Bot that receives new-mail notices instead of routeSessionId; null = same bot as routeSessionId. */
+  mailRouteSessionId: string | null;
   deliverTasks: boolean;
   /** Messenger reading uses endpoints missing from Dooray's official docs; it may stop working without notice. */
   deliverMessenger: boolean;
@@ -47,6 +49,7 @@ export interface DoorayConnectRequest { baseUrl?: string; token: string; tenant?
 /** Body of `PUT /api/dooray/settings`; omitted fields stay unchanged. */
 export interface DooraySettingsRequest {
   routeSessionId?: string | null;
+  mailRouteSessionId?: string | null;
   deliverTasks?: boolean;
   deliverMessenger?: boolean;
   messengerScope?: DoorayMessengerScope;
