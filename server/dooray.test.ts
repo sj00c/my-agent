@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions } from './feature-context.js';
-import { doorayApiForTenant, installDooray, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
+import { doorayApiForTenant, fileApiLocation, installDooray, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
 import type { DoorayWebInit } from './dooray-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
@@ -39,7 +39,7 @@ class MemoryVault implements SecretStorage {
 }
 
 interface FakePost { id: string; subject: string; project: { id: string; code: string }; taskNumber: string; createdAt: string; updatedAt: string; workflowClass: string; workflow: { id: string; name: string }; users: { from: unknown; to: unknown[]; cc: unknown[] }; body: { mimeType: string; content: string } }
-interface FakeComment { id: string; type: string; createdAt: string; creator: { type: string; member: { organizationMemberId: string } }; body: { mimeType: string; content: string } }
+interface FakeComment { id: string; type: string; subtype?: string; files?: { id: string; name: string }[]; createdAt: string; creator: { type: string; member: { organizationMemberId: string } }; body: { mimeType: string; content: string } }
 interface Recorded { method: string; path: string; query: Record<string, string>; authorization: string | undefined; body: unknown }
 const member = (id: string) => ({ type: 'member', member: { organizationMemberId: id } });
 const group = (...ids: string[]) => ({ type: 'group', group: { projectMemberGroupId: '4000000000000000001', members: ids.map(id => ({ organizationMemberId: id })) } });
@@ -55,6 +55,15 @@ class FakeDooray {
   channels: { id: string; title: string; type: string; status: string; displayed: boolean; updatedAt: string; users: { participants: unknown[] } }[] = [];
   logs = new Map<string, { id: string; seq: number; sender: unknown; sentAt: string; text: string; type: string }[]>();
   logsFail = false;
+  /** Multipart uploads that reached the file host: where, under which name, with which bytes. */
+  uploads: { path: string; parentId: string | undefined; name: string; content: string }[] = [];
+  driveItems: Record<string, { id: string; driveId: string; name: string; type: string; size?: number }> = {
+    '9100000000000000001': { id: '9100000000000000001', driveId: '9000000000000000777', name: '자문의견서', type: 'folder' },
+    '9100000000000000002': { id: '9100000000000000002', driveId: '9000000000000000777', name: '안내.pdf', type: 'file', size: 96294 },
+  };
+  /** Task attachments by post: meta plus the bytes `?media=raw` serves from the file host. */
+  taskFiles = new Map<string, { id: string; name: string; size: number; creator: { type: string; member: { organizationMemberId: string } }; content: string }[]>();
+  templates = new Map<string, Record<string, unknown>>();
   private counter = 0;
   nextId(prefix: string) { return `${prefix}${String(++this.counter).padStart(18 - prefix.length + 1, '0')}`; }
   addPost(at: number, subject: string, users: { from?: string; to?: unknown[]; cc?: unknown[] }, body = `${subject} 본문`, project = OPS): FakePost {
@@ -83,6 +92,7 @@ class FakeDooray {
   async listen(): Promise<void> {
     const app = express();
     app.use(express.json());
+    app.use(express.raw({ type: 'multipart/form-data', limit: '60mb' }));
     const ok = (res: express.Response, result: unknown, extra: Record<string, unknown> = {}) => res.json({ header: { isSuccessful: true, resultCode: 0, resultMessage: '' }, result, ...extra });
     app.use((req, res, next) => {
       this.requests.push({ method: req.method, path: req.path, query: Object.fromEntries(Object.entries(req.query).map(([key, value]) => [key, String(value)])), authorization: req.headers.authorization, body: req.body });
@@ -117,12 +127,52 @@ class FakeDooray {
       const list = [...this.comments.get(req.params.id) ?? []].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, Number(req.query.size ?? 20));
       ok(res, list, { totalCount: this.comments.get(req.params.id)?.length ?? 0 });
     });
+    const log = (req: express.Request) => this.comments.get(String(req.params.id))?.find(comment => comment.id === req.params.lid);
+    app.get('/project/v1/projects/:pid/posts/:id/logs/:lid', (req, res) => { const found = log(req); if (found) ok(res, found); else res.status(404).json({ header: { isSuccessful: false, resultMessage: 'no log' }, result: null }); });
+    app.put('/project/v1/projects/:pid/posts/:id/logs/:lid', (req, res) => { const found = log(req)!; found.body = req.body.body; ok(res, null); });
+    app.delete('/project/v1/projects/:pid/posts/:id/logs/:lid', (req, res) => { const list = this.comments.get(String(req.params.id))!; list.splice(list.indexOf(log(req)!), 1); ok(res, null); });
     app.post('/project/v1/projects/:pid/posts/:id/logs', (req, res) => {
       if (String(req.body?.body?.content).includes('echo-secret')) { res.status(400).json({ header: { isSuccessful: false, resultMessage: `rejected for ${req.headers.authorization}` }, result: null }); return; }
       ok(res, { id: '7999999999999999999' });
     });
     app.post('/project/v1/projects/:pid/posts', (_req, res) => ok(res, { id: '5999999999999999999' }));
+    app.put('/project/v1/projects/:pid/posts/:id', (_req, res) => ok(res, null));
+    // File APIs answer on the API host with a 307 to the file host (here the /uploads prefix), as the official guide shows.
+    const upload = (result: (name: string) => unknown) => (req: express.Request, res: express.Response) => {
+      if (!req.path.startsWith('/uploads/')) { res.redirect(307, `/uploads${req.originalUrl}`); return; }
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+      const name = raw.match(/name="file"; filename="([^"]*)"/)?.[1] ?? '';
+      const content = raw.split('\r\n\r\n')[1]?.split('\r\n--')[0] ?? '';
+      this.uploads.push({ path: req.path, parentId: req.query.parentId === undefined ? undefined : String(req.query.parentId), name, content });
+      ok(res, result(name));
+    };
+    app.post(['/project/v1/projects/:pid/posts/:id/files', '/uploads/project/v1/projects/:pid/posts/:id/files'], upload(() => ({ id: this.nextId('95') })));
+    app.post(['/drive/v1/drives/:did/files', '/uploads/drive/v1/drives/:did/files'], upload(name => ({ id: this.nextId('96'), name, type: 'file', size: 3, parentFile: { id: '9100000000000000001', path: '/자문의견서' } })));
+    app.get('/drive/v1/files/:id', (req, res) => {
+      const item = this.driveItems[req.params.id];
+      if (req.query.media !== 'meta' || !item) { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'no file' }, result: null }); return; }
+      ok(res, item);
+    });
+    app.get('/drive/v1/drives/:did/files', (req, res) => ok(res, Object.values(this.driveItems).filter(item => item.driveId === req.params.did && req.query.parentId === '9100000000000000001' && item.type === 'file'), { totalCount: 1 }));
     app.post('/project/v1/projects/:pid/posts/:id/set-done', (_req, res) => ok(res, null));
+    const taskFile = (req: express.Request) => this.taskFiles.get(String(req.params.id))?.find(file => file.id === req.params.fid);
+    app.get('/project/v1/projects/:pid/posts/:id/files', (req, res) => ok(res, (this.taskFiles.get(req.params.id) ?? []).map(({ content: _c, ...meta }) => meta)));
+    app.get(['/project/v1/projects/:pid/posts/:id/files/:fid', '/uploads/project/v1/projects/:pid/posts/:id/files/:fid'], (req, res) => {
+      const found = taskFile(req);
+      if (!found) { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'no file' }, result: null }); return; }
+      if (req.query.media === 'meta') { const { content: _c, ...meta } = found; ok(res, meta); return; }
+      if (!req.path.startsWith('/uploads/')) { res.redirect(307, `/uploads${req.originalUrl}`); return; }
+      if (!req.headers.authorization) { res.status(401).end(); return; }
+      res.type('application/octet-stream').send(Buffer.from(found.content));
+    });
+    app.delete('/project/v1/projects/:pid/posts/:id/files/:fid', (req, res) => { const list = this.taskFiles.get(req.params.id)!; list.splice(list.indexOf(taskFile(req)!), 1); ok(res, null); });
+    app.post('/project/v1/projects/:pid/posts/:id/set-parent-post', (req, res) => ok(res, { post: { id: req.params.id }, project: { id: req.params.pid } }));
+    app.post('/project/v1/projects/:pid/posts/:id/move', (req, res) => ok(res, { post: { id: req.params.id }, project: { id: req.body.targetProjectId } }));
+    app.get('/project/v1/projects/:pid/templates', (_req, res) => ok(res, [...this.templates.values()].map(({ body: _b, guide: _g, ...rest }) => rest), { totalCount: this.templates.size }));
+    app.get('/project/v1/projects/:pid/templates/:tid', (req, res) => ok(res, this.templates.get(req.params.tid)));
+    app.post('/project/v1/projects/:pid/templates', (req, res) => { const id = this.nextId('97'); this.templates.set(id, { id, ...req.body }); ok(res, { id }); });
+    app.put('/project/v1/projects/:pid/templates/:tid', (req, res) => { this.templates.set(req.params.tid, { id: req.params.tid, ...req.body }); ok(res, null); });
+    app.delete('/project/v1/projects/:pid/templates/:tid', (req, res) => { this.templates.delete(req.params.tid); ok(res, null); });
     app.get('/messenger/v1/channels', (_req, res) => ok(res, this.channels));
     app.get('/messenger/v1/channels/:id/logs', (req, res) => {
       if (this.logsFail) { res.status(500).json({ header: { isSuccessful: false, resultMessage: 'internal' }, result: null }); return; }
@@ -625,4 +675,272 @@ test('tools send dooray-cli request shapes with the dooray-api header', async t 
   assert.equal(JSON.parse((await f.call('dooray_messenger_read', { channelId: '4100000000000000009' })).text).messages.length, 1);
   assert.deepEqual(JSON.parse((await f.call('dooray_alerts', { messenger: true, tasks: false, messengerScope: 'mentions' })).text), { tasks: false, messenger: true, mail: true, messengerScope: 'mentions' });
   assert.equal((await f.call('dooray_alerts', { tasks: 'off' })).text.includes('true or false'), true);
+});
+
+test('file uploads follow the 307 only to the Dooray file host, keeping the token', () => {
+  const api = new URL('https://api.gov-dooray.com/drive/v1/drives/1/files?parentId=2');
+  assert.equal(fileApiLocation(api, 'https://file-api.gov-dooray.com/uploads/drive/v1/drives/1/files?parentId=2')?.host, 'file-api.gov-dooray.com');
+  assert.equal(fileApiLocation(new URL('https://api.dooray.com/x'), 'https://file-api.dooray.com/uploads/x')?.host, 'file-api.dooray.com');
+  assert.equal(fileApiLocation(new URL('http://127.0.0.1:9/x'), '/uploads/x')?.href, 'http://127.0.0.1:9/uploads/x', 'same host (loopback)');
+  for (const bad of ['https://file-api.evil.example/uploads/x', 'http://file-api.gov-dooray.com/uploads/x', 'https://user:pw@file-api.gov-dooray.com/x', 'https://file-api.dooray.com/x', 'https://x.file-api.gov-dooray.com/x', 'https://file-api.gov-dooray.com.evil.example/x', 'http://[bad', null]) {
+    assert.equal(fileApiLocation(api, bad), null, String(bad));
+  }
+});
+
+test('drive upload, comment attachments and task body edits use the official file flow', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const workspace = f.store.workspace(f.bot.id);
+  await mkdir(path.join(workspace, 'in'), { recursive: true });
+  await writeFile(path.join(workspace, 'in', '의견서.hwpx'), 'PK1');
+  await taskRegistry(f.store).fileReceived(f.bot.id, { name: '의견서.hwpx', bytes: Buffer.from('PK1'), source: '두레이 메일 1', tool: 'dooray_mail_read', workspacePath: 'in/의견서.hwpx', cabinet: false });
+  await writeFile(path.join(workspace, '직접만든.hwpx'), 'PK2');
+
+  const folderLink = 'https://kist.gov-dooray.com/project/drive-files/9100000000000000001?fileType=folder';
+  const listed = JSON.parse((await f.call('dooray_drive_files', { folder: folderLink })).text) as { folder: { driveId: string; name: string }; items: { name: string }[] };
+  assert.deepEqual([listed.folder.driveId, listed.folder.name, listed.items.map(item => item.name)], ['9000000000000000777', '자문의견서', ['안내.pdf']]);
+  assert.equal((await f.call('dooray_drive_upload', { folder: '9100000000000000002', file: 'in/의견서.hwpx' })).isError, true, 'a file ID is not a folder');
+
+  const uploaded = await f.call('dooray_drive_upload', { folder: folderLink, file: '/workspace/in/의견서.hwpx', name: '파랑새_자문의견서_박윤식.hwpx' });
+  assert.equal(uploaded.isError, false, uploaded.text);
+  assert.deepEqual(f.dooray.uploads.at(-1), { path: '/uploads/drive/v1/drives/9000000000000000777/files', parentId: '9100000000000000001', name: '파랑새_자문의견서_박윤식.hwpx', content: 'PK1' });
+  assert.equal(JSON.parse(uploaded.text).folder.path, '/자문의견서');
+  const redirected = f.dooray.requests.filter(item => item.method === 'POST' && item.path.endsWith('/drive/v1/drives/9000000000000000777/files'));
+  assert.deepEqual(redirected.map(item => [item.path.startsWith('/uploads/'), item.authorization]), [[false, `dooray-api ${TOKEN}`], [true, `dooray-api ${TOKEN}`]], 'API host first, then the file host with the token');
+
+  const refused = await f.call('dooray_drive_upload', { folder: folderLink, file: '직접만든.hwpx' });
+  assert.equal(refused.isError, true, 'a Korean document that is neither received nor a deliverable stays in');
+  assert.equal((await f.call('dooray_drive_upload', { folder: folderLink, file: 'in/의견서.hwpx', name: '../x.hwpx' })).isError, true);
+  assert.equal(f.dooray.uploads.length, 1);
+
+  const post = f.dooray.addPost(f.clock, '자문 요청', { to: [member(ME)] });
+  const commented = await f.call('dooray_task_comment', { postId: post.id, body: '박윤식 님 회신 첨부', attachments: ['in/의견서.hwpx'] });
+  assert.equal(commented.isError, false, commented.text);
+  const fileId = f.dooray.uploads.at(-1)!.path === `/uploads/project/v1/projects/${OPS}/posts/${post.id}/files` ? JSON.parse(commented.text).attachments[0].fileId : null;
+  assert.ok(fileId, 'uploaded to the task through the file host');
+  assert.deepEqual(f.dooray.requests.findLast(item => item.method === 'POST' && item.path === `/project/v1/projects/${OPS}/posts/${post.id}/logs`)!.body, { attachFileIds: [fileId], body: { mimeType: 'text/x-markdown', content: '박윤식 님 회신 첨부' } });
+
+  const fake = f.dooray.posts.get(post.id)! as unknown as Record<string, unknown>;
+  Object.assign(fake, { milestone: { id: '61' }, tags: [{ id: '71' }, { id: '72' }], startedAt: '2026-11-01T00:00:00Z' });
+  const updated = await f.call('dooray_task_update', { postId: post.id, body: '| 이름 | 회신 |\n|---|---|\n| 박윤식 | O |' });
+  assert.equal(updated.isError, false, updated.text);
+  assert.deepEqual(JSON.parse(updated.text).changed, ['body']);
+  const put = f.dooray.requests.findLast(item => item.method === 'PUT' && item.path === `/project/v1/projects/${OPS}/posts/${post.id}`)!.body as Record<string, unknown>;
+  assert.deepEqual(put.body, { mimeType: 'text/x-markdown', content: '| 이름 | 회신 |\n|---|---|\n| 박윤식 | O |' });
+  assert.deepEqual([put.subject, put.milestoneId, put.tagIds, put.startedAt], ['자문 요청', '61', ['71', '72'], '2026-11-01T00:00:00Z'], 'fields the tool does not change are sent back');
+  assert.equal((await f.call('dooray_task_update', { postId: post.id, subject: '  ' })).isError, true);
+});
+
+test('mail drafts go to the Dooray drafts folder through the web app form, never sent', async t => {
+  const calls: { path: string; init?: DoorayWebInit }[] = [];
+  const ORIGINAL = '4468395954966944706', DRAFT = '4469174932299335416';
+  const f = await fixture(t, { web: async <T>(_sessionId: string, target: string, _signal: AbortSignal, init?: DoorayWebInit): Promise<T> => {
+    calls.push({ path: target, ...(init ? { init } : {}) });
+    if (target === `/v2/wapi/mails/${ORIGINAL}`) return { content: { id: ORIGINAL, subject: '[파랑새] 자문의견서 안내', users: { from: { type: 'emailUser', emailUser: { name: '박윤식', emailAddress: 'park@partner.example' } } } } } as T;
+    if (target === '/v2/wapi/mail-drafts') return [{ id: DRAFT, version: 0, mimeSize: 900 }] as T;
+    if (target.startsWith(`/v2/wapi/mail-drafts/${DRAFT}/files/attach-from-drive`)) return { contents: (init!.json as { fileId: string }[]).map(item => ({ driveFileId: item.fileId, name: item.fileId, resultCode: item.fileId === '9100000000000000009' ? -1 : 0, resultMessage: '' })) } as T;
+    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files` && init?.method === 'POST') return [{ id: '4469174934632962537', name: init.file!.name }] as T;
+    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files`) return { totalCount: 2, contents: [{ name: '자문의견서.hwpx', size: 82321 }, { name: '정리표.xlsx', size: 3 }] } as T;
+    return { id: DRAFT, version: 2 } as T;
+  } });
+  await f.connect();
+  const workspace = f.store.workspace(f.bot.id);
+  await writeFile(path.join(workspace, '정리표.xlsx'), 'PK3');
+  await taskRegistry(f.store).fileReceived(f.bot.id, { name: '정리표.xlsx', bytes: Buffer.from('PK3'), source: '두레이 메일 2', tool: 'dooray_mail_read', workspacePath: '정리표.xlsx', cabinet: false });
+
+  const saved = await f.call('dooray_mail_draft', { replyToMailId: `https://kist.gov-dooray.com/mail/mails/${ORIGINAL}`, body: '감사합니다.\n\n<확인> 했습니다', attachOriginalFiles: true, attachments: ['정리표.xlsx'] });
+  assert.equal(saved.isError, false, saved.text);
+  const out = JSON.parse(saved.text) as { saved: boolean; sent: boolean; draftId: string; subject: string; to: string[]; files: { name: string }[] };
+  assert.deepEqual([out.saved, out.sent, out.draftId, out.subject, out.to, out.files.length], [true, false, DRAFT, 'RE: [파랑새] 자문의견서 안내', ['park@partner.example'], 2], 'reply defaults: RE: subject, original sender');
+
+  const create = calls.find(call => call.path === '/v2/wapi/mail-drafts')!;
+  assert.equal(create.init?.method, 'POST');
+  const [form] = create.init!.json as Record<string, any>[];
+  assert.deepEqual(form!.users.from, { type: 'emailUser', emailUser: { name: '나사용', emailAddress: 'me@corp.example' } });
+  assert.deepEqual(form!.relation, { type: 'reply', mailId: ORIGINAL });
+  assert.equal(form!.body.content, '<div><div>감사합니다.</div><div><br></div><div>&lt;확인&gt; 했습니다</div></div>', 'plain text is escaped');
+  assert.deepEqual(calls.find(call => call.path.endsWith('/files/attach-from-mail'))!.init, { method: 'POST', json: { mailId: ORIGINAL } });
+  const upload = calls.find(call => call.path === `/v2/wapi/mail-drafts/${DRAFT}/files` && call.init?.method === 'POST')!;
+  assert.deepEqual([upload.init!.file!.name, Buffer.from(upload.init!.file!.bytes).toString()], ['정리표.xlsx', 'PK3']);
+  const put = calls.find(call => call.init?.method === 'PUT')!;
+  assert.equal(put.path, `/v2/wapi/mail-drafts/${DRAFT}`);
+  assert.deepEqual([(put.init!.json as any).id, (put.init!.json as any).fileIdList], [DRAFT, ['4469174934632962537']], 'uploaded files join through fileIdList');
+  assert.ok(!calls.some(call => /mails\/send|instant-send/.test(call.path)), 'nothing is sent');
+
+  const before = calls.length;
+  assert.equal((await f.call('dooray_mail_draft', { to: ['not-an-address'], subject: 'x' })).isError, true);
+  assert.equal((await f.call('dooray_mail_draft', { to: ['a@corp.example'] })).isError, true, 'a new mail needs a subject');
+  assert.equal((await f.call('dooray_mail_draft', { to: ['a@corp.example'], subject: 'x', attachOriginalFiles: true })).isError, true);
+  await writeFile(path.join(workspace, '내문서.hwpx'), 'PK4');
+  assert.equal((await f.call('dooray_mail_draft', { to: ['a@corp.example'], subject: 'x', attachments: ['내문서.hwpx'] })).isError, true, 'unregistered Korean documents stay in');
+  assert.equal(calls.length, before, 'refused before any web call');
+
+  const plain = JSON.parse((await f.call('dooray_mail_draft', { to: ['김동료 <kim@corp.example>'], cc: ['park@corp.example'], subject: '주간 보고', body: '첨부 없음' })).text);
+  assert.deepEqual([plain.to, plain.cc], [['kim@corp.example'], ['park@corp.example']]);
+  const second = calls.filter(call => call.path === '/v2/wapi/mail-drafts').at(-1)!;
+  assert.deepEqual(((second.init!.json as any[])[0]).users.to, [{ type: 'emailUser', emailUser: { name: '김동료', emailAddress: 'kim@corp.example' } }]);
+  assert.deepEqual(((second.init!.json as any[])[0]).relation, {});
+  assert.ok(!calls.slice(before).some(call => call.init?.method === 'PUT'), 'no PUT without uploads');
+
+  f.dooray.driveItems['9100000000000000003'] = { id: '9100000000000000003', driveId: '9000000000000000777', name: '발표영상.mp4', type: 'file', size: 80_000_000 };
+  const fromDrive = await f.call('dooray_mail_draft', { to: ['kim@corp.example'], subject: '자료', driveFiles: ['https://kist.gov-dooray.com/project/drive-files/9100000000000000002', '9100000000000000003', '9100000000000000002'] });
+  assert.equal(fromDrive.isError, false, fromDrive.text);
+  const driveCalls = calls.filter(call => call.path.includes('/attach-from-drive'));
+  assert.deepEqual(driveCalls.map(call => [call.path.split('?')[1], call.init!.json]), [
+    ['bigfile=false', [{ driveId: '9000000000000000777', fileId: '9100000000000000002' }]],
+    ['bigfile=true', [{ driveId: '9000000000000000777', fileId: '9100000000000000003' }]],
+  ], 'drive files attach by driveId+fileId, over 5MB as 대용량, duplicates once');
+  const afterDrive = calls.length;
+  assert.equal((await f.call('dooray_mail_draft', { to: ['kim@corp.example'], subject: '자료', driveFiles: ['9100000000000000001'] })).isError, true, 'a folder is not attachable');
+  assert.equal((await f.call('dooray_mail_draft', { to: ['kim@corp.example'], subject: '자료', driveFiles: ['폴더'] })).isError, true);
+  assert.equal(calls.length, afterDrive, 'drive files are checked before the draft exists');
+  f.dooray.driveItems['9100000000000000009'] = { id: '9100000000000000009', driveId: '9000000000000000777', name: '권한없음.pdf', type: 'file', size: 10 };
+  const refused = await f.call('dooray_mail_draft', { to: ['kim@corp.example'], subject: '자료', driveFiles: ['9100000000000000009'] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /드라이브 파일을 첨부하지 못했습니다.*임시 메일은 저장됐지만.*4469174932299335416/, 'a per-file failure names the saved draft');
+});
+
+test('own task comments are edited or deleted in place with a local backup first; others stay untouchable', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const post = f.dooray.addPost(f.clock, '현황표', { to: [member(ME)] });
+  const first = f.dooray.addComment(f.clock - 3000, post.id, ME, '| 이름 | 회신 |\n| 박윤식 | O |');
+  first.files = [{ id: '8100000000000000001', name: '자문의견서.hwpx' }];
+  f.dooray.taskFiles.set(post.id, [{ id: '8100000000000000001', name: '자문의견서.hwpx', size: 9, creator: member(ME), content: 'PK-advice' }]);
+  const second = f.dooray.addComment(f.clock - 2000, post.id, ME, '갱신된 표');
+  const theirs = f.dooray.addComment(f.clock - 1000, post.id, KIM, '김동료 의견');
+  const mailed = f.dooray.addComment(f.clock - 500, post.id, ME, '메일 회신'); mailed.subtype = 'from_email';
+
+  const read = JSON.parse((await f.call('dooray_task_get', { postId: post.id })).text) as { comments: { id: string; editable: boolean }[] };
+  assert.deepEqual(read.comments.map(comment => [comment.id, comment.editable]), [[first.id, true], [second.id, true], [theirs.id, false], [mailed.id, false]]);
+
+  const edited = await f.call('dooray_task_comment_edit', { postId: post.id, commentId: first.id, action: 'edit', body: '| 이름 | 회신 |\n| 박윤식 | O |\n| 임우섭 | O |' });
+  assert.equal(edited.isError, false, edited.text);
+  const editOut = JSON.parse(edited.text) as { backup: string };
+  const put = f.dooray.requests.findLast(item => item.method === 'PUT' && item.path.endsWith(`/logs/${first.id}`))!;
+  assert.deepEqual(put.body, { attachFileIds: ['8100000000000000001'], body: { mimeType: 'text/x-markdown', content: '| 이름 | 회신 |\n| 박윤식 | O |\n| 임우섭 | O |' } }, 'existing files stay on the edited comment');
+  const kept = JSON.parse(await readFile(editOut.backup, 'utf8')) as { target: string; before: { body: { content: string } } };
+  assert.deepEqual([kept.target, kept.before.body.content], [post.id, '| 이름 | 회신 |\n| 박윤식 | O |'], 'the old text is kept locally');
+  assert.ok(editOut.backup.startsWith(path.join(f.store.root, 'dooray-backups', post.id)));
+  assert.equal(await readFile(path.join(path.dirname(editOut.backup), (kept as unknown as { files: string[] }).files[0]!), 'utf8'), 'PK-advice', 'attached file contents are backed up through the file host');
+
+  const deleted = await f.call('dooray_task_comment_edit', { postId: post.id, commentId: second.id, action: 'delete' });
+  assert.equal(deleted.isError, false, deleted.text);
+  assert.ok(f.dooray.requests.some(item => item.method === 'DELETE' && item.path.endsWith(`/logs/${second.id}`)));
+  assert.equal(JSON.parse(await readFile(JSON.parse(deleted.text).backup, 'utf8')).before.body.content, '갱신된 표');
+
+  const before = f.dooray.requests.filter(item => item.method !== 'GET').length;
+  for (const [args, why] of [
+    [{ commentId: theirs.id, action: 'delete' }, 'someone else'],
+    [{ commentId: mailed.id, action: 'edit', body: 'x' }, 'mail comment'],
+    [{ commentId: first.id, action: 'edit', body: '  ' }, 'empty edit'],
+    [{ commentId: first.id, action: 'delete', body: 'x' }, 'delete with body'],
+    [{ commentId: first.id, action: 'remove' }, 'unknown action'],
+  ] as const) assert.equal((await f.call('dooray_task_comment_edit', { postId: post.id, ...args })).isError, true, why);
+  assert.equal(f.dooray.requests.filter(item => item.method !== 'GET').length, before, 'refused changes never reach Dooray');
+  assert.ok(!f.dooray.requests.some(item => item.method === 'DELETE' && /\/posts\/\d+$/.test(item.path)), 'tasks are never deleted');
+
+  const updated = JSON.parse((await f.call('dooray_task_update', { postId: post.id, body: '새 본문' })).text) as { backup: string };
+  assert.equal(JSON.parse(await readFile(updated.backup, 'utf8')).before.subject, '현황표', 'task edits keep the old task too');
+});
+
+test('task files, parent, move and templates change only after a local backup', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  const post = f.dooray.addPost(f.clock, '현황표', { to: [member(ME)] });
+  const parent = f.dooray.addPost(f.clock, '상위 업무', { to: [member(ME)] });
+  f.dooray.taskFiles.set(post.id, [
+    { id: '8200000000000000001', name: '../옛 정리표.xlsx', size: 6, creator: member(ME), content: 'OLD-PK' },
+    { id: '8200000000000000002', name: '김동료 자료.pdf', size: 4, creator: member(KIM), content: '%PDF' },
+  ]);
+  const listed = JSON.parse((await f.call('dooray_task_files', { postId: post.id })).text) as { files: { id: string; deletable: boolean }[] };
+  assert.deepEqual(listed.files.map(file => [file.id, file.deletable]), [['8200000000000000001', true], ['8200000000000000002', false]]);
+
+  const removed = await f.call('dooray_task_file_delete', { postId: post.id, fileId: '8200000000000000001' });
+  assert.equal(removed.isError, false, removed.text);
+  const backupPath = JSON.parse(removed.text).backup as string;
+  const kept = JSON.parse(await readFile(backupPath, 'utf8')) as { before: { name: string }; files: string[] };
+  assert.equal(kept.before.name, '../옛 정리표.xlsx');
+  assert.match(kept.files[0]!, /\.files\/1-__옛 정리표\.xlsx$/, 'path characters in names never leave the backup folder');
+  assert.equal(await readFile(path.join(path.dirname(backupPath), kept.files[0]!), 'utf8'), 'OLD-PK');
+  assert.deepEqual(f.dooray.taskFiles.get(post.id)!.map(file => file.id), ['8200000000000000002']);
+  assert.equal((await f.call('dooray_task_file_delete', { postId: post.id, fileId: '8200000000000000002' })).isError, true, "someone else's file stays");
+  const deletes = () => f.dooray.requests.filter(item => item.method === 'DELETE').length;
+  const beforeDeletes = deletes();
+
+  const nested = await f.call('dooray_task_set_parent', { postId: `https://corp.dooray.com/project/tasks/${post.id}`, parentPostId: parent.id });
+  assert.equal(nested.isError, false, nested.text);
+  assert.deepEqual(f.dooray.requests.findLast(item => item.path.endsWith('/set-parent-post'))!.body, { parentPostId: parent.id });
+  assert.equal(JSON.parse(await readFile(JSON.parse(nested.text).backup, 'utf8')).before.subject, '현황표');
+  assert.equal((await f.call('dooray_task_set_parent', { postId: post.id, parentPostId: post.id })).isError, true);
+
+  const moved = await f.call('dooray_task_move', { postId: post.id, targetProject: WEB });
+  assert.equal(moved.isError, false, moved.text);
+  assert.deepEqual(f.dooray.requests.findLast(item => item.path.endsWith('/move'))!.body, { targetProjectId: WEB, includeSubPosts: true });
+  assert.deepEqual(JSON.parse(moved.text).lost, ['milestone', 'tags']);
+  assert.equal((await f.call('dooray_task_move', { postId: post.id, targetProject: OPS, project: OPS })).isError, true, 'same project is refused');
+
+  const created = await f.call('dooray_task_template_save', { project: OPS, templateName: '자문 회신', subject: '[자문]', body: '| 이름 | 회신 |', to: [ME] });
+  assert.equal(created.isError, false, created.text);
+  const templateId = JSON.parse(created.text).templateId as string;
+  assert.deepEqual(f.dooray.templates.get(templateId), { id: templateId, templateName: '자문 회신', users: { to: [member(ME)], cc: [] }, subject: '[자문]', body: { mimeType: 'text/x-markdown', content: '| 이름 | 회신 |' } });
+  Object.assign(f.dooray.templates.get(templateId)!, { guide: { mimeType: 'text/x-markdown', content: '회신자를 적으세요' }, milestone: { id: '61' }, tags: [{ id: '71' }], dueDateFlag: true, dueDate: null, isDefault: true, priority: 'high' });
+  const renamed = await f.call('dooray_task_template_save', { project: OPS, templateId, templateName: '자문 회신 v2' });
+  assert.equal(renamed.isError, false, renamed.text);
+  assert.deepEqual(f.dooray.templates.get(templateId), {
+    id: templateId, templateName: '자문 회신 v2', users: { to: [member(ME)], cc: [] }, subject: '[자문]', body: { mimeType: 'text/x-markdown', content: '| 이름 | 회신 |' },
+    guide: { mimeType: 'text/x-markdown', content: '회신자를 적으세요' }, dueDateFlag: true, dueDate: null, milestoneId: '61', tagIds: ['71'], priority: 'high', isDefault: true,
+  }, 'an edit keeps every field it does not change');
+  assert.equal(JSON.parse(await readFile(JSON.parse(renamed.text).backup, 'utf8')).before.templateName, '자문 회신');
+  const read = JSON.parse((await f.call('dooray_task_templates', { project: OPS })).text) as { templates: { id: string; templateName: string }[] };
+  assert.deepEqual(read.templates.map(item => item.templateName), ['자문 회신 v2']);
+  assert.equal((await f.call('dooray_task_template_save', { project: OPS, templateId })).isError, true, 'nothing to change');
+  assert.equal((await f.call('dooray_task_template_save', { project: OPS })).isError, true, 'a new template needs a name');
+
+  const dropped = await f.call('dooray_task_template_delete', { project: OPS, templateId });
+  assert.equal(dropped.isError, false, dropped.text);
+  assert.equal(f.dooray.templates.size, 0);
+  assert.equal(JSON.parse(await readFile(JSON.parse(dropped.text).backup, 'utf8')).before.guide.content, '회신자를 적으세요', 'the whole template is kept');
+  assert.equal(deletes(), beforeDeletes + 1, 'only the template delete reached Dooray');
+  assert.ok(!f.dooray.requests.some(item => item.method === 'DELETE' && /\/posts\/\d+$/.test(item.path)), 'tasks are never deleted');
+});
+
+test('messenger files (direct and forwarded) are saved into the request through the web app download, by file ID only', async t => {
+  const webCalls: string[] = [], downloads: string[] = [];
+  const f = await fixture(t, {
+    web: async <T>(_sessionId: string, target: string): Promise<T> => { webCalls.push(target); return { content: 'OK' } as T; },
+    webFile: async (_sessionId: string, target: string) => { downloads.push(target); return Buffer.from(target.endsWith('081') ? 'PK-hwpx' : 'PNG'); },
+  });
+  await f.connect();
+  const ROOM = '4100000000000000008', ORIGIN_ROOM = '4100000000000000077';
+  f.dooray.addChannel(ROOM, '파랑새', 'private', [ME, KIM], f.clock);
+  const logs = f.dooray.logs.get(ROOM)! as unknown as Record<string, unknown>[];
+  const at = new Date(f.clock).toISOString();
+  logs.push(
+    { id: '4200000000000000001', seq: 1, sender: member(KIM), sentAt: at, type: 'FORWARD', text: JSON.stringify({ channelTitle: '최수영', log: { id: '1', type: 4, file: { id: '4300000000000000081', channelId: ROOM, fileName: '자문의견서(심사위원용)_최수영.hwpx', fileSize: 69802, expireAt: Date.now() + 86_400_000 } } }) },
+    { id: '4200000000000000002', seq: 2, sender: member(KIM), sentAt: at, type: 'FILE', text: '캡처.png', file: { id: '4300000000000000082', fileName: '캡처.png', fileSize: 3, expireAt: new Date(Date.now() + 86_400_000).toISOString() } },
+    { id: '4200000000000000003', seq: 3, sender: member(KIM), sentAt: at, type: 'FILE', text: '옛날.pdf', file: { id: '4300000000000000083', channelId: ORIGIN_ROOM, fileName: '옛날.pdf', fileSize: 10, expireAt: '2020-01-01T00:00:00+09:00' } },
+    { id: '4200000000000000004', seq: 4, sender: member(KIM), sentAt: at, type: 'FORWARD', text: JSON.stringify({ channelTitle: 'x', log: { id: '2', type: 0, text: '그냥 글' } }) },
+  );
+
+  const read = JSON.parse((await f.call('dooray_messenger_read', { channelId: ROOM })).text) as { messages: { file?: { id: string; name: string; expired?: boolean } }[] };
+  assert.deepEqual(read.messages.map(message => message.file && [message.file.id, message.file.name, message.file.expired ?? false]), [
+    ['4300000000000000081', '자문의견서(심사위원용)_최수영.hwpx', false], ['4300000000000000082', '캡처.png', false], ['4300000000000000083', '옛날.pdf', true], undefined,
+  ], 'files in FILE and FORWARD messages are listed with their IDs');
+
+  const saved = await f.call('dooray_messenger_file_save', { channelId: ROOM, fileIds: ['4300000000000000081', '4300000000000000082', '4300000000000000083'] });
+  assert.equal(saved.isError, false, saved.text);
+  const out = JSON.parse(saved.text) as { files: { name: string; path?: string; skipped?: string }[] };
+  assert.deepEqual(downloads, [`/messenger/v2/api/channel/${ROOM}/file/4300000000000000081`, `/messenger/v2/api/channel/${ROOM}/file/4300000000000000082`]);
+  assert.deepEqual(webCalls, [`/messenger/v1/api/channels/${ROOM}/files/4300000000000000081/web-acl`, `/messenger/v1/api/channels/${ROOM}/files/4300000000000000082/web-acl`], 'the access check signs in first');
+  assert.ok(out.files[0]!.path && out.files[1]!.path);
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.files[0]!.path!), 'utf8'), 'PK-hwpx');
+  assert.match(out.files[2]!.skipped!, /보관 기간/);
+  const outgoing = await taskRegistry(f.store).resolveOutgoing(f.bot.id, out.files[0]!.path!, 1_000_000);
+  assert.equal(outgoing.source, `받은 원본(두레이 메신저 ${ROOM})`, 'a saved file is a received original that can be sent on');
+
+  const calls = downloads.length;
+  assert.equal((await f.call('dooray_messenger_file_save', { channelId: ROOM, fileIds: ['4300000000000000099'] })).isError, true, 'only files seen in the room');
+  assert.equal((await f.call('dooray_messenger_file_save', { channelId: ROOM, fileIds: ['../x'] })).isError, true);
+  assert.equal(downloads.length, calls);
 });

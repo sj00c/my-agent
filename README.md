@@ -21,41 +21,105 @@
 
 ## 한국어
 
-### 기능
+내 PC에서 돌아가는 업무 비서입니다. 두레이 메일과 업무를 받아 회신 초안, 한글 보고서, 양식 작성본을 만들고, 밖으로 나가는 일은 모두 먼저 묻습니다.
 
-**메일**
-- 두레이 메일·업무·메신저 알림 확인
-- 메일별 분류: 회신, 양식 작성, 문서 작성, 조사, 참고
-- 이전 메일과 관련 업무 검색
-- 확인되지 않은 내용은 [확인 필요]로 표시
+| 영역 | 내용 |
+|---|---|
+| **두레이 · 메일** | 업무·메신저·메일 알림을 받아 분류하고 초안 작성 |
+| **문서** | KIST 개조식 한글 보고서, 한글·PowerPoint·Excel 양식 채우기 |
+| **조사** | 웹 검색, 출처 실존 확인, 요청 목표 고정 |
+| **승인** | 메일 발송·일정 변경·외부 전송 전 확인 카드 |
+| **브라우저** | 봇 전용 Chromium, ego lite 브라우저, 이 Mac 앱 제어 |
+| **연결** | Google, Slack, 메일함, MCP 카탈로그, 네이버 예약, 당근 |
+| **데스크톱** | 바탕화면 곰 런처, 빠른 입력창, 알림 |
 
-**보고서 · 양식**
-- KIST 개조식 서식의 한글(HWP·HWPX) 보고서 작성
-- 한글·PowerPoint·Excel 양식을 원본 서식 그대로 작성
-- 원본은 유지하고 작성본은 별도 파일로 저장
-- 실제로 확인한 출처만 인용
+### 두레이를 대신 읽습니다
 
-**승인**
-- 메일 발송, 일정 변경, 외부 전송 전 확인 창
-- 받는 사람·제목·본문을 수정한 뒤 허용 가능
-- 실행 기록 보관
+두레이 개인 API 토큰 하나로 업무·메신저·캘린더·위키를 연결합니다. 나에게 배정된 새 업무, 댓글, 멘션, 메신저 메시지가 오면 고른 봇에게 바로 전달되고, 새 메일은 한 통마다 회신·양식 작성·문서 작성·조사·참고 중 하나로 분류되어 초안까지 만들어집니다. 메일·메신저로 받은 파일은 내려받아 두레이 드라이브 폴더에 올리거나 업무 댓글에 첨부하고, 업무 제목·본문, 내가 쓴 댓글과 첨부를 고치거나 지우고, 상위 업무 지정·다른 프로젝트로 이동·업무 템플릿 관리도 합니다(공식 API, 승인 후). 바꾸기 전 내용은 첨부 파일까지 이 컴퓨터에 백업하고, 업무 자체는 지우지 않습니다. 회신은 받은 파일이나 드라이브 파일까지 붙여 두레이 임시 보관함에 저장만 하고, 보내기는 직접 합니다. 메일·업무·위키·드라이브는 통합 검색(`/dooray`)으로 한 번에 찾고, 알림은 업무·메신저·메일별로 켜고 끕니다. 확인되지 않은 내용은 `[확인 필요]`로 남깁니다.
 
-**데스크톱**
-- 바탕화면 런처에서 바로 대화
-- 단축키로 빠른 입력창 호출
-- 승인 대기·새 답장 알림
-- 파일 끌어다 놓기, 화면 캡처 첨부
+> 새 메일 알림, 메일 읽기·임시 저장, 메신저 대화·파일 받기, 통합 검색은 두레이 웹이 쓰는 비공식 경로입니다.
 
-**봇 · 연결**
-- 역할별 봇 구성
-- 두레이, Google, Slack 연결
-- 예약 작업
+### 한글 보고서와 양식을 원본 서식 그대로
 
-**보안**
-- 대화와 파일은 PC에 저장
-- 비밀번호는 운영체제 보안 저장소에 보관
-- 봇은 PC와 분리된 Docker 컨테이너에서 실행
-- 로그인은 Claude·ChatGPT 계정 OAuth (API 키 없음)
+보고서는 KIST 개조식 서식으로 HWPX와 HWP 두 파일을 만듭니다(`/report`, `/hwp`). 메일로 받은 hwp·hwpx·pptx·xlsx 양식은 새로 만들지 않고 원본에서 바꿀 글자만 고쳐 채우므로 글꼴, 칸, 병합, 테두리가 그대로입니다. 원본은 건드리지 않고 작성본은 `결과물/<이름>-작성.<확장자>`로 따로 저장합니다.
+
+### 확인한 출처만 씁니다
+
+웹 검색은 봇이 쓰는 Claude·ChatGPT 계정의 검색을 먼저 씁니다. 결과마다 정부·학술지·언론·블로그 같은 출처 유형을 붙이고, 보고서에 넣기 전에 링크·인용·참고문헌이 실제로 있는지 확인합니다(`/research`, `/verify`). 목표 고정(`goal_set`·`goal_check`)은 요청·결과물·수락 기준을 처음에 고정하고 끝날 때 결과가 그 요청에 맞는지 점검합니다.
+
+### 보내기 전에 묻습니다
+
+메일 발송, 일정 변경, 외부 전송, 호스트 명령은 실행 전에 확인 카드가 뜹니다. 카드에서 받는 사람·제목·본문을 고친 뒤 허용하면 고친 내용만 실행되고 기록됩니다. 같은 입력을 매번 허용하려면 `항상 허용`, 막으려면 `거부` 규칙을 만들고, 선택형 자동 검토가 내가 적은 지침대로 대신 판단하게 할 수도 있습니다. 모든 실행은 감사 기록에 남습니다.
+
+### 봇마다 자기 브라우저
+
+봇은 대화마다 Docker 안의 Chromium을 하나씩 가지며 로그인이 유지됩니다. 화면을 실시간으로 보고, 직접 조작하다가 제어권을 돌려주고, 시연을 녹화해 스킬로 가르칠 수 있습니다. 내 ego lite 브라우저(이미 로그인된 쿠팡·네이버 등)를 쓰게 하거나, 허용한 macOS 앱 하나의 창만 조작하게 할 수도 있습니다.
+
+### 비밀값은 봇에게 보이지 않습니다
+
+회사 SSO 같은 웹 로그인, 결제 카드, 1Password 항목은 운영체제 보안 저장소(Keychain·Windows 자격 증명)에만 저장됩니다. 봇은 이름과 끝 네 자리 같은 표시용 정보만 보고, 실제 값은 승인 후 브라우저 입력란에 직접 들어갑니다.
+
+### Claude와 ChatGPT 계정 그대로
+
+API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
+
+| 제공자 | 모델 |
+|---|---|
+| Claude (Claude Agent SDK) | `sonnet`, `opus`, `haiku` 또는 직접 입력 |
+| ChatGPT (Codex SDK) | 로컬 Codex 모델 목록 또는 자동 |
+
+대화 중에도 다음 메시지부터 쓸 모델을 바꿀 수 있고, 봇 설정의 `모델 기억 새로 시작`으로 대화 화면은 둔 채 새 세션을 엽니다.
+
+### 서비스 연결
+
+| 서비스 | 하는 일 | 필요한 것 |
+|---|---|---|
+| **두레이** | 업무·메신저·캘린더·위키·드라이브, 파일 올리기, 메일 알림, 통합 검색 | 개인 API 토큰 |
+| **Google** | Gmail·캘린더·드라이브, 여러 계정 | 내 Google Cloud OAuth 클라이언트 |
+| **Slack** | DM·멘션으로 봇과 대화 | 제공 manifest로 만든 Slack 앱 |
+| **메일함** | 봇별 IMAP/SMTP 메일 읽기·발송 | 앱 비밀번호 |
+| **MCP 카탈로그** | GitHub, Notion, Linear, Atlassian, Sentry 등 | 서비스별 로그인 |
+| **이 Mac의 MCP** | `npx` 명령이나 로컬 서버를 MCP로 연결(kordoc 등) | 없음 |
+| **ego lite** | 내 ego lite 브라우저 사용 | ego lite 앱 |
+| **네이버 예약** | 매장·상품·빈 시간 조회, iCal 일정과 맞추기, 빈자리 감시 | 없음 |
+| **당근** | 키워드 매물 감시와 알림, 검색 미리보기 | 없음 |
+| **1Password** | 항목을 승인 후 로그인·명령에 사용 | 1Password CLI·앱 |
+| **GitHub · Linear 이벤트** | 이슈·PR 이벤트로 루틴 실행 | 계정 연결 |
+
+연결은 플러그인 창의 버튼으로 하거나 채팅으로 부탁해도 됩니다("야 ego-lite MCP 추가해줘"). `mcpServers` JSON 가져오기·내보내기와 `my-bot-plugin.json` 플러그인 패키지도 지원합니다.
+
+### Slack에서 대화
+
+직접 만든 Slack 앱을 Socket Mode로 연결하면, 허용한 사용자의 DM과 멘션이 고른 봇에게 전달됩니다. Slack 스레드 하나가 봇 대화 하나에 묶이고 최종 답변은 같은 스레드에 올라갑니다. 토큰은 Keychain에만 저장합니다.
+
+### 정해진 시간에 알아서
+
+루틴은 cron, 간격, 1회, 웹훅, GitHub·Linear 이벤트로 실행되고 실행 이력이 남습니다. 자주 하는 일은 스킬로 저장해 `/이름`으로 부르거나, 봇이 요청에 맞는 스킬을 스스로 고릅니다.
+
+```text
+/report    요청 → 목표 고정 → 조사·검증 → 한글 보고서
+/research  같은 절차로 채팅 답변만
+/verify    링크·인용·참고문헌 실존 확인
+/hwp       내용을 한글 파일로
+/dooray    두레이 통합 검색
+/mail      두레이 요청 메일 처리
+```
+
+### 역할별 봇과 그룹 대화
+
+봇마다 이름, 아바타, 모델, 기억, 참고 자료, 쓰는 기능 묶음을 따로 둡니다. 템플릿 갤러리(기본 6개)로 봇을 바로 만들고, 2~6개 봇을 한 대화에 모아 `@봇`으로 일을 넘깁니다. 지난 Claude Code·Codex 대화도 색인해 검색할 수 있습니다.
+
+### 바탕화면에서 바로
+
+대화를 바탕화면에 고정하면 곰 런처가 뜹니다. 곰을 누르면 작은 대화 창이 열리고, 단축키로 화면 가운데에 빠른 입력창을 부릅니다. 승인 대기와 새 답장은 곰 귀의 표시, OS 알림, Dock 배지로 알려 줍니다. 파일은 끌어다 놓고, 화면 캡처는 바로 첨부합니다. 음성은 로컬 whisper 받아쓰기와 답변 낭독을 지원합니다.
+
+### 모든 것은 내 PC에
+
+대화와 파일은 PC에만 저장됩니다. 요청마다 서류함에 `받은 파일`·`결과물`·`요청.md` 폴더가 생기고, 봇을 지워도 남습니다. 봇은 PC와 분리된 Docker 컨테이너에서 실행되며 작업 폴더는 읽기 전용이고, 셸은 네트워크 없는 일회용 컨테이너에서 돕니다. 밖으로 보낼 수 있는 파일은 받은 원본과 봇이 만든 결과물뿐입니다.
+
+### 아직 없는 기능
+
+은행·금융 계좌 연결, 원격 자동 업데이트(로컬 소스 재빌드만 지원), 회의 참석.
 
 ### 설치
 
@@ -115,41 +179,105 @@ npm run desktop
 
 ## English
 
-### Features
+A work assistant that runs on your own PC. It takes Dooray mail and tasks and turns them into reply drafts, Hangul reports and filled forms, and asks before anything leaves the machine.
 
-**Mail**
-- Reads Dooray mail, task and messenger notifications
-- Sorts each mail: reply, form, document, research, reference
-- Searches earlier mail and related tasks
-- Marks unverified content as [확인 필요]
+| Area | What it does |
+|---|---|
+| **Dooray · Mail** | Receives task, messenger and mail alerts, sorts them, drafts the result |
+| **Documents** | KIST-style Hangul reports; fills Hangul, PowerPoint and Excel forms |
+| **Research** | Web search, source existence checks, goal lock |
+| **Approval** | Confirmation card before mail, schedule changes or external transfers |
+| **Browser** | Per-bot Chromium, ego lite browser, macOS app control |
+| **Connections** | Google, Slack, inboxes, MCP catalog, Naver Booking, Daangn |
+| **Desktop** | Desktop bear launcher, quick input bar, notifications |
 
-**Reports · Forms**
-- Writes Hangul (HWP·HWPX) reports in the KIST bullet style
-- Fills Hangul, PowerPoint and Excel forms in their original layout
-- Keeps the original; saves the filled copy as a separate file
-- Cites only verified sources
+### Reads Dooray for you
 
-**Approval**
-- Confirmation before sending mail, changing schedules or external transfers
-- Recipients, subject and body can be edited before allowing
-- Every action is logged
+One personal Dooray API token connects tasks, messenger, calendar and wiki. New tasks assigned to you, comments, mentions and messenger messages go straight to a chosen bot, and each new mail is sorted into reply, form, document, research or reference with a draft attached. Files received by mail or messenger can be downloaded and uploaded to a Dooray drive folder or attached to a task comment, task subjects, bodies and your own comments and attachments can be edited or deleted, tasks can be nested or moved to another project, and task templates can be managed (official API, after approval). The previous version, files included, is backed up on this computer first, and tasks themselves are never deleted. Replies, with received or Drive files attached, are saved to the Dooray drafts folder only; you send them yourself. Unified search (`/dooray`) finds mail, tasks, wiki and drive in one go, and alerts can be turned on or off for tasks, messenger and mail separately. Anything not verified is left as `[확인 필요]`.
 
-**Desktop**
-- Chat from the desktop launcher
-- Global shortcut for a quick input bar
-- Notifications for pending approvals and new replies
-- Drag-and-drop files, screen capture attachments
+> New-mail alerts, mail reading and drafts, messenger history and file downloads, and unified search use the routes the Dooray web app uses; they are not an official API.
 
-**Bots · Connections**
-- Bots per role
-- Dooray, Google, Slack connections
-- Scheduled tasks
+### Hangul reports and forms in their original layout
 
-**Security**
-- Conversations and files stay on the PC
-- Passwords in the OS secure store
-- Bots run in Docker containers isolated from the PC
-- Sign-in with a Claude or ChatGPT account over OAuth (no API keys)
+Reports come out in the KIST bullet style as both HWPX and HWP (`/report`, `/hwp`). Received hwp, hwpx, pptx and xlsx forms are not rebuilt: only the text that changes is replaced in the original, so fonts, cells, merges and borders stay the same. The original is untouched and the filled copy is saved as `결과물/<name>-작성.<ext>`.
+
+### Cites only what it checked
+
+Web search goes through the bot's own Claude or ChatGPT account first. Each result gets a source type (government, journal, press, blog), and links, quotes and references are checked for existence before they go into a report (`/research`, `/verify`). Goal lock (`goal_set`, `goal_check`) fixes the request, deliverable and acceptance criteria up front and checks the result against them at the end.
+
+### Asks before sending
+
+Sending mail, changing schedules, external transfers and host commands show a confirmation card first. Edit the recipients, subject or body on the card and only the edited input runs and is logged. Make an `always allow` or `deny` rule for an exact input, or let the optional auto review decide by the guidance you wrote. Every action goes to the audit log.
+
+### A browser per bot
+
+Each conversation gets its own Chromium in Docker with logins kept. Watch it live, take control and hand it back, or record a demonstration to teach a skill. The bot can also use your ego lite browser (sites you are already logged in to) or the window of one allowed macOS app.
+
+### Secrets the bot never sees
+
+Web logins such as company SSO, payment cards and 1Password items live only in the OS secure store (Keychain, Windows Credential Manager). The bot sees display hints like a name or the last four digits; the real value is typed into the browser field after approval.
+
+### Your Claude and ChatGPT accounts
+
+Sign-in uses the official CLIs' OAuth, no API keys.
+
+| Provider | Models |
+|---|---|
+| Claude (Claude Agent SDK) | `sonnet`, `opus`, `haiku` or a typed ID |
+| ChatGPT (Codex SDK) | Local Codex model list or automatic |
+
+Change the model for the next message mid-conversation, or use `fresh model memory` in bot settings to start a new session while keeping the chat on screen.
+
+### Connections
+
+| Service | What it does | Needs |
+|---|---|---|
+| **Dooray** | Tasks, messenger, calendar, wiki, drive, file uploads, mail alerts, unified search | Personal API token |
+| **Google** | Gmail, Calendar, Drive, several accounts | Your own Google Cloud OAuth client |
+| **Slack** | Talk to a bot through DMs and mentions | Slack app from the bundled manifest |
+| **Inboxes** | Per-bot IMAP/SMTP read and send | App password |
+| **MCP catalog** | GitHub, Notion, Linear, Atlassian, Sentry and more | Each service's sign-in |
+| **MCP on this Mac** | `npx` commands or local servers as MCP (kordoc etc.) | Nothing |
+| **ego lite** | Use your ego lite browser | ego lite app |
+| **Naver Booking** | Shops, products, open slots, iCal matching, slot watches | Nothing |
+| **Daangn** | Keyword listing watches and alerts, search preview | Nothing |
+| **1Password** | Use items for logins and commands after approval | 1Password CLI and app |
+| **GitHub · Linear events** | Run routines on issue and PR events | Account connection |
+
+Connect from the Plugins window or just ask in chat ("add the ego-lite MCP"). `mcpServers` JSON import/export and `my-bot-plugin.json` plugin packages are supported.
+
+### Talk from Slack
+
+Connect your own Slack app over Socket Mode and DMs and mentions from allowed users go to a chosen bot. Each Slack thread maps to one bot conversation and the final answer is posted back to the same thread. Tokens are kept only in the Keychain.
+
+### Runs on schedule
+
+Routines run on cron, interval, one-off, webhook, or GitHub and Linear events, with run history. Save repeated work as a skill and call it with `/name`, or let the bot pick the matching skill itself.
+
+```text
+/report    request → goal lock → research and checks → Hangul report
+/research  same steps, answer in chat only
+/verify    check links, quotes and references exist
+/hwp       turn content into a Hangul file
+/dooray    Dooray unified search
+/mail      handle a Dooray request mail
+```
+
+### Bots per role, group chat
+
+Each bot has its own name, avatar, model, memory, reference material and feature groups. Create bots from the template gallery (6 bundled), put 2–6 bots in one conversation and hand work over with `@bot`. Past Claude Code and Codex sessions can be indexed and searched too.
+
+### Right on the desktop
+
+Pin a conversation to the desktop and a bear launcher appears. Click it for a small chat window, or use the shortcut for a quick input bar in the middle of the screen. Pending approvals and new replies show on the bear's ears, as OS notifications and as a Dock badge. Drop files on it or attach a screen capture. Voice supports local whisper dictation and spoken replies.
+
+### Everything stays on your PC
+
+Conversations and files are stored only on the PC. Each request gets a cabinet folder with `받은 파일`, `결과물` and `요청.md` that survives deleting the bot. Bots run in Docker containers isolated from the PC with the workspace read-only, and the shell runs in a throwaway container without network. Only received originals and bot-made results can be sent out.
+
+### Not included yet
+
+Bank and financial account links, remote auto-update (local source rebuild only), meeting attendance.
 
 ### Install
 
