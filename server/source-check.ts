@@ -326,6 +326,26 @@ function htmlText(html: string, strict: boolean): string {
 interface HtmlDocument {
   text: string; title: string | null; siteName: string | null; publishedAt: string | null; description: string | null; canonical: string | null;
   titles: string[]; scriptBytes: number; frames: boolean; paywallMarkup: boolean; refresh: string | null; notFoundScript: boolean;
+  links: PageLink[];
+}
+/** An http(s) link on a page with its visible text (for following an article to the document it reports on). */
+export interface PageLink { url: string; text: string }
+const MAX_LINKS = 400;
+
+function pageLinks(html: string, baseUrl: string): PageLink[] {
+  const links: PageLink[] = [];
+  const seen = new Set<string>();
+  for (const match of html.matchAll(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const href = attributes(match[1]!).get('href');
+    if (!href || /^(?:#|javascript:|mailto:|tel:)/i.test(href.trim())) continue;
+    let url: string;
+    try { url = new URL(decodeEntities(href.trim()), baseUrl).href; } catch { continue; }
+    if (!/^https?:/.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    links.push({ url, text: oneLine(htmlText(match[2]!, false), 200) || oneLine(attributes(match[1]!).get('title') ?? '', 200) });
+    if (links.length >= MAX_LINKS) break;
+  }
+  return links;
 }
 
 function walkJsonLd(value: unknown, out: { date?: string; headline?: string; publisher?: string; locked?: boolean }, depth = 0): void {
@@ -402,6 +422,7 @@ function parseHtml(html: string, baseUrl: string): HtmlDocument {
     paywallMarkup: Boolean(ld.locked) || /\b(?:class|id)\s*=\s*["'][^"']*\bpaywall/i.test(html),
     refresh,
     notFoundScript,
+    links: pageLinks(html, baseUrl),
   };
 }
 
@@ -455,7 +476,7 @@ async function readPdf(body: Buffer, signal: AbortSignal | undefined): Promise<{
 interface Page {
   url: string; finalUrl: string; status: number; kind: 'html' | 'pdf' | 'text' | 'other';
   text: string; title: string | null; siteName: string | null; publishedAt: string | null; description: string | null; canonical: string | null;
-  titles: string[]; notFound: boolean; jsShell: boolean; paywall: boolean; truncated: boolean; notes: string[];
+  titles: string[]; notFound: boolean; jsShell: boolean; paywall: boolean; truncated: boolean; notes: string[]; links: PageLink[];
 }
 
 const SOFT_404_TITLE = /^(?:error\s*)?40[34]\b|\b404\b.{0,40}(?:not found|error|page)|page not found|^not found|not found\s*(?:[|\-–—:]|$)|페이지를 찾을 수 없|찾을 수 없는 페이지|존재하지 않는 (?:페이지|기사|게시물|주소)|삭제된 (?:기사|페이지|게시물)|요청하신 페이지/i;
@@ -467,7 +488,7 @@ async function fetchPage(raw: string, options: SourceCheckOptions, origin?: stri
   const response = await fetchRaw(raw, options);
   const page: Page = {
     url: origin ?? raw, finalUrl: response.url, status: response.status, kind: 'other', text: '', title: null, siteName: null, publishedAt: null,
-    description: null, canonical: null, titles: [], notFound: false, jsShell: false, paywall: false, truncated: response.truncated, notes: [],
+    description: null, canonical: null, titles: [], notFound: false, jsShell: false, paywall: false, truncated: response.truncated, notes: [], links: [],
   };
   if (response.status < 200 || response.status >= 300) return page;
   if (response.contentType.includes('pdf') || response.body.subarray(0, 1024).includes('%PDF-')) {
@@ -499,7 +520,7 @@ async function fetchPage(raw: string, options: SourceCheckOptions, origin?: stri
   }
   Object.assign(page, {
     kind: 'html', text: doc.text, title: doc.title, siteName: doc.siteName, publishedAt: doc.publishedAt, description: doc.description,
-    canonical: doc.canonical, titles: doc.titles,
+    canonical: doc.canonical, titles: doc.titles, links: doc.links,
   });
   const requested = new URL(page.url);
   const final = new URL(page.finalUrl);
@@ -655,6 +676,23 @@ async function load(url: string, options: SourceCheckOptions): Promise<Outcome> 
     if (error instanceof FetchFailure) return { failure: error };
     throw error;
   }
+}
+
+/** A public page read like web_fetch, for tools that follow links themselves; null when it cannot be read or does not exist. */
+export interface ReadPage {
+  url: string; finalUrl: string; status: number; kind: Page['kind']; title: string | null; siteName: string | null; publishedAt: string | null;
+  description: string | null; text: string; links: PageLink[]; tier: SourceTier; tierLabel: string; notes: string[];
+}
+export async function readPage(url: string, options: SourceCheckOptions = {}): Promise<ReadPage | { failure: string }> {
+  const outcome = await load(url, options);
+  if ('failure' in outcome) return { failure: outcome.failure.message };
+  const { page } = outcome;
+  if (page.status < 200 || page.status >= 300 || page.notFound) return { failure: page.notFound ? 'the page does not exist' : `HTTP ${page.status}` };
+  const { tier, label } = sourceTier(page.finalUrl);
+  return {
+    url, finalUrl: page.finalUrl, status: page.status, kind: page.kind, title: page.title, siteName: page.siteName, publishedAt: page.publishedAt,
+    description: page.description, text: page.text, links: page.links, tier, tierLabel: label, notes: page.notes,
+  };
 }
 
 function judge(input: SourceInput, outcome: Outcome): SourceCheck {

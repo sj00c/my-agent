@@ -46,6 +46,7 @@ import { installDaangn } from './daangn.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
 import { installWebSearch } from './web-search.js';
+import { installDeepSearch } from './deep-search.js';
 import { installChatImages } from './chat-images.js';
 import { installSourceCheck, verifySource } from './source-check.js';
 import { installHwpReport } from './hwp-report.js';
@@ -390,7 +391,7 @@ const services: FeatureService[] = [
   installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
-  installSourceCheck(context), goals, installHwpReport(context, { verify: verifySource }),
+  installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context),
   installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
     cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) }),

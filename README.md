@@ -27,7 +27,7 @@
 |---|---|
 | **두레이 · 메일** | 업무·메신저·메일 알림을 받아 분류하고 초안 작성 |
 | **문서** | KIST 개조식 한글 보고서, 한글·PowerPoint·Excel 양식 채우기 |
-| **조사** | 웹 검색, 출처 실존 확인, 요청 목표 고정 |
+| **조사** | 정책·최신 뉴스 딥 서치, 웹 검색, 출처 실존 확인, 요청 목표 고정 |
 | **승인** | 메일 발송·일정 변경·외부 전송 전 확인 카드 |
 | **브라우저** | 봇 전용 Chromium, ego lite 브라우저, 이 Mac 앱 제어 |
 | **연결** | Google, Slack, 메일함, MCP 카탈로그, 네이버 예약, 당근 |
@@ -45,7 +45,7 @@
 
 ### 확인한 출처만 씁니다
 
-웹 검색은 봇이 쓰는 Claude·ChatGPT 계정의 검색을 먼저 씁니다. 결과마다 정부·학술지·언론·블로그 같은 출처 유형을 붙이고, 보고서에 넣기 전에 링크·인용·참고문헌이 실제로 있는지 확인합니다(`/research`, `/verify`). 목표 고정(`goal_set`·`goal_check`)은 요청·결과물·수락 기준을 처음에 고정하고 끝날 때 결과가 그 요청에 맞는지 점검합니다.
+정책·전략·최신 뉴스는 딥 서치(`deep_search`)가 맡습니다. 국내(Google 뉴스, 정책브리핑 보도자료)와 국외(Google 뉴스, Federal Register, 백악관) 날짜순 출처에서 요청일과 전날에 나온 것만 골라 최신순으로 발행처와 함께 보여 주고, 블로그·커뮤니티는 뺍니다. 상위 기사와 보도자료를 열어 그 안의 원문(공식 문서, 첨부 PDF)까지 따라갑니다. 그 밖의 웹 검색은 봇이 쓰는 Claude·ChatGPT 계정의 검색을 먼저 씁니다. 결과마다 정부·학술지·언론·블로그 같은 출처 유형을 붙이고, 보고서에 넣기 전에 링크·인용·참고문헌이 실제로 있는지 확인합니다(`/research`, `/verify`). 목표 고정(`goal_set`·`goal_check`)은 요청·결과물·수락 기준을 처음에 고정하고 끝날 때 결과가 그 요청에 맞는지 점검합니다.
 
 ### 보내기 전에 묻습니다
 
@@ -185,7 +185,7 @@ A work assistant that runs on your own PC. It takes Dooray mail and tasks and tu
 |---|---|
 | **Dooray · Mail** | Receives task, messenger and mail alerts, sorts them, drafts the result |
 | **Documents** | KIST-style Hangul reports; fills Hangul, PowerPoint and Excel forms |
-| **Research** | Web search, source existence checks, goal lock |
+| **Research** | Policy and latest-news deep search, web search, source existence checks, goal lock |
 | **Approval** | Confirmation card before mail, schedule changes or external transfers |
 | **Browser** | Per-bot Chromium, ego lite browser, macOS app control |
 | **Connections** | Google, Slack, inboxes, MCP catalog, Naver Booking, Daangn |
@@ -203,7 +203,7 @@ Reports come out in the KIST bullet style as both HWPX and HWP (`/report`, `/hwp
 
 ### Cites only what it checked
 
-Web search goes through the bot's own Claude or ChatGPT account first. Each result gets a source type (government, journal, press, blog), and links, quotes and references are checked for existence before they go into a report (`/research`, `/verify`). Goal lock (`goal_set`, `goal_check`) fixes the request, deliverable and acceptance criteria up front and checks the result against them at the end.
+Policy, strategy and latest-news questions go to deep search (`deep_search`). It reads date-ordered domestic (Google News, 정책브리핑 press releases) and foreign (Google News, Federal Register, White House) sources, keeps only items published on the request day or the day before, lists them newest first with their publisher, drops blogs and communities, and follows the top articles and releases to the documents they cite (official pages, attached PDFs). Other web search goes through the bot's own Claude or ChatGPT account first. Each result gets a source type (government, journal, press, blog), and links, quotes and references are checked for existence before they go into a report (`/research`, `/verify`). Goal lock (`goal_set`, `goal_check`) fixes the request, deliverable and acceptance criteria up front and checks the result against them at the end.
 
 ### Asks before sending
 

@@ -24,7 +24,7 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
 };
 
 const exact: Record<string, ToolGroupId> = {
-  workspace_read: 'core', workspace_write: 'core', deliver: 'core', workspace_shell: 'core', web_search: 'core', web_fetch: 'core', verify_sources: 'core',
+  workspace_read: 'core', workspace_write: 'core', deliver: 'core', workspace_shell: 'core', web_search: 'core', deep_search: 'core', web_fetch: 'core', verify_sources: 'core',
   remember: 'core', forget_memory: 'core', list_memories: 'core', list_bots: 'core', send_to_bot: 'core',
   request_secret: 'core', list_secret_references: 'core', event_sources_list: 'core',
   host_command: 'host', host_transfer: 'host',
