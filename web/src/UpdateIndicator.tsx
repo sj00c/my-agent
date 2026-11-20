@@ -76,7 +76,7 @@ export function UpdateIndicator() {
   const tone = updateTone(status);
   const git = status.git;
   const incoming = git?.following ? git.behind : 0;
-  const label = { none: '최신 버전', ready: '업데이트 준비됨: 재시작하면 적용', available: incoming ? `업데이트 있음: 새 커밋 ${incoming}개` : '로컬 변경을 빌드할 수 있음', pending: 'CI가 끝나면 업데이트할 수 있음', failed: '업데이트할 수 없음', building: '업데이트 빌드 중' }[tone];
+  const label = { none: '최신 버전', ready: '업데이트 준비됨: 재시작하면 적용', available: incoming ? `업데이트 있음: 새 커밋 ${incoming}개` : git?.dirty ? '커밋 안 한 변경 반영 가능' : '실행 중인 앱이 이전 빌드: 빌드해서 반영', pending: 'CI가 끝나면 업데이트할 수 있음', failed: '업데이트할 수 없음', building: '업데이트 빌드 중' }[tone];
   const installable = status.state === 'available' && !git?.blocked;
 
   return <div className="update-indicator" onBlur={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOpen(false); }}>

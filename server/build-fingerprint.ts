@@ -8,6 +8,9 @@ export const SOURCE_ENTRIES = ['server', 'shared', 'web', 'desktop', 'runner', '
 const BUILD_ENTRIES = ['dist/server.js', 'dist/web', 'dist/desktop'];
 export const STAMP = path.join('dist', 'local-build.json');
 
+/** Tests do not change what a build produces, so editing one never asks for a rebuild. */
+const isTest = (name: string) => /\.test\.tsx?$/.test(name);
+
 export async function fingerprint(directory: string, build: boolean): Promise<string> {
   const hash = createHash('sha256');
   async function walk(relative: string): Promise<void> {
@@ -15,7 +18,7 @@ export async function fingerprint(directory: string, build: boolean): Promise<st
     const info = await stat(full);
     if (info.isDirectory()) {
       for (const entry of (await readdir(full, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (entry.isSymbolicLink()) continue;
+        if (entry.isSymbolicLink() || (!build && isTest(entry.name))) continue;
         await walk(path.join(relative, entry.name));
       }
     } else if (info.isFile()) { hash.update(relative); hash.update(await readFile(full)); }

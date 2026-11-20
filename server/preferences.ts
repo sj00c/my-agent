@@ -107,6 +107,9 @@ export function installPreferences(context: FeatureContext, options: Preferences
   let stagedDirectory: string | undefined;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   const fingerprint = (build: boolean, directory = root) => hashTree(directory, build);
+  // The stamp of the build this process was started from. `dist/` can be rebuilt underneath a running app (by hand or by
+  // a staged update), so only this boot-time record says whether the app the user is looking at matches the checkout.
+  const running = readFile(stamp, 'utf8').then(text => JSON.parse(text) as { source?: string; build?: string }, () => undefined);
   async function localVersion(): Promise<string> {
     const metadata: unknown = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
     if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, 'Local package version is missing.');
@@ -136,14 +139,15 @@ export function installPreferences(context: FeatureContext, options: Preferences
       status = { ...status, version, checkedAt: new Date().toISOString(), ...(git ? { git } : {}) };
       return status;
     }
-    let saved: { source: string; build: string } | undefined;
-    try { saved = JSON.parse(await readFile(stamp, 'utf8')); } catch { /* A build without a fingerprint needs a controlled rebuild. */ }
+    const saved = await running;
     let buildFingerprint: string | undefined;
     try { buildFingerprint = await fingerprint(true); } catch { /* Missing build artifacts are an available local update. */ }
     if (updating.has(context)) return status;
-    const current = saved?.source === sourceFingerprint && saved?.build === buildFingerprint && !incoming;
+    const current = saved?.source === sourceFingerprint && !incoming;
     const message = incoming ? `원격 ${DEV_BRANCH}에 새 커밋 ${incoming}개가 있습니다.`
-      : current ? 'Local build matches source.' : 'Local source differs from the recorded build, or no build fingerprint exists. Rebuild to apply this source.';
+      : current ? '실행 중인 앱이 이 소스로 빌드됐습니다.'
+      : git?.dirty ? '커밋하지 않은 변경이 실행 중인 앱에 반영되지 않았습니다. 빌드하고 재시작하면 적용됩니다.'
+      : '실행 중인 앱이 지금 소스보다 이전 빌드입니다. 빌드하고 재시작하면 적용됩니다.';
     status = { state: current ? 'current' : 'available', version, sourceFingerprint, buildFingerprint, checkedAt: new Date().toISOString(), restartRequired: false, message, ...(git ? { git } : {}) };
     return status;
   }

@@ -10,6 +10,7 @@ import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
 import { installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
 import { run, type Run } from './dev-updates.js';
+import { fingerprint, writeStamp } from './build-fingerprint.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { defaultPreferences } from '../shared/preferences.js';
 
@@ -118,4 +119,23 @@ test('a pushed dev commit shows as an update, and is not pulled while its CI fai
   assert.equal(started.status, 202);
   assert.equal((await started.json()).git.behind, 0);
   assert.equal(await git(checkout, 'rev-parse', 'HEAD'), pushed);
+});
+
+test('the update check compares the checkout with the build this process started from, ignoring test files', async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-running-build-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'dist']) await mkdir(path.join(checkout, entry));
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
+  await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
+  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build' });
+  const notGit: Run = async () => { throw new Error('not a git checkout'); };
+  const app = await fixture(t, undefined, { root: checkout, run: notGit });
+  const check = async () => (await fetch(`${app.base}/api/preferences/update/check`, { method: 'POST' })).json() as Promise<{ state: string }>;
+  assert.equal((await check()).state, 'current');
+  await writeFile(path.join(checkout, 'server', 'app.test.ts'), 'a new test');
+  assert.equal((await check()).state, 'current', 'a test-only change does not ask for a rebuild');
+  await writeFile(path.join(checkout, 'server', 'app.ts'), 'v2');
+  // Rebuilding dist/ by hand while the app runs does not make the running app current.
+  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'rebuilt-on-disk' });
+  assert.equal((await check()).state, 'available');
 });
