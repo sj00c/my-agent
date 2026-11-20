@@ -41,6 +41,9 @@ export function UpdateIndicator() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [canRestart, setCanRestart] = useState(false);
+  // One press runs the whole update: pull/build, then restart into the new build. Steps that must wait for bots to go idle retry on their own.
+  const [updating, setUpdating] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const load = useCallback(() => api<LocalUpdateStatus>('/api/preferences/update/status').then(setStatus), []);
   useEffect(() => {
@@ -61,22 +64,52 @@ export function UpdateIndicator() {
     void window.agentDeskDesktop?.nativeStatus().then(native => setCanRestart(native.canRestart)).catch(() => setCanRestart(false));
   }, [open, status?.state]);
 
-  const act = async (action: 'check' | 'apply' | 'restart') => {
+  const started = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!updating || !status || status.state === 'building') return;
+    // A build this press started failed: stop instead of rebuilding in a loop; the failure message stays on screen.
+    if (status.state === 'failed' && started.current) { started.current = false; setUpdating(false); return; }
+    let cancelled = false;
+    void (async () => {
+      setBusy(true); setError('');
+      try {
+        if (status.state === 'ready') {
+          if (!window.agentDeskDesktop) throw new Error('빌드는 끝났어요. 데스크톱 앱에서 열면 재시작까지 자동으로 합니다.');
+          await window.agentDeskDesktop.restartForUpdate();
+        } else if (status.state === 'available' || status.state === 'failed') {
+          const next = await api<LocalUpdateStatus>('/api/preferences/update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+          started.current = true;
+          setStatus(next);
+        } else setUpdating(false);
+        setWaiting(false);
+      } catch (cause) {
+        if (cancelled) return;
+        const message = errorMessage(cause);
+        // Pulling, building and restarting all refuse while a bot works; try again until they are idle.
+        if (/Wait for all/.test(message)) {
+          setWaiting(true);
+          window.setTimeout(() => { void load().catch(() => undefined).finally(() => setAttempt(value => value + 1)); }, 5000);
+        } else { setError(message); setWaiting(false); setUpdating(false); started.current = false; }
+      } finally { setBusy(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [updating, status?.state, attempt, load]);
+
+  const check = async () => {
     setBusy(true); setError('');
-    try {
-      if (action === 'restart') {
-        if (!window.agentDeskDesktop) throw new Error('데스크톱 앱에서만 재시작할 수 있습니다.');
-        await window.agentDeskDesktop.restartForUpdate();
-      } else setStatus(await api<LocalUpdateStatus>(`/api/preferences/update/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: action === 'apply' }) }));
-    } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
+    try { setStatus(await api<LocalUpdateStatus>('/api/preferences/update/check', { method: 'POST' })); }
+    catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
   };
+
 
   // Packaged installs have no checkout (no git) and cannot rebuild; the icon appears after the first check.
   if (!status || (!status.git && (status.state === 'unchecked' || status.state === 'current'))) return null;
   const tone = updateTone(status);
   const git = status.git;
   const incoming = git?.following ? git.behind : 0;
-  const label = { none: '최신 버전', ready: '업데이트 준비됨: 재시작하면 적용', available: incoming ? `업데이트 있음: 새 커밋 ${incoming}개` : git?.dirty ? '커밋 안 한 변경 반영 가능' : '실행 중인 앱이 이전 빌드: 빌드해서 반영', pending: 'CI가 끝나면 업데이트할 수 있음', failed: '업데이트할 수 없음', building: '업데이트 빌드 중' }[tone];
+  const label = { none: '최신 버전', ready: '업데이트 준비됨: 재시작하면 적용', available: incoming ? `업데이트 있음: 새 커밋 ${incoming}개` : '업데이트 있음: 실행 중인 앱보다 새 소스', pending: 'CI가 끝나면 업데이트할 수 있음', failed: '업데이트할 수 없음', building: '업데이트 빌드 중' }[tone];
+  const progress = waiting ? '봇 작업이 끝나면 이어서 진행해요.' : updating ? (status.state === 'ready' ? '새 빌드로 재시작하는 중…' : '업데이트 중: 끝나면 자동으로 재시작해요.') : '';
   const installable = status.state === 'available' && !git?.blocked;
 
   return <div className="update-indicator" onBlur={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOpen(false); }}>
@@ -87,7 +120,7 @@ export function UpdateIndicator() {
     {open && <div className="update-panel" role="dialog" aria-label="업데이트" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
       <div className="update-heading">
         <div><strong>{label}</strong><small>{git ? `${git.branch ?? '분리된 HEAD'} · 실행 중 ${short(git.head)}${git.following ? ' · origin/dev 따라가는 중' : ' · dev가 아니라 원격 업데이트 안 받음'}` : `버전 ${status.version}`}</small></div>
-        <button type="button" className="sand-icon-button" aria-label="다시 확인" title="지금 확인" disabled={busy || status.state === 'building'} onClick={() => void act('check')}><Icon name={busy ? 'loading' : 'refresh'} size={14} /></button>
+        <button type="button" className="sand-icon-button" aria-label="다시 확인" title="지금 확인" disabled={busy || status.state === 'building'} onClick={() => void check()}><Icon name={busy ? 'loading' : 'refresh'} size={14} /></button>
       </div>
       {git && incoming > 0 && <ul className="update-commits">
         {git.incoming.map(item => <li key={item.sha}><code>{short(item.sha)}</code><span>{item.subject}</span><time dateTime={item.date}>{when(item.date)}</time></li>)}
@@ -99,17 +132,19 @@ export function UpdateIndicator() {
         {git.ahead > 0 && <span>푸시 안 한 커밋 {git.ahead}개</span>}
         {git.dirty && <span>커밋 안 한 변경 있음</span>}
       </div>}
-      {status.state === 'available' && !incoming && <p className="update-note">로컬 소스가 실행 중인 빌드와 다릅니다.</p>}
-      {(status.state === 'building' || status.state === 'failed' || status.state === 'ready') && <p className="update-note" role="status">{status.message}</p>}
+      {status.state === 'available' && !incoming && <p className="update-note">{git?.dirty ? '커밋 안 한 변경이 아직 실행 중인 앱에 없어요.' : '이 폴더 소스가 실행 중인 앱보다 새로워요.'}</p>}
+      {progress ? <p className="update-note" role="status">{progress}</p>
+        : (status.state === 'failed' || status.state === 'ready') && <p className="update-note" role="status">{status.message}</p>}
       {git?.blocked && <p className={`update-note${git.ci === 'pending' ? '' : ' warn'}`} role="status">{git.blocked}</p>}
       {git?.error && <p className="update-note">{git.error}</p>}
       {error && <p className="update-note warn" role="alert">{error}</p>}
       <div className="update-actions">
-        {status.state === 'ready'
-          ? <button type="button" className="sand-button" data-variant="primary" disabled={busy || !canRestart} title={canRestart ? '봇 작업이 없을 때 새 빌드로 바꾸고 다시 엽니다. 대화와 설정은 그대로입니다.' : '이 창을 띄운 데스크톱 앱이 서버를 직접 실행 중일 때만 재시작할 수 있습니다.'} onClick={() => void act('restart')}>재시작해서 적용</button>
-          : status.state === 'available' || status.state === 'failed'
-            ? <button type="button" className="sand-button" data-variant="primary" disabled={busy || !installable && status.state !== 'failed'} onClick={() => void act('apply')}>{status.state === 'failed' ? '다시 빌드' : incoming ? '받아서 빌드' : '빌드'}</button>
-            : <span />}
+        {status.state === 'ready' || status.state === 'available' || status.state === 'failed' || status.state === 'building'
+          ? <button type="button" className="sand-button" data-variant="primary"
+            disabled={updating || busy || status.state === 'building' || status.state === 'available' && !installable || status.state === 'ready' && !canRestart}
+            title={status.state === 'ready' && !canRestart ? '이 창을 띄운 데스크톱 앱이 서버를 직접 실행 중일 때만 재시작할 수 있습니다.' : '받기·빌드·재시작을 한 번에 합니다. 봇 작업 중이면 끝날 때까지 기다립니다. 대화와 설정은 그대로입니다.'}
+            onClick={() => { setError(''); setUpdating(true); }}>{updating || status.state === 'building' ? '업데이트 중…' : status.state === 'failed' ? '다시 시도' : '업데이트'}</button>
+          : <span />}
         {status.checkedAt && <small>확인 {when(status.checkedAt)}</small>}
       </div>
     </div>}
