@@ -176,8 +176,12 @@ test('in-page login fill detects SSO fields, fires input events, tags the passwo
   app.post('/submitted', express.urlencoded({ extended: false }), (req, res) => { posted.push({ ...req.body }); res.type('html').send('<p>done</p>'); });
   const server = await listen(app);
   const profile = await mkdtemp(path.join(tmpdir(), 'my-bot-login-chrome-'));
-  const browser = await puppeteer.launch({ executablePath: CHROME!, headless: true, userDataDir: profile, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions'] });
-  t.after(async () => { await browser.close(); await server.close(); await rm(profile, { recursive: true, force: true }); });
+  // Registered before launch: a failed launch must not leave the test server open (the runner would never exit).
+  t.after(async () => { await server.close(); await rm(profile, { recursive: true, force: true }); });
+  // Linux CI runners (Ubuntu 24 AppArmor) refuse Chrome's user-namespace sandbox; this only loads loopback test pages.
+  const sandbox = process.platform === 'linux' ? ['--no-sandbox'] : [];
+  const browser = await puppeteer.launch({ executablePath: CHROME!, headless: true, userDataDir: profile, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions', ...sandbox] });
+  t.after(() => browser.close());
   const page = await browser.newPage();
   const origin = server.base;
   const values = (frame = page.mainFrame()) => frame.evaluate(new Function("return [...document.querySelectorAll('input')].map(el => [el.name || el.id, el.value]);") as () => [string, string][]);
