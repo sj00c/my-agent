@@ -119,7 +119,7 @@ API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
 
 ### 아직 없는 기능
 
-은행·금융 계좌 연결, 원격 자동 업데이트(로컬 소스 재빌드만 지원), 회의 참석.
+은행·금융 계좌 연결, 배포판 자동 업데이트(소스 체크아웃에서는 `origin/dev`에 푸시되고 CI를 통과한 커밋을 머리글 아이콘으로 알려 주고 받아서 빌드·재시작합니다), 회의 참석.
 
 ### 설치
 
@@ -277,7 +277,7 @@ Conversations and files are stored only on the PC. Each request gets a cabinet f
 
 ### Not included yet
 
-Bank and financial account links, remote auto-update (local source rebuild only), meeting attendance.
+Bank and financial account links, auto-update for packaged installs (a source checkout follows `origin/dev`: commits that passed CI show up on the header icon and are pulled, built and restarted from there), meeting attendance.
 
 ### Install
 

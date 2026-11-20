@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
-import { readdir, readFile, stat, lstat, writeFile, mkdir, mkdtemp, cp, symlink, rm } from 'node:fs/promises';
+import { readFile, lstat, mkdir, mkdtemp, cp, symlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { defaultPreferences, isValidTimezone, notificationTones, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
+import { defaultPreferences, isValidTimezone, notificationTones, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel } from '../shared/preferences.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { isPackagedApp, resourceRoot } from './resources.js';
+import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, writeStamp } from './build-fingerprint.js';
+import { DEV_BRANCH, devChannel, pullDev, type Run } from './dev-updates.js';
 
 const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
@@ -51,7 +52,15 @@ function validate(value: unknown): Preferences {
   };
 }
 
-export function installPreferences(context: FeatureContext): FeatureService {
+export interface PreferencesOptions {
+  /** How often the checkout is compared with origin/dev and GitHub CI (unset or 0: only on request). */
+  updateIntervalMs?: number;
+  /** Test seam for git/gh. */
+  run?: Run;
+  root?: string;
+}
+
+export function installPreferences(context: FeatureContext, options: PreferencesOptions = {}): FeatureService {
   const db = context.store.db;
   db.exec(`CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS preferences_notifications (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
@@ -90,29 +99,14 @@ export function installPreferences(context: FeatureContext): FeatureService {
     res.json({ ...row, month, since });
   }));
 
-  const root = resourceRoot();
+  const root = options.root ?? resourceRoot();
   const packagedMessage = 'This installed app has no source checkout to rebuild. Install a newer packaged build instead.';
-  const stamp = path.join(root, 'dist', 'local-build.json');
+  const stamp = path.join(root, STAMP);
   let child: ChildProcess | undefined;
   let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: isPackagedApp() ? packagedMessage : 'Local source updates only. No upstream release service is configured.', restartRequired: false };
-  const sourceEntries = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'];
   let stagedDirectory: string | undefined;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
-  async function fingerprint(build: boolean, directory = root): Promise<string> {
-    const hash = createHash('sha256');
-    async function walk(relative: string): Promise<void> {
-      const full = path.join(directory, relative);
-      const info = await stat(full);
-      if (info.isDirectory()) {
-        for (const entry of (await readdir(full, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-          if (entry.isSymbolicLink()) continue;
-          await walk(path.join(relative, entry.name));
-        }
-      } else if (info.isFile()) { hash.update(relative); hash.update(await readFile(full)); }
-    }
-    for (const entry of build ? ['dist/server.js', 'dist/web', 'dist/desktop'] : sourceEntries) await walk(entry);
-    return hash.digest('hex');
-  }
+  const fingerprint = (build: boolean, directory = root) => hashTree(directory, build);
   async function localVersion(): Promise<string> {
     const metadata: unknown = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
     if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, 'Local package version is missing.');
@@ -123,14 +117,23 @@ export function installPreferences(context: FeatureContext): FeatureService {
     try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
     catch { /* Build already exited. */ }
   }
-  async function check(): Promise<LocalUpdateStatus> {
+  let checking: Promise<LocalUpdateStatus> | undefined;
+  /** One check at a time; a timer tick and a button press share it. */
+  function check(fetch = true): Promise<LocalUpdateStatus> {
+    checking ??= checkNow(fetch).finally(() => { checking = undefined; });
+    return checking;
+  }
+  async function checkNow(fetch: boolean): Promise<LocalUpdateStatus> {
     if (updating.has(context)) return status;
     if (isPackagedApp()) throw new FeatureError(409, packagedMessage);
+    const git = await devChannel(root, { fetch, ...(options.run ? { run: options.run } : {}) }) ?? undefined;
+    if (updating.has(context)) return status;
+    const incoming = git?.following ? git.behind : 0;
     const version = await localVersion();
     const sourceFingerprint = await fingerprint(false);
     if (updating.has(context)) return status;
-    if (status.state === 'ready' && stagedDirectory && sourceFingerprint === status.sourceFingerprint) {
-      status = { ...status, version, checkedAt: new Date().toISOString() };
+    if (status.state === 'ready' && stagedDirectory && sourceFingerprint === status.sourceFingerprint && !incoming) {
+      status = { ...status, version, checkedAt: new Date().toISOString(), ...(git ? { git } : {}) };
       return status;
     }
     let saved: { source: string; build: string } | undefined;
@@ -138,8 +141,10 @@ export function installPreferences(context: FeatureContext): FeatureService {
     let buildFingerprint: string | undefined;
     try { buildFingerprint = await fingerprint(true); } catch { /* Missing build artifacts are an available local update. */ }
     if (updating.has(context)) return status;
-    const current = saved?.source === sourceFingerprint && saved?.build === buildFingerprint;
-    status = { state: current ? 'current' : 'available', version, sourceFingerprint, buildFingerprint, checkedAt: new Date().toISOString(), restartRequired: false, message: current ? 'Local build matches source.' : 'Local source differs from the recorded build, or no build fingerprint exists. Rebuild to apply this source.' };
+    const current = saved?.source === sourceFingerprint && saved?.build === buildFingerprint && !incoming;
+    const message = incoming ? `원격 ${DEV_BRANCH}에 새 커밋 ${incoming}개가 있습니다.`
+      : current ? 'Local build matches source.' : 'Local source differs from the recorded build, or no build fingerprint exists. Rebuild to apply this source.';
+    status = { state: current ? 'current' : 'available', version, sourceFingerprint, buildFingerprint, checkedAt: new Date().toISOString(), restartRequired: false, message, ...(git ? { git } : {}) };
     return status;
   }
   context.app.get('/api/preferences/update/status', route(async (_req, res) => {
@@ -164,7 +169,19 @@ export function installPreferences(context: FeatureContext): FeatureService {
     if (isPackagedApp()) throw new FeatureError(409, packagedMessage);
     if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all running and queued tasks to finish.');
     updating.add(context);
-    status = { ...status, state: 'building', message: 'Building local source using the installed dependencies. No packages are being upgraded.', restartRequired: false };
+    // Incoming dev commits are fast-forwarded first, and only when their CI passed.
+    let git: DevChannel | null = null;
+    try {
+      git = await devChannel(root, options.run ? { run: options.run } : {});
+      if (git?.blocked) throw new FeatureError(409, git.blocked);
+      if (git?.following && git.behind > 0 && git.remote) {
+        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${DEV_BRANCH}의 CI 결과를 확인하지 못했습니다(${git.ci}). 통과한 커밋만 받습니다.`);
+        try { await pullDev(root, git.remote, options.run); }
+        catch (error) { throw new FeatureError(409, `원격 ${DEV_BRANCH}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
+        git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });
+      }
+    } catch (error) { updating.delete(context); throw error; }
+    status = { ...status, state: 'building', message: 'Building local source using the installed dependencies. No packages are being upgraded.', restartRequired: false, ...(git ? { git } : {}) };
     try {
       status.version = await localVersion();
       const source = await fingerprint(false);
@@ -172,7 +189,7 @@ export function installPreferences(context: FeatureContext): FeatureService {
       await mkdir(path.join(root, '.local-update'), { recursive: true });
       if (stagedDirectory) await rm(stagedDirectory, { recursive: true, force: true });
       stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
-      for (const entry of sourceEntries) await cp(path.join(root, entry), path.join(stagedDirectory, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
+      for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(stagedDirectory, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
       await symlink(path.join(root, 'node_modules'), path.join(stagedDirectory, 'node_modules'), 'dir');
       child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: stagedDirectory, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: 'production' }, stdio: 'ignore', detached: process.platform !== 'win32' });
       const timer = setTimeout(stopBuild, 10 * 60_000);
@@ -185,7 +202,7 @@ export function installPreferences(context: FeatureContext): FeatureService {
           if (error) throw new Error(error);
           if (source !== await fingerprint(false)) throw new Error('Source changed during build. Check and rebuild again.');
           const build = await fingerprint(true, stagedDirectory);
-          await writeFile(path.join(stagedDirectory!, 'dist', 'local-build.json'), JSON.stringify({ source, build }), { mode: 0o600 });
+          await writeStamp(stagedDirectory!, { source, build });
           status = { ...status, state: 'ready', sourceFingerprint: source, buildFingerprint: build, message: 'Staged local build ready. Use the desktop to install and restart when idle. The running build has not been modified.', restartRequired: true };
         } catch (error) { status = { ...status, state: 'failed', message: error instanceof Error ? error.message : 'Local build failed.' }; }
         finally { updating.delete(context); child = undefined; context.changed('local-update'); }
@@ -195,5 +212,16 @@ export function installPreferences(context: FeatureContext): FeatureService {
       res.status(202).json(status);
     } catch (error) { updating.delete(context); status = { ...status, state: 'failed', message: 'Unable to start local build.' }; throw error; }
   }));
-  return { close() { unsubscribe(); clearTimeout(restartTimer); stopBuild(); updating.delete(context); } };
+  // Background check: a new pushed commit or a finished CI run shows up in the app without pressing anything.
+  const interval = options.updateIntervalMs ?? 0;
+  const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
+  const tick = () => {
+    if (updating.has(context) || isPackagedApp()) return;
+    const before = summary(status);
+    void check().then(next => { if (summary(next) !== before) context.changed('local-update'); }, () => undefined);
+  };
+  const first = interval ? setTimeout(tick, 5_000) : undefined;
+  const timer = interval ? setInterval(tick, interval) : undefined;
+  first?.unref?.(); timer?.unref?.();
+  return { close() { unsubscribe(); clearTimeout(restartTimer); clearTimeout(first); clearInterval(timer); stopBuild(); updating.delete(context); } };
 }

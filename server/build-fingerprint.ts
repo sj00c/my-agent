@@ -1,0 +1,29 @@
+// Hashes of the source a build is made from and of the build output; `dist/local-build.json` records the pair so the app
+// can tell whether the running build matches the checkout (server/preferences.ts, scripts/stamp-build.ts).
+import { createHash } from 'node:crypto';
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export const SOURCE_ENTRIES = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'];
+const BUILD_ENTRIES = ['dist/server.js', 'dist/web', 'dist/desktop'];
+export const STAMP = path.join('dist', 'local-build.json');
+
+export async function fingerprint(directory: string, build: boolean): Promise<string> {
+  const hash = createHash('sha256');
+  async function walk(relative: string): Promise<void> {
+    const full = path.join(directory, relative);
+    const info = await stat(full);
+    if (info.isDirectory()) {
+      for (const entry of (await readdir(full, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (entry.isSymbolicLink()) continue;
+        await walk(path.join(relative, entry.name));
+      }
+    } else if (info.isFile()) { hash.update(relative); hash.update(await readFile(full)); }
+  }
+  for (const entry of build ? BUILD_ENTRIES : SOURCE_ENTRIES) await walk(entry);
+  return hash.digest('hex');
+}
+
+export async function writeStamp(directory: string, stamp: { source: string; build: string }): Promise<void> {
+  await writeFile(path.join(directory, STAMP), JSON.stringify(stamp), { mode: 0o600 });
+}

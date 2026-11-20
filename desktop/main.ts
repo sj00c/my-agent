@@ -12,7 +12,7 @@ import { isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces } from '../shared/desktop.js';
 import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
-import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences } from '../shared/preferences.js';
+import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
@@ -262,6 +262,21 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval')
   showNotification(kind === 'completed' ? (ko ? '작업이 완료되었습니다.' : 'Your task is complete.') : (ko ? '승인이 필요합니다.' : 'A task needs your approval.'), () => { markRead(sessionId); handoffSession(sessionId); });
 }
 
+let notifiedUpdate = '';
+/** One notification per pushed dev commit whose CI passed and that this checkout can fast-forward to. */
+async function notifyUpdate(): Promise<void> {
+  const response = await fetch(`${origin}/api/preferences/update/status`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) return;
+  const status = await response.json() as LocalUpdateStatus;
+  const git = status.git;
+  if (status.state !== 'available' || !git?.following || !git.behind || git.blocked || git.ci !== 'success' || !git.target || git.target.sha === notifiedUpdate) return;
+  notifiedUpdate = git.target.sha;
+  if (!preferences.notifications.enabled || !Notification.isSupported()) return;
+  const ko = preferences.locale === 'ko';
+  const more = git.behind > 1 ? (ko ? ` 외 ${git.behind - 1}개` : ` +${git.behind - 1} more`) : '';
+  showNotification(`${ko ? '업데이트 있음' : 'Update available'}: ${git.target.subject.slice(0, 80)}${more} · ${ko ? 'CI 통과' : 'CI passed'}`, () => { mainWindow?.show(); mainWindow?.focus(); });
+}
+
 async function consumeActivity(): Promise<void> {
   while (!activityController.signal.aborted) {
     try {
@@ -289,6 +304,7 @@ async function consumeActivity(): Promise<void> {
               if (id && /^\d{1,20}$/.test(id)) activityCursor = id;
               if (type === 'feature') {
                 if (payload.topic === 'preferences') await refreshPreferences();
+                if (payload.topic === 'local-update') await notifyUpdate().catch(() => undefined);
                 scheduleTray();
               } else if (typeof payload.sessionId === 'string' && payload.event) {
                 const event = payload.event;

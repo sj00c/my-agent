@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { ciState, devChannel, githubSlug, pullDev, run, type Run } from './dev-updates.js';
+
+const git = (cwd: string, ...args: string[]) => run('git', args, cwd).then(out => out.trim());
+
+/** origin (bare) ← developer pushes; app = the checkout the running app builds from. */
+async function repos(t: test.TestContext) {
+  const base = await mkdtemp(path.join(tmpdir(), 'dev-updates-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const origin = path.join(base, 'origin.git'), developer = path.join(base, 'developer'), app = path.join(base, 'app');
+  await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
+  await run('git', ['clone', '--quiet', origin, developer], base);
+  for (const dir of [developer]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
+  await writeFile(path.join(developer, 'a.txt'), '1\n');
+  await git(developer, 'add', '.'); await git(developer, 'commit', '--quiet', '-m', 'first');
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
+  await run('git', ['clone', '--quiet', '--branch', 'dev', origin, app], base);
+  await git(app, 'config', 'user.email', 't@example.com'); await git(app, 'config', 'user.name', 'T');
+  const push = async (file: string, content: string, message: string) => {
+    await writeFile(path.join(developer, file), content);
+    await git(developer, 'add', '.'); await git(developer, 'commit', '--quiet', '-m', message);
+    await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
+    return git(developer, 'rev-parse', 'HEAD');
+  };
+  return { app, developer, push };
+}
+
+/** Real git, a GitHub remote name, and CI results per commit. */
+function fakeRun(ci: Map<string, { status: string; conclusion?: string }[]>, calls: string[] = []): Run {
+  return async (command, args, cwd) => {
+    if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/sj00c/my-agent.git\n';
+    if (command === 'gh') {
+      calls.push(args.join(' '));
+      const sha = /commits\/(\w+)\/check-runs/.exec(args[1] ?? '')?.[1] ?? '';
+      return JSON.stringify({ check_runs: (ci.get(sha) ?? []).map(item => ({ ...item, html_url: `https://github.com/sj00c/my-agent/actions/runs/${sha.slice(0, 7)}` })) });
+    }
+    return run(command, args, cwd);
+  };
+}
+
+test('github slug and CI state', () => {
+  assert.equal(githubSlug('https://github.com/sj00c/my-agent.git'), 'sj00c/my-agent');
+  assert.equal(githubSlug('git@github.com:sj00c/my-agent.git'), 'sj00c/my-agent');
+  assert.equal(githubSlug('/tmp/origin.git'), null);
+  assert.equal(ciState([]).ci, 'none');
+  assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }]).ci, 'success');
+  assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]).ci, 'pending');
+  assert.equal(ciState([{ status: 'in_progress' }, { status: 'completed', conclusion: 'failure', html_url: 'u' }]).ci, 'failure');
+  assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }]).ci, 'failure');
+});
+
+test('a pushed dev commit is offered only after its CI passes, then fast-forwarded', async t => {
+  const { app, push } = await repos(t);
+  const ci = new Map<string, { status: string; conclusion?: string }[]>();
+  const exec = fakeRun(ci);
+  const head = await git(app, 'rev-parse', 'HEAD');
+  ci.set(head, [{ status: 'completed', conclusion: 'success' }]);
+
+  let channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.following, true);
+  assert.equal(channel.behind, 0);
+  assert.equal(channel.ci, 'success');
+  assert.equal(channel.blocked, undefined);
+
+  const pushed = await push('a.txt', '2\n', '딥 서치 추가');
+  ci.set(pushed, [{ status: 'in_progress' }]);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.behind, 1);
+  assert.deepEqual(channel.incoming.map(item => item.subject), ['딥 서치 추가']);
+  assert.equal(channel.target?.sha, pushed);
+  assert.equal(channel.ci, 'pending');
+  assert.match(channel.blocked ?? '', /CI가 아직/);
+
+  ci.set(pushed, [{ status: 'completed', conclusion: 'failure' }]);
+  channel = (await devChannel(app, { run: exec, fetch: false }))!;
+  assert.equal(channel.ci, 'failure');
+  assert.match(channel.blocked ?? '', /CI가 실패/);
+  assert.match(channel.ciUrl ?? '', /actions\/runs/);
+
+  ci.set(pushed, [{ status: 'completed', conclusion: 'success' }]);
+  channel = (await devChannel(app, { run: exec, fetch: false }))!;
+  assert.equal(channel.ci, 'success');
+  assert.equal(channel.blocked, undefined);
+
+  await pullDev(app, channel.remote!, exec);
+  assert.equal(await git(app, 'rev-parse', 'HEAD'), pushed);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.behind, 0);
+});
+
+test('uncommitted edits, diverged history and other branches block or narrow the update', async t => {
+  const { app, push } = await repos(t);
+  const ci = new Map<string, { status: string; conclusion?: string }[]>();
+  const exec = fakeRun(ci);
+
+  // Uncommitted edits with nothing incoming: the build is of the working tree, so a failed CI on HEAD does not block it.
+  ci.set(await git(app, 'rev-parse', 'HEAD'), [{ status: 'completed', conclusion: 'failure' }]);
+  await writeFile(path.join(app, 'a.txt'), 'edited\n');
+  let channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.dirty, true);
+  assert.equal(channel.blocked, undefined);
+
+  // Something incoming while edits are uncommitted.
+  const pushed = await push('b.txt', 'b\n', 'remote change');
+  ci.set(pushed, [{ status: 'completed', conclusion: 'success' }]);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.match(channel.blocked ?? '', /커밋하지 않은 변경/);
+
+  // A local commit plus a remote one: diverged, never merged automatically.
+  await git(app, 'commit', '--quiet', '-am', 'local only');
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.ahead, 1);
+  assert.match(channel.blocked ?? '', /갈라졌습니다/);
+  await assert.rejects(pullDev(app, channel.remote!, exec));
+
+  // On a feature branch the app does not follow dev; an unpushed commit has no CI.
+  await git(app, 'switch', '--quiet', '-c', 'feature');
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.following, false);
+  assert.equal(channel.behind, 0);
+  assert.equal(channel.target?.subject, 'local only');
+  assert.equal(channel.ci, 'none');
+  assert.equal(channel.blocked, undefined);
+});
+
+test('a folder that is not a git checkout has no dev channel', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'not-git-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(await devChannel(dir, { run: fakeRun(new Map()) }), null);
+});

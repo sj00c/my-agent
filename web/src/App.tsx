@@ -20,6 +20,7 @@ import { BotRoster } from './BotRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
 import { DoorayAlertBar } from './DoorayAlertBar';
+import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
 import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
 import PluginsDialog, { usePluginCount, type PluginsPage } from './PluginsDialog';
@@ -914,6 +915,7 @@ export default function App() {
         {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
         <div className="chat-header-actions">
           {selectedId && <DoorayAlertBar sessionId={selectedId} />}
+          <UpdateIndicator />
           {desktopBridge && selectedId && <button className="sand-icon-button" aria-label={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} title={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} aria-pressed={desktopState?.sessionId === selectedId} disabled={desktopBusy} onClick={() => void toggleDesktopMount()}><Icon name="app-window" size={16} /></button>}
           {/* The open detail pane carries its own header actions (settings, close), as in Grok Bot. */}
           {!detailTab && selectedId && <button className="sand-icon-button" aria-label={t('컴퓨터', 'Computer')} title={t('컴퓨터', 'Computer')} onClick={() => toggleDetail('computer')}><Icon name="display" size={16} /></button>}

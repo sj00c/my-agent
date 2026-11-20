@@ -384,7 +384,7 @@ const goals = installGoalGuard(context, {
 });
 const services: FeatureService[] = [
   bridge,
-  approvals, installPreferences(context), installSecrets(context), installComputer(context),
+  approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context), installAutomation(context),
   // These depend on the automation service registered just above.
   installListeners(context), installSlack(context), installPlugins(context, connectors),

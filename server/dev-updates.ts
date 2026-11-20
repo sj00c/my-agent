@@ -1,0 +1,95 @@
+// Where the source checkout stands against `origin/dev`, the branch this app follows: incoming commits, local commits,
+// uncommitted edits, and the GitHub Actions result of the commit an update would build. Updates are fast-forward only
+// and never install a commit whose CI failed or is still running.
+import { execFile } from 'node:child_process';
+import type { DevChannel, DevCiState, DevCommit } from '../shared/preferences.js';
+
+export const DEV_BRANCH = 'dev';
+const REMOTE = 'origin';
+const MAX_INCOMING = 20;
+
+export type Run = (command: string, args: string[], cwd: string) => Promise<string>;
+
+export const run: Run = (command, args, cwd) => new Promise((resolve, reject) => {
+  execFile(command, args, { cwd, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
+    if (error) reject(new Error(String(stderr || error.message).trim().split('\n').slice(-2).join(' ').slice(0, 300) || error.message));
+    else resolve(String(stdout));
+  });
+});
+
+/** `owner/repo` of a GitHub remote URL (https or ssh). */
+export function githubSlug(url: string): string | null {
+  const match = /github\.com[:/]+([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
+interface CheckRun { status?: string; conclusion?: string | null; html_url?: string; name?: string }
+/** One state for all check runs on a commit: any failure fails, anything unfinished is pending, no runs is `none`. */
+export function ciState(runs: CheckRun[]): { ci: DevCiState; url?: string } {
+  if (!runs.length) return { ci: 'none' };
+  const failed = runs.find(item => item.status === 'completed' && !['success', 'skipped', 'neutral'].includes(item.conclusion ?? ''));
+  if (failed) return { ci: 'failure', ...(failed.html_url ? { url: failed.html_url } : {}) };
+  const open = runs.find(item => item.status !== 'completed');
+  if (open) return { ci: 'pending', ...(open.html_url ? { url: open.html_url } : {}) };
+  return { ci: 'success', ...(runs[0]?.html_url ? { url: runs[0].html_url } : {}) };
+}
+
+const commit = (line: string): DevCommit => {
+  const [sha = '', date = '', ...subject] = line.split('\x1f');
+  return { sha, date, subject: subject.join('\x1f') };
+};
+
+/** null when the folder is not a git checkout. `fetch: false` reuses the last fetched origin/dev. */
+export async function devChannel(root: string, options: { run?: Run; fetch?: boolean } = {}): Promise<DevChannel | null> {
+  const exec = options.run ?? run;
+  const git = (...args: string[]) => exec('git', args, root).then(out => out.trim());
+  let head: string;
+  try { head = await git('rev-parse', 'HEAD'); } catch { return null; }
+  const errors: string[] = [];
+  const branchName = await git('symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '');
+  if (options.fetch !== false) await git('fetch', '--quiet', '--no-tags', REMOTE, `+refs/heads/${DEV_BRANCH}:refs/remotes/${REMOTE}/${DEV_BRANCH}`).catch(error => {
+    const message = error instanceof Error ? error.message : String(error);
+    errors.push(/couldn't find remote ref/i.test(message) ? `원격에 ${DEV_BRANCH} 브랜치가 아직 없습니다(푸시 전).` : `git fetch: ${message}`);
+  });
+  const remote = await git('rev-parse', '--verify', '--quiet', `refs/remotes/${REMOTE}/${DEV_BRANCH}`).catch(() => '') || null;
+  let ahead = 0, behind = 0;
+  if (remote) [ahead, behind] = (await git('rev-list', '--left-right', '--count', `HEAD...${remote}`)).split(/\s+/).map(Number) as [number, number];
+  const incoming = behind ? (await git('log', `-${MAX_INCOMING}`, '--format=%H%x1f%cI%x1f%s', `HEAD..${remote}`)).split('\n').filter(Boolean).map(commit) : [];
+  const dirty = (await git('status', '--porcelain', '--untracked-files=no')).length > 0;
+  const onDev = branchName === DEV_BRANCH;
+  const targetSha = onDev && behind ? remote! : head;
+  const target = commit(await git('log', '-1', '--format=%H%x1f%cI%x1f%s', targetSha));
+
+  // CI exists only for pushed commits.
+  let ci: DevCiState = 'none', ciUrl: string | undefined;
+  const pushed = remote ? await git('merge-base', '--is-ancestor', targetSha, remote).then(() => true, () => false) : false;
+  if (pushed) {
+    const slug = githubSlug(await git('remote', 'get-url', REMOTE).catch(() => ''));
+    if (!slug) ci = 'unknown';
+    else {
+      try {
+        const body = JSON.parse(await exec('gh', ['api', `repos/${slug}/commits/${targetSha}/check-runs?per_page=100`], root)) as { check_runs?: CheckRun[] };
+        ({ ci, url: ciUrl } = ciState(body.check_runs ?? []));
+      } catch (error) { ci = 'unknown'; errors.push(`GitHub CI: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+  }
+
+  let blocked: string | undefined;
+  if (onDev && behind && ahead) blocked = `로컬 ${DEV_BRANCH}에 푸시 안 한 커밋 ${ahead}개가 있어 원격과 갈라졌습니다. 직접 합친 뒤 다시 확인하세요.`;
+  else if (onDev && behind && dirty) blocked = '커밋하지 않은 변경이 있어 원격 커밋을 받을 수 없습니다.';
+  // With uncommitted edits (and nothing incoming) the build is of the working tree, which CI never saw.
+  const builtIsTarget = (onDev && behind > 0) || !dirty;
+  if (!blocked && builtIsTarget && ci === 'failure') blocked = '이 커밋의 CI가 실패해 설치하지 않습니다.';
+  if (!blocked && builtIsTarget && ci === 'pending') blocked = 'CI가 아직 돌고 있습니다. 통과하면 설치할 수 있습니다.';
+  return {
+    following: onDev, branch: branchName || null, head, remote, behind: onDev ? behind : 0, ahead, incoming: onDev ? incoming : [], dirty, target, ci,
+    ...(ciUrl ? { ciUrl } : {}), ...(blocked ? { blocked } : {}), ...(errors.length ? { error: errors.join('; ') } : {}),
+  };
+}
+
+/** Fast-forwards the checkout to origin/dev (refuses anything else). */
+export async function pullDev(root: string, expected: string, exec: Run = run): Promise<void> {
+  await exec('git', ['merge', '--ff-only', expected], root);
+  const head = (await exec('git', ['rev-parse', 'HEAD'], root)).trim();
+  if (head !== expected) throw new Error(`Fast-forward ended at ${head.slice(0, 7)}, expected ${expected.slice(0, 7)}.`);
+}

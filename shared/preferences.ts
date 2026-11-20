@@ -54,8 +54,28 @@ export interface LocalUsage {
   month: string; inputTokens: number; outputTokens: number; reportedCostUsd: number;
   costReportedEvents: number; events: number; since: string;
 }
+/** CI result for a commit on GitHub: `none` means the commit is not pushed yet (or has no CI runs). */
+export type DevCiState = 'success' | 'failure' | 'pending' | 'none' | 'unknown';
+export interface DevCommit { sha: string; subject: string; date: string }
+/** The checkout's position against `origin/dev` (the branch this app follows) and the CI result of the commit an update installs. */
+export interface DevChannel {
+  /** False when the checkout is on another branch: only local rebuilds are offered then. */
+  following: boolean;
+  branch: string | null; head: string; remote: string | null;
+  /** Commits on origin/dev not in HEAD (newest first, at most 20) and how many there are. */
+  behind: number; ahead: number; incoming: DevCommit[];
+  dirty: boolean;
+  /** The commit an update would build: origin/dev when behind, else HEAD. */
+  target: DevCommit | null;
+  ci: DevCiState; ciUrl?: string;
+  /** Why an update cannot be installed right now. */
+  blocked?: string;
+  /** Fetch or GitHub lookup failure (the rest is from the last known state). */
+  error?: string;
+}
 export interface LocalUpdateStatus {
   state: 'unchecked' | 'current' | 'available' | 'building' | 'ready' | 'failed';
   version: string; sourceFingerprint?: string; buildFingerprint?: string;
   checkedAt?: string; message: string; restartRequired: boolean;
+  git?: DevChannel;
 }

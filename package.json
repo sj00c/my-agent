@@ -12,7 +12,7 @@
     "predev": "node scripts/extract-grok-assets.mjs",
     "dev": "tsx server/index.ts",
     "prebuild": "node scripts/extract-grok-assets.mjs",
-    "build": "tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js && npm run desktop:build",
+    "build": "tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js && npm run desktop:build && tsx scripts/stamp-build.ts",
     "start": "cross-env NODE_ENV=production node dist/server.js",
     "desktop:build": "esbuild desktop/main.ts desktop/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist/desktop --out-extension:.js=.cjs",
     "desktop:package": "node --use-system-ca desktop/package.mjs",

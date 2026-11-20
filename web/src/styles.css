@@ -211,6 +211,35 @@ button.chat-title:hover { background: var(--sand-hover); }
 .dooray-alert-bar [aria-checked='true'] i { background: var(--sand-accent, #2f7d4f); }
 .dooray-alert-bar [aria-checked='true'] i::after { transform: translateX(10px); }
 .dooray-alert-bar small { color: var(--sand-danger-text); font-size: 11px; }
+.update-indicator { position: relative; }
+.update-trigger { position: relative; }
+.update-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--sand-background-primary, var(--elevated)); }
+.update-trigger.tone-available .update-dot, .update-trigger.tone-ready .update-dot { background: #2f9e5a; }
+.update-trigger.tone-ready .update-dot { animation: update-pulse 1.6s ease-in-out infinite; }
+.update-trigger.tone-pending .update-dot { background: var(--sand-text-tertiary, #999); }
+.update-trigger.tone-failed .update-dot { background: var(--sand-danger, #d33); }
+.update-trigger.tone-available, .update-trigger.tone-ready { color: var(--sand-text-primary); }
+@keyframes update-pulse { 50% { box-shadow: 0 0 0 2px var(--sand-background-primary, var(--elevated)), 0 0 0 5px #2f9e5a40; } }
+.update-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: 360px; max-width: calc(100vw - 32px); max-height: min(560px, 75dvh); overflow-y: auto; background: var(--elevated); border: 1px solid var(--line); border-radius: 15px; box-shadow: 0 16px 48px #0003, 0 2px 8px #0001; color: var(--ink); text-align: left; padding: 14px 14px 12px; display: grid; gap: 10px; font-size: 12px; }
+.update-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.update-heading strong { display: block; font-size: 14px; }
+.update-heading small { display: block; margin-top: 4px; font-size: 11px; color: var(--secondary); }
+.update-commits { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.update-commits li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; }
+.update-commits li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-commits time, .update-more { color: var(--secondary); font-size: 11px; }
+.update-panel code { font-family: var(--sand-font-mono, ui-monospace, monospace); font-size: 11px; color: var(--secondary); }
+.update-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--secondary); }
+.update-meta a { color: inherit; text-decoration: none; }
+.update-ci { display: inline-flex; align-items: center; gap: 5px; font-weight: var(--sand-font-weight-medium, 500); color: var(--ink); }
+.update-ci i { width: 7px; height: 7px; border-radius: 50%; background: var(--sand-text-tertiary, #999); }
+.update-ci.success i { background: #2f9e5a; }
+.update-ci.failure { color: var(--sand-danger-text, #c33); }
+.update-ci.failure i { background: var(--sand-danger, #d33); }
+.update-note { margin: 0; color: var(--secondary); line-height: 1.45; }
+.update-note.warn { color: var(--sand-danger-text, #c33); }
+.update-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-actions small { color: var(--secondary); font-size: 11px; }
 .message-content { max-width: 100%; padding: 7px 12px; border-radius: var(--sand-radius-3xl); background: var(--sand-bubble-agent); color: var(--sand-text-primary); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .message-content:not(.markdown) { white-space: pre-wrap; }
 .message.user .message-content { background: var(--sand-bubble-user); color: var(--sand-bubble-user-text); }

@@ -8,23 +8,26 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { installPreferences, readPreferences } from './preferences.js';
+import { installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
+import { run, type Run } from './dev-updates.js';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { defaultPreferences } from '../shared/preferences.js';
 
-async function fixture(t: TestContext, legacy?: unknown) {
+async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-preferences-'));
   const store = new Store(root); const app = express(); app.use(express.json({ limit: '1mb' }));
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
-    onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
+    onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
     async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
   };
   if (legacy !== undefined) {
     store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     store.db.prepare("INSERT INTO preferences_settings VALUES('global',?)").run(JSON.stringify(legacy));
   }
-  const service = installPreferences(context);
+  if (busy) store.create('claude');
+  const service = installPreferences(context, options);
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -66,4 +69,53 @@ test('conflicting shortcuts, unknown tones and invalid timezones are rejected wi
   assert.equal((await patch({ captureShortcut: '', hardwareAcceleration: false, spellCheck: false })).status, 200);
   assert.equal(readPreferences(context).captureShortcut, '');
   assert.equal(readPreferences(context).hardwareAcceleration, false);
+});
+
+test('a pushed dev commit shows as an update, and is not pulled while its CI failed or a bot is busy', async t => {
+  const base = await mkdtemp(path.join(tmpdir(), 'my-bot-dev-channel-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const git = (cwd: string, ...args: string[]) => run('git', args, cwd).then(out => out.trim());
+  const origin = path.join(base, 'origin.git'), checkout = path.join(base, 'app'), developer = path.join(base, 'developer');
+  await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
+  await run('git', ['clone', '--quiet', origin, checkout], base);
+  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer']) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
+  for (const dir of [checkout]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
+  await git(checkout, 'switch', '--quiet', '-c', 'dev');
+  await git(checkout, 'add', '.'); await git(checkout, 'commit', '--quiet', '-m', 'first'); await git(checkout, 'push', '--quiet', 'origin', 'dev');
+  await run('git', ['clone', '--quiet', '--branch', 'dev', origin, developer], base);
+  await git(developer, 'config', 'user.email', 't@example.com'); await git(developer, 'config', 'user.name', 'T');
+  await writeFile(path.join(developer, 'server', 'x.ts'), 'changed'); await git(developer, 'commit', '--quiet', '-am', '새 기능'); await git(developer, 'push', '--quiet', 'origin', 'dev');
+  const pushed = await git(developer, 'rev-parse', 'HEAD');
+  const head = await git(checkout, 'rev-parse', 'HEAD');
+  let conclusion = 'failure';
+  const exec: Run = async (command, args, cwd) => {
+    if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/sj00c/my-agent.git';
+    if (command === 'gh') return JSON.stringify({ check_runs: [{ status: 'completed', conclusion }] });
+    return run(command, args, cwd);
+  };
+  const apply = (url: string) => fetch(`${url}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+
+  const idle = await fixture(t, undefined, { root: checkout, run: exec });
+  const status = await (await fetch(`${idle.base}/api/preferences/update/check`, { method: 'POST' })).json();
+  assert.equal(status.state, 'available');
+  assert.equal(status.git.behind, 1);
+  assert.equal(status.git.target.sha, pushed);
+  assert.equal(status.git.incoming[0].subject, '새 기능');
+  assert.equal(status.git.ci, 'failure');
+  const refused = await apply(idle.base);
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /CI가 실패/);
+  assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head);
+
+  conclusion = 'success';
+  const busy = await fixture(t, undefined, { root: checkout, run: exec }, true);
+  assert.equal((await apply(busy.base)).status, 409);
+  assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head, 'nothing is pulled while a bot is working');
+
+  // CI passed and no bot is busy: fast-forward, then the (here failing) build starts.
+  const started = await apply(idle.base);
+  assert.equal(started.status, 202);
+  assert.equal((await started.json()).git.behind, 0);
+  assert.equal(await git(checkout, 'rev-parse', 'HEAD'), pushed);
 });
