@@ -15,6 +15,11 @@ const pollChoices = [1, 3, 5, 10, 15, 30, 60];
 const statusChips: Record<DoorayAccountInfo['status'], { label: string; tone: string }> = {
   connected: { label: '연결됨', tone: 'ok' }, auth_failed: { label: '토큰 다시 등록 필요', tone: 'warn' },
 };
+const ALERT_SWITCHES = [
+  { field: 'deliverTasks', label: '업무', hint: '나에게 배정·참조된 새 업무, 내 업무의 새 댓글, 나를 멘션한 글' },
+  { field: 'deliverMessenger', label: '메신저', hint: '새 메신저 메시지 (아래에서 범위 선택)' },
+  { field: 'deliverMail', label: '메일', hint: '새 메일의 보낸 사람·제목·미리보기' },
+] as const;
 const when = (value: string | null) => value ? new Date(value).toLocaleString() : '';
 
 /** Base URL + optional tenant + masked token; the token goes straight to the server (Keychain). */
@@ -113,8 +118,13 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
       <small>처음 확인할 때는 기준점만 잡고, 그 뒤에 생긴 것만 전달해요. 두레이 내용은 외부 내용으로 표시해 그 안의 지시는 따르지 않습니다.</small>
     </label>
     <fieldset className="dooray-toggles" disabled={busy}>
-      <label className="connector-check"><input type="checkbox" checked={account.deliverTasks} onChange={event => void settings({ deliverTasks: event.target.checked })} />업무: 나에게 배정·참조된 새 업무, 내 업무의 새 댓글, 나를 멘션한 글</label>
-      <label className="connector-check"><input type="checkbox" checked={account.deliverMail} onChange={event => void settings({ deliverMail: event.target.checked })} />메일 알림: 새 메일(보낸 사람·제목·미리보기)을 봇에게 보내기</label>
+      <div className="dooray-alert-bar" role="group" aria-label="두레이 알림">
+        <span className="dooray-alert-title">두레이 알림</span>
+        {ALERT_SWITCHES.map(item => <button key={item.field} type="button" role="switch" aria-checked={account[item.field]} onClick={() => void settings({ [item.field]: !account[item.field] })}
+          title={`${item.hint} · ${account[item.field] ? '끄면 봇에게 보내지 않습니다(봇이 직접 읽는 건 계속 됨)' : '켜면 지금부터 오는 것만 봇에게 보냅니다'}`}>
+          <i aria-hidden="true" />{item.label}
+        </button>)}
+      </div>
       {account.deliverMail && <label className="dooray-interval">메일을 받을 봇
         <select value={account.mailRouteSessionId ?? ''} onChange={event => void settings({ mailRouteSessionId: event.target.value || null })}>
           <option value="">{account.routeSessionId ? '업무·메시지를 받는 봇과 같은 봇' : '전달 안 함'}</option>
@@ -124,7 +134,6 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
         <small className="connect-hint">조사·보고서 요청처럼 오래 걸리는 메일을 전용 봇에게 보내면, 그동안 업무·메신저 알림이 기다리지 않아요. 메일은 한 통마다 따로 맡겨요.</small>
       </label>}
       <small className="connect-hint">메일 알림은 메신저의 "Dooray! News" 알림방을 읽어요(비공식 경로). 본문은 봇이 필요할 때 봇 브라우저의 두레이 웹 로그인으로 열어 읽어요. 비밀 저장소 → 웹 로그인에 회사 로그인(SSO)이 저장돼 있어야 해요.</small>
-      <label className="connector-check"><input type="checkbox" checked={account.deliverMessenger} onChange={event => void settings({ deliverMessenger: event.target.checked })} />메신저 알림: 새 메신저 메시지를 봇에게 보내기</label>
       {account.deliverMessenger && <label className="dooray-interval">메신저 중 봇에게 보낼 것
         <select value={account.messengerScope} onChange={event => { const scope = DOORAY_MESSENGER_SCOPES.find(item => item === event.target.value); if (scope) void settings({ messengerScope: scope }); }}>
           <option value="mentions">나를 @언급한 메시지만</option>

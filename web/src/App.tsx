@@ -19,7 +19,6 @@ import VoicePanel, { VoiceAutoReader } from './VoicePanel';
 import { BotRoster } from './BotRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
-import { DoorayAlertBar } from './DoorayAlertBar';
 import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
 import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
@@ -914,7 +913,6 @@ export default function App() {
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
         {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
         <div className="chat-header-actions">
-          {selectedId && <DoorayAlertBar sessionId={selectedId} />}
           <UpdateIndicator />
           {desktopBridge && selectedId && <button className="sand-icon-button" aria-label={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} title={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} aria-pressed={desktopState?.sessionId === selectedId} disabled={desktopBusy} onClick={() => void toggleDesktopMount()}><Icon name="app-window" size={16} /></button>}
           {/* The open detail pane carries its own header actions (settings, close), as in Grok Bot. */}

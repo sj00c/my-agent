@@ -202,15 +202,6 @@ button.chat-title:hover { background: var(--sand-hover); }
 .message.user.incoming .message-body { align-items: flex-start; max-width: min(640px, 88%); }
 .message.user.incoming .message-content { background: transparent; color: var(--sand-text-primary); box-shadow: inset 0 0 0 1px var(--sand-border-secondary); border-radius: var(--sand-radius-xl); font-size: 13px; line-height: 20px; }
 .message-source { display: flex; align-items: center; gap: 8px; margin: 0 0 4px 4px; color: var(--sand-text-tertiary); font-size: 11px; line-height: 14px; }
-.dooray-alert-bar { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; -webkit-app-region: no-drag; }
-.dooray-alert-title { margin-right: 2px; color: var(--sand-text-tertiary); font-size: 11px; }
-.dooray-alert-bar button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 3px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-secondary); font-size: 11px; line-height: 16px; }
-.dooray-alert-bar button:hover:not(:disabled) { background: var(--sand-fill-secondary-hover); color: var(--sand-text-primary); }
-.dooray-alert-bar i { position: relative; width: 22px; height: 12px; border-radius: 6px; background: var(--sand-border-secondary); transition: background .15s; }
-.dooray-alert-bar i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: #fff; transition: transform .15s; }
-.dooray-alert-bar [aria-checked='true'] i { background: var(--sand-accent, #2f7d4f); }
-.dooray-alert-bar [aria-checked='true'] i::after { transform: translateX(10px); }
-.dooray-alert-bar small { color: var(--sand-danger-text); font-size: 11px; }
 .update-indicator { position: relative; }
 .update-trigger { position: relative; }
 .update-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--sand-background-primary, var(--elevated)); }
