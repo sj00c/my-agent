@@ -34,7 +34,6 @@ import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
 import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
-import { installSlack } from './slack.js';
 import { installOnePassword } from './onepassword.js';
 import { installCards } from './cards.js';
 import { installWebLogins } from './logins.js';
@@ -387,7 +386,7 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context), installAutomation(context),
   // These depend on the automation service registered just above.
-  installListeners(context), installSlack(context), installPlugins(context, connectors),
+  installListeners(context), installPlugins(context, connectors),
   installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),

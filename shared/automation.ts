@@ -5,16 +5,16 @@ export interface Skill {
   /** Package/template that installed and manages this skill (e.g. `plugin:<id>`), or null for user-authored. */
   owner: string | null;
 }
-export type EventProvider = 'github' | 'linear' | 'slack';
+export type EventProvider = 'github';
 export type RoutineSchedule =
   | { kind: 'cron'; expression: string; timezone: string }
   | { kind: 'interval'; minutes: number; timezone: string }
   | { kind: 'once'; at: string; timezone: string }
   | { kind: 'webhook'; timezone: string }
-  /** Provider-connected trigger: a locally polled/socket event source. `source` is a repo/team/channel id ('' = all where supported). */
+  /** Provider-connected trigger: a locally polled event source. `source` is a repository ('' = all where supported). */
   | { kind: 'provider'; timezone: string; provider: EventProvider; connectionId: string; event: string; source: string };
 export interface RoutineEventFilter {
-  provider: 'generic' | 'slack' | 'github' | 'linear'; types: string[]; senders: string[];
+  provider: 'generic' | 'github'; types: string[]; senders: string[];
   matches: { path: string; equals: string | number | boolean | null }[];
 }
 export interface Routine {
@@ -44,38 +44,14 @@ export const providerEvents: Record<EventProvider, ProviderEventKind[]> = {
     { id: 'repo_events', label: '저장소 활동 피드 (push, release 등)', source: 'required', description: 'type: GitHub event type, e.g. PushEvent, ReleaseEvent' },
     { id: 'notifications', label: '내 GitHub 알림', source: 'none', description: 'type: notification.<reason>, e.g. notification.review_requested (classic token with notifications scope)' },
   ],
-  linear: [
-    { id: 'issue', label: 'Issue 생성·변경', source: 'required', description: 'type: issue.created / issue.updated' },
-    { id: 'comment', label: 'Issue 댓글', source: 'required', description: 'type: comment.created / comment.updated' },
-  ],
-  slack: [
-    { id: 'message', label: '채널 메시지', source: 'required', description: 'type: message (bot must be a channel member)' },
-    { id: 'app_mention', label: '봇 멘션', source: 'optional', description: 'type: app_mention; blank channel = any channel' },
-    { id: 'reaction_added', label: '이모지 반응 추가', source: 'optional', description: 'type: reaction_added; blank channel = any channel' },
-  ],
 };
 
 export type ListenerState = 'listening' | 'idle' | 'error' | 'disconnected';
 export interface ListenerGrant { id: string; name: string }
 export interface ListenerConnection {
-  id: string; provider: Exclude<EventProvider, 'slack'>; label: string; account: string | null; workspace: string | null;
+  id: string; provider: EventProvider; label: string; account: string | null; workspace: string | null;
   state: ListenerState; error: string | null; grants: ListenerGrant[]; grantsTruncated: boolean; scopes: string[] | null;
   /** Subscriptions (enabled routines) currently polled through this connection. */
   subscriptions: number; credentialSource: 'token' | 'gh-cli';
   lastCheckedAt: string | null; lastPolledAt: string | null; lastEventAt: string | null; createdAt: string; updatedAt: string;
 }
-
-export type SlackState = 'disconnected' | 'connecting' | 'connected' | 'missing_scopes' | 'wrong_workspace' | 'reinstall_needed' | 'error';
-export interface SlackStatus {
-  state: SlackState; configured: boolean; enabled: boolean; error: string | null;
-  teamId: string | null; teamName: string | null; botUserId: string | null;
-  /** Workspace of the incoming tokens when they do not match the bound workspace. */
-  pendingTeam: { id: string; name: string } | null;
-  scopes: string[]; missingScopes: string[]; missingOptionalScopes: string[];
-  handlerSessionId: string | null; allowedUserIds: string[];
-  /** Recent senders who were ignored because they are not allowed. */
-  ignoredSenders: { userId: string; name: string | null; at: string }[];
-  channels: ListenerGrant[]; threads: SlackThreadBinding[]; lastEventAt: string | null; updatedAt: string | null;
-}
-export interface SlackThreadBinding { channelId: string; threadTs: string; sessionId: string; createdAt: string; lastMessageAt: string }
-

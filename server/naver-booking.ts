@@ -846,7 +846,7 @@ export function installNaverBooking(context: FeatureContext, options: NaverBooki
     const url = `${item.bookingUrl}?lang=ko&startDate=${input.date}&startDateTime=${encodeURIComponent(`${input.date}T${time}:00+09:00`)}`;
     return { url, businessName: data.business.name, serviceName: data.business.name, itemName: item.name, date: input.date, time, menus, note, paymentMode: item.paymentMode, paymentLabel: item.paymentLabel, confirmation: item.confirmation };
   }
-  const AUTONOMOUS = new Set(['routine', 'slack', 'mail', 'group', 'handoff']);
+  const AUTONOMOUS = new Set(['routine', 'mail', 'group', 'handoff']);
 
   // -- Tools --
   const tools: LocalTool[] = [

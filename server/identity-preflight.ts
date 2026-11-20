@@ -12,7 +12,7 @@ import { windowsCredentialStore, type CredentialStore } from './windows-credenti
  */
 const FEATURE_EVIDENCE_TABLES = [
   'feature_secrets', 'feature_cards', 'feature_web_logins', 'feature_connector_accounts',
-  'dooray_account', 'google_accounts', 'mail_inboxes', 'listener_connections', 'slack_config',
+  'dooray_account', 'google_accounts', 'mail_inboxes', 'listener_connections',
 ] as const;
 
 export type IdentityResult = 'match' | 'none-saved' | 'mismatch' | 'error';

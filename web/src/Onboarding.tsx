@@ -18,7 +18,7 @@ const roles: { id: RoleId; ko: string; en: string; icon: typeof Code2 }[] = [
   { id: 'personal', ko: '개인 비서', en: 'Personal assistant', icon: UserRound },
 ];
 const approvalDefault = 'Ask for approval before external, destructive or host actions. Never print secrets.';
-// Only capabilities My-bot actually ships: workspace files, artifacts, skills, routines, MCP connections, computer use, mail/Slack pages, memory.
+// Only capabilities My-bot actually ships: workspace files, artifacts, skills, routines, MCP connections, computer use, mail pages, memory.
 const recommendations: Recommendation[] = [
   { id: 'skill-bug-repro', role: 'developer', ko: '/bug-repro 스킬', en: '/bug-repro skill', detailKo: '버그를 재현 → 원인 분석 → 최소 수정 → 검증 순서로 처리합니다. 코드는 대화 작업 공간에 업로드하거나 GitHub 연결로 가져옵니다.', detailEn: 'Reproduce → diagnose → minimal fix → verify. Upload code to the workspace or use a GitHub connection.', needs: [{ target: { surface: 'plugins', page: 'catalog' }, ko: '선택: GitHub MCP 연결', en: 'Optional: GitHub MCP connection' }],
     skill: { name: 'bug-repro', instructions: 'Reproduce the reported bug first with the smallest possible case. Then identify the root cause, apply the minimal fix, and verify it with a test or a re-run. Report the reproduction steps, cause, fix and verification.', requirements: 'Source code in the workspace or an accessible repository connection.', approvalBoundaries: approvalDefault } },
@@ -40,8 +40,6 @@ const recommendations: Recommendation[] = [
     skill: { name: 'weekly-plan', instructions: 'Collect the user\'s tasks and constraints for the week. Group and prioritize them, estimate effort, and propose a day-by-day plan. Ask before saving any preference to memory.', requirements: 'A list of tasks or goals from the user.', approvalBoundaries: approvalDefault } },
   { id: 'prompt-inbox', role: 'personal', ko: '시작 프롬프트: 받은 메일 정리', en: 'Starter: triage my inbox', detailKo: '연결된 메일함에서 답장이 필요한 메일을 골라 초안을 제안합니다. 보내기 전에는 항상 승인을 받습니다.', detailEn: 'Finds mail needing replies in connected inboxes and proposes drafts. Sending always needs approval.', needs: [{ target: { surface: 'plugins', page: 'mail' }, ko: '메일함 연결', en: 'Connect an inbox' }],
     prompt: { ko: '연결된 메일함에서 최근 메일 중 답장이 필요한 것을 골라 요약하고, 답장 초안을 제안해 주세요. 보내기 전에는 반드시 확인을 받아 주세요.', en: 'From my connected inbox, pick recent mail that needs a reply, summarize it and propose reply drafts. Always ask before sending.' } },
-  { id: 'prompt-slack', role: 'personal', ko: '시작 프롬프트: Slack에서 봇 사용', en: 'Starter: use the bot from Slack', detailKo: 'Slack 봇 화면에서 연결하면 Slack 메시지로 이 봇에게 작업을 맡길 수 있습니다.', detailEn: 'Connect on the Slack bot page to hand this bot work from Slack messages.', needs: [{ target: { surface: 'plugins', page: 'slack' }, ko: 'Slack 봇 연결', en: 'Connect the Slack bot' }],
-    prompt: { ko: 'Slack에서 이 봇에게 맡기기 좋은 반복 요청 세 가지를 제안하고, 각 요청을 어떻게 표현하면 좋을지 예시를 보여 주세요.', en: 'Suggest three recurring requests I could hand to this bot from Slack, with example phrasings for each.' } },
 ];
 
 export function onboardingPending(): boolean {

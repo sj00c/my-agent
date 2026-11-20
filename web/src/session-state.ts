@@ -4,7 +4,7 @@ export interface ChatMessage {
   key: string;
   role: 'user' | 'assistant' | 'error';
   text: string;
-  /** Who sent a 'user' turn when it was not typed by the user: routine, handoff, group, slack, mail (external deliveries). */
+  /** Who sent a 'user' turn when it was not typed by the user: routine, handoff, group, mail (external deliveries). */
   source?: string;
   turnId: string;
   at: string;

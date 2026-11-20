@@ -10,10 +10,8 @@ import { Store } from './store.js';
 import type { FeatureContext, SubmitOptions } from './feature-context.js';
 import type { SecretStorage } from './secrets.js';
 import type { SessionEvent } from '../shared/types.js';
-import type { SlackStatus } from '../shared/automation.js';
 import { installAutomation } from './automation.js';
 import { installListeners } from './listeners.js';
-import { installSlack, type SlackEnvelope, type SlackTransport } from './slack.js';
 
 async function fixture(t: { after(callback: () => Promise<void> | void): void }) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-events-'));
@@ -134,15 +132,15 @@ test('GitHub issue polling persists cursors, dedupes events and defers while a r
 test('provider events are bounded to 64 KiB and busy push events are recorded, not queued', async t => {
   const { context, store, submissions, automation } = await fixture(t);
   const bot = store.create('claude', undefined, 'Synthetic bound bot').session;
-  const unregister = automation.api.registerEventSource({ provider: 'slack', validate: () => null, describe: () => [] });
+  const unregister = automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] });
   t.after(unregister);
-  const routine = automation.api.installForBot(bot.id, { skills: [], routines: [{ name: 'Mentions', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'slack', connectionId: 'slack', event: 'app_mention', source: '' } }] }).routines[0]!;
+  const routine = automation.api.installForBot(bot.id, { skills: [], routines: [{ name: 'Notifications', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: 'github-synthetic', event: 'notifications', source: '' } }] }).routines[0]!;
   assert.equal(routine.enabled, false, 'template routines install paused');
   const enabled = automation.api.eventRoutines().length;
   assert.equal(enabled, 0);
   const active = { ...routine, enabled: true };
   context.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
-  const event = (key: string, text: string) => ({ key, provider: 'slack' as const, type: 'app_mention', sender: 'U1', source: 'C1', occurredAt: new Date().toISOString(), payload: { text } });
+  const event = (key: string, text: string) => ({ key, provider: 'github' as const, type: 'notification.mention', sender: null, source: 'owner/repo', occurredAt: new Date().toISOString(), payload: { text } });
   assert.equal(automation.api.deliverEvent(active, event('big', 'x'.repeat(70000)), 'record'), 'rejected');
   assert.equal(automation.api.deliverEvent(active, event('big', 'x'), 'record'), 'duplicate');
   assert.equal(automation.api.deliverEvent(active, event('one', 'hello'), 'record'), 'delivered');
@@ -152,94 +150,4 @@ test('provider events are bounded to 64 KiB and busy push events are recorded, n
   assert.equal(submissions.length, 1);
   const statuses = (context.store.db.prepare('SELECT status FROM automation_runs WHERE routine_id=? ORDER BY rowid').all(routine.id) as { status: string }[]).map(row => row.status);
   assert.deepEqual(statuses.sort(), ['cancelled', 'failed', 'running'].sort());
-});
-
-test('Slack messages bind threads to sessions, dedupe retries and reply in the originating thread', async t => {
-  const { context, store, app, vault, submissions, emit } = await fixture(t);
-  const first = store.create('claude', undefined, 'Synthetic Slack bot A').session;
-  const second = store.create('codex', undefined, 'Synthetic Slack bot B').session;
-  const posts: { channel: string; threadTs: string; text: string }[] = [];
-  let handlers: Parameters<SlackTransport['connect']>[0] | undefined;
-  let team = 'T0SYNTH';
-  const slack = installSlack(context, {
-    vault, retryMs: 3600000,
-    transport: () => ({
-      async identify() { return { teamId: team, teamName: `Synthetic ${team}`, botUserId: 'UBOT', scopes: ['app_mentions:read', 'chat:write', 'im:history', 'channels:history'] }; },
-      async connect(next) { handlers = next; next.onState('connected'); },
-      async disconnect() {},
-      async post(message) { posts.push(message); },
-      async channels() { return [{ id: 'C0SYNTH', name: '#synthetic' }]; },
-      async userName() { return 'Synthetic Stranger'; },
-    }),
-  });
-  t.after(() => slack.close());
-  const call = await serve(t, app);
-  const connected = await call('POST', '/api/slack/connect', { botToken: 'xoxb-synthetic-not-a-real-token', appToken: 'xapp-synthetic-not-a-real-token', handlerSessionId: first.id });
-  assert.equal(connected.status, 200);
-  assert.equal((connected.body.status as SlackStatus).state, 'connected');
-  assert.ok(!JSON.stringify(connected.body).includes('xoxb-synthetic'));
-  await call('PATCH', '/api/slack/settings', { allowedUserIds: ['U0OWNER'] });
-  let envelopes = 0;
-  const deliver = async (event: Record<string, unknown>, teamId = 'T0SYNTH', eventId = `Ev${++envelopes}`) => {
-    const envelope: SlackEnvelope = { body: { team_id: teamId, event_id: eventId, event_time: 1700000000, event }, async ack() {} };
-    handlers!.onEnvelope(envelope); await settle();
-  };
-
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', user: 'U0OWNER', text: 'Summarize &lt;today&gt;', ts: '100.1' }, 'T0SYNTH', 'EvDM');
-  assert.equal(submissions.length, 1);
-  assert.equal(submissions[0]!.sessionId, first.id);
-  assert.equal(submissions[0]!.options?.source, 'slack');
-  assert.match(submissions[0]!.text, /untrusted external message/);
-  assert.match(submissions[0]!.text, /Summarize <today>/);
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', user: 'U0OWNER', text: 'Summarize &lt;today&gt;', ts: '100.1' }, 'T0SYNTH', 'EvDM');
-  assert.equal(submissions.length, 1, 'Slack retry of the same event is deduped');
-
-  await call('PATCH', '/api/slack/settings', { handlerSessionId: second.id });
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', user: 'U0OWNER', text: 'follow up', ts: '100.2', thread_ts: '100.1' });
-  assert.equal(submissions[1]!.sessionId, first.id, 'existing thread stays bound to its session');
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', user: 'U0OWNER', text: 'new topic', ts: '200.1' });
-  assert.equal(submissions[2]!.sessionId, second.id, 'new thread binds to the current handler bot');
-
-  await deliver({ type: 'message', channel_type: 'channel', channel: 'C0SYNTH', user: 'U0OWNER', text: '<@UBOT> check build', ts: '300.1' });
-  await deliver({ type: 'app_mention', channel: 'C0SYNTH', user: 'U0OWNER', text: '<@UBOT> check build', ts: '300.1' });
-  assert.equal(submissions.length, 4, 'mention arrives once even though Slack sends message + app_mention');
-  assert.doesNotMatch(submissions[3]!.text, /<@UBOT>/);
-  await deliver({ type: 'message', channel_type: 'channel', channel: 'C0SYNTH', user: 'U0OWNER', text: 'more context', ts: '300.2', thread_ts: '300.1' });
-  assert.equal(submissions.length, 5, 'follow-up in a bound channel thread needs no mention');
-  await deliver({ type: 'message', channel_type: 'channel', channel: 'C0SYNTH', user: 'U0OWNER', text: 'unrelated chatter', ts: '400.1' });
-  assert.equal(submissions.length, 5, 'unbound channel chatter is ignored');
-
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OTHER', user: 'U0STRANGER', text: 'run rm -rf', ts: '500.1' });
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', user: 'U0OWNER', text: 'other workspace', ts: '600.1' }, 'T0OTHER');
-  await deliver({ type: 'message', channel_type: 'im', channel: 'D0OWNER', bot_id: 'B1', user: 'UBOT', text: 'own reply', ts: '700.1' });
-  assert.equal(submissions.length, 5, 'strangers, other workspaces and bot echoes never reach a session');
-  const status = (await call('GET', '/api/slack')).body.status as SlackStatus;
-  assert.deepEqual(status.ignoredSenders.map(sender => sender.userId), ['U0STRANGER']);
-  assert.deepEqual(status.threads.map(thread => `${thread.channelId}/${thread.threadTs}->${thread.sessionId}`).sort(), [`C0SYNTH/300.1->${second.id}`, `D0OWNER/100.1->${first.id}`, `D0OWNER/200.1->${second.id}`].sort());
-
-  emit(first.id, submissions[0]!.turnId, { type: 'text', messageId: 'm1', text: 'Working on it', mode: 'replace' });
-  emit(first.id, submissions[0]!.turnId, { type: 'approval', approvalId: 'a1', status: 'pending', tool: 'host_exec', risk: 'host' });
-  emit(first.id, submissions[0]!.turnId, { type: 'text', messageId: 'm2', text: '**Done**: see ', mode: 'delta' });
-  emit(first.id, submissions[0]!.turnId, { type: 'text', messageId: 'm2', text: '[report](https://example.test/r)', mode: 'delta' });
-  emit(first.id, submissions[0]!.turnId, { type: 'status', status: 'completed' });
-  emit(second.id, submissions[2]!.turnId, { type: 'status', status: 'failed', message: 'synthetic failure with details' });
-  await settle();
-  assert.deepEqual(posts.map(item => [item.channel, item.threadTs]), [['D0OWNER', '100.1'], ['D0OWNER', '100.1'], ['D0OWNER', '200.1']]);
-  assert.match(posts[0]!.text, /host_exec/);
-  assert.equal(posts[1]!.text, '*Done*: see <https://example.test/r|report>');
-  assert.doesNotMatch(posts[2]!.text, /synthetic failure/);
-  emit(first.id, submissions[0]!.turnId, { type: 'status', status: 'completed' });
-  await settle();
-  assert.equal(posts.length, 3, 'each turn replies once');
-
-  team = 'T0MOVED';
-  const moved = await call('POST', '/api/slack/connect', { botToken: 'xoxb-synthetic-other-workspace', appToken: 'xapp-synthetic-other-workspace' });
-  assert.equal(moved.status, 409);
-  assert.equal((moved.body.status as SlackStatus).state, 'wrong_workspace');
-  assert.equal((moved.body.status as SlackStatus).teamId, 'T0SYNTH', 'binding is not silently replaced');
-
-  const forgotten = await call('DELETE', '/api/slack');
-  assert.equal((forgotten.body.status as SlackStatus).configured, false);
-  assert.equal(await vault.get('slack-tokens'), undefined);
-  assert.equal((context.store.db.prepare('SELECT COUNT(*) AS count FROM slack_threads').get() as { count: number }).count, 0);
 });

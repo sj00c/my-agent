@@ -162,10 +162,10 @@ export interface SecretRequest {
 export const connectorInstructionLimit = 4000;
 export const connectorAccountLimit = 12;
 
-export const connectorCategories = ['credentials', 'productivity', 'communication', 'design', 'code', 'data', 'sales', 'marketing', 'finance', 'research', 'support'] as const;
+export const connectorCategories = ['credentials', 'productivity', 'communication', 'code', 'data', 'sales', 'marketing', 'finance', 'research', 'support'] as const;
 export type ConnectorCategory = typeof connectorCategories[number];
 export const connectorCategoryLabels: Record<ConnectorCategory, string> = {
-  credentials: '자격 증명', productivity: '생산성', communication: '커뮤니케이션', design: '디자인', code: '개발',
+  credentials: '자격 증명', productivity: '생산성', communication: '커뮤니케이션', code: '개발',
   data: '데이터', sales: '영업', marketing: '마케팅', finance: '재무', research: '리서치', support: '고객 지원',
 };
 
@@ -216,9 +216,6 @@ export interface ConnectorCatalogEntry {
   /** What was verified and where. */
   provenance: string;
   verifiedAt: string;
-  /** `restricted`: provider documents an allow-list of clients that does not include My-bot. */
-  support: 'supported' | 'restricted';
-  supportNote?: string;
   /** Tool preset applied to new connections and recommended for existing ones. */
   recommendedPreset?: ToolPreset;
   recipes: ConnectorRecipe[];
@@ -285,7 +282,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: '저장소, 이슈, 풀 리퀘스트, Actions를 대화로 확인하고 처리합니다.',
     docsUrl: 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server',
     provenance: 'GitHub Docs와 github/github-mcp-server docs/remote-server.md: URL https://api.githubcopilot.com/mcp/, PAT 헤더 또는 OAuth. host-integration.md: OAuth는 호스트 앱이 GitHub App/OAuth App을 등록해야 함.',
-    verifiedAt, support: 'supported', recommendedPreset: 'write',
+    verifiedAt, recommendedPreset: 'write',
     recipes: [
       {
         id: 'pat', label: '개인 액세스 토큰(PAT)', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', cliImport: 'gh',
@@ -316,33 +313,11 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     ],
   },
   {
-    id: 'linear', name: 'Linear', publisher: 'Linear', category: 'productivity', keywords: ['issues', 'project', 'tracker', '이슈'],
-    description: 'Linear 이슈, 프로젝트, 코멘트를 조회하고 관리합니다.',
-    docsUrl: 'https://linear.app/docs/mcp',
-    provenance: 'Linear Docs: Streamable HTTP https://mcp.linear.app/mcp, 읽기 전용 /mcp/readonly, OAuth 2.1 동적 클라이언트 등록 또는 Authorization: Bearer API 키.',
-    verifiedAt, support: 'supported',
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.linear.app/mcp', auth: 'oauth', registration: 'dynamic', setup: 'Linear 로그인 창에서 워크스페이스를 고르고 허용하면 끝입니다. 워크스페이스마다 계정을 따로 추가하세요.' },
-      { id: 'readonly', label: '읽기 전용 OAuth', variant: '읽기 전용', transport: 'http', url: 'https://mcp.linear.app/mcp/readonly', auth: 'oauth', registration: 'dynamic', setup: '조회 도구만 제공되어 봇이 아무것도 바꿀 수 없습니다.' },
-      {
-        id: 'api-key', label: 'API 키', transport: 'http', url: 'https://mcp.linear.app/mcp', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '키를 만들 때 권한과 팀을 제한할 수 있습니다.',
-        token: {
-          url: 'https://linear.app/settings/account/security', prefixes: ['lin_api_'],
-          steps: [
-            'Personal API keys에서 "New API key"를 누르고 이름을 "My-bot"으로 입력합니다.',
-            '권한(Read, Write, Create issues, Create comments 등)과 접근할 팀을 필요한 만큼만 고릅니다.',
-            'lin_api_로 시작하는 키를 복사합니다. 키는 한 번만 보입니다.',
-          ],
-        },
-      },
-    ],
-  },
-  {
     id: 'notion', name: 'Notion', publisher: 'Notion', category: 'productivity', keywords: ['docs', 'wiki', 'database', '노션'],
     description: 'Notion 페이지와 데이터베이스를 검색하고 편집합니다.',
     docsUrl: 'https://developers.notion.com/guides/mcp/get-started-with-mcp',
     provenance: 'Notion Docs: 호스팅 서버 https://mcp.notion.com/mcp(Streamable HTTP), OAuth. "Build an MCP client" 가이드: 동적 클라이언트 등록(RFC 7591) 지원. 연결 하나는 워크스페이스 하나에 로그인됩니다.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.notion.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결하면 Notion 승인 페이지가 열리며 접근할 워크스페이스를 고릅니다.' },
     ],
@@ -352,7 +327,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Jira 이슈와 Confluence 문서를 찾아보고 정리합니다. Atlassian Rovo 크레딧이 쓰일 수 있습니다.',
     docsUrl: 'https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/',
     provenance: 'Atlassian Support: v2 엔드포인트 https://mcp.atlassian.com/v2/mcp, OAuth 재인증. 보호 리소스 메타데이터의 인증 서버가 동적 등록 엔드포인트를 공개함.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'oauth', label: '브라우저 OAuth (v2)', transport: 'http', url: 'https://mcp.atlassian.com/v2/mcp', auth: 'oauth', registration: 'dynamic', setup: '조직 관리자가 MCP 접근을 허용해야 할 수 있습니다.' },
     ],
@@ -362,7 +337,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Sentry 이슈, 오류, 프로젝트 정보를 분석합니다.',
     docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
     provenance: 'Sentry Docs: mcpServers 설정 URL https://mcp.sentry.dev/mcp, OAuth 로그인. 인증 서버가 동적 등록을 공개함.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.sentry.dev/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결 후 Sentry 조직과 권한을 승인하세요.' },
     ],
@@ -372,7 +347,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Stripe 리소스를 조회·관리하고 Stripe 문서를 검색합니다.',
     docsUrl: 'https://docs.stripe.com/mcp',
     provenance: 'Stripe Docs: https://mcp.stripe.com, OAuth 권장, OAuth 불가 시 에이전트 API 키를 Authorization: Bearer로 전달. 2026-11-30 이후 에이전트 태그 없는 키는 거부.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.stripe.com', auth: 'oauth', registration: 'dynamic', setup: '동의 화면에서 라이브/샌드박스 계정과 권한을 고릅니다. Stripe 사용자 설정의 OAuth sessions에서 철회할 수 있습니다.' },
       {
@@ -394,7 +369,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Cloudflare 계정 설정(DNS, Workers 등)과 개발자 문서를 대화로 다룹니다.',
     docsUrl: 'https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/',
     provenance: 'Cloudflare Docs: https://mcp.cloudflare.com/mcp, OAuth로 권한 선택, 또는 API 토큰을 Authorization 헤더의 bearer로 전달.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.cloudflare.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '승인 화면에서 에이전트에 부여할 권한을 고르세요.' },
       {
@@ -415,7 +390,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'HubSpot CRM 레코드, 활동, 마케팅 콘텐츠를 조회·수정합니다.',
     docsUrl: 'https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server',
     provenance: 'HubSpot Developer Docs: https://mcp.hubspot.com, PKCE 필수 OAuth, HubSpot 계정에서 MCP connector를 만들어 Client ID/Secret과 Redirect URL을 사용.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       {
         id: 'oauth', label: '내 HubSpot MCP connector', transport: 'http', url: 'https://mcp.hubspot.com', auth: 'oauth', registration: 'user-client', issuer: 'https://mcp.hubspot.com',
@@ -437,7 +412,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Asana 작업과 프로젝트를 조회·관리합니다.',
     docsUrl: 'https://developers.asana.com/docs/integrating-with-asanas-mcp-server',
     provenance: 'Asana Developer Docs: V2 https://mcp.asana.com/v2/mcp, OAuth, 동적 등록 미지원 — 개발자 콘솔에서 MCP app을 미리 등록해야 함.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       {
         id: 'oauth', label: '내 Asana MCP app', transport: 'http', url: 'https://mcp.asana.com/v2/mcp', auth: 'oauth', registration: 'user-client', issuer: 'https://app.asana.com',
@@ -459,7 +434,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     description: 'Intercom 고객 대화, 연락처, 티켓을 확인하고 정리합니다.',
     docsUrl: 'https://developers.intercom.com/docs/guides/mcp',
     provenance: 'Intercom Developer Docs: US https://mcp.intercom.com/mcp, EU https://mcp.eu.intercom.com/mcp (AU 미지원), OAuth 권장 또는 Bearer API 토큰.',
-    verifiedAt, support: 'supported',
+    verifiedAt,
     recipes: [
       { id: 'us-oauth', label: 'US 호스팅 · OAuth', variant: '미국 데이터센터', transport: 'http', url: 'https://mcp.intercom.com/mcp', auth: 'oauth', registration: 'dynamic', setup: 'app.intercom.com 주소로 접속하는 워크스페이스입니다.' },
       { id: 'eu-oauth', label: 'EU 호스팅 · OAuth', variant: '유럽 데이터센터', transport: 'http', url: 'https://mcp.eu.intercom.com/mcp', auth: 'oauth', registration: 'dynamic', setup: 'app.eu.intercom.com 주소로 접속하는 워크스페이스입니다.' },
@@ -471,28 +446,6 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
         id: 'eu-token', label: 'EU 호스팅 · API 토큰', variant: '유럽 데이터센터', transport: 'http', url: 'https://mcp.eu.intercom.com/mcp', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '토큰으로 연결하면 Fin Operator 도구는 제공되지 않습니다.',
         token: { url: 'https://app.eu.intercom.com/a/apps/_/developer-hub', steps: ['Developer Hub에서 "New app"을 눌러 내부용 앱을 만듭니다.', 'Authentication에서 사용자·회사 읽기, 대화 읽기·쓰기 권한이 있는지 확인합니다.', 'Access token을 복사합니다.'] },
       },
-    ],
-  },
-  {
-    id: 'vercel', name: 'Vercel', publisher: 'Vercel', category: 'code', keywords: ['deployments', 'hosting', 'nextjs', '배포'],
-    description: 'Vercel 프로젝트, 배포, 로그, 문서를 다룹니다.',
-    docsUrl: 'https://vercel.com/docs/agent-resources/vercel-mcp',
-    provenance: 'Vercel Docs: https://mcp.vercel.com, OAuth, Streamable HTTP. Vercel이 검토·승인한 클라이언트만 연결 가능.',
-    verifiedAt, support: 'restricted',
-    supportNote: 'Vercel은 승인된 AI 클라이언트만 허용하며 My-bot은 공개 목록에 없습니다. 인증이 거부될 수 있습니다.',
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.vercel.com', auth: 'oauth', registration: 'dynamic', setup: '승인되지 않은 클라이언트는 Vercel이 인증을 거부할 수 있습니다.' },
-    ],
-  },
-  {
-    id: 'figma', name: 'Figma', publisher: 'Figma', category: 'design', keywords: ['design', 'canvas', 'ui', '디자인'],
-    description: 'Figma 디자인 컨텍스트를 가져오고 캔버스에 씁니다.',
-    docsUrl: 'https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/',
-    provenance: 'Figma Developer Docs: 원격 서버 https://mcp.figma.com/mcp, 처음 연결 시 Figma 계정 로그인. Figma Help Center FAQ: Figma MCP catalog에 등재된 클라이언트만 연결 가능.',
-    verifiedAt, support: 'restricted',
-    supportNote: 'Figma는 MCP catalog에 등재된 클라이언트만 허용하며 My-bot은 등재되어 있지 않습니다.',
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.figma.com/mcp', auth: 'oauth', setup: '등재되지 않은 클라이언트는 Figma가 거부합니다. 클라이언트 등록 방식은 공개 문서에 명시되어 있지 않습니다.' },
     ],
   },
 ];

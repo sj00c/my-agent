@@ -30,7 +30,7 @@
 | **조사** | 정책·최신 뉴스 딥 서치, 웹 검색, 출처 실존 확인, 요청 목표 고정 |
 | **승인** | 메일 발송·일정 변경·외부 전송 전 확인 카드 |
 | **브라우저** | 봇 전용 Chromium, ego lite 브라우저, 이 Mac 앱 제어 |
-| **연결** | Google, Slack, 메일함, MCP 카탈로그, 네이버 예약, 당근 |
+| **연결** | Google, 메일함, MCP 카탈로그, 네이버 예약, 당근 |
 | **데스크톱** | 바탕화면 곰 런처, 빠른 입력창, 알림 |
 
 ### 두레이를 대신 읽습니다
@@ -76,25 +76,20 @@ API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
 |---|---|---|
 | **두레이** | 업무·메신저·캘린더·위키·드라이브, 파일 올리기, 메일 알림, 통합 검색 | 개인 API 토큰 |
 | **Google** | Gmail·캘린더·드라이브, 여러 계정 | 내 Google Cloud OAuth 클라이언트 |
-| **Slack** | DM·멘션으로 봇과 대화 | 제공 manifest로 만든 Slack 앱 |
 | **메일함** | 봇별 IMAP/SMTP 메일 읽기·발송 | 앱 비밀번호 |
-| **MCP 카탈로그** | GitHub, Notion, Linear, Atlassian, Sentry 등 | 서비스별 로그인 |
+| **MCP 카탈로그** | GitHub, Notion, Atlassian, Sentry 등 | 서비스별 로그인 |
 | **이 Mac의 MCP** | `npx` 명령이나 로컬 서버를 MCP로 연결(kordoc 등) | 없음 |
 | **ego lite** | 내 ego lite 브라우저 사용 | ego lite 앱 |
 | **네이버 예약** | 매장·상품·빈 시간 조회, iCal 일정과 맞추기, 빈자리 감시 | 없음 |
 | **당근** | 키워드 매물 감시와 알림, 검색 미리보기 | 없음 |
 | **1Password** | 항목을 승인 후 로그인·명령에 사용 | 1Password CLI·앱 |
-| **GitHub · Linear 이벤트** | 이슈·PR 이벤트로 루틴 실행 | 계정 연결 |
+| **GitHub 이벤트** | 이슈·PR 이벤트로 루틴 실행 | 계정 연결 |
 
 연결은 플러그인 창의 버튼으로 하거나 채팅으로 부탁해도 됩니다("야 ego-lite MCP 추가해줘"). `mcpServers` JSON 가져오기·내보내기와 `my-bot-plugin.json` 플러그인 패키지도 지원합니다.
 
-### Slack에서 대화
-
-직접 만든 Slack 앱을 Socket Mode로 연결하면, 허용한 사용자의 DM과 멘션이 고른 봇에게 전달됩니다. Slack 스레드 하나가 봇 대화 하나에 묶이고 최종 답변은 같은 스레드에 올라갑니다. 토큰은 Keychain에만 저장합니다.
-
 ### 정해진 시간에 알아서
 
-루틴은 cron, 간격, 1회, 웹훅, GitHub·Linear 이벤트로 실행되고 실행 이력이 남습니다. 자주 하는 일은 스킬로 저장해 `/이름`으로 부르거나, 봇이 요청에 맞는 스킬을 스스로 고릅니다.
+루틴은 cron, 간격, 1회, 웹훅, GitHub 이벤트로 실행되고 실행 이력이 남습니다. 자주 하는 일은 스킬로 저장해 `/이름`으로 부르거나, 봇이 요청에 맞는 스킬을 스스로 고릅니다.
 
 ```text
 /report    요청 → 목표 고정 → 조사·검증 → 한글 보고서
@@ -188,7 +183,7 @@ A work assistant that runs on your own PC. It takes Dooray mail and tasks and tu
 | **Research** | Policy and latest-news deep search, web search, source existence checks, goal lock |
 | **Approval** | Confirmation card before mail, schedule changes or external transfers |
 | **Browser** | Per-bot Chromium, ego lite browser, macOS app control |
-| **Connections** | Google, Slack, inboxes, MCP catalog, Naver Booking, Daangn |
+| **Connections** | Google, inboxes, MCP catalog, Naver Booking, Daangn |
 | **Desktop** | Desktop bear launcher, quick input bar, notifications |
 
 ### Reads Dooray for you
@@ -234,25 +229,20 @@ Change the model for the next message mid-conversation, or use `fresh model memo
 |---|---|---|
 | **Dooray** | Tasks, messenger, calendar, wiki, drive, file uploads, mail alerts, unified search | Personal API token |
 | **Google** | Gmail, Calendar, Drive, several accounts | Your own Google Cloud OAuth client |
-| **Slack** | Talk to a bot through DMs and mentions | Slack app from the bundled manifest |
 | **Inboxes** | Per-bot IMAP/SMTP read and send | App password |
-| **MCP catalog** | GitHub, Notion, Linear, Atlassian, Sentry and more | Each service's sign-in |
+| **MCP catalog** | GitHub, Notion, Atlassian, Sentry and more | Each service's sign-in |
 | **MCP on this Mac** | `npx` commands or local servers as MCP (kordoc etc.) | Nothing |
 | **ego lite** | Use your ego lite browser | ego lite app |
 | **Naver Booking** | Shops, products, open slots, iCal matching, slot watches | Nothing |
 | **Daangn** | Keyword listing watches and alerts, search preview | Nothing |
 | **1Password** | Use items for logins and commands after approval | 1Password CLI and app |
-| **GitHub · Linear events** | Run routines on issue and PR events | Account connection |
+| **GitHub events** | Run routines on issue and PR events | Account connection |
 
 Connect from the Plugins window or just ask in chat ("add the ego-lite MCP"). `mcpServers` JSON import/export and `my-bot-plugin.json` plugin packages are supported.
 
-### Talk from Slack
-
-Connect your own Slack app over Socket Mode and DMs and mentions from allowed users go to a chosen bot. Each Slack thread maps to one bot conversation and the final answer is posted back to the same thread. Tokens are kept only in the Keychain.
-
 ### Runs on schedule
 
-Routines run on cron, interval, one-off, webhook, or GitHub and Linear events, with run history. Save repeated work as a skill and call it with `/name`, or let the bot pick the matching skill itself.
+Routines run on cron, interval, one-off, webhook, or GitHub events, with run history. Save repeated work as a skill and call it with `/name`, or let the bot pick the matching skill itself.
 
 ```text
 /report    request → goal lock → research and checks → Hangul report

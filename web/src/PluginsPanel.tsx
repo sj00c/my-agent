@@ -50,7 +50,7 @@ export function PluginsPanel({ onChanged }: { onChanged(): void }) {
     <details><summary>매니페스트 예시</summary><pre className="connector-json">{JSON.stringify({
       name: 'team-kit', version: '1.0.0', description: '팀 공용 연결과 스킬',
       connectors: [
-        { key: 'tracker', catalogId: 'linear', recipeId: 'oauth', instructions: '기본 팀은 Platform을 사용' },
+        { key: 'docs', catalogId: 'notion', recipeId: 'oauth', instructions: '팀 위키 워크스페이스를 사용' },
         { key: 'internal', name: 'Internal API', transport: 'http', url: 'https://mcp.example.com/mcp', auth: 'headers' },
       ],
       skills: [{ name: 'triage', path: 'skills/triage/SKILL.md', approvalBoundaries: '이슈 상태 변경 전 확인' }, { name: 'standup', instructions: '어제 한 일을 요약하세요.' }],

@@ -187,7 +187,7 @@ async function packageWindows(arch) {
     const npm = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
     execFileSync(npm[0], [...npm.slice(1), 'install', '--omit=dev', '--os=win32', `--cpu=${arch}`, '--ignore-scripts', '--no-audit', '--no-fund', '--no-save'], { cwd: appDirectory, stdio: 'inherit', shell: npm.length === 1 && process.platform === 'win32' });
     await rm(path.join(appDirectory, 'package-lock.json'));
-    // Declaration-only packages pulled in by dependencies (@slack/* → @types/node, …) are never loaded at run time.
+    // Declaration-only packages pulled in by dependencies (→ @types/node, …) are never loaded at run time.
     await rm(path.join(appDirectory, 'node_modules', '@types'), { recursive: true, force: true });
     if (dependencies.koffi) await access(path.join(appDirectory, 'node_modules', '@koromix', `koffi-win32-${arch}`));
     await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));

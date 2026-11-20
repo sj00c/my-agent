@@ -1395,9 +1395,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     res.json({ dismissed: true });
   }));
   const json = (value: unknown, isError = false): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError ? { isError } : {}) });
-  /** Only a message the user typed in this chat counts; routines, mail, Slack, other bots, and voice are automated. */
+  /** Only a message the user typed in this chat counts; routines, mail, other bots, and voice are automated. */
   function requireInteractive(turnId: string, action: string): void {
-    if (context.submission(turnId)?.source !== 'user') throw new FeatureError(403, `자동 실행 턴(루틴·메일·Slack·다른 봇·음성)에서는 ${action}. 사용자가 이 채팅에서 직접 요청해야 합니다.`);
+    if (context.submission(turnId)?.source !== 'user') throw new FeatureError(403, `자동 실행 턴(루틴·메일·다른 봇·음성)에서는 ${action}. 사용자가 이 채팅에서 직접 요청해야 합니다.`);
   }
   const runsOn = (spec: ConnectorSpec): string => spec.transport === 'host' ? '이 Mac (샌드박스 없음 · 사용자 권한으로 실행)' : localTarget(spec) ? '이 Mac의 로컬 서버 (loopback)' : spec.transport === 'stdio' ? 'Docker 격리 컨테이너' : '원격 서비스';
   const address = (spec: ConnectorSpec): string => spec.transport === 'host' ? formatCommandLine(spec.executable, spec.command) : spec.transport === 'stdio' ? formatCommandLine(spec.image, spec.command) : spec.url;
@@ -1574,7 +1574,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         return words.every(word => text.includes(word));
       }).slice(0, 20).map(entry => ({
         catalogId: entry.id, name: entry.name, publisher: entry.publisher, category: connectorCategoryLabels[entry.category], description: entry.description, docsUrl: entry.docsUrl,
-        support: entry.support, ...(entry.supportNote ? { supportNote: entry.supportNote } : {}), installed: catalogStatus(entry.id).installed,
+        installed: catalogStatus(entry.id).installed,
         recipes: entry.recipes.map(recipe => ({ recipeId: recipe.id, label: recipe.label, ...(recipe.variant ? { variant: recipe.variant } : {}), transport: recipe.transport, url: recipe.url, auth: recipe.auth, method: connectMethod(recipe) })),
       }));
       return json({ entries, note: entries.length ? undefined : '카탈로그에 없으면 서비스가 문서로 제공하는 MCP URL이나 이 Mac에서 실행할 명령으로 connectors_add를 쓸 수 있습니다.' });

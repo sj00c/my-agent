@@ -19,7 +19,7 @@ export interface LocalTool {
   inputSchema: Record<string, unknown>;
   risk: 'read' | 'write' | 'external' | 'host';
   available?(sessionId: string): boolean;
-  /** Fields the human may edit on the approval card before execution (email/slack/calendar-like inputs). */
+  /** Fields the human may edit on the approval card before execution (email/calendar-like inputs). */
   draft?: ToolDraft;
   /**
    * Input keys holding workspace file paths that leave the workspace (mail attachments). The tool bridge checks each file's
@@ -56,8 +56,8 @@ export interface ReviewResult {
   input: Record<string, unknown>;
 }
 export interface SubmitOptions {
-  /** 'slack' and 'mail' are untrusted external messages: treated like autonomous sources, never as the user. */
-  source?: 'user' | 'routine' | 'handoff' | 'voice' | 'group' | 'slack' | 'mail';
+  /** 'mail' is an untrusted external message: treated like an autonomous source, never as the user. */
+  source?: 'user' | 'routine' | 'handoff' | 'voice' | 'group' | 'mail';
   replyTo?: number;
   sourceSessionId?: string;
   groupId?: string;

@@ -23,7 +23,6 @@ import { installHostTools } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
 import { installListeners } from './listeners.js';
-import { installSlack } from './slack.js';
 import { installOnePassword } from './onepassword.js';
 import { installCards } from './cards.js';
 import { installWebLogins } from './logins.js';
@@ -67,7 +66,7 @@ test('every registered built-in tool belongs to a feature group', async t => {
   const services: FeatureService[] = [installApprovals(context), createToolBridge(context)];
   const connectors = installConnectors(context, vault);
   services.push(installPreferences(context), installSecrets(context, vault), installComputer(context), connectors, installProduct(context), installAutomation(context),
-    installListeners(context), installSlack(context), installPlugins(context, connectors), installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
+    installListeners(context), installPlugins(context, connectors), installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
     installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context), installNaverBooking(context), installDaangn(context), installGoogle(context), installDooray(context),
     installWebSearch(context, { resolve: async () => { throw new Error('No credentials in tests.'); }, codexAccess: () => undefined }), installChatImages(context),
     installGoalGuard(context, { judge: async () => null }), installHwpReport(context, { verify: async () => { throw new Error('No network in tests.'); } }), installOfficeForm(context));

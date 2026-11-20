@@ -97,7 +97,7 @@ function dayLabel(at: number, locale: Locale, t: Translate): string {
 
 /** Who started a turn the user didn't type (external deliveries arrive with source 'mail', incl. Dooray). */
 function sourceLabel(source: string, t: Translate): string {
-  const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], slack: ['Slack에서 전달됨', 'From Slack'], routine: ['루틴 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
+  const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], routine: ['루틴 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
   const label = labels[source];
   return label ? t(...label) : t('자동 실행', 'Automatic');
 }

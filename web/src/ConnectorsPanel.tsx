@@ -35,8 +35,8 @@ const chipLabels: Record<ConnectorInfo['status'], { label: string; tone: string 
 };
 /** Brand-colored letter tiles; no third-party logo assets ship with the app. */
 const brandColors: Record<string, string> = {
-  github: '#24292f', linear: '#5e6ad2', notion: '#191919', atlassian: '#0c66e4', sentry: '#362d59', stripe: '#635bff',
-  cloudflare: '#f38020', hubspot: '#ff5c35', asana: '#f06a6a', intercom: '#1f8ded', vercel: '#000000', figma: '#a259ff',
+  github: '#24292f', notion: '#191919', atlassian: '#0c66e4', sentry: '#362d59', stripe: '#635bff',
+  cloudflare: '#f38020', hubspot: '#ff5c35', asana: '#f06a6a', intercom: '#1f8ded',
 };
 
 function ServiceTile({ entry, name, small }: { entry?: ConnectorCatalogEntry; name: string; small?: boolean }) {
@@ -270,7 +270,6 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
   return <article className="connector-card connect-card">
     {onBack && <button type="button" className="link-button connector-back" onClick={onBack}><Icon name="chevron-left" size={14} />앱 목록</button>}
     {!target && <div className="connector-detail-head"><ServiceTile entry={entry} name={entry.name} /><div><h3>{entry.name}</h3><p>{entry.description}</p></div></div>}
-    {entry.support === 'restricted' && <p className="connector-error" role="note">{entry.supportNote}</p>}
     {existing.length > 0 && flow.phase === 'idle' && <ul className="connect-existing" aria-label="이미 연결된 계정"><li className="connect-existing-title">이미 추가된 계정 · 다른 계정을 추가하려면 아래에서 연결하세요</li>{existing.flatMap(item => item.accounts.map(account => <li key={account.id}>
       <span>{account.identity || account.label}{existing.length > 1 ? <small> · {item.name}</small> : null}</span><StatusChip status={account.status} hasCredentials={account.hasCredentials} />
     </li>))}</ul>}
@@ -368,7 +367,7 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
         const installed = status[item.id]?.installed ?? 0, connected = status[item.id]?.connected ?? 0;
         return <li key={item.id}><button type="button" className="gk-provider" onClick={() => setSelected(item.id)} aria-label={`${item.name} ${connected ? '연결됨 · 상세' : '연결'}`}>
           <ServiceTile entry={item} name={item.name} />
-          <span className="gk-provider-text"><strong>{item.name}{item.support === 'restricted' && <span className="gk-badge warn">연결 제한</span>}</strong><span title={item.description}>{item.description}</span></span>
+          <span className="gk-provider-text"><strong>{item.name}</strong><span title={item.description}>{item.description}</span></span>
           <span className={`gk-pill${connected ? ' added' : ''}`} aria-hidden>{connected ? '연결됨' : installed ? '로그인 필요' : '연결'}</span>
         </button></li>;
       })}</ul>

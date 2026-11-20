@@ -10,7 +10,7 @@ const routineScheduleSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('interval'), minutes: z.number(), timezone: z.string() }),
   z.object({ kind: z.literal('once'), at: z.string(), timezone: z.string() }),
   z.object({ kind: z.literal('webhook'), timezone: z.string() }),
-  z.object({ kind: z.literal('provider'), timezone: z.string(), provider: z.enum(['github', 'linear', 'slack']), connectionId: z.string(), event: z.string(), source: z.string() }),
+  z.object({ kind: z.literal('provider'), timezone: z.string(), provider: z.literal('github'), connectionId: z.string(), event: z.string(), source: z.string() }),
 ]);
 const skillSchema: z.ZodType<Skill> = z.object({
   id: z.string(), name: z.string(), instructions: z.string(), requirements: z.string(), approvalBoundaries: z.string(),
@@ -22,7 +22,7 @@ const routineSchema: z.ZodType<Routine> = z.object({
   id: z.string(), name: z.string(), sessionId: z.string(), prompt: z.string(), enabled: z.boolean(),
   schedule: routineScheduleSchema,
   eventFilter: z.object({
-    provider: z.enum(['generic', 'slack', 'github', 'linear']), types: z.array(z.string()), senders: z.array(z.string()),
+    provider: z.enum(['generic', 'github']), types: z.array(z.string()), senders: z.array(z.string()),
     matches: z.array(z.object({ path: z.string(), equals: z.union([z.string(), z.number(), z.boolean(), z.null()]) })),
   }),
   nextRunAt: z.string().nullable(), webhookEnabled: z.boolean(), createdAt: z.string(), updatedAt: z.string(),
@@ -98,15 +98,14 @@ function schedule(value: unknown): RoutineSchedule {
   if (input.kind === 'webhook') return { kind: 'webhook', timezone };
   if (input.kind === 'provider') {
     const provider = input.provider;
-    if (provider !== 'github' && provider !== 'linear' && provider !== 'slack') throw new FeatureError(400, 'Provider trigger requires provider github, linear or slack.');
+    if (provider !== 'github') throw new FeatureError(400, 'Provider trigger requires provider github.');
     const event = text(input.event, 'Provider event', 100);
     const kind = providerEvents[provider].find(item => item.id === event);
     if (!kind) throw new FeatureError(400, `Unknown ${provider} event. Choose one of: ${providerEvents[provider].map(item => item.id).join(', ')}.`);
     const connectionId = text(input.connectionId ?? '', 'Connection ID', 200, true);
     if (connectionId && !/^[A-Za-z0-9_-]+$/.test(connectionId)) throw new FeatureError(400, 'Invalid connection ID.');
-    if (provider === 'slack' && connectionId && connectionId !== 'slack') throw new FeatureError(400, 'Slack triggers use the connection ID "slack".');
     const source = text(input.source ?? '', 'Event source', 300, true);
-    if (source && !/^[A-Za-z0-9._/-]+$/.test(source)) throw new FeatureError(400, 'Event source must be a repository (owner/name), team ID or channel ID.');
+    if (source && !/^[A-Za-z0-9._/-]+$/.test(source)) throw new FeatureError(400, 'Event source must be a repository (owner/name).');
     if (kind.source === 'none' && source) throw new FeatureError(400, 'This event is account-wide and does not take a source.');
     return { kind: 'provider', timezone, provider, connectionId, event, source };
   }
@@ -121,7 +120,7 @@ function nextRun(value: RoutineSchedule, after = Date.now()): string | null {
 function eventFilter(value: unknown): RoutineEventFilter {
   const input = value === undefined ? {} : object(value);
   const provider = input.provider ?? 'generic';
-  if (provider !== 'generic' && provider !== 'slack' && provider !== 'github' && provider !== 'linear') throw new FeatureError(400, 'Unknown event provider.');
+  if (provider !== 'generic' && provider !== 'github') throw new FeatureError(400, 'Unknown event provider.');
   const matches = input.matches ?? [];
   if (!Array.isArray(matches) || matches.length > 30) throw new FeatureError(400, 'At most 30 payload filters are allowed.');
   return { provider, types: strings(input.types ?? [], 'Event types'), senders: strings(input.senders ?? [], 'Senders'), matches: matches.map(raw => {
@@ -140,8 +139,8 @@ function valueAt(payload: Record<string, unknown>, path: string): unknown {
   return value;
 }
 function matchesEvent(filter: RoutineEventFilter, payload: Record<string, unknown>, githubType: string | undefined): boolean {
-  const type = filter.provider === 'github' ? githubType : filter.provider === 'slack' ? valueAt(payload, 'event.type') ?? payload.type : payload.type;
-  const sender = filter.provider === 'github' ? valueAt(payload, 'sender.login') : filter.provider === 'slack' ? valueAt(payload, 'event.user') : payload.sender;
+  const type = filter.provider === 'github' ? githubType : payload.type;
+  const sender = filter.provider === 'github' ? valueAt(payload, 'sender.login') : payload.sender;
   return (!filter.types.length || filter.types.includes(String(type ?? ''))) && (!filter.senders.length || filter.senders.includes(String(sender ?? ''))) && filter.matches.every(match => valueAt(payload, match.path) === match.equals);
 }
 
@@ -174,7 +173,7 @@ export interface OwnedRoutineInput { name: string; sessionId: string; prompt: st
 export type EventDelivery = 'delivered' | 'duplicate' | 'filtered' | 'busy' | 'retry' | 'rejected';
 /** Credential-free connection summary for the editor and the event_sources_list tool. */
 export interface EventSourceSummary { connectionId: string; label: string; account: string | null; workspace: string | null; state: string; error: string | null; grants: ListenerGrant[] }
-/** Event source owners (listeners.ts, slack.ts) validate connection/source when a provider routine is enabled (error message or null) and describe their connections. */
+/** The event source owner (listeners.ts) validates connection/source when a provider routine is enabled (error message or null) and describe their connections. */
 export interface EventSourceRegistration { provider: EventProvider; validate(connectionId: string, event: string, source: string): string | null; describe(): EventSourceSummary[] }
 export interface AutomationApi {
   /** Editor validation without persistence; throws FeatureError(400). Past one-shot dates are allowed (installed routines are paused). */
@@ -471,14 +470,14 @@ export function installAutomation(context: FeatureContext): FeatureService & { a
   const routineProperties: Record<string, unknown> = {
     name: { type: 'string', maxLength: 120 }, prompt: { type: 'string', maxLength: 24000 }, enabled: { type: 'boolean' },
     schedule: {
-      type: 'object', properties: { kind: { type: 'string', enum: ['cron', 'interval', 'once', 'webhook', 'provider'] }, timezone: { type: 'string', description: 'IANA timezone, e.g. Asia/Seoul.' }, expression: { type: 'string', description: 'Five-field cron.' }, minutes: { type: 'integer', minimum: 1, maximum: 525600 }, at: { type: 'string', description: 'ISO date including explicit UTC offset.' }, provider: { type: 'string', enum: ['github', 'linear', 'slack'], description: 'kind=provider only.' }, connectionId: { type: 'string', description: 'kind=provider: connection ID from event_sources_list ("slack" for Slack).' }, event: { type: 'string', description: 'kind=provider: event ID from event_sources_list.' }, source: { type: 'string', description: 'kind=provider: repository owner/name, Linear team ID or Slack channel ID from event_sources_list grants.' } }, required: ['kind', 'timezone'],
+      type: 'object', properties: { kind: { type: 'string', enum: ['cron', 'interval', 'once', 'webhook', 'provider'] }, timezone: { type: 'string', description: 'IANA timezone, e.g. Asia/Seoul.' }, expression: { type: 'string', description: 'Five-field cron.' }, minutes: { type: 'integer', minimum: 1, maximum: 525600 }, at: { type: 'string', description: 'ISO date including explicit UTC offset.' }, provider: { type: 'string', enum: ['github'], description: 'kind=provider only.' }, connectionId: { type: 'string', description: 'kind=provider: connection ID from event_sources_list.' }, event: { type: 'string', description: 'kind=provider: event ID from event_sources_list.' }, source: { type: 'string', description: 'kind=provider: repository owner/name from event_sources_list grants.' } }, required: ['kind', 'timezone'],
     },
     eventFilter: {
-      type: 'object', properties: { provider: { type: 'string', enum: ['generic', 'slack', 'github', 'linear'] }, types: { type: 'array', items: { type: 'string' } }, senders: { type: 'array', items: { type: 'string' } }, matches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, equals: { type: ['string', 'number', 'boolean', 'null'] } }, required: ['path', 'equals'] } } },
+      type: 'object', properties: { provider: { type: 'string', enum: ['generic', 'github'] }, types: { type: 'array', items: { type: 'string' } }, senders: { type: 'array', items: { type: 'string' } }, matches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, equals: { type: ['string', 'number', 'boolean', 'null'] } }, required: ['path', 'equals'] } } },
       description: 'Optional filters. For kind=provider routines, types/senders match the normalized event type/sender and matches use payload paths. For webhook routines this is payload matching only and needs a trusted token-authenticated relay.',
     },
   };
-  context.tools.set('event_sources_list', { name: 'event_sources_list', description: 'List connected GitHub/Linear/Slack event sources (connection IDs, granted repositories/teams/channels, health) and supported events, for creating kind=provider routines. Contains no credentials; connecting accounts is done by the user in the Routines panel.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async () => result({ sources: [...eventSources.values()].map(source => ({ provider: source.provider, events: providerEvents[source.provider], connections: source.describe() })) }) });
+  context.tools.set('event_sources_list', { name: 'event_sources_list', description: 'List connected GitHub event sources (connection IDs, granted repositories, health) and supported events, for creating kind=provider routines. Contains no credentials; connecting accounts is done by the user in the Routines panel.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async () => result({ sources: [...eventSources.values()].map(source => ({ provider: source.provider, events: providerEvents[source.provider], connections: source.describe() })) }) });
   context.tools.set('routines_list', { name: 'routines_list', description: 'List this bot’s durable local routines and next-run times. Server must remain awake.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async (_input, toolContext) => {
     requireSession(context, toolContext.sessionId);
     return result({ routines: db.prepare('SELECT data FROM automation_routines WHERE session_id=? ORDER BY rowid DESC').all(toolContext.sessionId).map(row => parse(row, routineSchema)) });

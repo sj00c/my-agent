@@ -361,7 +361,7 @@ test('connection failures map to plain-language categories without provider text
 
 test('a rejected token gets a friendly message and the one-step connect leaves nothing behind', async t => {
   const { values, base, request } = await connectorFixture(t);
-  const body = { catalogId: 'linear', recipeId: 'api-key', url: `${base}/synthetic-mcp`, transport: 'http', auth: 'headers', hostConsent: true };
+  const body = { catalogId: 'stripe', recipeId: 'agent-key', url: `${base}/synthetic-mcp`, transport: 'http', auth: 'headers', hostConsent: true };
   const rejected = await request('/api/connectors/connect', 'POST', { ...body, token: 'synthetic-rejected-token' });
   assert.equal(rejected.status, 400);
   assert.deepEqual(JSON.parse(rejected.text), { error: connectorErrorMessages.auth, kind: 'auth' });
@@ -373,11 +373,11 @@ test('a rejected token gets a friendly message and the one-step connect leaves n
   assert.equal(JSON.parse(unreachable.text).kind, 'network');
   assert.equal((await request('/api/connectors/connect', 'POST', { ...body, token: 'has space inside' })).status, 400);
   // "Bearer " pasted by mistake is stripped; the header prefix is applied once.
-  const connected = await request('/api/connectors/connect', 'POST', { ...body, token: 'Bearer synthetic-linear-key-not-real' });
+  const connected = await request('/api/connectors/connect', 'POST', { ...body, token: 'Bearer synthetic-stripe-key-not-real' });
   assert.equal(connected.status, 200);
   const result = JSON.parse(connected.text) as ConnectorConnectResult;
   assert.equal(result.status, 'connected');
-  assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: 'Bearer synthetic-linear-key-not-real' } });
+  assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: 'Bearer synthetic-stripe-key-not-real' } });
   assert.equal(result.connector.preset, 'full');
   assert.match(result.connector.accounts[0].label, /^기본 계정$/);
 });

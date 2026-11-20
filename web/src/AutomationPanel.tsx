@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './Icon';
-import { providerEvents, type AutomationPreview, type EventProvider, type ListenerConnection, type Routine, type RoutineEventFilter, type RoutineRun, type RoutineSchedule, type SlackStatus } from '../../shared/automation';
+import { providerEvents, type AutomationPreview, type EventProvider, type ListenerConnection, type Routine, type RoutineEventFilter, type RoutineRun, type RoutineSchedule } from '../../shared/automation';
 import { resolveTimezone, type Preferences } from '../../shared/preferences';
 import { EventSourcesPanel, listenerStateLabel } from './EventSourcesPanel';
 import './automation-panel.css';
@@ -33,13 +33,12 @@ export function AutomationPanel({ sessionId, initialRoutineId }: { sessionId: st
   const [preview, setPreview] = useState('');
   const [secret, setSecret] = useState<{ token: string; path: string } | null>(null);
   const [connections, setConnections] = useState<ListenerConnection[]>([]);
-  const [slack, setSlack] = useState<SlackStatus | null>(null);
   const selected = routines.find(routine => routine.id === editing);
   const load = async () => { const data = await request<{ routines: Routine[] }>(`/api/routines${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`); setRoutines(data.routines); };
   const loadRuns = async (id: string, offset = 0) => { const data = await request<{ runs: RoutineRun[] }>(`/api/routines/${id}/runs?limit=30&offset=${offset}`); setRuns(data.runs); setRunOffset(offset); };
   const loadSources = useCallback(async () => {
-    const [listeners, slackData] = await Promise.all([request<{ connections: ListenerConnection[] }>('/api/listeners'), request<{ status: SlackStatus }>('/api/slack')]);
-    setConnections(listeners.connections); setSlack(slackData.status);
+    const listeners = await request<{ connections: ListenerConnection[] }>('/api/listeners');
+    setConnections(listeners.connections);
   }, []);
   useEffect(() => {
     let alive = true;
@@ -95,7 +94,6 @@ export function AutomationPanel({ sessionId, initialRoutineId }: { sessionId: st
   });
   const sourceOptions: { id: string; label: string; provider: EventProvider; state: string; grants: { id: string; name: string }[]; truncated: boolean }[] = [
     ...connections.map(connection => ({ id: connection.id, label: connection.label, provider: connection.provider, state: listenerStateLabel[connection.state], grants: connection.grants, truncated: connection.grantsTruncated })),
-    ...(slack?.configured && slack.teamId ? [{ id: 'slack', label: `Slack · ${slack.teamName ?? slack.teamId}`, provider: 'slack' as const, state: listenerStateLabel[slack.state], grants: slack.channels, truncated: false }] : []),
   ];
   const chosen = sourceOptions.find(option => option.id === draft.connectionId);
   const eventKind = providerEvents[draft.eventProvider].find(item => item.id === draft.event);
@@ -116,7 +114,7 @@ export function AutomationPanel({ sessionId, initialRoutineId }: { sessionId: st
         <Icon name="chevron-right" size={14} />
       </button></li>)}</ul>}
       <p className="automation-help">이 컴퓨터와 My-bot 서버가 켜져 있어야 실행됩니다. 재시작 후에는 루틴마다 밀린 실행을 최대 한 번만 제출하며, 실행 중인 회차는 겹치지 않습니다.</p>
-      <EventSourcesPanel connections={connections} slack={slack} onChanged={loadSources} />
+      <EventSourcesPanel connections={connections} onChanged={loadSources} />
     </> : <div className="routine-editor">
     <div className="routine-toolbar">
       <button type="button" className="gk-icon-button" disabled={busy} aria-label="루틴 목록으로" title="루틴 목록" onClick={reset}><Icon name="chevron-left" size={16} /></button>
@@ -132,14 +130,14 @@ export function AutomationPanel({ sessionId, initialRoutineId }: { sessionId: st
       <label>지시 (또는 /스킬 명령)<textarea rows={6} required maxLength={24000} value={draft.prompt} onChange={event => setDraft({ ...draft, prompt: event.target.value })} /></label>
       <div className="gk-section-label">실행 시점</div>
       <div className="gk-card routine-when">
-      <div className="automation-row"><label>Schedule<select value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value as RoutineSchedule['kind'] })}><option value="cron">Cron calendar schedule</option><option value="interval">Fixed interval</option><option value="once">One-shot</option><option value="provider">연결된 서비스 이벤트 (GitHub · Linear · Slack)</option><option value="webhook">Webhook/event only</option></select></label><label>IANA timezone<input required value={draft.timezone} placeholder="Asia/Seoul" onChange={event => setDraft({ ...draft, timezone: event.target.value })} /></label></div>
+      <div className="automation-row"><label>Schedule<select value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value as RoutineSchedule['kind'] })}><option value="cron">Cron calendar schedule</option><option value="interval">Fixed interval</option><option value="once">One-shot</option><option value="provider">GitHub 이벤트</option><option value="webhook">Webhook/event only</option></select></label><label>IANA timezone<input required value={draft.timezone} placeholder="Asia/Seoul" onChange={event => setDraft({ ...draft, timezone: event.target.value })} /></label></div>
       {draft.kind === 'provider' && <fieldset className="automation-trigger"><legend>이벤트 트리거</legend>
-        {!sourceOptions.length && <p>연결된 계정이 없습니다. 아래 “이벤트 소스 연결”에서 GitHub·Linear를 연결하거나 Slack 봇 화면에서 Slack을 연결하세요.</p>}
+        {!sourceOptions.length && <p>연결된 계정이 없습니다. 아래 “이벤트 소스 연결”에서 GitHub를 연결하세요.</p>}
         <div className="automation-row">
-          <label>계정<select value={draft.connectionId} onChange={event => { const option = sourceOptions.find(item => item.id === event.target.value); const provider = option?.provider ?? draft.eventProvider; setDraft({ ...draft, connectionId: event.target.value, eventProvider: provider, event: provider === draft.eventProvider ? draft.event : providerEvents[provider][0]!.id, source: provider === draft.eventProvider ? draft.source : '' }); }}><option value="">계정 선택…</option>{sourceOptions.map(option => <option key={option.id} value={option.id}>{option.label} ({option.state})</option>)}</select></label>
+          <label>계정<select value={draft.connectionId} onChange={event => setDraft({ ...draft, connectionId: event.target.value })}><option value="">계정 선택…</option>{sourceOptions.map(option => <option key={option.id} value={option.id}>{option.label} ({option.state})</option>)}</select></label>
           <label>이벤트<select value={draft.event} onChange={event => setDraft({ ...draft, event: event.target.value, source: providerEvents[draft.eventProvider].find(item => item.id === event.target.value)?.source === 'none' ? '' : draft.source })}>{providerEvents[draft.eventProvider].map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         </div>
-        {eventKind && eventKind.source !== 'none' && <label>{draft.eventProvider === 'github' ? '저장소 (owner/name)' : draft.eventProvider === 'linear' ? '팀' : `채널${eventKind.source === 'optional' ? ' (비우면 모든 채널)' : ''}`}<input list="automation-trigger-sources" value={draft.source} required={eventKind.source === 'required'} placeholder={draft.eventProvider === 'github' ? 'owner/repository' : draft.eventProvider === 'linear' ? '팀 ID' : 'C0123456789'} onChange={event => setDraft({ ...draft, source: event.target.value })} /><datalist id="automation-trigger-sources">{(chosen?.grants ?? []).map(grant => <option key={grant.id} value={grant.id}>{grant.name}</option>)}</datalist><small>{chosen ? `접근 가능한 항목 ${chosen.grants.length}${chosen.truncated ? '+' : ''}개에서 선택하거나 입력하세요.` : '먼저 계정을 선택하세요.'}</small></label>}
+        {eventKind && eventKind.source !== 'none' && <label>저장소 (owner/name)<input list="automation-trigger-sources" value={draft.source} required={eventKind.source === 'required'} placeholder="owner/repository" onChange={event => setDraft({ ...draft, source: event.target.value })} /><datalist id="automation-trigger-sources">{(chosen?.grants ?? []).map(grant => <option key={grant.id} value={grant.id}>{grant.name}</option>)}</datalist><small>{chosen ? `접근 가능한 항목 ${chosen.grants.length}${chosen.truncated ? '+' : ''}개에서 선택하거나 입력하세요.` : '먼저 계정을 선택하세요.'}</small></label>}
         {eventKind && <small>정규화된 이벤트 형식 — {eventKind.description}. 아래 필터의 유형·보낸 사람은 이 type/sender 값과 비교합니다.</small>}
         {chosen && <small>연결 상태: {chosen.state}. 처음 활성화하거나 다시 켠 시점 이후의 이벤트만 실행합니다(과거 이벤트 재생 없음). 실행 중인 루틴 실행이 끝날 때까지 다음 이벤트는 대기합니다.</small>}
       </fieldset>}
@@ -147,7 +145,7 @@ export function AutomationPanel({ sessionId, initialRoutineId }: { sessionId: st
       {draft.kind === 'interval' && <label>Interval in minutes<input required type="number" min={1} max={525600} step={1} value={draft.minutes} onChange={event => setDraft({ ...draft, minutes: event.target.value })} /><small>Elapsed time, independent of daylight-saving transitions. The timezone documents your local schedule context.</small></label>}
       {draft.kind === 'once' && <label>One-shot date with explicit offset<input required value={draft.at} placeholder="2026-12-01T09:00:00+09:00" onChange={event => setDraft({ ...draft, at: event.target.value })} /><small>Include Z or ±HH:MM; the offset fixes the instant, avoiding ambiguous daylight-saving times.</small></label>}
       </div>
-      <details className="automation-details"><summary>{draft.kind === 'provider' ? '이벤트 필터 (선택)' : 'Incoming webhook event filters'}</summary>{draft.kind === 'provider' ? <p>이벤트 유형(예: issue.opened), 보낸 사람(GitHub 로그인, Linear 이름, Slack member ID)과 payload 경로 값으로 걸러냅니다. 맞지 않는 이벤트는 실행 없이 기록만 됩니다.</p> : <><p>Optional filters for authenticated incoming JSON. Slack/GitHub labels only select payload fields; this does not install or authorize a provider subscription. Configure your own trusted relay to authenticate requests.</p><label>Payload format<select value={draft.provider} onChange={event => setDraft({ ...draft, provider: event.target.value as RoutineEventFilter['provider'] })}><option value="generic">Generic JSON (type / sender)</option><option value="slack">Slack (event.type / event.user)</option><option value="github">GitHub (X-GitHub-Event / sender.login)</option></select></label></>}<label>Allowed event types (comma-separated; blank = any)<input value={draft.types} placeholder={draft.kind === 'provider' ? 'issue.opened, pull_request.merged' : 'message, app_mention'} onChange={event => setDraft({ ...draft, types: event.target.value })} /></label><label>Allowed senders (comma-separated; blank = any)<input value={draft.senders} onChange={event => setDraft({ ...draft, senders: event.target.value })} /></label><label>Exact payload filters (JSON array)<textarea rows={4} value={draft.matches} onChange={event => setDraft({ ...draft, matches: event.target.value })} /><small>Example: [{draft.kind === 'provider' ? '{"path":"issue.state","equals":"open"}' : '{"path":"action","equals":"opened"}'}]. Dot paths and primitive equality only.</small></label></details>
+      <details className="automation-details"><summary>{draft.kind === 'provider' ? '이벤트 필터 (선택)' : 'Incoming webhook event filters'}</summary>{draft.kind === 'provider' ? <p>이벤트 유형(예: issue.opened), 보낸 사람(GitHub 로그인)과 payload 경로 값으로 걸러냅니다. 맞지 않는 이벤트는 실행 없이 기록만 됩니다.</p> : <><p>Optional filters for authenticated incoming JSON. The GitHub label only selects payload fields; this does not install or authorize a provider subscription. Configure your own trusted relay to authenticate requests.</p><label>Payload format<select value={draft.provider} onChange={event => setDraft({ ...draft, provider: event.target.value as RoutineEventFilter['provider'] })}><option value="generic">Generic JSON (type / sender)</option><option value="github">GitHub (X-GitHub-Event / sender.login)</option></select></label></>}<label>Allowed event types (comma-separated; blank = any)<input value={draft.types} placeholder={draft.kind === 'provider' ? 'issue.opened, pull_request.merged' : 'message, app_mention'} onChange={event => setDraft({ ...draft, types: event.target.value })} /></label><label>Allowed senders (comma-separated; blank = any)<input value={draft.senders} onChange={event => setDraft({ ...draft, senders: event.target.value })} /></label><label>Exact payload filters (JSON array)<textarea rows={4} value={draft.matches} onChange={event => setDraft({ ...draft, matches: event.target.value })} /><small>Example: [{draft.kind === 'provider' ? '{"path":"issue.state","equals":"open"}' : '{"path":"action","equals":"opened"}'}]. Dot paths and primitive equality only.</small></label></details>
       <div className="automation-actions"><button type="submit" disabled={busy || (!sessionId && !editing)}><Icon name="save" size={16} />{editing ? '변경 저장' : '루틴 만들기'}</button></div>
       {!sessionId && !editing && <p>Select a bot before creating a routine.</p>}
     </form>
