@@ -800,40 +800,86 @@ test('mail drafts go to the Dooray drafts folder through the web app form, never
   assert.match(refused.text, /드라이브 파일을 첨부하지 못했습니다.*임시 메일은 저장됐지만.*4469174932299335416/, 'a per-file failure names the saved draft');
 });
 
-test('mail send writes the draft as the web app does, then sends that draft; a held-back send keeps the draft and names it', async t => {
+test('mail send only sends a draft already in 임시 보관함, exactly as approved; a held-back send keeps the draft', async t => {
   const calls: { path: string; init?: DoorayWebInit }[] = [];
-  const DRAFT = '4469174932299335416';
-  let holdBack: string | null = null;
+  const DRAFT = '4469174932299335416', SENT = '4469174932299335417';
+  let subject = '주간 보고', holdBack: string | null = null, changeAfterReads = Infinity, reads = 0;
+  const detail = (mailId: string) => ({ content: {
+    id: mailId, subject: reads > changeAfterReads ? `${subject} (수정)` : subject, mail: { flags: { draft: mailId === DRAFT } },
+    users: { from: { emailUser: { name: '나사용', emailAddress: 'me@corp.example' } }, to: [{ emailUser: { name: '김동료', emailAddress: 'kim@corp.example' } }], cc: [], bcc: [{ member: { name: '박팀장', emailAddress: 'park@corp.example' } }] },
+    body: { mimeType: 'text/html', content: '<div>첨부합니다.</div><div>감사합니다.</div>' }, fileList: [{ name: '정리표.xlsx', size: 3 }],
+  } });
   const f = await fixture(t, { web: async <T>(_sessionId: string, target: string, _signal: AbortSignal, init?: DoorayWebInit): Promise<T> => {
     calls.push({ path: target, ...(init ? { init } : {}) });
-    if (target === '/v2/wapi/mail-drafts') return [{ id: DRAFT, version: 0 }] as T;
-    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files` && init?.method === 'POST') return [{ id: '4469174934632962537' }] as T;
-    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files`) return { contents: [] } as T;
+    if (target.startsWith('/v2/wapi/mails/') && target !== '/v2/wapi/mails/send') { reads++; return detail(target.split('/').at(-1)!) as T; }
     if (target === '/v2/wapi/mails/send' && holdBack) throw new FeatureError(502, `두레이 웹 요청이 실패했습니다: ${holdBack}`);
     return null as T;
   } });
   await f.connect();
-  const workspace = f.store.workspace(f.bot.id);
-  await writeFile(path.join(workspace, '정리표.xlsx'), 'PK3');
-  await taskRegistry(f.store).fileReceived(f.bot.id, { name: '정리표.xlsx', bytes: Buffer.from('PK3'), source: '두레이 메일 2', tool: 'dooray_mail_read', workspacePath: '정리표.xlsx', cabinet: false });
+  const sends = () => calls.filter(call => call.path === '/v2/wapi/mails/send');
 
-  const sent = await f.call('dooray_mail_send', { to: ['김동료 <kim@corp.example>'], subject: '주간 보고', body: '첨부합니다.', attachments: ['정리표.xlsx'] });
+  const sent = await f.call('dooray_mail_send', { draftId: `https://kist.gov-dooray.com/mail/write/draft/${DRAFT}` });
   assert.equal(sent.isError, false, sent.text);
   const out = JSON.parse(sent.text) as Record<string, unknown>;
-  assert.deepEqual([out.sent, out.mailId, 'draftId' in out, out.to], [true, DRAFT, false, ['kim@corp.example']], 'the sent mail keeps the draft ID');
-  const order = calls.map(call => `${call.init?.method ?? 'GET'} ${call.path}`);
-  assert.deepEqual(order, ['POST /v2/wapi/mail-drafts', `POST /v2/wapi/mail-drafts/${DRAFT}/files`, `PUT /v2/wapi/mail-drafts/${DRAFT}`, `GET /v2/wapi/mail-drafts/${DRAFT}/files`, 'POST /v2/wapi/mails/send'], 'files join the draft before it is sent');
-  assert.deepEqual(calls.at(-1)!.init!.json, { draftId: DRAFT });
+  assert.deepEqual([out.sent, out.mailId, out.subject, out.to, out.bcc, out.files], [true, DRAFT, '주간 보고', ['김동료 <kim@corp.example>'], ['박팀장 <park@corp.example>'], ['정리표.xlsx']]);
+  assert.deepEqual(calls.map(call => `${call.init?.method ?? 'GET'} ${call.path}`), [`GET /v2/wapi/mails/${DRAFT}`, `GET /v2/wapi/mails/${DRAFT}`, 'POST /v2/wapi/mails/send'], 'read for the card, read again, then send');
+  assert.deepEqual(sends()[0]!.init!.json, { draftId: DRAFT });
+  assert.ok(!calls.some(call => call.path.startsWith('/v2/wapi/mail-drafts')), 'the draft is sent as it is, never rewritten');
+
+  assert.match((await f.call('dooray_mail_send', { draftId: SENT })).text, /임시 보관함의 메일이 아닙니다/, 'only drafts are sent');
+  changeAfterReads = reads + 1;
+  const changed = await f.call('dooray_mail_send', { draftId: DRAFT });
+  assert.equal(changed.isError, true);
+  assert.match(changed.text, /승인한 뒤 임시 메일이 바뀌어 보내지 않았습니다/);
+  changeAfterReads = Infinity;
+  assert.equal(sends().length, 1, 'neither a non-draft nor a draft changed after approval is sent');
 
   holdBack = '승인이 필요한 메일입니다.';
-  const held = await f.call('dooray_mail_send', { to: ['kim@corp.example'], subject: '대외 공문', body: '송부합니다.' });
+  const held = await f.call('dooray_mail_send', { draftId: DRAFT });
   assert.equal(held.isError, true);
   assert.match(held.text, /보내지 못했습니다.*승인이 필요한 메일입니다.*임시 보관함에 남아 있으니.*4469174932299335416/, 'Dooray\'s reason and the kept draft');
 
   const before = calls.length;
-  assert.equal((await f.call('dooray_mail_send', { to: ['kim@corp.example'] })).isError, true, 'a new mail needs a subject');
-  assert.equal((await f.call('dooray_mail_send', { to: ['not-an-address'], subject: 'x' })).isError, true);
+  assert.equal((await f.call('dooray_mail_send', { to: ['kim@corp.example'], subject: 'x', body: 'y' })).isError, true, 'a new mail cannot be sent directly: it is saved as a draft first');
+  assert.equal((await f.call('dooray_mail_send', { draftId: 'abc' })).isError, true);
   assert.equal(calls.length, before, 'refused before any web call');
+});
+
+test('a mail capture renders the mail on the Dooray origin without scripts or outside images, files it as received, and goes onto a task', async t => {
+  const MAIL = '4472128489350738496';
+  const rendered: string[] = [];
+  const f = await fixture(t, {
+    web: async <T>(_sessionId: string, target: string): Promise<T> => {
+      assert.equal(target, `/v2/wapi/mails/${MAIL}`);
+      return { content: {
+        id: MAIL, subject: '[파랑새] 자문 <의견서> 안내', createdAt: '2026-11-23T08:41:00Z', mail: { sentAt: '2026-11-23T08:41:00Z' },
+        users: { from: { emailUser: { name: '박윤식', emailAddress: 'park@partner.example' } }, to: [{ emailUser: { name: '나사용', emailAddress: 'me@corp.example' } }], cc: [] },
+        body: { mimeType: 'text/html', content: '<p>안녕하세요</p><script>alert(1)</script><img src="https://tracker.example/p.gif">' }, fileList: [{ name: '의견서.hwpx', size: 82_321 }],
+      } } as T;
+    },
+    webCapture: async (_sessionId: string, html: string) => { rendered.push(html); return { png: Buffer.from('PNG-capture'), truncated: false }; },
+  });
+  await f.connect();
+
+  const captured = await f.call('dooray_mail_capture', { mailId: `https://kist.gov-dooray.com/mail/systems/inbox/${MAIL}` });
+  assert.equal(captured.isError, false, captured.text);
+  const out = JSON.parse(captured.text) as { mailId: string; path: string; truncated: boolean; task: { folder: string } };
+  assert.equal(out.mailId, MAIL, 'the inbox link the web app shows works');
+  assert.match(out.path, /^in\/.+\/메일-\[파랑새\] 자문 의견서 안내\.png$/);
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.path), 'utf8'), 'PNG-capture');
+
+  const [html] = rendered;
+  assert.match(html!, /Content-Security-Policy" content="default-src 'none'; img-src 'self' data:/, 'no scripts and no outside images');
+  assert.match(html!, /<h1>\[파랑새\] 자문 &#60;의견서&#62; 안내<\/h1>/);
+  assert.match(html!, /<th>보낸 사람<\/th><td>박윤식 &#60;park@partner\.example&#62;<\/td>/);
+  assert.match(html!, /<th>날짜<\/th><td>2026\. 11\. 23\. 17:41<\/td>/, 'Seoul time');
+  assert.match(html!, /<th>첨부<\/th><td>의견서\.hwpx \(80KB\)<\/td>/);
+  assert.ok(!html!.includes('<th>참조</th>'), 'empty rows are left out');
+
+  const post = f.dooray.addPost(f.clock, '자문 요청', { to: [member(ME)] });
+  const commented = await f.call('dooray_task_comment', { postId: post.id, body: '자문 요청 메일', attachments: [out.path] });
+  assert.equal(commented.isError, false, commented.text);
+  assert.deepEqual([f.dooray.uploads.at(-1)!.path, f.dooray.uploads.at(-1)!.content], [`/uploads/project/v1/projects/${OPS}/posts/${post.id}/files`, 'PNG-capture'], 'the capture is a received file, so it may go onto the task');
 });
 
 test('own task comments are edited or deleted in place with a local backup first; others stay untouchable', async t => {

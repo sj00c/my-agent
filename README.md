@@ -35,9 +35,9 @@
 
 ### 두레이를 대신 읽습니다
 
-두레이 개인 API 토큰 하나로 업무·메신저·캘린더·위키를 연결합니다. 나에게 배정된 새 업무, 댓글, 멘션, 메신저 메시지가 오면 고른 봇에게 바로 전달되고, 새 메일은 한 통마다 회신·양식 작성·문서 작성·조사·참고 중 하나로 분류되어 초안까지 만들어집니다. 메일·메신저로 받은 파일은 내려받아 두레이 드라이브 폴더에 올리거나 업무 댓글에 첨부하고, 업무 제목·본문, 내가 쓴 댓글과 첨부를 고치거나 지우고, 상위 업무 지정·다른 프로젝트로 이동·업무 템플릿 관리도 합니다(공식 API, 승인 후). 바꾸기 전 내용은 첨부 파일까지 이 컴퓨터에 백업하고, 업무 자체는 지우지 않습니다. 회신은 받은 파일이나 드라이브 파일까지 붙여 두레이 임시 보관함에 저장하고, 보내라고 하면 승인 카드에서 확인한 뒤 바로 보냅니다(두레이는 IMAP/SMTP가 없어 웹 로그인으로 보냄, 승인 메일·암호화가 필요한 메일은 임시 보관함에 남겨 직접 마무리). 메일·업무·위키·드라이브는 통합 검색(`/dooray`)으로 한 번에 찾고, 알림은 업무·메신저·메일별로 켜고 끕니다. 확인되지 않은 내용은 `[확인 필요]`로 남깁니다.
+두레이 개인 API 토큰 하나로 업무·메신저·캘린더·위키를 연결합니다. 나에게 배정된 새 업무, 댓글, 멘션, 메신저 메시지가 오면 고른 봇에게 바로 전달되고, 새 메일은 한 통마다 회신·양식 작성·문서 작성·조사·참고 중 하나로 분류되어 초안까지 만들어집니다. 메일·메신저로 받은 파일은 내려받아 두레이 드라이브 폴더에 올리거나 업무 댓글에 첨부하고, 업무 제목·본문, 내가 쓴 댓글과 첨부를 고치거나 지우고, 상위 업무 지정·다른 프로젝트로 이동·업무 템플릿 관리도 합니다(공식 API, 승인 후). 바꾸기 전 내용은 첨부 파일까지 이 컴퓨터에 백업하고, 업무 자체는 지우지 않습니다. 메일은 받은 파일이나 드라이브 파일까지 붙여 항상 두레이 임시 보관함에 먼저 저장하고, 보내라고 하면 그 임시 메일을 승인 카드에서 확인한 뒤 그대로 보냅니다(두레이는 IMAP/SMTP가 없어 웹 로그인으로 보냄, 승인 메일·암호화가 필요한 메일은 임시 보관함에 남겨 직접 마무리). 메일 한 통을 이미지로 캡처해 업무 댓글에 첨부할 수도 있습니다. 메일·업무·위키·드라이브는 통합 검색(`/dooray`)으로 한 번에 찾고, 알림은 업무·메신저·메일별로 켜고 끕니다. 확인되지 않은 내용은 `[확인 필요]`로 남깁니다.
 
-> 새 메일 알림, 메일 읽기·임시 저장·보내기, 메신저 대화·파일 받기, 통합 검색은 두레이 웹이 쓰는 비공식 경로입니다.
+> 새 메일 알림, 메일 읽기·임시 저장·보내기·캡처, 메신저 대화·파일 받기, 통합 검색은 두레이 웹이 쓰는 비공식 경로입니다.
 
 ### 한글 보고서와 양식을 원본 서식 그대로
 
@@ -188,9 +188,9 @@ A work assistant that runs on your own PC. It takes Dooray mail and tasks and tu
 
 ### Reads Dooray for you
 
-One personal Dooray API token connects tasks, messenger, calendar and wiki. New tasks assigned to you, comments, mentions and messenger messages go straight to a chosen bot, and each new mail is sorted into reply, form, document, research or reference with a draft attached. Files received by mail or messenger can be downloaded and uploaded to a Dooray drive folder or attached to a task comment, task subjects, bodies and your own comments and attachments can be edited or deleted, tasks can be nested or moved to another project, and task templates can be managed (official API, after approval). The previous version, files included, is backed up on this computer first, and tasks themselves are never deleted. Replies, with received or Drive files attached, are saved to the Dooray drafts folder, and sent after the approval card when you ask (Dooray has no IMAP/SMTP, so it goes through the web login; approval or encrypted mails stay in drafts for you to finish). Unified search (`/dooray`) finds mail, tasks, wiki and drive in one go, and alerts can be turned on or off for tasks, messenger and mail separately. Anything not verified is left as `[확인 필요]`.
+One personal Dooray API token connects tasks, messenger, calendar and wiki. New tasks assigned to you, comments, mentions and messenger messages go straight to a chosen bot, and each new mail is sorted into reply, form, document, research or reference with a draft attached. Files received by mail or messenger can be downloaded and uploaded to a Dooray drive folder or attached to a task comment, task subjects, bodies and your own comments and attachments can be edited or deleted, tasks can be nested or moved to another project, and task templates can be managed (official API, after approval). The previous version, files included, is backed up on this computer first, and tasks themselves are never deleted. Mail, with received or Drive files attached, is always saved to the Dooray drafts folder first; when you ask, that draft is sent unchanged after the approval card (Dooray has no IMAP/SMTP, so it goes through the web login; approval or encrypted mails stay in drafts for you to finish). A mail can also be captured as an image and attached to a task comment. Unified search (`/dooray`) finds mail, tasks, wiki and drive in one go, and alerts can be turned on or off for tasks, messenger and mail separately. Anything not verified is left as `[확인 필요]`.
 
-> New-mail alerts, mail reading, drafts and sending, messenger history and file downloads, and unified search use the routes the Dooray web app uses; they are not an official API.
+> New-mail alerts, mail reading, drafts, sending and capture, messenger history and file downloads, and unified search use the routes the Dooray web app uses; they are not an official API.
 
 ### Hangul reports and forms in their original layout
 

@@ -141,9 +141,9 @@ export interface DoorayLog {
 export interface DoorayMessengerFile { id?: string; channelId?: string; fileName?: string; title?: string; fileSize?: number; mimeType?: string; expireAt?: string | number }
 /** Dooray web mail app shapes (unofficial /v2/wapi, as read by its own web bundle). */
 export interface DoorayMailUser { type?: string; emailUser?: { name?: string; emailAddress?: string }; member?: { id?: string; name?: string; emailAddress?: string }; distributionList?: { name?: string } }
-export interface DoorayMailUsers { from?: DoorayMailUser; to?: DoorayMailUser[]; cc?: DoorayMailUser[] }
+export interface DoorayMailUsers { from?: DoorayMailUser; to?: DoorayMailUser[]; cc?: DoorayMailUser[]; bcc?: DoorayMailUser[] }
 export interface DoorayMailItem { id: string; subject?: string; createdAt?: string; fileCount?: number; users?: DoorayMailUsers; mailSummary?: { previewText?: string; flags?: { read?: boolean } } }
-export interface DoorayMailDetail { id?: string; subject?: string; createdAt?: string; users?: DoorayMailUsers; body?: { mimeType?: string; content?: string }; fileList?: { name?: string; size?: number; downloadUrl?: string }[]; mail?: { sentAt?: string } }
+export interface DoorayMailDetail { id?: string; subject?: string; createdAt?: string; users?: DoorayMailUsers; body?: { mimeType?: string; content?: string }; fileList?: { name?: string; size?: number; downloadUrl?: string }[]; mail?: { sentAt?: string; flags?: { draft?: boolean } } }
 
 export interface DoorayRequestInit {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -176,6 +176,11 @@ export interface DoorayToolHost {
   web<T>(sessionId: string, path: string, signal: AbortSignal, init?: DoorayWebInit): Promise<T>;
   /** Same-origin binary GET (an attachment downloadUrl) in `sessionId`'s browser; refuses more than maxBytes. */
   webFile(sessionId: string, path: string, signal: AbortSignal, maxBytes: number): Promise<Buffer>;
+  /**
+   * PNG of an HTML document rendered in `sessionId`'s browser on the Dooray origin, inside a sandboxed frame without scripts
+   * (same-origin images load with the Dooray login). Call after a web() call in the same turn, which has signed the session in.
+   */
+  webCapture(sessionId: string, html: string, signal: AbortSignal): Promise<{ png: Buffer; truncated: boolean }>;
 }
 
 // ---------- Shared helpers (also used by the poller) ----------
@@ -273,6 +278,10 @@ function id(value: unknown, label: string): string {
   if (!ID.test(raw)) throw new FeatureError(400, `${label}는 숫자 ID여야 합니다.`);
   return raw;
 }
+/** A mail ID, or the ID in a Dooray mail link (…/mail/mails/{id}, …/mail/systems/inbox/{id} as the web app shows it). */
+function mailIdOf(value: unknown, label: string): string {
+  return id(typeof value === 'string' ? /\/mail\/(?:mails|systems\/[a-z]+|folders\/\d+)\/(\d+)/.exec(value)?.[1] ?? value : value, label);
+}
 function list(value: unknown, label: string, max: number): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   const items = typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : value;
@@ -316,23 +325,12 @@ const MAX_DRAFT_BODY = 100_000;
 const MAX_BACKUP_FILE = 100 * 1024 * 1024;
 /** Drive files above this go to a mail as 대용량 links, as the Dooray web app does. */
 const DRIVE_ATTACH_INLINE = 5 * 1024 * 1024;
+/** Longest dooray_mail_capture image in CSS pixels; longer mails are cut there. */
+export const MAX_CAPTURE_HEIGHT = 12_000;
 const mailDraftFields: ToolDraft = { fields: [
   { key: 'to', label: '받는 사람', kind: 'list' }, { key: 'cc', label: '참조', kind: 'list' }, { key: 'bcc', label: '숨은 참조', kind: 'list' },
   { key: 'subject', label: '제목', kind: 'text' }, { key: 'body', label: '본문', kind: 'textarea' },
 ] };
-/** Input of dooray_mail_draft and dooray_mail_send: one mail as the Dooray web app's write window composes it. */
-const mailComposeProperties: Record<string, unknown> = {
-  to: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-  cc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-  bcc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-  subject: { type: 'string', maxLength: 500 },
-  body: { type: 'string', maxLength: MAX_DRAFT_BODY, description: 'Plain text.' },
-  replyToMailId: { type: 'string', description: 'Mail ID or …/mail/mails/{id} link to reply to.' },
-  attachOriginalFiles: { type: 'boolean', description: 'Attach the replied mail\'s own files (needs replyToMailId).' },
-  attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Workspace paths or deliverable:<id>.' },
-  driveFiles: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Dooray Drive file IDs or …/drive-files/{ID} links.' },
-};
-const MAIL_COMPOSE_HELP = `to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept). replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app).`;
 /** Dooray mail has no IMAP/SMTP: every mail call goes through the web app's internal API in the bot's own browser. */
 const MAIL_WEB_HELP = 'Dooray mail has no IMAP/SMTP; this is the web app\'s unofficial API through this bot\'s own browser with the user\'s Dooray web login, and it may break without notice.';
 type MailUser = { type: 'emailUser'; emailUser: { name: string; emailAddress: string } };
@@ -398,6 +396,8 @@ interface ToolSpec {
   /** Input keys holding workspace paths or `deliverable:` refs that are uploaded (provenance-checked by the tool bridge). */
   sends?: string[];
   messenger?: boolean;
+  /** Resolves the input before review: the approval card shows, and run() receives, exactly what this returns. */
+  prepare?(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<Record<string, unknown>>;
   run(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
@@ -412,14 +412,19 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     description: spec.description,
     inputSchema: { type: 'object', additionalProperties: false, ...(spec.required?.length ? { required: spec.required } : {}), properties: spec.properties },
     available: () => !host.isClosed() && !!host.account() && (!spec.messenger || host.messengerReadEnabled()),
+    ...(spec.prepare ? { prepare: async (input: Record<string, unknown>, tool: ToolContext) => ({ input: await spec.prepare!(input, connected(tool), tool) }) } : {}),
     async execute(input, tool) {
-      requireSession(context, tool.sessionId);
-      const account = host.account();
-      if (!account) throw new FeatureError(409, '연결된 두레이 계정이 없습니다. 플러그인 → 두레이에서 인증 토큰을 등록하세요.');
-      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 플러그인 → 두레이에서 켤 수 있습니다.');
+      const account = connected(tool);
+      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 플러그인 → 두레이에서 켜 수 있습니다.');
       return spec.run(input, account, tool);
     },
   });
+  function connected(tool: ToolContext): DoorayAccountRef {
+    requireSession(context, tool.sessionId);
+    const account = host.account();
+    if (!account) throw new FeatureError(409, '연결된 두레이 계정이 없습니다. 플러그인 → 두레이에서 인증 토큰을 등록하세요.');
+    return account;
+  }
 
   async function myProjects(signal: AbortSignal): Promise<{ projects: DoorayProject[]; total: number }> {
     const projects: DoorayProject[] = [];
@@ -534,14 +539,20 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     return { id: fileId, driveId: String(meta.driveId), name: oneLine(meta.name, 300), size: meta.size ?? 0 };
   }
 
-  /** Attachment names and sizes; with `save`, the files go into the user's 서류함 request folder with a read-only `in/` copy (download URLs never leave). */
-  async function attachments(mail: DoorayMailDetail, mailId: string, save: boolean, tool: ToolContext): Promise<{ files: { name: string; size?: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[]; task?: { key: string; folder: string } }> {
-    const listed = (mail.fileList ?? []).map(file => ({ name: oneLine(file.name, 300), size: typeof file.size === 'number' ? file.size : undefined, url: file.downloadUrl }));
-    if (!save) return { files: listed.map(({ name, size }) => ({ name, ...(size !== undefined ? { size } : {}) })) };
+  /** The user's 서류함 request folder for one mail, bound to this turn. */
+  function mailTask(mail: DoorayMailDetail, mailId: string, tool: ToolContext) {
     requireSession(host.context, tool.sessionId);
     const registry = taskRegistry(host.context.store);
     const task = registry.ensureTask(tool.sessionId, { kind: 'mail', key: `mail:${mailId}`, title: mail.subject, dated: new Date(mail.mail?.sentAt ?? mail.createdAt ?? Date.now()) });
     registry.bindTurn(tool.turnId, task.id);
+    return { registry, task };
+  }
+
+  /** Attachment names and sizes; with `save`, the files go into the user's 서류함 request folder with a read-only `in/` copy (download URLs never leave). */
+  async function attachments(mail: DoorayMailDetail, mailId: string, save: boolean, tool: ToolContext): Promise<{ files: { name: string; size?: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[]; task?: { key: string; folder: string } }> {
+    const listed = (mail.fileList ?? []).map(file => ({ name: oneLine(file.name, 300), size: typeof file.size === 'number' ? file.size : undefined, url: file.downloadUrl }));
+    if (!save) return { files: listed.map(({ name, size }) => ({ name, ...(size !== undefined ? { size } : {}) })) };
+    const { registry, task } = mailTask(mail, mailId, tool);
     const saved: { name: string; size?: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[] = [];
     for (const [index, file] of listed.entries()) {
       const entry: { name: string; size?: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } } = { name: file.name, ...(file.size !== undefined ? { size: file.size } : {}) };
@@ -1317,10 +1328,8 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       required: ['mailId'],
       properties: { mailId: { type: 'string' }, saveAttachments: { type: 'boolean', description: 'File the attachments in the 서류함 request folder and copy them to in/<request folder>/ (same-named different files get (2), (3)…).' } },
       async run(input, account, tool) {
-        const raw = typeof input.mailId === 'string' ? /\/mail\/mails\/(\d+)/.exec(input.mailId)?.[1] ?? input.mailId : input.mailId;
-        const mailId = id(raw, 'mailId');
-        const found = await host.web<{ content?: DoorayMailDetail } | DoorayMailDetail>(tool.sessionId, `/v2/wapi/mails/${mailId}`, tool.signal);
-        const mail: DoorayMailDetail = found && 'content' in found && found.content && typeof found.content === 'object' ? found.content : found as DoorayMailDetail;
+        const mailId = mailIdOf(input.mailId, 'mailId');
+        const mail = await mailDetail(mailId, tool);
         const content = mail.body?.content ?? '';
         const body = /html/i.test(mail.body?.mimeType ?? '') || /<\/?[a-z][\s\S]*>/i.test(content) ? htmlToText(content) : content;
         const saved = await attachments(mail, mailId, flag(input.saveAttachments, 'saveAttachments') === true, tool);
@@ -1334,42 +1343,96 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'],
-      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). It is NOT sent: the user opens the returned link, reviews and sends it in Dooray (use dooray_mail_send only when your user asks you to send it). ${MAIL_COMPOSE_HELP} The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
-      properties: mailComposeProperties,
+      name: 'dooray_mail_capture', risk: 'read',
+      description: `Capture one Dooray mail (mailId, or a …/mail/mails/{id} link) as a PNG image: subject, from, to, cc, date, attachment names and the body as written. The image is filed like a received attachment of that mail (the user's 서류함 request folder, read-only copy at in/<request folder>/<name>.png) and its path is returned. Use it when your user wants the mail itself kept with work, e.g. on a Dooray task: pass the path in attachments of dooray_task_comment, which uploads it to the task. Images from outside Dooray are not loaded; a very long mail is cut at ${MAX_CAPTURE_HEIGHT}px (truncated: true). ${MAIL_WEB_HELP} ${UNTRUSTED}`,
+      required: ['mailId'],
+      properties: { mailId: { type: 'string' } },
       async run(input, account, tool) {
-        const draft = await composeMailDraft(input, account, tool);
-        return result({ saved: true, sent: false, ...draft, note: '두레이 임시 보관함에 저장했습니다. 보내지 않았습니다. 링크에서 확인한 뒤 직접 보내세요. ' + MAIL_UNOFFICIAL });
+        const mailId = mailIdOf(input.mailId, 'mailId');
+        const mail = await mailDetail(mailId, tool);
+        const shot = await host.webCapture(tool.sessionId, mailCaptureHtml(mail), tool.signal);
+        const { registry, task } = mailTask(mail, mailId, tool);
+        const name = `메일-${oneLine(mail.subject, 80).replace(/[\\/:*?"<>|]+/g, ' ').trim() || mailId}.png`;
+        const filed = await registry.fileReceived(tool.sessionId, { turnId: tool.turnId, task, name, bytes: shot.png, source: `두레이 메일 ${mailId}`, tool: 'dooray_mail_capture' });
+        host.context.changed?.('artifacts', tool.sessionId);
+        return result({
+          mailId, subject: oneLine(mail.subject || '(제목 없음)', 500), path: filed.workspacePath, size: shot.png.length, truncated: shot.truncated,
+          task: { key: task.key, folder: task.folder }, link: account.webUrl ? `${account.webUrl}/mail/mails/${mailId}` : null, note: MAIL_UNOFFICIAL, untrusted: UNTRUSTED,
+        });
       },
     }),
     define({
-      name: 'dooray_mail_send', risk: 'external', draft: mailDraftFields, sends: ['attachments'],
-      description: `Send a mail from the user's Dooray mailbox, only when your user asked you to send it (otherwise save it with dooray_mail_draft). It is written as a draft first, exactly as dooray_mail_draft does, then sent the way the Dooray web app's 보내기 button sends it. ${MAIL_COMPOSE_HELP} The user approves and may edit recipients, subject and body before it is sent. When Dooray holds it back (approval mail 승인 메일, required encryption, external or information-barrier recipients, blocked file types, …) it is NOT sent and stays in 임시 보관함; the reason and its link are returned so your user can finish it in Dooray. ${MAIL_WEB_HELP}`,
-      properties: mailComposeProperties,
+      name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'],
+      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). This is how every mail is written: it is NOT sent; the user opens the returned link, reviews and sends it in Dooray, or tells you to send it and you call dooray_mail_send with the returned draftId. to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept). replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app). The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
+      properties: {
+        to: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+        cc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+        bcc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+        subject: { type: 'string', maxLength: 500 },
+        body: { type: 'string', maxLength: MAX_DRAFT_BODY, description: 'Plain text.' },
+        replyToMailId: { type: 'string', description: 'Mail ID or …/mail/mails/{id} link to reply to.' },
+        attachOriginalFiles: { type: 'boolean', description: 'Attach the replied mail\'s own files (needs replyToMailId).' },
+        attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Workspace paths or deliverable:<id>.' },
+        driveFiles: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Dooray Drive file IDs or …/drive-files/{ID} links.' },
+      },
       async run(input, account, tool) {
         const draft = await composeMailDraft(input, account, tool);
+        return result({ saved: true, sent: false, ...draft, note: '두레이 임시 보관함에 저장했습니다. 보내지 않았습니다. 링크에서 확인한 뒤 직접 보내거나, 보내라고 하면 이 draftId로 보냅니다. ' + MAIL_UNOFFICIAL });
+      },
+    }),
+    define({
+      name: 'dooray_mail_send', risk: 'external',
+      description: `Send one mail that is already in the user's Dooray 임시 보관함, only when your user tells you to send it. Mail is always written as a draft first with dooray_mail_draft; this tool takes only that draftId (or its …/mail/write/draft/{id} link) and sends the draft unchanged, as the web app's 보내기 button does. The approval card shows the draft as Dooray holds it (from, to, cc, bcc, subject, body, files); to change anything save a new draft, or let your user edit it in Dooray and ask again. If the draft changes after approval nothing is sent. When Dooray holds it back (승인 메일 approval, required encryption, external or information-barrier recipients, blocked file types, …) it is NOT sent and stays in 임시 보관함; the reason and its link are returned so your user can finish it in Dooray. ${MAIL_WEB_HELP}`,
+      required: ['draftId'],
+      properties: { draftId: { type: 'string', description: 'draftId from dooray_mail_draft, or a …/mail/write/draft/{id} link.' } },
+      prepare: (input, _account, tool) => draftSnapshot(input.draftId, tool),
+      async run(input, account, tool) {
+        const current = await draftSnapshot(input.draftId, tool);
+        // Only the draft the user approved goes out: a draft edited in Dooray meanwhile needs a fresh approval.
+        if (Object.keys(current).some(key => JSON.stringify(current[key]) !== JSON.stringify(input[key]))) {
+          throw new FeatureError(409, '승인한 뒤 임시 메일이 바뀌어 보내지 않았습니다. 바뀐 내용으로 다시 승인을 받으세요.');
+        }
+        const draftId = current.draftId;
         tool.signal.throwIfAborted();
         try {
-          await host.web<unknown>(tool.sessionId, '/v2/wapi/mails/send', tool.signal, { method: 'POST', json: { draftId: draft.draftId } });
+          await host.web<unknown>(tool.sessionId, '/v2/wapi/mails/send', tool.signal, { method: 'POST', json: { draftId } });
         } catch (error) {
-          if (error instanceof FeatureError) throw new FeatureError(error.status, `보내지 못했습니다. ${error.message} 메일은 두레이 임시 보관함에 남아 있으니 링크에서 확인한 뒤 직접 보내세요: ${draft.link ?? draft.draftId}`);
+          if (error instanceof FeatureError) throw new FeatureError(error.status, `보내지 못했습니다. ${error.message} 메일은 두레이 임시 보관함에 남아 있으니 확인한 뒤 직접 보내세요: ${account.webUrl ? `${account.webUrl}/mail/write/draft/${draftId}` : draftId}`);
           throw error;
         }
         // The sent mail keeps the draft's ID (checked on KIST Dooray, 2026-11-23).
-        const { draftId: mailId, link: _draftLink, ...sent } = draft;
-        return result({ sent: true, mailId, link: account.webUrl ? `${account.webUrl}/mail/mails/${mailId}` : null, ...sent, note: '두레이 메일로 보냈습니다. ' + MAIL_UNOFFICIAL });
+        return result({ sent: true, mailId: draftId, link: account.webUrl ? `${account.webUrl}/mail/mails/${draftId}` : null, subject: current.subject, to: current.to, cc: current.cc, bcc: current.bcc, files: current.files, note: '두레이 메일로 보냈습니다. ' + MAIL_UNOFFICIAL });
       },
     }),
   ];
 
+  /** One web-mail (drafts included); the detail API answers either `{content: mail}` or the mail itself. */
+  async function mailDetail(mailId: string, tool: ToolContext): Promise<DoorayMailDetail> {
+    const found = await host.web<{ content?: DoorayMailDetail } | DoorayMailDetail>(tool.sessionId, `/v2/wapi/mails/${mailId}`, tool.signal);
+    return found && 'content' in found && found.content && typeof found.content === 'object' ? found.content : found as DoorayMailDetail;
+  }
+
+  /** A draft in 임시 보관함 as the approval card shows it; the same snapshot is taken again right before sending. */
+  async function draftSnapshot(raw: unknown, tool: ToolContext): Promise<Record<string, unknown> & { draftId: string }> {
+    const draftId = id(typeof raw === 'string' ? /\/mail\/write\/draft\/(\d+)/.exec(raw)?.[1] ?? raw : raw, 'draftId');
+    const mail = await mailDetail(draftId, tool);
+    if (mail.mail?.flags?.draft !== true) throw new FeatureError(409, '임시 보관함의 메일이 아닙니다(이미 보냈거나 다른 메일함의 메일). 보낼 메일은 dooray_mail_draft로 먼저 임시 저장하세요.');
+    const users = (list: DoorayMailUser[] | undefined) => (list ?? []).map(mailUserLabel).filter(Boolean);
+    const content = mail.body?.content ?? '';
+    const body = /html/i.test(mail.body?.mimeType ?? '') || /<\/?[a-z][\s\S]*>/i.test(content) ? htmlToText(content) : content;
+    return {
+      draftId, from: mailUserLabel(mail.users?.from), to: users(mail.users?.to), cc: users(mail.users?.cc), bcc: users(mail.users?.bcc),
+      subject: oneLine(mail.subject || '(제목 없음)', 500), body: clean(body, MAX_BODY), files: (mail.fileList ?? []).map(file => oneLine(file.name, 300)),
+    };
+  }
+
   /**
    * Writes one mail into the user's Dooray 임시 보관함 through the web app's own draft form and attaches its files.
-   * Shared by dooray_mail_draft (stops here) and dooray_mail_send (sends this draft).
+   * Every outgoing mail starts here; dooray_mail_send later sends such a draft by its ID.
    */
   async function composeMailDraft(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext) {
     if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 플러그인 → 두레이에서 다시 연결하세요.');
-    const replyRaw = typeof input.replyToMailId === 'string' ? /\/mail\/mails\/(\d+)/.exec(input.replyToMailId)?.[1] ?? input.replyToMailId : input.replyToMailId;
-    const replyTo = replyRaw === undefined || replyRaw === '' ? undefined : id(replyRaw, 'replyToMailId');
+    const replyTo = input.replyToMailId === undefined || input.replyToMailId === '' ? undefined : mailIdOf(input.replyToMailId, 'replyToMailId');
     const attachOriginal = flag(input.attachOriginalFiles, 'attachOriginalFiles') === true;
     if (attachOriginal && !replyTo) throw new FeatureError(400, 'attachOriginalFiles는 replyToMailId와 함께 씁니다.');
     let to = recipients(input.to, 'to'), subject = input.subject === undefined ? undefined : oneLine(text(input.subject, 'subject', 500), 500);
@@ -1383,8 +1446,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       if (!driveItems.some(known => known.id === found.id)) driveItems.push(found);
     }
     if (replyTo) {
-      const found = await host.web<{ content?: DoorayMailDetail } | DoorayMailDetail>(tool.sessionId, `/v2/wapi/mails/${replyTo}`, tool.signal);
-      const original: DoorayMailDetail = found && 'content' in found && found.content && typeof found.content === 'object' ? found.content : found as DoorayMailDetail;
+      const original = await mailDetail(replyTo, tool);
       if (!to.length) { const sender = mailAddress(original.users?.from); if (sender) to = [sender]; }
       if (subject === undefined) { const base = oneLine(original.subject, 480); subject = /^re:/i.test(base) ? base : `RE: ${base}`; }
     }
@@ -1432,6 +1494,34 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
   }
 
   return tools;
+}
+
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+const captureTime = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+/**
+ * A mail as one self-contained page for dooray_mail_capture: a header like the web app's reading pane, then the body as sent.
+ * The page itself blocks scripts and anything not on the Dooray origin (no tracking images); webCapture adds a script-free sandbox.
+ */
+export function mailCaptureHtml(mail: DoorayMailDetail): string {
+  const people = (list: DoorayMailUser[] | undefined) => {
+    const labels = (list ?? []).map(mailUserLabel).filter(Boolean);
+    return escapeHtml(labels.slice(0, 30).join(', ') + (labels.length > 30 ? ` 외 ${labels.length - 30}명` : ''));
+  };
+  const when = mail.mail?.sentAt ?? mail.createdAt;
+  const date = when && !Number.isNaN(Date.parse(when)) ? captureTime.format(new Date(when)) : '';
+  const files = (mail.fileList ?? []).map(file => `${oneLine(file.name, 300)}${typeof file.size === 'number' ? ` (${file.size < 1024 * 1024 ? `${Math.max(1, Math.round(file.size / 1024))}KB` : `${(file.size / 1024 / 1024).toFixed(1)}MB`})` : ''}`);
+  const rows: [string, string][] = [['보낸 사람', escapeHtml(mailUserLabel(mail.users?.from))], ['받는 사람', people(mail.users?.to)], ['참조', people(mail.users?.cc)], ['날짜', escapeHtml(date)], ['첨부', files.map(escapeHtml).join('<br>')]];
+  const content = mail.body?.content ?? '';
+  const body = /html/i.test(mail.body?.mimeType ?? '') || /<\/?[a-z][\s\S]*>/i.test(content) ? content : textToHtml(content);
+  return '<!doctype html><html><head><meta charset="utf-8">'
+    + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'; font-src \'self\' data:">'
+    + '<style>html,body{margin:0;background:#fff}body{padding:24px 28px;color:#222;font:14px/1.6 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}'
+    + '.mybot-head{border-bottom:1px solid #ddd;padding-bottom:12px;margin-bottom:16px}.mybot-head h1{font-size:20px;line-height:1.4;margin:0 0 10px}'
+    + '.mybot-head table{border-collapse:collapse;font-size:13px}.mybot-head th{text-align:left;font-weight:600;color:#666;padding:2px 14px 2px 0;white-space:nowrap;vertical-align:top}.mybot-head td{color:#333;overflow-wrap:anywhere}'
+    + '.mybot-body{overflow-wrap:anywhere}.mybot-body img{max-width:100%;height:auto}</style></head><body>'
+    + `<div class="mybot-head"><h1>${escapeHtml(oneLine(mail.subject || '(제목 없음)', 500))}</h1><table>`
+    + rows.filter(([, value]) => value).map(([label, value]) => `<tr><th>${label}</th><td>${value}</td></tr>`).join('')
+    + `</table></div><div class="mybot-body">${body}</div></body></html>`;
 }
 
 /** Room title, or "DM: 이름" / "그룹: 가, 나" from participants other than me when the title is empty (dooray-cli ADR-066). */

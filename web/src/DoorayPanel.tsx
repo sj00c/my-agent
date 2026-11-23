@@ -170,7 +170,7 @@ function Capabilities() {
       <li><Icon name="check-circle" size={18} /><div><strong>업무</strong><span>내 업무 찾기·읽기, 업무 만들기, 댓글 달기, 상태·담당자·마감일 바꾸기</span></div></li>
       <li><Icon name="comment" size={18} /><div><strong>메신저</strong><span>대화방 목록, 대화 읽기(비공식), 1:1·대화방에 메시지 보내기</span></div></li>
       <li><Icon name="calendar" size={18} /><div><strong>캘린더·위키</strong><span>일정 보기(최대 50일), 위키 페이지 읽기, 구성원 찾기</span></div></li>
-      <li><Icon name="mail" size={18} /><div><strong>메일</strong><span>새 메일 알림은 메신저의 "Dooray! News" 알림방에서 받고, 본문 읽기·임시 저장·보내기는 봇 브라우저의 두레이 웹 로그인으로 해요(IMAP·SMTP 없음). 보내기는 승인 카드에서 확인한 뒤 나가요.</span></div></li>
+      <li><Icon name="mail" size={18} /><div><strong>메일</strong><span>새 메일 알림은 메신저의 "Dooray! News" 알림방에서 받고, 본문 읽기·임시 저장·보내기·캡처는 봇 브라우저의 두레이 웹 로그인으로 해요(IMAP·SMTP 없음). 메일은 항상 임시 저장부터 하고, 보내라고 하면 그 임시 메일을 승인 카드에서 확인한 뒤 보내요. 메일을 이미지로 캡처해 업무에 첨부할 수도 있어요.</span></div></li>
     </ul>
     <p className="connector-note"><Icon name="shield-check" size={14} /><span>업무 만들기·댓글·상태 변경·메시지 보내기는 외부로 나가는 작업으로 분류되고, 승인 화면에서 내용을 고칠 수 있어요.</span></p>
   </section>;
