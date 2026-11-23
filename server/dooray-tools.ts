@@ -320,6 +320,21 @@ const mailDraftFields: ToolDraft = { fields: [
   { key: 'to', label: '받는 사람', kind: 'list' }, { key: 'cc', label: '참조', kind: 'list' }, { key: 'bcc', label: '숨은 참조', kind: 'list' },
   { key: 'subject', label: '제목', kind: 'text' }, { key: 'body', label: '본문', kind: 'textarea' },
 ] };
+/** Input of dooray_mail_draft and dooray_mail_send: one mail as the Dooray web app's write window composes it. */
+const mailComposeProperties: Record<string, unknown> = {
+  to: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+  cc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+  bcc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+  subject: { type: 'string', maxLength: 500 },
+  body: { type: 'string', maxLength: MAX_DRAFT_BODY, description: 'Plain text.' },
+  replyToMailId: { type: 'string', description: 'Mail ID or …/mail/mails/{id} link to reply to.' },
+  attachOriginalFiles: { type: 'boolean', description: 'Attach the replied mail\'s own files (needs replyToMailId).' },
+  attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Workspace paths or deliverable:<id>.' },
+  driveFiles: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Dooray Drive file IDs or …/drive-files/{ID} links.' },
+};
+const MAIL_COMPOSE_HELP = `to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept). replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app).`;
+/** Dooray mail has no IMAP/SMTP: every mail call goes through the web app's internal API in the bot's own browser. */
+const MAIL_WEB_HELP = 'Dooray mail has no IMAP/SMTP; this is the web app\'s unofficial API through this bot\'s own browser with the user\'s Dooray web login, and it may break without notice.';
 type MailUser = { type: 'emailUser'; emailUser: { name: string; emailAddress: string } };
 const emailUser = (name: string, emailAddress: string): MailUser => ({ type: 'emailUser', emailUser: { name, emailAddress } });
 /** `addr` or `이름 <addr>` as the web app's emailUser recipient. */
@@ -1320,85 +1335,101 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'],
-      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). It is NOT sent: the user opens the returned link, reviews and sends it in Dooray. to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept). replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app). The user approves and may edit before it is saved. Unofficial web API through this bot's own browser with the user's Dooray web login; may break without notice.`,
-      properties: {
-        to: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-        cc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-        bcc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
-        subject: { type: 'string', maxLength: 500 },
-        body: { type: 'string', maxLength: MAX_DRAFT_BODY, description: 'Plain text.' },
-        replyToMailId: { type: 'string', description: 'Mail ID or …/mail/mails/{id} link to reply to.' },
-        attachOriginalFiles: { type: 'boolean', description: 'Attach the replied mail\'s own files (needs replyToMailId).' },
-        attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Workspace paths or deliverable:<id>.' },
-        driveFiles: { type: 'array', items: { type: 'string' }, maxItems: MAX_UPLOAD_FILES, description: 'Dooray Drive file IDs or …/drive-files/{ID} links.' },
-      },
+      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). It is NOT sent: the user opens the returned link, reviews and sends it in Dooray (use dooray_mail_send only when your user asks you to send it). ${MAIL_COMPOSE_HELP} The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
+      properties: mailComposeProperties,
       async run(input, account, tool) {
-        if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 플러그인 → 두레이에서 다시 연결하세요.');
-        const replyRaw = typeof input.replyToMailId === 'string' ? /\/mail\/mails\/(\d+)/.exec(input.replyToMailId)?.[1] ?? input.replyToMailId : input.replyToMailId;
-        const replyTo = replyRaw === undefined || replyRaw === '' ? undefined : id(replyRaw, 'replyToMailId');
-        const attachOriginal = flag(input.attachOriginalFiles, 'attachOriginalFiles') === true;
-        if (attachOriginal && !replyTo) throw new FeatureError(400, 'attachOriginalFiles는 replyToMailId와 함께 씁니다.');
-        let to = recipients(input.to, 'to'), subject = input.subject === undefined ? undefined : oneLine(text(input.subject, 'subject', 500), 500);
-        const cc = recipients(input.cc, 'cc'), bcc = recipients(input.bcc, 'bcc');
-        const content = text(input.body, 'body', MAX_DRAFT_BODY, { multiline: true }) ?? '';
-        const files = await uploads(tool.sessionId, input.attachments, 'attachments');
-        if (input.driveFiles !== undefined && (!Array.isArray(input.driveFiles) || input.driveFiles.length > MAX_UPLOAD_FILES || input.driveFiles.some(item => typeof item !== 'string' || !item.trim()))) throw new FeatureError(400, `driveFiles는 드라이브 파일 ID·링크 목록(최대 ${MAX_UPLOAD_FILES}개)입니다.`);
-        const driveItems: { id: string; driveId: string; name: string; size: number }[] = [];
-        for (const item of (input.driveFiles as string[] | undefined) ?? []) {
-          const found = await driveFile(item.trim(), tool.signal);
-          if (!driveItems.some(known => known.id === found.id)) driveItems.push(found);
-        }
-        if (replyTo) {
-          const found = await host.web<{ content?: DoorayMailDetail } | DoorayMailDetail>(tool.sessionId, `/v2/wapi/mails/${replyTo}`, tool.signal);
-          const original: DoorayMailDetail = found && 'content' in found && found.content && typeof found.content === 'object' ? found.content : found as DoorayMailDetail;
-          if (!to.length) { const sender = mailAddress(original.users?.from); if (sender) to = [sender]; }
-          if (subject === undefined) { const base = oneLine(original.subject, 480); subject = /^re:/i.test(base) ? base : `RE: ${base}`; }
-        }
-        if (!subject) throw new FeatureError(400, '제목(subject)이 필요합니다.');
-        if (to.length + cc.length + bcc.length > 50) throw new FeatureError(400, '받는 사람·참조·숨은 참조는 합쳐서 50명 이하여야 합니다.');
-        requireSession(context, tool.sessionId);
+        const draft = await composeMailDraft(input, account, tool);
+        return result({ saved: true, sent: false, ...draft, note: '두레이 임시 보관함에 저장했습니다. 보내지 않았습니다. 링크에서 확인한 뒤 직접 보내세요. ' + MAIL_UNOFFICIAL });
+      },
+    }),
+    define({
+      name: 'dooray_mail_send', risk: 'external', draft: mailDraftFields, sends: ['attachments'],
+      description: `Send a mail from the user's Dooray mailbox, only when your user asked you to send it (otherwise save it with dooray_mail_draft). It is written as a draft first, exactly as dooray_mail_draft does, then sent the way the Dooray web app's 보내기 button sends it. ${MAIL_COMPOSE_HELP} The user approves and may edit recipients, subject and body before it is sent. When Dooray holds it back (approval mail 승인 메일, required encryption, external or information-barrier recipients, blocked file types, …) it is NOT sent and stays in 임시 보관함; the reason and its link are returned so your user can finish it in Dooray. ${MAIL_WEB_HELP}`,
+      properties: mailComposeProperties,
+      async run(input, account, tool) {
+        const draft = await composeMailDraft(input, account, tool);
         tool.signal.throwIfAborted();
-        // The Dooray web app's own draft form (captured from its write window); fields it does not need keep their defaults.
-        const form = {
-          id: null as string | null, users: { from: emailUser(account.name, account.email), to, cc, bcc }, subject, priority: 3,
-          body: { mimeType: 'text/html', content: textToHtml(content) }, fileList: [], fileIdList: [] as string[],
-          security: { level: 'normal', resend: true, autoDelete: false, retentionDays: 0 }, relation: replyTo ? { type: 'reply', mailId: replyTo } : {},
-          reservation: { type: '', toBeSentAt: null, toBeSentTimezone: null }, individualSend: false, securityEditable: true, version: 0, mimeSize: 0,
-        };
-        const [created] = await host.web<{ id: string; version?: number }[]>(tool.sessionId, '/v2/wapi/mail-drafts', tool.signal, { method: 'POST', json: [form] });
-        const draftId = created?.id ? String(created.id) : '';
-        if (!ID.test(draftId)) throw new FeatureError(502, '두레이가 임시 메일 ID를 돌려주지 않았습니다(비공식 경로가 바뀌었을 수 있습니다).');
-        const link = account.webUrl ? `${account.webUrl}/mail/write/draft/${draftId}` : null;
         try {
-          if (attachOriginal) await host.web<unknown>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files/attach-from-mail`, tool.signal, { method: 'POST', json: { mailId: replyTo } });
-          // The web app attaches drive files over 5MB as 대용량 (bigfile) links and the rest as copies; each file reports its own resultCode.
-          for (const bigfile of [false, true]) {
-            const group = driveItems.filter(item => (item.size > DRIVE_ATTACH_INLINE) === bigfile);
-            if (!group.length) continue;
-            const attached = await host.web<{ contents?: { driveFileId?: string; name?: string; resultCode?: number; resultMessage?: string }[] }>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files/attach-from-drive?bigfile=${bigfile}`, tool.signal, { method: 'POST', json: group.map(item => ({ driveId: item.driveId, fileId: item.id })) });
-            const failed = (attached?.contents ?? []).filter(item => item.resultCode !== 0);
-            if (failed.length) throw new FeatureError(502, `드라이브 파일을 첨부하지 못했습니다: ${failed.map(item => `${oneLine(item.name, 200) || item.driveFileId}(${oneLine(item.resultMessage, 200) || item.resultCode})`).join(', ')}.`);
-          }
-          for (const file of files) {
-            const [uploaded] = await host.web<{ id: string }[]>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files`, tool.signal, { method: 'POST', file });
-            if (!uploaded?.id) throw new FeatureError(502, `첨부를 올리지 못했습니다: ${file.name}`);
-            form.fileIdList.push(String(uploaded.id));
-          }
-          // Uploaded files join the draft only through fileIdList on the saved form, as the web app does.
-          if (files.length) await host.web<unknown>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}`, tool.signal, { method: 'PUT', json: { ...form, id: draftId, version: created!.version ?? 0 } });
+          await host.web<unknown>(tool.sessionId, '/v2/wapi/mails/send', tool.signal, { method: 'POST', json: { draftId: draft.draftId } });
         } catch (error) {
-          if (error instanceof FeatureError) throw new FeatureError(error.status, `${error.message} 임시 메일은 저장됐지만 첨부가 빠졌을 수 있습니다: ${link ?? draftId}`);
+          if (error instanceof FeatureError) throw new FeatureError(error.status, `보내지 못했습니다. ${error.message} 메일은 두레이 임시 보관함에 남아 있으니 링크에서 확인한 뒤 직접 보내세요: ${draft.link ?? draft.draftId}`);
           throw error;
         }
-        const listed = await host.web<{ contents?: { name?: string; size?: number }[] }>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files`, tool.signal).catch(() => null);
-        return result({
-          saved: true, sent: false, draftId, link, subject, to: to.map(user => user.emailUser.emailAddress), cc: cc.map(user => user.emailUser.emailAddress), bcc: bcc.map(user => user.emailUser.emailAddress),
-          ...(replyTo ? { replyTo } : {}), files: listed?.contents?.map(file => ({ name: oneLine(file.name, 300), size: file.size ?? null })) ?? files.map(file => ({ name: file.name, size: file.bytes.length })),
-          note: '두레이 임시 보관함에 저장했습니다. 보내지 않았습니다. 링크에서 확인한 뒤 직접 보내세요. ' + MAIL_UNOFFICIAL,
-        });
+        // The sent mail keeps the draft's ID (checked on KIST Dooray, 2026-11-23).
+        const { draftId: mailId, link: _draftLink, ...sent } = draft;
+        return result({ sent: true, mailId, link: account.webUrl ? `${account.webUrl}/mail/mails/${mailId}` : null, ...sent, note: '두레이 메일로 보냈습니다. ' + MAIL_UNOFFICIAL });
       },
     }),
   ];
+
+  /**
+   * Writes one mail into the user's Dooray 임시 보관함 through the web app's own draft form and attaches its files.
+   * Shared by dooray_mail_draft (stops here) and dooray_mail_send (sends this draft).
+   */
+  async function composeMailDraft(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext) {
+    if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 플러그인 → 두레이에서 다시 연결하세요.');
+    const replyRaw = typeof input.replyToMailId === 'string' ? /\/mail\/mails\/(\d+)/.exec(input.replyToMailId)?.[1] ?? input.replyToMailId : input.replyToMailId;
+    const replyTo = replyRaw === undefined || replyRaw === '' ? undefined : id(replyRaw, 'replyToMailId');
+    const attachOriginal = flag(input.attachOriginalFiles, 'attachOriginalFiles') === true;
+    if (attachOriginal && !replyTo) throw new FeatureError(400, 'attachOriginalFiles는 replyToMailId와 함께 씁니다.');
+    let to = recipients(input.to, 'to'), subject = input.subject === undefined ? undefined : oneLine(text(input.subject, 'subject', 500), 500);
+    const cc = recipients(input.cc, 'cc'), bcc = recipients(input.bcc, 'bcc');
+    const content = text(input.body, 'body', MAX_DRAFT_BODY, { multiline: true }) ?? '';
+    const files = await uploads(tool.sessionId, input.attachments, 'attachments');
+    if (input.driveFiles !== undefined && (!Array.isArray(input.driveFiles) || input.driveFiles.length > MAX_UPLOAD_FILES || input.driveFiles.some(item => typeof item !== 'string' || !item.trim()))) throw new FeatureError(400, `driveFiles는 드라이브 파일 ID·링크 목록(최대 ${MAX_UPLOAD_FILES}개)입니다.`);
+    const driveItems: { id: string; driveId: string; name: string; size: number }[] = [];
+    for (const item of (input.driveFiles as string[] | undefined) ?? []) {
+      const found = await driveFile(item.trim(), tool.signal);
+      if (!driveItems.some(known => known.id === found.id)) driveItems.push(found);
+    }
+    if (replyTo) {
+      const found = await host.web<{ content?: DoorayMailDetail } | DoorayMailDetail>(tool.sessionId, `/v2/wapi/mails/${replyTo}`, tool.signal);
+      const original: DoorayMailDetail = found && 'content' in found && found.content && typeof found.content === 'object' ? found.content : found as DoorayMailDetail;
+      if (!to.length) { const sender = mailAddress(original.users?.from); if (sender) to = [sender]; }
+      if (subject === undefined) { const base = oneLine(original.subject, 480); subject = /^re:/i.test(base) ? base : `RE: ${base}`; }
+    }
+    if (!subject) throw new FeatureError(400, '제목(subject)이 필요합니다.');
+    if (to.length + cc.length + bcc.length > 50) throw new FeatureError(400, '받는 사람·참조·숨은 참조는 합쳐서 50명 이하여야 합니다.');
+    requireSession(context, tool.sessionId);
+    tool.signal.throwIfAborted();
+    // The Dooray web app's own draft form (captured from its write window); fields it does not need keep their defaults.
+    const form = {
+      id: null as string | null, users: { from: emailUser(account.name, account.email), to, cc, bcc }, subject, priority: 3,
+      body: { mimeType: 'text/html', content: textToHtml(content) }, fileList: [], fileIdList: [] as string[],
+      security: { level: 'normal', resend: true, autoDelete: false, retentionDays: 0 }, relation: replyTo ? { type: 'reply', mailId: replyTo } : {},
+      reservation: { type: '', toBeSentAt: null, toBeSentTimezone: null }, individualSend: false, securityEditable: true, version: 0, mimeSize: 0,
+    };
+    const [created] = await host.web<{ id: string; version?: number }[]>(tool.sessionId, '/v2/wapi/mail-drafts', tool.signal, { method: 'POST', json: [form] });
+    const draftId = created?.id ? String(created.id) : '';
+    if (!ID.test(draftId)) throw new FeatureError(502, '두레이가 임시 메일 ID를 돌려주지 않았습니다(비공식 경로가 바뀌었을 수 있습니다).');
+    const link = account.webUrl ? `${account.webUrl}/mail/write/draft/${draftId}` : null;
+    try {
+      if (attachOriginal) await host.web<unknown>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files/attach-from-mail`, tool.signal, { method: 'POST', json: { mailId: replyTo } });
+      // The web app attaches drive files over 5MB as 대용량 (bigfile) links and the rest as copies; each file reports its own resultCode.
+      for (const bigfile of [false, true]) {
+        const group = driveItems.filter(item => (item.size > DRIVE_ATTACH_INLINE) === bigfile);
+        if (!group.length) continue;
+        const attached = await host.web<{ contents?: { driveFileId?: string; name?: string; resultCode?: number; resultMessage?: string }[] }>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files/attach-from-drive?bigfile=${bigfile}`, tool.signal, { method: 'POST', json: group.map(item => ({ driveId: item.driveId, fileId: item.id })) });
+        const failed = (attached?.contents ?? []).filter(item => item.resultCode !== 0);
+        if (failed.length) throw new FeatureError(502, `드라이브 파일을 첨부하지 못했습니다: ${failed.map(item => `${oneLine(item.name, 200) || item.driveFileId}(${oneLine(item.resultMessage, 200) || item.resultCode})`).join(', ')}.`);
+      }
+      for (const file of files) {
+        const [uploaded] = await host.web<{ id: string }[]>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files`, tool.signal, { method: 'POST', file });
+        if (!uploaded?.id) throw new FeatureError(502, `첨부를 올리지 못했습니다: ${file.name}`);
+        form.fileIdList.push(String(uploaded.id));
+      }
+      // Uploaded files join the draft only through fileIdList on the saved form, as the web app does.
+      if (files.length) await host.web<unknown>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}`, tool.signal, { method: 'PUT', json: { ...form, id: draftId, version: created!.version ?? 0 } });
+    } catch (error) {
+      if (error instanceof FeatureError) throw new FeatureError(error.status, `${error.message} 임시 메일은 저장됐지만 첨부가 빠졌을 수 있습니다: ${link ?? draftId}`);
+      throw error;
+    }
+    const listed = await host.web<{ contents?: { name?: string; size?: number }[] }>(tool.sessionId, `/v2/wapi/mail-drafts/${draftId}/files`, tool.signal).catch(() => null);
+    return {
+      draftId, link, subject, to: to.map(user => user.emailUser.emailAddress), cc: cc.map(user => user.emailUser.emailAddress), bcc: bcc.map(user => user.emailUser.emailAddress),
+      ...(replyTo ? { replyTo } : {}), files: listed?.contents?.map(file => ({ name: oneLine(file.name, 300), size: file.size ?? null })) ?? files.map(file => ({ name: file.name, size: file.bytes.length })),
+    };
+  }
 
   return tools;
 }

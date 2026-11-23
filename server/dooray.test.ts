@@ -800,6 +800,42 @@ test('mail drafts go to the Dooray drafts folder through the web app form, never
   assert.match(refused.text, /드라이브 파일을 첨부하지 못했습니다.*임시 메일은 저장됐지만.*4469174932299335416/, 'a per-file failure names the saved draft');
 });
 
+test('mail send writes the draft as the web app does, then sends that draft; a held-back send keeps the draft and names it', async t => {
+  const calls: { path: string; init?: DoorayWebInit }[] = [];
+  const DRAFT = '4469174932299335416';
+  let holdBack: string | null = null;
+  const f = await fixture(t, { web: async <T>(_sessionId: string, target: string, _signal: AbortSignal, init?: DoorayWebInit): Promise<T> => {
+    calls.push({ path: target, ...(init ? { init } : {}) });
+    if (target === '/v2/wapi/mail-drafts') return [{ id: DRAFT, version: 0 }] as T;
+    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files` && init?.method === 'POST') return [{ id: '4469174934632962537' }] as T;
+    if (target === `/v2/wapi/mail-drafts/${DRAFT}/files`) return { contents: [] } as T;
+    if (target === '/v2/wapi/mails/send' && holdBack) throw new FeatureError(502, `두레이 웹 요청이 실패했습니다: ${holdBack}`);
+    return null as T;
+  } });
+  await f.connect();
+  const workspace = f.store.workspace(f.bot.id);
+  await writeFile(path.join(workspace, '정리표.xlsx'), 'PK3');
+  await taskRegistry(f.store).fileReceived(f.bot.id, { name: '정리표.xlsx', bytes: Buffer.from('PK3'), source: '두레이 메일 2', tool: 'dooray_mail_read', workspacePath: '정리표.xlsx', cabinet: false });
+
+  const sent = await f.call('dooray_mail_send', { to: ['김동료 <kim@corp.example>'], subject: '주간 보고', body: '첨부합니다.', attachments: ['정리표.xlsx'] });
+  assert.equal(sent.isError, false, sent.text);
+  const out = JSON.parse(sent.text) as Record<string, unknown>;
+  assert.deepEqual([out.sent, out.mailId, 'draftId' in out, out.to], [true, DRAFT, false, ['kim@corp.example']], 'the sent mail keeps the draft ID');
+  const order = calls.map(call => `${call.init?.method ?? 'GET'} ${call.path}`);
+  assert.deepEqual(order, ['POST /v2/wapi/mail-drafts', `POST /v2/wapi/mail-drafts/${DRAFT}/files`, `PUT /v2/wapi/mail-drafts/${DRAFT}`, `GET /v2/wapi/mail-drafts/${DRAFT}/files`, 'POST /v2/wapi/mails/send'], 'files join the draft before it is sent');
+  assert.deepEqual(calls.at(-1)!.init!.json, { draftId: DRAFT });
+
+  holdBack = '승인이 필요한 메일입니다.';
+  const held = await f.call('dooray_mail_send', { to: ['kim@corp.example'], subject: '대외 공문', body: '송부합니다.' });
+  assert.equal(held.isError, true);
+  assert.match(held.text, /보내지 못했습니다.*승인이 필요한 메일입니다.*임시 보관함에 남아 있으니.*4469174932299335416/, 'Dooray\'s reason and the kept draft');
+
+  const before = calls.length;
+  assert.equal((await f.call('dooray_mail_send', { to: ['kim@corp.example'] })).isError, true, 'a new mail needs a subject');
+  assert.equal((await f.call('dooray_mail_send', { to: ['not-an-address'], subject: 'x' })).isError, true);
+  assert.equal(calls.length, before, 'refused before any web call');
+});
+
 test('own task comments are edited or deleted in place with a local backup first; others stay untouchable', async t => {
   const f = await fixture(t);
   await f.connect();
