@@ -70,7 +70,7 @@ export function UpdateIndicator() {
   const working = updating || status!.state === 'building';
   const problem = working ? '' : error || (status!.state === 'failed' ? status!.message : '');
   const title = waiting ? '봇 작업이 끝나면 이어서 진행해요.' : working ? '업데이트 중이에요. 끝나면 자동으로 재시작해요.' : problem || '받기·빌드·재시작을 한 번에 합니다. 대화와 설정은 그대로입니다.';
-  return <button type="button" className={`sand-button update-button${problem ? ' failed' : ''}`} data-variant="primary" disabled={working} title={title} aria-label={title}
+  return <button type="button" className={`sand-button update-button${problem ? ' failed' : ''}`} data-variant="primary" disabled={working} title={title}
     onClick={() => { setError(''); setUpdating(true); }}>
     {working && <Icon name="loading" size={14} />}{working ? 'Updating…' : 'Restart to update'}
   </button>;
