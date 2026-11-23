@@ -163,7 +163,7 @@ export class TurnDispatcher {
   private async run(active: ActiveJob): Promise<void> {
     const { job } = active;
     let reportedError: string | undefined;
-    // The reply text per message, to recognize a quiet run (whole reply === QUIET_REPLY).
+    // The reply text per message, to recognize a quiet run (whole reply QUIET_REPLY or nothing).
     const replies = new Map<string, string>();
     this.options.publish(job.sessionId, job.turnId, { type: 'queue', action: 'started' });
     this.options.publish(job.sessionId, job.turnId, { type: 'status', status: 'running' });
@@ -180,7 +180,7 @@ export class TurnDispatcher {
       if (active.cancelled || this.closed) await active.run.stop();
       const result = await active.run.completion;
       if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: result.error });
-      const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && [...replies.values()].join('').trim() === QUIET_REPLY);
+      const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && ['', QUIET_REPLY].includes([...replies.values()].join('').trim()));
       this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error, quiet);
     } catch (error) {
       const message = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';

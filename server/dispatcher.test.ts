@@ -77,6 +77,13 @@ test('a routine shows its name, and a quiet reply ends the turn quietly only whe
   await settle(report.turnId);
   assert.equal(quietOf(report.turnId), undefined);
 
+  const silent = await f.dispatcher.submit(id, 'Long routine instructions', { source: 'routine', quietable: true });
+  run = await f.next();
+  run.emit({ type: 'tool', toolId: 't', name: 'Web search', status: 'completed' });
+  run.finish({ success: true, cancelled: false });
+  await settle(silent.turnId);
+  assert.equal(quietOf(silent.turnId), true);
+
   const typed = await f.dispatcher.submit(id, 'Say NO_REPORT');
   run = await f.next();
   run.emit({ type: 'text', messageId: 'u', text: 'NO_REPORT', mode: 'delta' });
