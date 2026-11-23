@@ -10,8 +10,8 @@ import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
 import { installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
 import { run, type Run } from './dev-updates.js';
-import { fingerprint, writeStamp } from './build-fingerprint.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { SOURCE_DIRECTORIES, fingerprint, writeStamp } from './build-fingerprint.js';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { defaultPreferences } from '../shared/preferences.js';
 
 async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
@@ -79,7 +79,7 @@ test('a pushed dev commit shows as an update, and is not pulled while its CI fai
   const origin = path.join(base, 'origin.git'), checkout = path.join(base, 'app'), developer = path.join(base, 'developer');
   await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
   await run('git', ['clone', '--quiet', origin, checkout], base);
-  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts']) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
+  for (const entry of SOURCE_DIRECTORIES) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   for (const dir of [checkout]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
   await git(checkout, 'switch', '--quiet', '-c', 'dev');
@@ -124,7 +124,7 @@ test('a pushed dev commit shows as an update, and is not pulled while its CI fai
 test('the update check compares the checkout with the build this process started from, ignoring test files', async t => {
   const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-running-build-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));
-  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'dist']) await mkdir(path.join(checkout, entry));
+  for (const entry of [...SOURCE_DIRECTORIES, 'dist']) await mkdir(path.join(checkout, entry));
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
   await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build' });
@@ -143,7 +143,7 @@ test('the update check compares the checkout with the build this process started
 test('the staged update build gets scripts/ like npm run build in the checkout, and a failed build shows the end of its output', async t => {
   const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-staged-build-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));
-  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'node_modules']) await mkdir(path.join(checkout, entry));
+  for (const entry of [...SOURCE_DIRECTORIES, 'node_modules']) await mkdir(path.join(checkout, entry));
   for (const file of ['package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), '{}');
   // Like the real build: a prebuild step and a build step that both live in scripts/.
   await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { prebuild: 'node scripts/prebuild.mjs', build: 'node scripts/build.mjs' } }));
@@ -171,5 +171,26 @@ test('the staged update build gets scripts/ like npm run build in the checkout, 
   assert.equal(failed.state, 'failed');
   assert.match(failed.message, /^Local build failed \(1\)\.\n/);
   assert.match(failed.message, /server\/x\.ts\(1,1\): error TS2304: Cannot find name boom\.$/, 'the compiler error is shown without colors');
+});
+
+test('the staged build copies every top-level folder the build reads', async () => {
+  const repo = path.resolve(import.meta.dirname, '..');
+  const read = new Set<string>();
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (entry.name !== 'node_modules' && entry.name !== 'generated') await walk(full); continue; }
+      if (!/\.(ts|tsx|mjs)$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name)) continue;
+      // Relative imports that climb to the repository root name the top-level folder they read.
+      for (const match of (await readFile(full, 'utf8')).matchAll(/(?:from |import\()['"]((?:\.\.\/)+)([\w-]+)\//g)) {
+        const target = path.resolve(path.dirname(full), match[1]!, match[2]!);
+        if (path.dirname(target) === repo) read.add(match[2]!);
+      }
+    }
+  };
+  for (const dir of SOURCE_DIRECTORIES) await walk(path.join(repo, dir));
+  const scripts = Object.values((JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts).join(' ');
+  for (const match of scripts.matchAll(/(?:^|\s)([\w-]+)\/[\w.-]+\.(?:ts|mjs|sh)\b/g)) read.add(match[1]!);
+  assert.deepEqual([...read].filter(dir => !SOURCE_DIRECTORIES.includes(dir)), [], 'a folder the build reads is missing from SOURCE_DIRECTORIES');
 });
 
