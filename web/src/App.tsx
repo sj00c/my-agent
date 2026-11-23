@@ -958,7 +958,7 @@ export default function App() {
               // A routine run shows as its name; the instructions it sent the bot stay folded.
               if (entry.kind === 'message' && entry.value.role === 'user' && entry.value.source === 'routine') {
                 const routineItem = <details id={`message-${entry.value.order}`} key={`message:${entry.value.key}`} className="routine-run">
-                  <summary><Icon name="clock" size={12} /><span>{t('루틴', 'Routine')} · {entry.value.label || t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
+                  <summary><Icon name="clock" size={12} /><span>{entry.value.label ? `${t('루틴', 'Routine')} · ${entry.value.label}` : t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
                   <div className="message-text">{entry.value.text}</div>
                 </details>;
                 return separator ? [<p className="date-separator" key={`date:${entry.kind}:${entry.value.key}`}><time dateTime={entry.value.at}>{separator}</time></p>, routineItem] : routineItem;
