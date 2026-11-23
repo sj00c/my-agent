@@ -56,6 +56,20 @@ test('product migration preserves original conversations and remains additive on
   assert.deepEqual(store.events(a.id)[0], original);
 });
 
+test('roster preview names a routine run, marks automatic turns and skips quiet runs', async t => {
+  const { store, a, request } = await fixture(t);
+  const preview = async () => ((await (await request('/api/product/bots')).json()).bots as { id: string; preview?: { text: string; role: string } }[]).find(bot => bot.id === a.id)?.preview;
+  store.append(a.id, 'report', { type: 'user', text: 'Long routine instructions', source: 'routine', label: 'Reply watch' });
+  const routine = await preview(); assert.equal(routine?.text, '루틴 · Reply watch'); assert.equal(routine?.role, 'incoming');
+  store.append(a.id, 'report', { type: 'text', messageId: 'm', mode: 'delta', text: 'One reply arrived.' });
+  store.append(a.id, 'quiet', { type: 'user', text: 'Long routine instructions', source: 'routine', label: 'Reply watch' });
+  store.append(a.id, 'quiet', { type: 'text', messageId: 'q', mode: 'delta', text: 'NO_REPORT' });
+  store.append(a.id, 'quiet', { type: 'status', status: 'completed', quiet: true });
+  assert.equal((await preview())?.text, 'One reply arrived.');
+  store.append(a.id, 'typed', { type: 'user', text: 'Typed by me' });
+  assert.equal((await preview())?.role, 'user');
+});
+
 test('deletion requires exact confirmation, rejects busy bots and removes only selected owned data', async t => {
   const { store, a, b, busy, request, context } = await fixture(t);
   await writeFile(path.join(store.workspace(a.id), 'selected.txt'), 'selected');

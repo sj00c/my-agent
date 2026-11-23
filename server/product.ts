@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { avatarColors, avatarShapes, toolGroupIds, type AvatarColor, type AvatarShape, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
+import { avatarColors, avatarShapes, toolGroupIds, type AvatarColor, type AvatarShape, type BotPreview, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
 import type { SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { listFiles, uploadFile } from './files.js';
@@ -277,11 +277,12 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
 
   /** Roster preview: the latest user/assistant message within the last 300 events (bounded indexed scan), clipped to 160 chars. */
   const recentMessages = db.prepare("SELECT at, payload FROM (SELECT id, turn_id, at, payload FROM events WHERE session_id=? ORDER BY id DESC LIMIT 300) recent WHERE json_extract(payload,'$.type') IN ('user','text') AND NOT EXISTS (SELECT 1 FROM events quiet WHERE quiet.turn_id=recent.turn_id AND json_extract(quiet.payload,'$.quiet')=1) ORDER BY id DESC");
-  const botPreview = (id: string): { text: string; role: 'user' | 'assistant'; at: string } | undefined => {
-    const rows = (recentMessages.all(id) as { at: string; payload: string }[]).map(row => ({ at: row.at, event: JSON.parse(row.payload) as { type: string; text?: string; label?: string; messageId?: string; mode?: string } }));
+  const botPreview = (id: string): BotPreview | undefined => {
+    const rows = (recentMessages.all(id) as { at: string; payload: string }[]).map(row => ({ at: row.at, event: JSON.parse(row.payload) as { type: string; text?: string; label?: string; source?: string; messageId?: string; mode?: string } }));
     const latest = rows[0];
     if (!latest) return undefined;
-    let value = latest.event.label ?? latest.event.text ?? '';
+    const incoming = latest.event.type === 'user' && latest.event.source !== undefined && latest.event.source !== 'user' && latest.event.source !== 'voice';
+    let value = latest.event.source === 'routine' ? `루틴 · ${latest.event.label ?? '실행'}` : latest.event.text ?? '';
     if (latest.event.type === 'text') {
       value = '';
       for (const { event } of rows.filter(row => row.event.type === 'text' && row.event.messageId === latest.event.messageId).reverse()) value = event.mode === 'replace' ? event.text ?? '' : value + (event.text ?? '');
@@ -296,7 +297,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
       .replace(/(\*\*|__|~~|`)/g, '')
       .replace(/(^|[\s(])[*_](\S[^*_]*?\S|\S)[*_](?=[\s).,!?:;]|$)/g, '$1$2') : value;
     const clipped = plain.replace(/\s+/g, ' ').trim().slice(0, 160);
-    return clipped ? { text: clipped, role: latest.event.type === 'user' ? 'user' : 'assistant', at: latest.at } : undefined;
+    return clipped ? { text: clipped, role: incoming ? 'incoming' : latest.event.type === 'user' ? 'user' : 'assistant', at: latest.at } : undefined;
   };
   app.get('/api/product/bots', route((_req, res) => res.json({ bots: store.list().map(bot => ({ ...bot, profile: profile(bot.id), preview: botPreview(bot.id) })), sections: sections() })));
   app.get('/api/product/bots/:id', route((req, res) => res.json({ bot: { ...store.get(String(req.params.id)), profile: profile(String(req.params.id)) } })));

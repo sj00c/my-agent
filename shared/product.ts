@@ -15,7 +15,8 @@ export interface BotProfile {
   position: number | null;
 }
 /** Latest user/assistant message, clipped for the roster row. */
-export interface BotPreview { text: string; role: 'user' | 'assistant'; at: string }
+/** `incoming`: a turn the user did not type (routine, mail, another bot); shown without the "You:" prefix. */
+export interface BotPreview { text: string; role: 'user' | 'incoming' | 'assistant'; at: string }
 export interface ProductBot extends Session { profile: BotProfile; preview?: BotPreview }
 export interface BotSection { id: string; name: string; position: number }
 export interface MemoryFact {
