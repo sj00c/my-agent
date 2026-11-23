@@ -10,6 +10,13 @@ import { DEV_BRANCH, devChannel, pullDev, type Run } from './dev-updates.js';
 const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
 
+const BUILD_OUTPUT_KEEP = 64 * 1024;
+/** The last lines of a failed build's output for the update panel (blank lines and ANSI colors dropped). */
+export function buildTail(output: string, lines = 15): string {
+  const tail = output.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).slice(-lines).join('\n').slice(-2000);
+  return tail ? `\n${tail}` : ' The build printed nothing.';
+}
+
 /** Stored preferences merged over current defaults, so rows written by older versions gain new fields. */
 export function readPreferences(context: FeatureContext): Preferences {
   const row = context.store.db.prepare("SELECT value FROM preferences_settings WHERE key='global'").get() as { value: string } | undefined;
@@ -195,7 +202,11 @@ export function installPreferences(context: FeatureContext, options: Preferences
       stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
       for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(stagedDirectory, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
       await symlink(path.join(root, 'node_modules'), path.join(stagedDirectory, 'node_modules'), 'dir');
-      child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: stagedDirectory, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: 'production' }, stdio: 'ignore', detached: process.platform !== 'win32' });
+      child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: stagedDirectory, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+      // The end of the build's output is what explains a failure; keep only that.
+      let output = '';
+      const keep = (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-BUILD_OUTPUT_KEEP); };
+      child.stdout?.on('data', keep); child.stderr?.on('data', keep);
       const timer = setTimeout(stopBuild, 10 * 60_000);
       let finished = false;
       const finish = async (error?: string) => {
@@ -212,7 +223,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
         finally { updating.delete(context); child = undefined; context.changed('local-update'); }
       };
       child.once('error', error => { void finish(error.message); });
-      child.once('exit', (code, signal) => { void finish(code === 0 ? undefined : `Local build failed (${signal || code}). Run npm run build in the project to inspect compiler errors.`); });
+      child.once('exit', (code, signal) => { void finish(code === 0 ? undefined : `Local build failed (${signal || code}).${buildTail(output)}`); });
       res.status(202).json(status);
     } catch (error) { updating.delete(context); status = { ...status, state: 'failed', message: 'Unable to start local build.' }; throw error; }
   }));

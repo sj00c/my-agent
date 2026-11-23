@@ -79,7 +79,7 @@ test('a pushed dev commit shows as an update, and is not pulled while its CI fai
   const origin = path.join(base, 'origin.git'), checkout = path.join(base, 'app'), developer = path.join(base, 'developer');
   await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
   await run('git', ['clone', '--quiet', origin, checkout], base);
-  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer']) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
+  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts']) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   for (const dir of [checkout]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
   await git(checkout, 'switch', '--quiet', '-c', 'dev');
@@ -124,7 +124,7 @@ test('a pushed dev commit shows as an update, and is not pulled while its CI fai
 test('the update check compares the checkout with the build this process started from, ignoring test files', async t => {
   const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-running-build-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));
-  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'dist']) await mkdir(path.join(checkout, entry));
+  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'dist']) await mkdir(path.join(checkout, entry));
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
   await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build' });
@@ -139,3 +139,37 @@ test('the update check compares the checkout with the build this process started
   await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'rebuilt-on-disk' });
   assert.equal((await check()).state, 'available');
 });
+
+test('the staged update build gets scripts/ like npm run build in the checkout, and a failed build shows the end of its output', async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-staged-build-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  for (const entry of ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'node_modules']) await mkdir(path.join(checkout, entry));
+  for (const file of ['package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), '{}');
+  // Like the real build: a prebuild step and a build step that both live in scripts/.
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { prebuild: 'node scripts/prebuild.mjs', build: 'node scripts/build.mjs' } }));
+  await writeFile(path.join(checkout, 'scripts', 'prebuild.mjs'), "console.log('prebuild ran');");
+  await writeFile(path.join(checkout, 'scripts', 'build.mjs'), "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('dist/web', { recursive: true }); mkdirSync('dist/desktop', { recursive: true }); writeFileSync('dist/server.js', '');\nconsole.error('\\u001b[31mserver/x.ts(1,1): error TS2304: Cannot find name boom.\\u001b[0m'); process.exit(Number(process.argv[2] ?? 0));");
+  await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
+  const notGit: Run = async () => { throw new Error('not a git checkout'); };
+  const app = await fixture(t, undefined, { root: checkout, run: notGit });
+  const settle = async () => {
+    for (let i = 0; i < 200; i++) {
+      const status = await (await fetch(`${app.base}/api/preferences/update/status`)).json() as { state: string; message: string };
+      if (status.state !== 'building') return status;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('build did not finish');
+  };
+  const apply = () => fetch(`${app.base}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+
+  assert.equal((await apply()).status, 202);
+  assert.equal((await settle()).state, 'ready', 'scripts/ is copied, so the prebuild and build steps run');
+
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { prebuild: 'node scripts/prebuild.mjs', build: 'node scripts/build.mjs 1' } }));
+  assert.equal((await apply()).status, 202);
+  const failed = await settle();
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.message, /^Local build failed \(1\)\.\n/);
+  assert.match(failed.message, /server\/x\.ts\(1,1\): error TS2304: Cannot find name boom\.$/, 'the compiler error is shown without colors');
+});
+

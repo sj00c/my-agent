@@ -227,7 +227,7 @@ button.chat-title:hover { background: var(--sand-hover); }
 .update-ci.success i { background: #2f9e5a; }
 .update-ci.failure { color: var(--sand-danger-text, #c33); }
 .update-ci.failure i { background: var(--sand-danger, #d33); }
-.update-note { margin: 0; color: var(--secondary); line-height: 1.45; }
+.update-note { margin: 0; color: var(--secondary); line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
 .update-note.warn { color: var(--sand-danger-text, #c33); }
 .update-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .update-actions small { color: var(--secondary); font-size: 11px; }

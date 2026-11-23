@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export const SOURCE_ENTRIES = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'];
+/** Everything `npm run build` reads: the staged update build copies exactly these (scripts/ holds the prebuild and stamp steps). */
+export const SOURCE_ENTRIES = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'];
 const BUILD_ENTRIES = ['dist/server.js', 'dist/web', 'dist/desktop'];
 export const STAMP = path.join('dist', 'local-build.json');
 
