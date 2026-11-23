@@ -266,6 +266,13 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   };
 }
 
+test('every Dooray tool has a Korean title for the chat steps', async t => {
+  const f = await fixture(t);
+  const dooray = [...f.context.tools.values()].filter(tool => tool.name.startsWith('dooray_'));
+  assert.ok(dooray.length >= 30);
+  assert.deepEqual(dooray.filter(tool => !tool.title || !/[가-힣]/.test(tool.title)).map(tool => tool.name), []);
+});
+
 test('large integer IDs survive JSON parsing', () => {
   assert.deepEqual(parseDoorayJson(`{"id":${LOG_ID},"seq":12,"n":-1.5e3,"s":"${LOG_ID}9"}`), { id: LOG_ID, seq: 12, n: -1500, s: `${LOG_ID}9` });
 });

@@ -772,18 +772,25 @@ export default function App() {
   const lastMessage = state.messages.at(-1);
   const streamingKey = running && lastMessage?.role === 'assistant' && lastMessage.turnId === session?.activeTurnId ? lastMessage.key : null;
   // Consecutive tool calls (internal ToolSearch lookups hidden) render as one collapsible step group.
+  // A routine run's steps fold into its one-line entry instead of showing in the chat.
+  const routineSteps = useMemo(() => {
+    const turns = new Set(state.messages.filter(message => message.source === 'routine').map(message => message.turnId));
+    const steps = new Map<string, (typeof state.tools)[number][]>();
+    for (const tool of state.tools) if (turns.has(tool.turnId) && !hiddenTool(tool)) steps.set(tool.turnId, [...(steps.get(tool.turnId) ?? []), tool]);
+    return steps;
+  }, [state.messages, state.tools]);
   const displayTranscript = useMemo(() => {
     type Entry = (typeof transcript)[number];
     const out: (Exclude<Entry, { kind: 'tool' }> | { kind: 'tools'; value: { key: string; at: string; tools: (typeof state.tools)[number][] } })[] = [];
     for (const entry of transcript) {
       if (entry.kind !== 'tool') { out.push(entry); continue; }
-      if (hiddenTool(entry.value)) continue;
+      if (hiddenTool(entry.value) || routineSteps.has(entry.value.turnId)) continue;
       const last = out.at(-1);
       if (last?.kind === 'tools') last.value.tools.push(entry.value);
       else out.push({ kind: 'tools', value: { key: entry.value.key, at: entry.value.at, tools: [entry.value] } });
     }
     return out;
-  }, [transcript]);
+  }, [transcript, routineSteps]);
   const activeTool = running ? state.tools.findLast(tool => tool.turnId === session?.activeTurnId && tool.status === 'running') : undefined;
   const presenceMood: PresenceMood = running ? activeTool ? 'tool' : streamingKey && transcript.at(-1)?.kind === 'message' ? 'writing' : 'thinking'
     : session?.status === 'failed' ? 'failed' : session?.status === 'completed' ? 'done' : 'idle';
@@ -958,8 +965,15 @@ export default function App() {
               // A routine run shows as its name; the instructions it sent the bot stay folded.
               if (entry.kind === 'message' && entry.value.role === 'user' && entry.value.source === 'routine') {
                 const routineItem = <details id={`message-${entry.value.order}`} key={`message:${entry.value.key}`} className="routine-run">
-                  <summary><Icon name="clock" size={12} /><span>{entry.value.label ? `${t('루틴', 'Routine')} · ${entry.value.label}` : t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
+                  <summary><Icon name={running && session?.activeTurnId === entry.value.turnId ? 'loading' : 'clock'} size={12} /><span>{entry.value.label ? `${t('루틴', 'Routine')} · ${entry.value.label}` : t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
                   <div className="message-text">{entry.value.text}</div>
+                  {(() => {
+                    const steps = routineSteps.get(entry.value.turnId);
+                    if (!steps) return null;
+                    return steps.length === 1
+                      ? <InlineTool tool={steps[0]!} turnStatus={state.turnStatuses[entry.value.turnId]} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />
+                      : <ToolGroup tools={steps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />;
+                  })()}
                 </details>;
                 return separator ? [<p className="date-separator" key={`date:${entry.kind}:${entry.value.key}`}><time dateTime={entry.value.at}>{separator}</time></p>, routineItem] : routineItem;
               }

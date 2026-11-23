@@ -206,6 +206,7 @@ button.chat-title:hover { background: var(--sand-hover); }
 .routine-run > summary::-webkit-details-marker { display: none; }
 .routine-run > summary:hover { color: var(--sand-text-secondary); }
 .routine-run > .message-text { margin-top: 6px; padding: 10px 12px; border-radius: var(--sand-radius-xl); box-shadow: inset 0 0 0 1px var(--sand-border-secondary); color: var(--sand-text-secondary); white-space: pre-wrap; }
+.routine-run > :is(.tool-group, .inline-tool) { margin-top: 6px; }
 .message-source { display: flex; align-items: center; gap: 8px; margin: 0 0 4px 4px; color: var(--sand-text-tertiary); font-size: 11px; line-height: 14px; }
 .update-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .update-button.failed { background: var(--sand-danger, #d33); border-color: transparent; }

@@ -401,11 +401,46 @@ interface ToolSpec {
   run(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
+/** What the chat shows for each step, instead of the tool's API name. */
+const TOOL_TITLES: Record<string, string> = {
+  dooray_me: '두레이 내 정보',
+  dooray_projects: '두레이 프로젝트 목록',
+  dooray_tasks: '두레이 업무 목록',
+  dooray_task_get: '두레이 업무 보기',
+  dooray_task_create: '두레이 업무 만들기',
+  dooray_task_comment: '두레이 댓글 달기',
+  dooray_task_update: '두레이 업무 고치기',
+  dooray_task_comment_edit: '두레이 댓글 고치기',
+  dooray_task_files: '두레이 업무 파일',
+  dooray_task_file_delete: '두레이 업무 파일 지우기',
+  dooray_task_set_parent: '두레이 상위 업무 지정',
+  dooray_task_move: '두레이 업무 옮기기',
+  dooray_task_templates: '두레이 업무 템플릿',
+  dooray_task_template_save: '두레이 템플릿 저장',
+  dooray_task_template_delete: '두레이 템플릿 지우기',
+  dooray_drive_files: '두레이 드라이브 보기',
+  dooray_drive_upload: '두레이 드라이브 올리기',
+  dooray_calendar_events: '두레이 일정',
+  dooray_messenger_channels: '두레이 메신저 방 목록',
+  dooray_messenger_read: '두레이 메신저 읽기',
+  dooray_messenger_file_save: '두레이 메신저 파일 받기',
+  dooray_messenger_send: '두레이 메신저 보내기',
+  dooray_member_search: '두레이 사람 찾기',
+  dooray_wiki_get: '두레이 위키 보기',
+  dooray_search: '두레이 검색',
+  dooray_mail_list: '두레이 메일함',
+  dooray_mail_read: '두레이 메일 읽기',
+  dooray_mail_capture: '두레이 메일 캡처',
+  dooray_mail_draft: '두레이 메일 임시저장',
+  dooray_mail_send: '두레이 메일 보내기',
+};
+
 /** Dooray task, calendar, messenger, member and wiki tools; listed only while an account is connected. */
 export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
   const { context } = host;
   const define = (spec: ToolSpec): LocalTool => ({
     name: spec.name,
+    ...(TOOL_TITLES[spec.name] ? { title: TOOL_TITLES[spec.name] } : {}),
     risk: spec.risk,
     ...(spec.draft ? { draft: spec.draft } : {}),
     ...(spec.sends ? { sends: spec.sends } : {}),
