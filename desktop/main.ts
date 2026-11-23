@@ -272,9 +272,7 @@ async function notifyUpdate(): Promise<void> {
   if (status.state !== 'available' || !git?.following || !git.behind || git.blocked || git.ci !== 'success' || !git.target || git.target.sha === notifiedUpdate) return;
   notifiedUpdate = git.target.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  const ko = preferences.locale === 'ko';
-  const more = git.behind > 1 ? (ko ? ` 외 ${git.behind - 1}개` : ` +${git.behind - 1} more`) : '';
-  showNotification(`${ko ? '업데이트 있음' : 'Update available'}: ${git.target.subject.slice(0, 80)}${more} · ${ko ? 'CI 통과' : 'CI passed'}`, () => { mainWindow?.show(); mainWindow?.focus(); });
+  showNotification(preferences.locale === 'ko' ? '업데이트가 있어요. Restart to update를 누르세요.' : 'Update available. Press Restart to update.', () => { mainWindow?.show(); mainWindow?.focus(); });
 }
 
 async function consumeActivity(): Promise<void> {

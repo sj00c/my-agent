@@ -11,7 +11,7 @@ const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
 
 const BUILD_OUTPUT_KEEP = 64 * 1024;
-/** The last lines of a failed build's output for the update panel (blank lines and ANSI colors dropped). */
+/** The last lines of a failed build's output for the update button's tooltip (blank lines and ANSI colors dropped). */
 export function buildTail(output: string, lines = 15): string {
   const tail = output.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).slice(-lines).join('\n').slice(-2000);
   return tail ? `\n${tail}` : ' The build printed nothing.';
