@@ -23,13 +23,17 @@ export type RunnerEvent =
   | { type: 'error'; message: string }
   | { type: 'done' };
 export type EventPayload = RunnerEvent
-  | { type: 'user'; text: string; replyTo?: number; source?: string }
+  /** `label` is a short title the chat shows instead of `text` (e.g. a routine's name); the model still receives `text`. */
+  | { type: 'user'; text: string; replyTo?: number; source?: string; label?: string }
   | { type: 'queue'; action: 'queued' | 'started' | 'cancelled' }
   | { type: 'approval'; approvalId: string; status: 'pending' | 'allowed' | 'denied' | 'expired' | 'cancelled'; tool: string; risk: 'read' | 'write' | 'external' | 'host' }
   | { type: 'model-selection'; model: string | null }
   /** The next turn starts a fresh SDK conversation; earlier events stay visible but the model no longer sees them. */
   | { type: 'context-reset' }
-  | { type: 'status'; status: SessionStatus; message?: string };
+  /** `quiet`: an automatic run that found nothing to report; the chat hides the turn and nothing notifies. */
+  | { type: 'status'; status: SessionStatus; message?: string; quiet?: true };
+/** The whole reply of an automatic run that has nothing to report. */
+export const QUIET_REPLY = 'NO_REPORT';
 export type SessionEvent = EventPayload & { id: number; turnId: string; at: string };
 export interface SessionDetail { session: Session; events: SessionEvent[] }
 export interface ModelOption { id: string; name: string; description: string }

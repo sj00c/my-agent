@@ -56,6 +56,35 @@ test('tool events are stored under their human-readable title, other names uncha
   assert.deepEqual(names, ['GitHub · list_issues', 'Web search']);
 });
 
+test('a routine shows its name, and a quiet reply ends the turn quietly only when the run allows it', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  const settle = async (turnId: string) => { for (let attempt = 0; attempt < 50 && !f.store.events(id).some(event => event.turnId === turnId && event.type === 'status' && event.status === 'completed'); attempt++) await nextTick(); };
+  const quietOf = (turnId: string) => { const event = f.store.events(id).find(item => item.turnId === turnId && item.type === 'status' && item.status === 'completed'); return event?.type === 'status' ? event.quiet : 'missing'; };
+  const quiet = await f.dispatcher.submit(id, 'Long routine instructions', { source: 'routine', label: 'Reply watch', quietable: true });
+  const user = f.store.events(id).find(event => event.turnId === quiet.turnId && event.type === 'user');
+  assert.equal(user?.type === 'user' ? user.label : undefined, 'Reply watch');
+  let run = await f.next();
+  run.emit({ type: 'text', messageId: 'm', text: 'NO_', mode: 'delta' });
+  run.emit({ type: 'text', messageId: 'm', text: 'REPORT\n', mode: 'delta' });
+  run.finish({ success: true, cancelled: false });
+  await settle(quiet.turnId);
+  assert.equal(quietOf(quiet.turnId), true);
+
+  const report = await f.dispatcher.submit(id, 'Long routine instructions', { source: 'routine', quietable: true });
+  run = await f.next();
+  run.emit({ type: 'text', messageId: 'r', text: 'NO_REPORT - but one reply arrived.', mode: 'delta' });
+  run.finish({ success: true, cancelled: false });
+  await settle(report.turnId);
+  assert.equal(quietOf(report.turnId), undefined);
+
+  const typed = await f.dispatcher.submit(id, 'Say NO_REPORT');
+  run = await f.next();
+  run.emit({ type: 'text', messageId: 'u', text: 'NO_REPORT', mode: 'delta' });
+  run.finish({ success: true, cancelled: false });
+  await settle(typed.turnId);
+  assert.equal(quietOf(typed.turnId), undefined);
+});
+
 test('scoped queued cancellation preserves the active turn and subsequent queued work', { timeout: 5000 }, async t => {
   const f = await fixture(t); const id = f.create();
   const first = await f.dispatcher.submit(id, 'First task');

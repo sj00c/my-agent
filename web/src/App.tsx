@@ -763,11 +763,12 @@ export default function App() {
 
   const currentBot = session || summary;
   const providerName = currentBot?.provider === 'codex' ? 'Codex' : 'Claude Agent';
+  // Automatic runs that found nothing to report leave no trace in the chat.
   const transcript = useMemo(() => [
-    ...state.messages.map(message => ({ kind: 'message' as const, value: message })),
-    ...state.tools.map(tool => ({ kind: 'tool' as const, value: tool })),
+    ...state.messages.filter(message => !state.quietTurns[message.turnId]).map(message => ({ kind: 'message' as const, value: message })),
+    ...state.tools.filter(tool => !state.quietTurns[tool.turnId]).map(tool => ({ kind: 'tool' as const, value: tool })),
     ...state.contextResets.map(reset => ({ kind: 'reset' as const, value: reset })),
-  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets]);
+  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets, state.quietTurns]);
   const lastMessage = state.messages.at(-1);
   const streamingKey = running && lastMessage?.role === 'assistant' && lastMessage.turnId === session?.activeTurnId ? lastMessage.key : null;
   // Consecutive tool calls (internal ToolSearch lookups hidden) render as one collapsible step group.
@@ -954,6 +955,14 @@ export default function App() {
               const at = Date.parse(entry.value.at);
               const separator = !previousAt || new Date(previousAt).toDateString() !== new Date(at).toDateString() || at - previousAt > 3_600_000 ? dayLabel(at, locale, t) : '';
               previousAt = at;
+              // A routine run shows as its name; the instructions it sent the bot stay folded.
+              if (entry.kind === 'message' && entry.value.role === 'user' && entry.value.source === 'routine') {
+                const routineItem = <details id={`message-${entry.value.order}`} key={`message:${entry.value.key}`} className="routine-run">
+                  <summary><Icon name="clock" size={12} /><span>{t('루틴', 'Routine')} · {entry.value.label || t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
+                  <div className="message-text">{entry.value.text}</div>
+                </details>;
+                return separator ? [<p className="date-separator" key={`date:${entry.kind}:${entry.value.key}`}><time dateTime={entry.value.at}>{separator}</time></p>, routineItem] : routineItem;
+              }
               const item = entry.kind === 'tools'
                 ? entry.value.tools.length === 1
                   ? <InlineTool key={`tool:${entry.value.key}`} tool={entry.value.tools[0]!} turnStatus={state.turnStatuses[entry.value.tools[0]!.turnId]} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />

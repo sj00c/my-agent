@@ -307,7 +307,7 @@ async function consumeActivity(): Promise<void> {
               } else if (typeof payload.sessionId === 'string' && payload.event) {
                 const event = payload.event;
                 if (event.type === 'status') scheduleTray();
-                if (event.type === 'status' && event.status === 'completed') await notifyActivity(payload.sessionId, 'completed');
+                if (event.type === 'status' && event.status === 'completed' && !event.quiet) await notifyActivity(payload.sessionId, 'completed');
                 if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval');
               }
             } catch { /* An individual malformed frame must not terminate native activity. */ }

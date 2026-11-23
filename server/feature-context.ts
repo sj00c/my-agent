@@ -64,6 +64,10 @@ export interface SubmitOptions {
   routineRunId?: string;
   memoryImportId?: string;
   modelInstructions?: string;
+  /** Short title shown in the chat instead of the prompt text. */
+  label?: string;
+  /** Routine runs: a reply of exactly QUIET_REPLY ends the turn quietly (hidden in the chat, no notification). */
+  quietable?: boolean;
   mode?: 'queue' | 'interrupt';
   handoffDepth?: number;
 }

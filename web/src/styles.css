@@ -201,6 +201,11 @@ button.chat-title:hover { background: var(--sand-hover); }
 .message.user.incoming { justify-content: flex-start; }
 .message.user.incoming .message-body { align-items: flex-start; max-width: min(640px, 88%); }
 .message.user.incoming .message-content { background: transparent; color: var(--sand-text-primary); box-shadow: inset 0 0 0 1px var(--sand-border-secondary); border-radius: var(--sand-radius-xl); font-size: 13px; line-height: 20px; }
+.routine-run { align-self: flex-start; max-width: min(640px, 88%); color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; }
+.routine-run > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; padding: 2px 4px; border-radius: var(--sand-radius-sm, 6px); }
+.routine-run > summary::-webkit-details-marker { display: none; }
+.routine-run > summary:hover { color: var(--sand-text-secondary); }
+.routine-run > .message-text { margin-top: 6px; padding: 10px 12px; border-radius: var(--sand-radius-xl); box-shadow: inset 0 0 0 1px var(--sand-border-secondary); color: var(--sand-text-secondary); white-space: pre-wrap; }
 .message-source { display: flex; align-items: center; gap: 8px; margin: 0 0 4px 4px; color: var(--sand-text-tertiary); font-size: 11px; line-height: 14px; }
 .update-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .update-button.failed { background: var(--sand-danger, #d33); border-color: transparent; }

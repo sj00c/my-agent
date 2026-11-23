@@ -6,6 +6,8 @@ export interface ChatMessage {
   text: string;
   /** Who sent a 'user' turn when it was not typed by the user: routine, handoff, group, mail (external deliveries). */
   source?: string;
+  /** Short title shown instead of `text` (a routine's name). */
+  label?: string;
   turnId: string;
   at: string;
   order: number;
@@ -34,9 +36,11 @@ export interface SessionState {
   statusMessage?: string;
   /** Approval request ids whose latest event is 'pending', in arrival order. */
   pendingApprovals: string[];
+  /** Automatic runs that found nothing to report; the chat hides them. */
+  quietTurns: Record<string, true>;
 }
 export const emptySessionState = (): SessionState => ({
-  session: null, cursor: 0, messages: [], tools: [], contextResets: [], usage: {}, turnStatuses: {}, pendingApprovals: [],
+  session: null, cursor: 0, messages: [], tools: [], contextResets: [], usage: {}, turnStatuses: {}, pendingApprovals: [], quietTurns: {},
 });
 export type SessionAction =
   | { type: 'reset' }
@@ -51,7 +55,7 @@ function applyEvent(state: SessionState, event: SessionEvent): SessionState {
   const next = { ...state, cursor: event.id };
   switch (event.type) {
     case 'user':
-      next.messages = [...state.messages, { key: `user:${event.id}`, role: 'user', text: event.text, ...(event.source && event.source !== 'user' && event.source !== 'voice' ? { source: event.source } : {}), turnId: event.turnId, at: event.at, order: event.id }];
+      next.messages = [...state.messages, { key: `user:${event.id}`, role: 'user', text: event.text, ...(event.source && event.source !== 'user' && event.source !== 'voice' ? { source: event.source } : {}), ...(event.label ? { label: event.label } : {}), turnId: event.turnId, at: event.at, order: event.id }];
       break;
     case 'text': {
       const key = JSON.stringify([event.turnId, event.messageId]);
@@ -108,6 +112,7 @@ function applyEvent(state: SessionState, event: SessionEvent): SessionState {
       };
       next.turnStatuses = { ...state.turnStatuses, [event.turnId]: event.status };
       next.statusMessage = event.message;
+      if (event.quiet) next.quietTurns = { ...state.quietTurns, [event.turnId]: true };
       break;
     case 'approval': {
       const others = state.pendingApprovals.filter(id => id !== event.approvalId);

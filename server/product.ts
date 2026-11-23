@@ -276,12 +276,12 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
   }));
 
   /** Roster preview: the latest user/assistant message within the last 300 events (bounded indexed scan), clipped to 160 chars. */
-  const recentMessages = db.prepare("SELECT at, payload FROM (SELECT id, at, payload FROM events WHERE session_id=? ORDER BY id DESC LIMIT 300) WHERE json_extract(payload,'$.type') IN ('user','text') ORDER BY id DESC");
+  const recentMessages = db.prepare("SELECT at, payload FROM (SELECT id, turn_id, at, payload FROM events WHERE session_id=? ORDER BY id DESC LIMIT 300) recent WHERE json_extract(payload,'$.type') IN ('user','text') AND NOT EXISTS (SELECT 1 FROM events quiet WHERE quiet.turn_id=recent.turn_id AND json_extract(quiet.payload,'$.quiet')=1) ORDER BY id DESC");
   const botPreview = (id: string): { text: string; role: 'user' | 'assistant'; at: string } | undefined => {
-    const rows = (recentMessages.all(id) as { at: string; payload: string }[]).map(row => ({ at: row.at, event: JSON.parse(row.payload) as { type: string; text?: string; messageId?: string; mode?: string } }));
+    const rows = (recentMessages.all(id) as { at: string; payload: string }[]).map(row => ({ at: row.at, event: JSON.parse(row.payload) as { type: string; text?: string; label?: string; messageId?: string; mode?: string } }));
     const latest = rows[0];
     if (!latest) return undefined;
-    let value = latest.event.text ?? '';
+    let value = latest.event.label ?? latest.event.text ?? '';
     if (latest.event.type === 'text') {
       value = '';
       for (const { event } of rows.filter(row => row.event.type === 'text' && row.event.messageId === latest.event.messageId).reverse()) value = event.mode === 'replace' ? event.text ?? '' : value + (event.text ?? '');

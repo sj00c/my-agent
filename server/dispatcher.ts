@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
-import type { EventPayload, SessionEvent } from '../shared/types.js';
+import { QUIET_REPLY, type EventPayload, type SessionEvent } from '../shared/types.js';
 import type { RunningTurn } from './runtime.js';
 import { FeatureError, type SubmitOptions } from './feature-context.js';
 
@@ -84,7 +84,7 @@ export class TurnDispatcher {
     const queued = this.isBusy(sessionId) || this.active.size >= 2 || this.options.blocked(sessionId);
     this.options.store.db.prepare("INSERT INTO task_queue(turn_id,session_id,prompt,options,status,priority,created_at) VALUES(?,?,?,?,'queued',?,?)").run(turnId, sessionId, text.trim(), JSON.stringify({ ...options, source }), options.mode === 'interrupt' ? 2 : source === 'user' || source === 'voice' ? 1 : 0, new Date().toISOString());
     try {
-      this.options.publish(sessionId, turnId, { type: 'user', text: text.trim(), ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}), source });
+      this.options.publish(sessionId, turnId, { type: 'user', text: text.trim(), ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}), source, ...(options.label?.trim() ? { label: options.label.trim().slice(0, 120) } : {}) });
       this.options.publish(sessionId, turnId, { type: 'queue', action: 'queued' });
     } catch (error) {
       this.options.store.db.prepare('DELETE FROM task_queue WHERE turn_id=?').run(turnId);
@@ -163,6 +163,8 @@ export class TurnDispatcher {
   private async run(active: ActiveJob): Promise<void> {
     const { job } = active;
     let reportedError: string | undefined;
+    // The reply text per message, to recognize a quiet run (whole reply === QUIET_REPLY).
+    const replies = new Map<string, string>();
     this.options.publish(job.sessionId, job.turnId, { type: 'queue', action: 'started' });
     this.options.publish(job.sessionId, job.turnId, { type: 'status', status: 'running' });
     try {
@@ -172,12 +174,14 @@ export class TurnDispatcher {
       if (active.cancelled || this.closed) { this.finish(job, 'cancelled'); return; }
       active.run = await this.options.execute(job, prompt, event => {
         if (event.type === 'error') reportedError = event.message;
+        if (event.type === 'text') replies.set(event.messageId, event.mode === 'replace' ? event.text : (replies.get(event.messageId) ?? '') + event.text);
         this.options.publish(job.sessionId, job.turnId, event.type === 'tool' ? { ...event, name: this.options.toolTitle?.(event.name) ?? event.name } : event);
       }, active.abort.signal);
       if (active.cancelled || this.closed) await active.run.stop();
       const result = await active.run.completion;
       if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: result.error });
-      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error);
+      const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && [...replies.values()].join('').trim() === QUIET_REPLY);
+      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error, quiet);
     } catch (error) {
       const message = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';
       if (!active.cancelled) this.options.publish(job.sessionId, job.turnId, { type: 'error', message });
@@ -185,9 +189,9 @@ export class TurnDispatcher {
     }
   }
 
-  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message?: string): void {
+  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message?: string, quiet = false): void {
     this.options.store.db.prepare('UPDATE task_queue SET status=?,prompt=\'\',finished_at=? WHERE turn_id=?').run(status, new Date().toISOString(), job.turnId);
-    this.options.publish(job.sessionId, job.turnId, { type: 'status', status, ...(message ? { message } : {}) });
+    this.options.publish(job.sessionId, job.turnId, { type: 'status', status, ...(message ? { message } : {}), ...(quiet ? { quiet: true as const } : {}) });
   }
 
   async close(): Promise<void> {
