@@ -53,7 +53,6 @@ export default function PluginsDialog({ open, onClose, initialPage = 'catalog', 
   if (!open) return null;
   return <PluginsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} onBotCreated={onBotCreated} t={t} />;
 }
-export { PluginsDialog };
 
 function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { onClose: () => void; initialPage: PluginsPage; sessionId: string | null; onBotCreated: (botId: string) => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);

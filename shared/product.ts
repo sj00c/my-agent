@@ -1,5 +1,5 @@
-import type { RoutineEventFilter, RoutineSchedule, SkillStep } from './automation';
-import type { Session } from './types';
+import type { RoutineEventFilter, RoutineSchedule, SkillStep } from './automation.js';
+import type { Session } from './types.js';
 
 /** Grok-style avatar shapes; '' in a profile means "derive deterministically from the bot id". */
 export const avatarShapes = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star'] as const;

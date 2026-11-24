@@ -22,13 +22,6 @@ export function cleanExternal(text: string): string {
     .replace(/<\/?untrusted-content>/gi, match => match.replace('<', '&lt;'));
 }
 
-/** Calculate age in seconds from an ISO date string. Returns undefined on invalid input. */
-export function dateToAgeSeconds(dateStr: string | null | undefined): number | undefined {
-  if (!dateStr) return undefined;
-  const time = new Date(dateStr).getTime();
-  return Number.isNaN(time) ? undefined : Math.floor((Date.now() - time) / 1000);
-}
-
 /** Clamp a result count to [1, maxVal], returning defaultVal when value is absent or NaN. */
 export function clampNumResults(value: number | undefined, defaultVal: number, maxVal: number): number {
   if (!value || Number.isNaN(value)) return defaultVal;

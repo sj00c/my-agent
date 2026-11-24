@@ -80,7 +80,6 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
     </div>
   </div>;
 }
-export { BotDetailPane };
 
 function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessionId: string; name: string; bot: ProductBot | null; state: SessionState; onTab: (tab: BotDetailTab) => void; onRoutine: (id: string | null) => void; t: Translate }) {
   const [computer, setComputer] = useState<ComputerStatus | null>(null);

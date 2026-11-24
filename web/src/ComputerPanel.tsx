@@ -317,4 +317,3 @@ export function ComputerPanel({ sessionId }: Props) {
     <details className="computer-maintenance"><summary>런타임 관리</summary><p>이미지: <code>{status?.image || 'agent-desk-computer:local'}</code></p><p>호스트에서 <code>docker build -f computer/Dockerfile -t agent-desk-computer:local .</code> 실행 후 업데이트를 적용하세요. 재시작·복구·업데이트는 로그인 프로필과 열린 탭을 보존합니다.</p><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(() => api('update', {}))}>빌드한 이미지로 업데이트</button><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(async () => { const confirmation = window.prompt('모든 브라우저 로그인·쿠키·기록과 저장된 탭을 삭제합니다. 대화/작업 파일은 유지됩니다. RESET BROWSER PROFILE을 입력하세요.'); if (confirmation === null) return; await api('reset', { confirmation }); })}>로그인 프로필 초기화…</button></details>
   </section>;
 }
-export default ComputerPanel;

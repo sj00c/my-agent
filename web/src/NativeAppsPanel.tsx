@@ -139,4 +139,3 @@ export function NativeAppsPanel({ sessionId, t = korean }: { sessionId: string |
     </div>
   </section>;
 }
-export default NativeAppsPanel;

@@ -38,7 +38,6 @@ export default function SettingsDialog({ open, onClose, initialPage = 'general',
   if (!open) return null;
   return <SettingsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} health={health} onAccounts={onAccounts} t={t} />;
 }
-export { SettingsDialog };
 
 function SettingsSheet({ onClose, initialPage, sessionId, health, onAccounts, t }: { onClose: () => void; initialPage: SettingsPage; sessionId: string | null; health: Health | null; onAccounts: () => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);

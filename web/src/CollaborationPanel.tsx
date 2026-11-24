@@ -74,4 +74,3 @@ export function CollaborationPanel({ sessionId }: { sessionId?: string }) {
     </>}
   </section>;
 }
-export default CollaborationPanel;

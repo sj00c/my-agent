@@ -50,7 +50,7 @@ const texts = (content: unknown, accept: (type: string) => boolean): string => t
 const STEP_KEYS = ['command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url', 'title', 'name', 'objective', 'agent', 'action', 'op', 'description'];
 
 /** One tool call → `name: main argument — intent`, whitespace-collapsed and bounded. Other arguments (file contents, code) are dropped. */
-export function toolStep(name: string, input: unknown): string {
+function toolStep(name: string, input: unknown): string {
   const args = object(input) ?? {};
   let detail = '';
   for (const key of STEP_KEYS) {

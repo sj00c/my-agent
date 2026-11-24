@@ -180,4 +180,3 @@ export function TemplateImportConfirm({ onCreated }: { onCreated?: (botId: strin
     </section>
   </div>;
 }
-export default TemplateGallery;

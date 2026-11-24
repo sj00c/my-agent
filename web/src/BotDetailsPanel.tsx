@@ -222,4 +222,3 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
     </>}
   </section>;
 }
-export default BotDetailsPanel;

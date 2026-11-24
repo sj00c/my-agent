@@ -90,4 +90,3 @@ function WebAuthnCard({ request, now, error, act }: { request: WebAuthnRequestVi
     <p className="webauthn-note">iCloud 키체인·Touch ID 패스키는 지원되지 않습니다. 외부 FIDO2/U2F 보안 키만 사용합니다.</p>
   </section>;
 }
-export default WebAuthnConsent;

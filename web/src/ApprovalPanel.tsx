@@ -234,4 +234,3 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
     </>}
   </section>;
 }
-export default ApprovalPanel;
