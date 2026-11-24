@@ -852,9 +852,9 @@ test('mail send only sends a draft already in 임시 보관함, exactly as appro
   assert.equal(calls.length, before, 'refused before any web call');
 });
 
-test('a mail capture renders the mail on the Dooray origin without scripts or outside images, files it as received, and goes onto a task', async t => {
+test('a mail capture is the web app\'s own view of that mail, filed as received, and goes onto a task', async t => {
   const MAIL = '4472128489350738496';
-  const rendered: string[] = [];
+  const captures: string[] = [];
   const f = await fixture(t, {
     web: async <T>(_sessionId: string, target: string): Promise<T> => {
       assert.equal(target, `/v2/wapi/mails/${MAIL}`);
@@ -864,7 +864,7 @@ test('a mail capture renders the mail on the Dooray origin without scripts or ou
         body: { mimeType: 'text/html', content: '<p>안녕하세요</p><script>alert(1)</script><img src="https://tracker.example/p.gif">' }, fileList: [{ name: '의견서.hwpx', size: 82_321 }],
       } } as T;
     },
-    webCapture: async (_sessionId: string, html: string) => { rendered.push(html); return { png: Buffer.from('PNG-capture'), truncated: false }; },
+    mailCapture: async (_sessionId: string, mailId: string) => { captures.push(mailId); return { png: Buffer.from('PNG-capture'), truncated: false }; },
   });
   await f.connect();
 
@@ -875,13 +875,7 @@ test('a mail capture renders the mail on the Dooray origin without scripts or ou
   assert.match(out.path, /^in\/.+\/메일-\[파랑새\] 자문 의견서 안내\.png$/);
   assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.path), 'utf8'), 'PNG-capture');
 
-  const [html] = rendered;
-  assert.match(html!, /Content-Security-Policy" content="default-src 'none'; img-src 'self' data:/, 'no scripts and no outside images');
-  assert.match(html!, /<h1>\[파랑새\] 자문 &#60;의견서&#62; 안내<\/h1>/);
-  assert.match(html!, /<th>보낸 사람<\/th><td>박윤식 &#60;park@partner\.example&#62;<\/td>/);
-  assert.match(html!, /<th>날짜<\/th><td>2026\. 11\. 23\. 17:41<\/td>/, 'Seoul time');
-  assert.match(html!, /<th>첨부<\/th><td>의견서\.hwpx \(80KB\)<\/td>/);
-  assert.ok(!html!.includes('<th>참조</th>'), 'empty rows are left out');
+  assert.deepEqual(captures, [MAIL], 'the bot browser opens that mail in the web app');
 
   const post = f.dooray.addPost(f.clock, '자문 요청', { to: [member(ME)] });
   const commented = await f.call('dooray_task_comment', { postId: post.id, body: '자문 요청 메일', attachments: [out.path] });

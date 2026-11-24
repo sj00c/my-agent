@@ -180,7 +180,7 @@ export interface DoorayToolHost {
    * PNG of an HTML document rendered in `sessionId`'s browser on the Dooray origin, inside a sandboxed frame without scripts
    * (same-origin images load with the Dooray login). Call after a web() call in the same turn, which has signed the session in.
    */
-  webCapture(sessionId: string, html: string, signal: AbortSignal): Promise<{ png: Buffer; truncated: boolean }>;
+  mailCapture(sessionId: string, mailId: string, signal: AbortSignal): Promise<{ png: Buffer; truncated: boolean }>;
 }
 
 // ---------- Shared helpers (also used by the poller) ----------
@@ -327,6 +327,11 @@ const MAX_BACKUP_FILE = 100 * 1024 * 1024;
 const DRIVE_ATTACH_INLINE = 5 * 1024 * 1024;
 /** Longest dooray_mail_capture image in CSS pixels; longer mails are cut there. */
 export const MAX_CAPTURE_HEIGHT = 12_000;
+/** Bot browser window while capturing: wide enough that the reading pane beside the mail list is about 970px. */
+export const CAPTURE_WIDTH = 1600;
+export const CAPTURE_START_HEIGHT = 900;
+/** The Dooray web app's reading pane (toolbar, subject, header, body, same-thread list). */
+export const MAIL_PANE = '[data-testid=MailDetailWrapper]';
 const mailDraftFields: ToolDraft = { fields: [
   { key: 'to', label: '받는 사람', kind: 'list' }, { key: 'cc', label: '참조', kind: 'list' }, { key: 'bcc', label: '숨은 참조', kind: 'list' },
   { key: 'subject', label: '제목', kind: 'text' }, { key: 'body', label: '본문', kind: 'textarea' },
@@ -1379,13 +1384,13 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_mail_capture', risk: 'read',
-      description: `Capture one Dooray mail (mailId, or a …/mail/mails/{id} link) as a PNG image: subject, from, to, cc, date, attachment names and the body as written. The image is filed like a received attachment of that mail (the user's 서류함 request folder, read-only copy at in/<request folder>/<name>.png) and its path is returned. Use it when your user wants the mail itself kept with work, e.g. on a Dooray task: pass the path in attachments of dooray_task_comment, which uploads it to the task. Images from outside Dooray are not loaded; a very long mail is cut at ${MAX_CAPTURE_HEIGHT}px (truncated: true). ${MAIL_WEB_HELP} ${UNTRUSTED}`,
+      description: `Capture one Dooray mail (mailId, or a …/mail/mails/{id} link) as a PNG image exactly as the Dooray web app shows it: this bot's browser opens the mail and captures the reading pane (toolbar, subject, sender and recipients, body with its images, same-thread list). Opening it there marks the mail read. The image is filed like a received attachment of that mail (the user's 서류함 request folder, read-only copy at in/<request folder>/<name>.png) and its path is returned. Use it when your user wants the mail itself kept with work, e.g. on a Dooray task: pass the path in attachments of dooray_task_comment, which uploads it to the task. A very long mail is cut at ${MAX_CAPTURE_HEIGHT}px (truncated: true). ${MAIL_WEB_HELP} ${UNTRUSTED}`,
       required: ['mailId'],
       properties: { mailId: { type: 'string' } },
       async run(input, account, tool) {
         const mailId = mailIdOf(input.mailId, 'mailId');
         const mail = await mailDetail(mailId, tool);
-        const shot = await host.webCapture(tool.sessionId, mailCaptureHtml(mail), tool.signal);
+        const shot = await host.mailCapture(tool.sessionId, mailId, tool.signal);
         const { registry, task } = mailTask(mail, mailId, tool);
         const name = `메일-${oneLine(mail.subject, 80).replace(/[\\/:*?"<>|]+/g, ' ').trim() || mailId}.png`;
         const filed = await registry.fileReceived(tool.sessionId, { turnId: tool.turnId, task, name, bytes: shot.png, source: `두레이 메일 ${mailId}`, tool: 'dooray_mail_capture' });
@@ -1529,34 +1534,6 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
   }
 
   return tools;
-}
-
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
-const captureTime = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-/**
- * A mail as one self-contained page for dooray_mail_capture: a header like the web app's reading pane, then the body as sent.
- * The page itself blocks scripts and anything not on the Dooray origin (no tracking images); webCapture adds a script-free sandbox.
- */
-export function mailCaptureHtml(mail: DoorayMailDetail): string {
-  const people = (list: DoorayMailUser[] | undefined) => {
-    const labels = (list ?? []).map(mailUserLabel).filter(Boolean);
-    return escapeHtml(labels.slice(0, 30).join(', ') + (labels.length > 30 ? ` 외 ${labels.length - 30}명` : ''));
-  };
-  const when = mail.mail?.sentAt ?? mail.createdAt;
-  const date = when && !Number.isNaN(Date.parse(when)) ? captureTime.format(new Date(when)) : '';
-  const files = (mail.fileList ?? []).map(file => `${oneLine(file.name, 300)}${typeof file.size === 'number' ? ` (${file.size < 1024 * 1024 ? `${Math.max(1, Math.round(file.size / 1024))}KB` : `${(file.size / 1024 / 1024).toFixed(1)}MB`})` : ''}`);
-  const rows: [string, string][] = [['보낸 사람', escapeHtml(mailUserLabel(mail.users?.from))], ['받는 사람', people(mail.users?.to)], ['참조', people(mail.users?.cc)], ['날짜', escapeHtml(date)], ['첨부', files.map(escapeHtml).join('<br>')]];
-  const content = mail.body?.content ?? '';
-  const body = /html/i.test(mail.body?.mimeType ?? '') || /<\/?[a-z][\s\S]*>/i.test(content) ? content : textToHtml(content);
-  return '<!doctype html><html><head><meta charset="utf-8">'
-    + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src \'self\' data:; style-src \'unsafe-inline\'; font-src \'self\' data:">'
-    + '<style>html,body{margin:0;background:#fff}body{padding:24px 28px;color:#222;font:14px/1.6 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}'
-    + '.mybot-head{border-bottom:1px solid #ddd;padding-bottom:12px;margin-bottom:16px}.mybot-head h1{font-size:20px;line-height:1.4;margin:0 0 10px}'
-    + '.mybot-head table{border-collapse:collapse;font-size:13px}.mybot-head th{text-align:left;font-weight:600;color:#666;padding:2px 14px 2px 0;white-space:nowrap;vertical-align:top}.mybot-head td{color:#333;overflow-wrap:anywhere}'
-    + '.mybot-body{overflow-wrap:anywhere}.mybot-body img{max-width:100%;height:auto}</style></head><body>'
-    + `<div class="mybot-head"><h1>${escapeHtml(oneLine(mail.subject || '(제목 없음)', 500))}</h1><table>`
-    + rows.filter(([, value]) => value).map(([label, value]) => `<tr><th>${label}</th><td>${value}</td></tr>`).join('')
-    + `</table></div><div class="mybot-body">${body}</div></body></html>`;
 }
 
 /** Room title, or "DM: 이름" / "그룹: 가, 나" from participants other than me when the title is empty (dooray-cli ADR-066). */

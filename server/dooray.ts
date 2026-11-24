@@ -4,11 +4,12 @@ import { FeatureError, requireSession, route, type FeatureContext, type FeatureS
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { maskToolText } from './approvals.js';
 import {
-  MAX_CAPTURE_HEIGHT, clean, createDoorayTools, doorayChannelName, htmlToText, involvement, localIso, mailUserLabel, mentions, oneLine, spokenTime, taskLink, userLabel,
+  CAPTURE_START_HEIGHT, CAPTURE_WIDTH, MAIL_PANE, MAX_CAPTURE_HEIGHT, clean, createDoorayTools, doorayChannelName, htmlToText, involvement, localIso, mailUserLabel, mentions, oneLine, spokenTime, taskLink, userLabel,
   type DoorayAccountRef, type DoorayChannel, type DoorayComment, type DoorayEnvelope, type DoorayLog, type DoorayMailDetail, type DoorayMemberDetail, type DoorayPost, type DoorayProject, type DoorayRequestInit, type DoorayWebInit,
 } from './dooray-tools.js';
 import { DOORAY_DEFAULT_BASE_URL, DOORAY_MESSENGER_SCOPES, type DoorayAccountInfo, type DoorayMessengerScope, type DoorayStatus, type DoorayStreamStatus } from '../shared/dooray.js';
 import { withComputerPage } from './computer.js';
+import type { Page } from 'puppeteer-core';
 import { fillSavedLogin } from './logins.js';
 
 const TOKEN_KEY = 'dooray-token';
@@ -101,8 +102,8 @@ export interface DoorayOptions {
   web?: <T>(sessionId: string, path: string, signal: AbortSignal, init?: DoorayWebInit) => Promise<T>;
   /** Test seam for binary downloads (mail attachments). */
   webFile?: (sessionId: string, path: string, signal: AbortSignal, maxBytes: number) => Promise<Buffer>;
-  /** Test seam for rendering a page to PNG in the bot browser (dooray_mail_capture). */
-  webCapture?: (sessionId: string, html: string, signal: AbortSignal) => Promise<{ png: Buffer; truncated: boolean }>;
+  /** Test seam for capturing a mail as the Dooray web app shows it (dooray_mail_capture). */
+  mailCapture?: (sessionId: string, mailId: string, signal: AbortSignal) => Promise<{ png: Buffer; truncated: boolean }>;
 }
 export interface DoorayService extends FeatureService {
   poll(): Promise<number>;
@@ -564,41 +565,29 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   }
 
   /**
-   * PNG of `html` rendered in the bot's own browser on the Dooray origin (favicon document), inside a frame sandboxed
-   * without scripts so the mail markup cannot act on the Dooray session; same-origin images load with its cookies.
-   * Call after a webRequest in the same turn, which has signed the session in. Taller pages are cut at MAX_CAPTURE_HEIGHT.
+   * PNG of the mail exactly as the Dooray web app shows it: the bot's own browser opens the mail in the reading pane,
+   * grows the viewport until the pane no longer scrolls, and captures that pane (toolbar, subject, header, body,
+   * same-thread list). The window is put back to its normal size and the light page afterwards. Opening the mail
+   * there marks it read, like opening it yourself. Call after a webRequest in the same turn, which signs the session in.
    */
-  async function webCaptureRequest(sessionId: string, html: string, signal: AbortSignal): Promise<{ png: Buffer; truncated: boolean }> {
+  async function webMailCaptureRequest(sessionId: string, mailId: string, signal: AbortSignal): Promise<{ png: Buffer; truncated: boolean }> {
     const origin = accountRow()?.web_url;
     if (!origin) throw new FeatureError(409, '회사 두레이 주소가 없습니다.');
     const lightPage = `${origin}/favicon.ico`;
     return withComputerPage(context, sessionId, signal, async page => {
-      if (new URL(page.url()).origin !== origin) await page.goto(lightPage, { waitUntil: 'load', timeout: 45_000 }).catch(() => undefined);
-      if (new URL(page.url()).origin !== origin) throw new FeatureError(502, '봇 브라우저에서 두레이를 열지 못해 메일을 캡처하지 못했습니다.');
-      const frameId = `mybot-capture-${randomUUID()}`;
+      const normal = page.viewport() ?? { width: 1280, height: 800 };
       try {
-        const height = await page.evaluate(async (id: string, doc: string, max: number) => {
-          const frame = document.createElement('iframe');
-          frame.id = id;
-          frame.setAttribute('sandbox', 'allow-same-origin');
-          frame.style.cssText = 'position:absolute;left:0;top:0;width:900px;height:200px;border:0;background:#fff;z-index:2147483647';
-          const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
-          frame.srcdoc = doc;
-          document.body.append(frame);
-          // Images (same-origin only, by the page's own CSP) finish before load; a stuck one does not hold the capture forever.
-          await Promise.race([loaded, new Promise(resolve => setTimeout(resolve, 20_000))]);
-          const full = Math.ceil(frame.contentDocument?.documentElement.scrollHeight ?? 0);
-          frame.style.height = `${Math.max(1, Math.min(full, max))}px`;
-          return full;
-        }, frameId, html, MAX_CAPTURE_HEIGHT);
-        const frame = await page.$(`#${frameId}`);
-        if (!frame || height < 1) throw new FeatureError(502, '메일 화면을 그리지 못했습니다.');
-        const png = Buffer.from(await frame.screenshot({ type: 'png' }));
-        return { png, truncated: height > MAX_CAPTURE_HEIGHT };
+        await page.setViewport({ width: CAPTURE_WIDTH, height: CAPTURE_START_HEIGHT });
+        await page.goto(`${origin}/mail/mails/${encodeURIComponent(mailId)}`, { waitUntil: 'networkidle2', timeout: 45_000 }).catch(() => undefined);
+        if (new URL(page.url()).origin !== origin) throw new FeatureError(409, '봇 브라우저의 두레이 웹 로그인이 풀려 메일을 열지 못했습니다. 다시 시도하세요.');
+        if (!page.url().includes(mailId)) throw new FeatureError(404, '두레이 웹에서 이 메일을 열지 못했습니다. 지워졌거나 권한이 없을 수 있습니다.');
+        return await captureMailPane(page);
       } finally {
-        await page.evaluate((id: string) => document.getElementById(id)?.remove(), frameId).catch(() => undefined);
+        await page.setViewport(normal).catch(() => undefined);
+        // Leave the heavy mail web app, as webRequest does.
+        await page.goto(lightPage, { waitUntil: 'load', timeout: 45_000 }).catch(() => undefined);
       }
-    }, { url: lightPage });
+    });
   }
 
   async function pollOnce(signal: AbortSignal): Promise<number> {
@@ -755,7 +744,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     download: async (path, signal, maxBytes) => (await request<Buffer>(path, { download: maxBytes }, signal)).result,
     web: (sessionId, path, signal, init) => options.web ? options.web(sessionId, path, signal, init) : webRequest(sessionId, path, signal, init),
     webFile: (sessionId, path, signal, maxBytes) => options.webFile ? options.webFile(sessionId, path, signal, maxBytes) : webFileRequest(sessionId, path, signal, maxBytes),
-    webCapture: (sessionId, html, signal) => options.webCapture ? options.webCapture(sessionId, html, signal) : webCaptureRequest(sessionId, html, signal),
+    mailCapture: (sessionId, mailId, signal) => options.mailCapture ? options.mailCapture(sessionId, mailId, signal) : webMailCaptureRequest(sessionId, mailId, signal),
   });
   const alertsTool: LocalTool = {
     name: 'dooray_alerts', title: '두레이 알림 켜기/끄기', risk: 'write',
@@ -822,4 +811,37 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       await active?.catch(() => undefined);
     },
   };
+}
+
+/**
+ * The open mail's reading pane as a PNG, from a page already showing it at CAPTURE_WIDTH × CAPTURE_START_HEIGHT:
+ * waits for the body and its images, grows the viewport by whatever the pane's scroll areas hide (up to
+ * MAX_CAPTURE_HEIGHT), and clips the screenshot to the pane. The caller restores the viewport.
+ */
+export async function captureMailPane(page: Page): Promise<{ png: Buffer; truncated: boolean }> {
+  await page.waitForSelector(`${MAIL_PANE} [data-testid=ViewerHost]`, { timeout: 30_000 })
+    .catch(() => { throw new FeatureError(502, '두레이 메일 화면을 찾지 못했습니다. 두레이 웹 화면 구조가 바뀌었을 수 있습니다(비공식 경로).'); });
+  // Inline and same-thread images; a stuck one does not hold the capture forever.
+  await page.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => undefined);
+  const { top, hidden } = await page.$eval(MAIL_PANE, pane => ({
+    top: pane.getBoundingClientRect().top,
+    hidden: [pane, ...pane.querySelectorAll('*')]
+      .filter(item => item.scrollHeight > item.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(item).overflowY))
+      .reduce((sum, item) => sum + item.scrollHeight - item.clientHeight, 0),
+  }));
+  const full = CAPTURE_START_HEIGHT - top + hidden;
+  if (hidden > 0) {
+    await page.setViewport({ width: CAPTURE_WIDTH, height: Math.ceil(top + Math.min(full, MAX_CAPTURE_HEIGHT)) });
+    await page.waitForNetworkIdle({ idleTime: 300, timeout: 10_000 }).catch(() => undefined);
+  }
+  // The pane stretches to the window; end the image below the last content (wrappers that only stretch to the pane's
+  // bottom edge do not count), so a short mail is not followed by a blank page.
+  const box = await page.$eval(MAIL_PANE, pane => {
+    const rect = pane.getBoundingClientRect();
+    const end = Math.max(rect.top, ...[...pane.querySelectorAll('*')].map(item => ({ item, box: item.getBoundingClientRect() }))
+      .filter(({ item, box }) => box.height > 0 && (box.bottom < rect.bottom - 1 || item.childElementCount === 0)).map(({ box }) => box.bottom));
+    return { x: rect.left, y: rect.top, width: rect.width, height: Math.min(rect.height, end - rect.top + 16) };
+  });
+  const png = Buffer.from(await page.screenshot({ type: 'png', clip: { ...box, height: Math.min(box.height, MAX_CAPTURE_HEIGHT) } }));
+  return { png, truncated: full > MAX_CAPTURE_HEIGHT };
 }
