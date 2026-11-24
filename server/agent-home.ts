@@ -26,8 +26,10 @@ const HIDDEN_DIRS = new Set([
   'app-server-control', 'app-server-daemon', 'vendor_imports', 'sqlite', 'dictation-history', 'attachments', 'generated_images', 'test-fixtures', 'wt',
   'thread-writer-locks', 'process_manager', 'node_repl',
 ]);
-/** Folders directly under the user's home that hold keys; symlink targets there are refused. */
-const KEY_STORES = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.password-store', '.netrc', 'Library']);
+/** Folders directly under the user's home that hold keys or app/browser state (macOS Library, Windows AppData); symlink targets there are refused. */
+const KEY_STORES = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.password-store', '.netrc', 'library', 'appdata']);
+/** Windows and default macOS volumes compare paths case-insensitively; folding on win32 keeps a differently cased path from slipping past. */
+const fold = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value;
 const DATABASE = /\.(db|sqlite|sqlite3)$/i;
 const TRANSCRIPTS = new Set(['projects', 'sessions', 'archived_sessions']);
 
@@ -44,7 +46,7 @@ const SEARCH_MS = 8_000;
 /** SQLite sidecars, lock files and GJC's zero-byte rename placeholders carry nothing to read. */
 const NOISE = /-(shm|wal|journal)$|\.lock$|^\.gjc-exact-/;
 const visibleName = (name: string): boolean => Boolean(name) && !SECRET_NAME.test(name) && !HIDDEN_DIRS.has(name) && !NOISE.test(name);
-const inside = (root: string, target: string): boolean => target === root || target.startsWith(`${root}${path.sep}`);
+const inside = (root: string, target: string): boolean => fold(target) === fold(root) || fold(target).startsWith(fold(`${root}${path.sep}`));
 const clip = (text: string, max: number): string => text.length > max ? `${text.slice(0, max)}…` : text;
 /** Masks every string before serializing, so patterns match the file text rather than its JSON-escaped form. */
 const masked = (value: unknown): unknown => typeof value === 'string' ? redactTokenPatterns(value)
@@ -72,7 +74,7 @@ async function allowedTarget(root: string, real: string): Promise<boolean> {
   const home = await realpath(homedir()).catch(() => homedir());
   if (!inside(home, real) || real === home) return false;
   const segments = path.relative(home, real).split(path.sep);
-  return !KEY_STORES.has(segments[0]) && segments.every(visibleName);
+  return !KEY_STORES.has(segments[0].toLowerCase()) && segments.every(visibleName);
 }
 
 /** A database is readable only when none of its tables looks like credential storage. */
