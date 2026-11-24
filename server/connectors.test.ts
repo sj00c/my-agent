@@ -11,6 +11,7 @@ import { FeatureError, type FeatureContext } from './feature-context.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { deviceLogins } from './device-login.js';
 import { beginConnectorAuthorization, describeConnectorFailure, installConnectors, sanitizeConnectorTool, type ConnectorDeps } from './connectors.js';
 import type { SecretStorage } from './secrets.js';
 import { classifyConnectorTool, connectorCatalog, connectorCategories, connectorErrorMessages, type ConnectorConnectResult, type ConnectorInfo } from '../shared/connectors.js';
@@ -265,13 +266,13 @@ test('MCP config export never contains credentials and imports back to the same 
   const source = await connectorFixture(t);
   const headerSecret = 'synthetic-export-header-secret', clientSecret = 'synthetic-export-client-secret';
   assert.equal((await source.request('/api/connectors', 'POST', { name: 'Headers', transport: 'http', url: 'https://headers.example.test/mcp', auth: 'headers', headers: { Authorization: `Bearer ${headerSecret}` }, instructions: 'Use for reports.' })).status, 201);
-  assert.equal((await source.request('/api/connectors', 'POST', { catalogId: 'github', recipeId: 'oauth', clientId: 'synthetic-client', clientSecret })).status, 201);
+  assert.equal((await source.request('/api/connectors', 'POST', { catalogId: 'asana', recipeId: 'oauth', clientId: 'synthetic-client', clientSecret })).status, 201);
   assert.equal((await source.request('/api/connectors', 'POST', { name: 'Box', transport: 'stdio', auth: 'none', image: 'example/mcp:1', command: ['serve', '--stdio'], containerConsent: true })).status, 201);
   const exported = await source.request('/api/connectors/export');
   assert.equal(exported.status, 200);
   for (const secret of [headerSecret, clientSecret, 'synthetic-client']) assert.equal(exported.text.includes(secret), false);
   const config = JSON.parse(exported.text) as { mcpServers: Record<string, { headers?: unknown }> };
-  assert.deepEqual(Object.keys(config.mcpServers).sort(), ['Box', 'GitHub', 'Headers']);
+  assert.deepEqual(Object.keys(config.mcpServers).sort(), ['Asana', 'Box', 'Headers']);
   assert.equal(Object.values(config.mcpServers).some(server => server.headers !== undefined), false);
   const target = await connectorFixture(t);
   const preview = JSON.parse((await target.request('/api/connectors/import', 'POST', { config })).text) as { items: { name: string; action: string; reason?: string }[] };
@@ -423,6 +424,64 @@ test('this Mac\'s GitHub CLI login is imported only with explicit consent and ne
   assert.equal((await request(`/api/connectors/${id}/preset`, 'PUT', { preset: 'admin' })).status, 400);
   const custom = JSON.parse((await request(`/api/connectors/${id}`, 'PATCH', { tool: 'merge_pull_request', enabled: false })).text) as ConnectorInfo;
   assert.equal(custom.preset, null);
+});
+
+test('GitHub code login: the server polls the device grant, keeps the token, and connects only the approved recipe', async t => {
+  const token = 'gho_synthetic_device_token_not_real';
+  const calls: string[] = [];
+  let polls = 0;
+  const deviceFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const form = new URLSearchParams(String(init?.body));
+    calls.push(`${String(url)} ${form.get('client_id')} ${form.get('grant_type') ?? form.get('scope')}`);
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (String(url).endsWith('/login/device/code')) return json({ device_code: 'synthetic-device-code', user_code: 'ABCD-1234', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 0.01 });
+    polls++;
+    return json(polls === 1 ? { error: 'authorization_pending' } : polls === 2 ? { error: 'slow_down', interval: 0.01 } : { access_token: token, token_type: 'bearer', scope: 'repo,read:org' });
+  }) as typeof fetch;
+  const { values, base, request } = await connectorFixture(t, {
+    devices: deviceLogins(deviceFetch),
+    fetch: async (_url, init) => new Response(JSON.stringify(new Headers(init?.headers).get('authorization') === `Bearer ${token}` ? { login: 'synthetic-octo' } : {}), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  });
+  assert.equal((await request('/api/connectors/device', 'POST', { catalogId: 'github', recipeId: 'pat' })).status, 400);
+  const started = JSON.parse((await request('/api/connectors/device', 'POST', { catalogId: 'github', recipeId: 'login' })).text) as { flowId: string; userCode: string; verificationUri: string };
+  assert.deepEqual([started.userCode, started.verificationUri], ['ABCD-1234', 'https://github.com/login/device']);
+  const body = { catalogId: 'github', recipeId: 'login', url: `${base}/synthetic-github`, transport: 'http', auth: 'headers', source: 'device', flowId: started.flowId, hostConsent: true };
+  assert.equal((await request('/api/connectors/connect', 'POST', body)).status, 409, 'not approved yet');
+  let status = '';
+  for (let tries = 0; tries < 200 && status !== 'authorized'; tries++) {
+    const read = await request(`/api/connectors/device/${started.flowId}`);
+    assert.equal(read.text.includes(token), false, 'status never carries the token');
+    status = (JSON.parse(read.text) as { status: string }).status;
+    if (status === 'pending') await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(status, 'authorized');
+  assert.ok(calls.every(call => call.includes(' Ov23li5mtjPzObxDB2vP ')), 'My-bot client ID only');
+  assert.ok(calls[0].endsWith('repo read:org'));
+  assert.equal((await request('/api/connectors/connect', 'POST', { ...body, catalogId: 'github', recipeId: 'pat', source: 'device' })).status, 400, 'flow is bound to the device recipe');
+  const connected = await request('/api/connectors/connect', 'POST', body);
+  assert.equal(connected.status, 200);
+  assert.equal(connected.text.includes(token), false);
+  const result = JSON.parse(connected.text) as ConnectorConnectResult;
+  assert.equal(result.status, 'connected');
+  assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: `Bearer ${token}` } });
+  assert.deepEqual([result.connector.accounts[0].identity, result.connector.preset], ['synthetic-octo', 'write']);
+  assert.equal((await request('/api/connectors/connect', 'POST', { ...body, accountId: result.accountId, connectorId: result.connector.id })).status, 409, 'a token is taken once');
+});
+
+test('device login reports denial and expiry in plain language', async () => {
+  const replies = [{ error: 'access_denied' }, { error: 'expired_token' }];
+  const devices = deviceLogins((async (url: string | URL | Request) => new Response(JSON.stringify(String(url).endsWith('/code')
+    ? { device_code: 'd', user_code: 'WXYZ-0000', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 0.01 }
+    : replies.shift()), { headers: { 'Content-Type': 'application/json' } })) as typeof fetch);
+  const client = connectorCatalog.find(entry => entry.id === 'github')!.recipes.find(recipe => recipe.id === 'login')!.device!;
+  for (const expected of ['denied', 'expired']) {
+    const { flowId } = await devices.start(client, 'github/login');
+    let status = devices.status(flowId);
+    for (let tries = 0; tries < 200 && status.status === 'pending'; tries++) { await new Promise(resolve => setTimeout(resolve, 10)); status = devices.status(flowId); }
+    assert.equal(status.status, expected);
+    assert.match(status.message ?? '', /[가-힣]/);
+    assert.throws(() => devices.take(flowId, 'github/login'), /로그인/);
+  }
 });
 
 test('existing connectors keep their tool switches until the user applies a preset', async t => {

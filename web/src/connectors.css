@@ -148,3 +148,7 @@
 .connector-secret-env select { flex: 1 1 160px; min-width: 0; }
 .connector-chat-card { margin: 8px 0; border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
 @media (max-width: 600px) { .connector-card { padding: 12px 14px; } .catalog-facts { grid-template-columns: 1fr; } .connector-presets { grid-template-columns: 1fr; } }
+/* Device-code login: the code is the one thing to read, so it is large and spaced like the provider's input boxes. */
+.connect-device { display: grid; gap: 8px; }
+.connect-device .connector-copy code { font-size: 22px; font-weight: 600; letter-spacing: 0.12em; }
+.connect-device .connect-status > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }

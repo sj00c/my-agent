@@ -15,6 +15,7 @@ import { FeatureError, listedTool, requireSession, route, type FeatureContext, t
 import { z } from 'zod';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { ghCliStatus, ghCliToken } from './gh-cli.js';
+import { deviceLogins, type DeviceLogins } from './device-login.js';
 import { maskToolText } from './approvals.js';
 import { HostProcessTransport, hostCommandInput, isSecretEnv, loginShellPath, resolveExecutable } from './host-mcp.js';
 import { clearStaleStages, stageLimit, stageWorkspaceFiles, workspaceMount, writesFiles } from './workspace-files.js';
@@ -122,6 +123,8 @@ export interface ConnectorDeps {
   ghToken?: () => Promise<string>;
   /** Used only to look up the connected account's public name. */
   fetch?: typeof fetch;
+  /** Device-code logins of catalog recipes with a `device` client. */
+  devices?: DeviceLogins;
   /** Login-shell PATH for host connectors; production asks the user's shell once. */
   hostPath?: () => Promise<string>;
   /** OAuth callback for logins started by bot tools; defaults to this server's loopback port. */
@@ -1049,6 +1052,23 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   app.get('/api/connectors/catalog', route((_req, res) => {
     res.set('Cache-Control', 'no-store').json({ entries: connectorCatalog, status: connectorCatalog.map(entry => catalogStatus(entry.id)) });
   }));
+  const devices = deps.devices ?? deviceLogins();
+  const deviceKey = (catalogId: string, recipeId: string) => `${catalogId}/${recipeId}`;
+  /** Starts a device-code login for a catalog recipe; the browser shows the code, the token stays here. */
+  app.post('/api/connectors/device', route(async (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const target = body.connectorId ? row(String(body.connectorId)) : undefined;
+    const found = target ? catalogRecipe(target.catalog_id, target.recipe_id) : catalogRecipe(String(body.catalogId ?? ''), String(body.recipeId ?? ''));
+    if (!found?.recipe.device) throw new FeatureError(400, '이 연결은 코드 로그인을 지원하지 않습니다.');
+    res.set('Cache-Control', 'no-store').json(await devices.start(found.recipe.device, deviceKey(found.entry.id, found.recipe.id)));
+  }));
+  app.get('/api/connectors/device/:flowId', route((req, res) => {
+    res.set('Cache-Control', 'no-store').json(devices.status(String(req.params.flowId)));
+  }));
+  app.delete('/api/connectors/device/:flowId', route((req, res) => {
+    devices.cancel(String(req.params.flowId));
+    res.status(204).end();
+  }));
   app.get('/api/connectors/github-cli', route(async (_req, res) => {
     const status = await (deps.ghStatus ?? ghCliStatus)().catch(() => null);
     res.set('Cache-Control', 'no-store').json({ available: Boolean(status), account: status?.account ?? null, scopes: status?.scopes ?? [] } satisfies GitHubCliStatus);
@@ -1068,7 +1088,10 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     let credentials: Credentials;
     if (recipe.auth === 'headers') {
       let token: string;
-      if (body.source === 'gh-cli') {
+      if (body.source === 'device') {
+        if (!recipe.device || typeof body.flowId !== 'string') throw new FeatureError(400, '코드 로그인을 먼저 마치세요.');
+        token = devices.take(body.flowId, deviceKey(entry.id, recipe.id));
+      } else if (body.source === 'gh-cli') {
         if (recipe.cliImport !== 'gh') throw new FeatureError(400, '이 Mac의 GitHub 로그인은 GitHub 연결에서만 쓸 수 있습니다.');
         if (body.confirmed !== true) throw new FeatureError(400, '이 Mac의 GitHub 로그인을 가져오려면 명시적으로 동의해야 합니다.');
         const destination = new URL(target?.url ?? (typeof body.url === 'string' ? body.url : recipe.url));
@@ -1454,6 +1477,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const recipe = item.catalog_id ? catalogRecipe(item.catalog_id, item.recipe_id)?.recipe : undefined;
     if (item.auth === 'headers' && !first.credentials) {
       addCard(call.sessionId, item.id, first.id, 'credential');
+      if (recipe?.device) return { status: 'needs-credential', needs: 'login', instruction: '채팅에 나타난 연결 카드에서 사용자가 "로그인"을 누르고, 열린 페이지에 카드의 코드를 입력해 승인하면 됩니다. 토큰이나 앱을 만들 필요가 없습니다. 끝나면 다음 메시지부터 도구를 쓸 수 있습니다.' };
       return { status: 'needs-credential', needs: 'credential', ...(recipe?.token ? { tokenGuide: recipe.token.url } : {}), instruction: '채팅에 나타난 연결 카드에 사용자가 토큰을 직접 입력해야 합니다. 토큰을 채팅에 붙여넣으라고 요청하지 마세요. 입력이 끝나면 다음 메시지부터 도구를 쓸 수 있습니다.' };
     }
     if (item.auth === 'oauth' && recipe?.registration === 'user-client' && !first.credentials) {

@@ -3,7 +3,7 @@ import {
   connectMethod, connectorCatalog, connectorCategories, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit, formatCommandLine, hostConnectorTemplates, isLoopbackUrl, presetAllows,
   toolAccessLabels, toolPresetDescriptions, toolPresetLabels, toolPresets,
   type ConnectMethod, type ConnectorAccount, type ConnectorCatalogEntry, type ConnectorCatalogStatus, type ConnectorCategory, type ConnectorChatCard, type ConnectorConnectResult,
-  type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo, type ConnectorRecipe, type GitHubCliStatus, type SecretInfo, type ToolAccess, type ToolPreset,
+  type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo, type ConnectorRecipe, type DeviceLoginStart, type DeviceLoginStatus, type GitHubCliStatus, type SecretInfo, type ToolAccess, type ToolPreset,
 } from '../../shared/connectors';
 import { PluginsPanel } from './PluginsPanel';
 import { Icon } from './Icon';
@@ -157,6 +157,52 @@ function FlowStatus({ flow, onCancel, onRetry, retryLabel = '다시 시도' }: {
   return null;
 }
 
+/**
+ * Device-code login (e.g. GitHub): shows a short code, copies it and opens the provider's page; the server polls for
+ * approval and keeps the token, so this side only hands the flow ID to the connect call.
+ */
+function DeviceLogin({ name, target, disabled, onApproved }: { name: string; target: Record<string, unknown>; disabled?: boolean; onApproved(flowId: string): void }) {
+  type State = { phase: 'idle' } | { phase: 'starting' } | { phase: 'code'; start: DeviceLoginStart; copied: boolean } | { phase: 'failed'; message: string };
+  const [state, setState] = useState<State>({ phase: 'idle' });
+  const flowId = state.phase === 'code' ? state.start.flowId : null;
+  useEffect(() => {
+    if (!flowId) return;
+    let stopped = false;
+    const timer = setInterval(() => void request<DeviceLoginStatus>(`/api/connectors/device/${encodeURIComponent(flowId)}`).then(result => {
+      if (stopped || result.status === 'pending') return;
+      stopped = true; clearInterval(timer);
+      if (result.status === 'authorized') { setState({ phase: 'idle' }); onApproved(flowId); }
+      else setState({ phase: 'failed', message: result.message ?? '로그인하지 못했습니다. 다시 시도하세요.' });
+    }).catch(() => undefined), 2000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [flowId, onApproved]);
+  const begin = async () => {
+    setState({ phase: 'starting' });
+    try {
+      const start = await request<DeviceLoginStart>('/api/connectors/device', 'POST', target);
+      const copied = await navigator.clipboard.writeText(start.userCode).then(() => true, () => false);
+      window.open(start.verificationUri, '_blank', 'noopener,noreferrer');
+      setState({ phase: 'code', start, copied });
+    } catch (error) { setState({ phase: 'failed', message: error instanceof Error ? error.message : '로그인을 시작하지 못했습니다.' }); }
+  };
+  const stop = () => {
+    if (flowId) void request(`/api/connectors/device/${encodeURIComponent(flowId)}`, 'DELETE').catch(() => undefined);
+    setState({ phase: 'idle' });
+  };
+  if (state.phase === 'code') return <div className="connect-device" role="status">
+    <span className="connect-step-title">{name} 페이지에 이 코드를 입력하세요</span>
+    <CopyField value={state.start.userCode} />
+    <small>{state.copied ? '코드를 복사해 두었습니다. 열린 페이지에 붙여넣고 승인(Authorize)을 누르면 자동으로 이어집니다.' : '열린 페이지에 코드를 입력하고 승인(Authorize)을 누르면 자동으로 이어집니다.'}</small>
+    <div className="connect-status waiting"><Icon name="loading" size={18} /><span>승인을 기다리는 중… 페이지가 열리지 않았다면 <a href={state.start.verificationUri} target="_blank" rel="noopener noreferrer">{state.start.verificationUri}</a></span><button type="button" onClick={stop}>취소</button></div>
+  </div>;
+  return <>
+    {state.phase === 'failed' && <p className="connector-error" role="alert">{state.message}</p>}
+    <button type="button" className="gk-primary connect-primary" disabled={disabled || state.phase === 'starting'} onClick={() => void begin()}>
+      {state.phase === 'starting' ? <><Icon name="loading" size={16} />코드를 받는 중…</> : state.phase === 'failed' ? '다시 로그인' : `${name} 계정으로 로그인`}
+    </button>
+  </>;
+}
+
 export function CopyField({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
   return <div className="connector-copy"><code>{value}</code><button type="button" onClick={() => void navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}><Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? '복사됨' : '복사'}</button></div>;
@@ -250,6 +296,12 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
       : base;
     void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', body)).then(() => setToken(''));
   };
+  const recipeId = choice?.recipe.id;
+  const connectTarget = useMemo<Record<string, unknown>>(() => target ? { connectorId: target.connectorId } : { catalogId: entry.id, recipeId }, [target?.connectorId, entry.id, recipeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const device = choice?.method === 'login' && choice.recipe.device ? choice.recipe : undefined;
+  const deviceApproved = useCallback((flowId: string) => {
+    void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', { ...connectTarget, sessionId, source: 'device', flowId }));
+  }, [start, connectTarget, sessionId]);
   const working = flow.phase === 'working' || flow.phase === 'waiting';
   const ready = choice && (choice.method === 'login' || (choice.method === 'cli' && consent) || (choice.method === 'token' && tokenReady(token)) || (choice.method === 'advanced' && clientId.trim().length > 0));
   if (flow.phase === 'done') {
@@ -308,7 +360,8 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
           </li>
         </ol>}
         <FlowStatus flow={flow} onCancel={() => void cancel()} onRetry={() => setFlow({ phase: 'idle' })} />
-        {flow.phase !== 'waiting' && flow.phase !== 'failed' && <button type="submit" className="gk-primary connect-primary" disabled={!ready || working}>
+        {device && flow.phase === 'idle' && <DeviceLogin name={entry.name} target={connectTarget} onApproved={deviceApproved} />}
+        {!device && flow.phase !== 'waiting' && flow.phase !== 'failed' && <button type="submit" className="gk-primary connect-primary" disabled={!ready || working}>
           {flow.phase === 'working' ? <><Icon name="loading" size={16} />연결하는 중…</> : choice.method === 'login' || choice.method === 'advanced' ? `${entry.name} 계정으로 로그인` : choice.method === 'cli' ? 'GitHub 로그인으로 연결' : '연결'}
         </button>}
         {flow.phase === 'failed' && flow.kind === 'auth' && choice.method === 'token' && recipe.token && <p className="connector-help">토큰을 다시 만들 때 위 단계의 권한을 모두 골랐는지 확인하세요.</p>}
@@ -714,10 +767,12 @@ function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorC
     }
     setToken('');
   });
+  const deviceTarget = useMemo(() => ({ connectorId: card.connectorId }), [card.connectorId]);
+  const deviceApproved = useCallback((flowId: string) => void run(() => request('/api/connectors/connect', 'POST', { connectorId: card.connectorId, accountId: card.accountId, source: 'device', flowId, sessionId })), [card.connectorId, card.accountId, sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
   return <section className="connector-card connector-chat-card" aria-label={`${card.name} 연결`}>
     <div className="connector-installed-row">
       <ServiceTile entry={connectorCatalog.find(entry => entry.id === card.catalogId)} name={card.name} small />
-      <div className="connector-installed-text"><strong>{card.needs === 'login' ? `${card.name} 로그인이 필요합니다` : `${card.name} 자격 증명이 필요합니다`}</strong><small>봇이 추가한 연결입니다. 마치면 다음 메시지부터 봇이 이 도구를 쓸 수 있습니다.</small></div>
+      <div className="connector-installed-text"><strong>{card.needs === 'login' || recipe?.device ? `${card.name} 로그인이 필요합니다` : `${card.name} 자격 증명이 필요합니다`}</strong><small>봇이 추가한 연결입니다. 마치면 다음 메시지부터 봇이 이 도구를 쓸 수 있습니다.</small></div>
       <button type="button" className="gk-icon-button" aria-label="닫기" title="닫기" onClick={() => void run(() => request(`/api/connectors/chat/${card.connectorId}?sessionId=${encodeURIComponent(sessionId)}`, 'DELETE'))}><Icon name="close" size={14} /></button>
     </div>
     {card.status === 'error' && card.message && <p className="connector-help connector-detail">{card.message}</p>}
@@ -726,7 +781,8 @@ function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorC
         : <button type="button" className="gk-primary" disabled={busy} onClick={restartLogin}>로그인 시작</button>}
       <small className="connector-help">로그인 페이지 주소가 예상한 서비스인지 확인한 뒤 진행하세요.</small>
     </div>}
-    {card.needs === 'credential' && (card.auth === 'headers' ? <form className="connect-body" onSubmit={event => { event.preventDefault(); if (tokenReady(token)) saveToken(); }}>
+    {card.needs === 'credential' && recipe?.device && <div className="connect-body"><DeviceLogin name={card.name} target={deviceTarget} disabled={busy} onApproved={deviceApproved} /></div>}
+    {card.needs === 'credential' && !recipe?.device && (card.auth === 'headers' ? <form className="connect-body" onSubmit={event => { event.preventDefault(); if (tokenReady(token)) saveToken(); }}>
       {recipe ? <TokenInput recipe={recipe} value={token} onChange={setToken} /> : <>
         <label>헤더 이름<input value={headerName} onChange={event => setHeaderName(event.target.value)} autoComplete="off" /></label>
         <label>헤더 값<input type="password" value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer your-token" autoComplete="new-password" /></label>

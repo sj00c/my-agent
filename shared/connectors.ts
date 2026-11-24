@@ -200,6 +200,8 @@ export interface ConnectorRecipe {
   headerPrefix?: string;
   /** headers: this Mac's GitHub CLI login can supply the token, with explicit consent. */
   cliImport?: 'gh';
+  /** headers: the token comes from a device-code login against My-bot's own public OAuth client (nothing to register). */
+  device?: ConnectorDeviceClient;
   token?: ConnectorTokenGuide;
   client?: ConnectorClientGuide;
   setup: string;
@@ -223,9 +225,15 @@ export interface ConnectorCatalogEntry {
 /** Easiest first: browser login, this Mac's CLI login, pasted token, then your own OAuth app. */
 export type ConnectMethod = 'login' | 'cli' | 'token' | 'advanced';
 export function connectMethod(recipe: ConnectorRecipe): Exclude<ConnectMethod, 'cli'> {
+  if (recipe.device) return 'login';
   if (recipe.auth === 'headers') return 'token';
   return recipe.registration === 'user-client' ? 'advanced' : 'login';
 }
+/** OAuth 2.0 device authorization grant (RFC 8628) with a public client: no secret and no callback. */
+export interface ConnectorDeviceClient { clientId: string; scope: string; codeUrl: string; tokenUrl: string }
+/** A started device login: the user enters `userCode` at `verificationUri`. */
+export interface DeviceLoginStart { flowId: string; userCode: string; verificationUri: string; expiresAt: string }
+export interface DeviceLoginStatus { status: 'pending' | 'authorized' | 'expired' | 'denied' | 'error'; message?: string }
 /** GitHub CLI login on this Mac; the token itself is never reported. */
 export interface GitHubCliStatus { available: boolean; account: string | null; scopes: string[] }
 /** Result of the one-step connect action. */
@@ -281,9 +289,14 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     id: 'github', name: 'GitHub', publisher: 'GitHub', category: 'code', keywords: ['git', 'repository', 'issues', 'pull request', '깃허브'],
     description: '저장소, 이슈, 풀 리퀘스트, Actions를 대화로 확인하고 처리합니다.',
     docsUrl: 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server',
-    provenance: 'GitHub Docs와 github/github-mcp-server docs/remote-server.md: URL https://api.githubcopilot.com/mcp/, PAT 헤더 또는 OAuth. host-integration.md: OAuth는 호스트 앱이 GitHub App/OAuth App을 등록해야 함.',
+    provenance: 'GitHub Docs와 github/github-mcp-server docs/remote-server.md: URL https://api.githubcopilot.com/mcp/, Authorization: Bearer 토큰(PAT 또는 OAuth 토큰). host-integration.md: OAuth는 호스트 앱이 OAuth App을 등록해야 함 → My-bot OAuth App(디바이스 플로)으로 등록. GitHub Docs "Authorizing OAuth apps" › Device flow.',
     verifiedAt, recommendedPreset: 'write',
     recipes: [
+      {
+        id: 'login', label: 'GitHub 로그인', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ',
+        device: { clientId: 'Ov23li5mtjPzObxDB2vP', scope: 'repo read:org', codeUrl: 'https://github.com/login/device/code', tokenUrl: 'https://github.com/login/oauth/access_token' },
+        setup: 'GitHub 페이지에서 화면의 코드 8자리를 입력하고 승인하면 연결됩니다. 토큰이나 앱을 만들 필요가 없습니다.',
+      },
       {
         id: 'pat', label: '개인 액세스 토큰(PAT)', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', cliImport: 'gh',
         setup: '저장소마다 권한을 고를 수 있는 fine-grained 토큰을 권장합니다.',
@@ -294,19 +307,6 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
             'Repository access에서 봇이 다룰 저장소만 고릅니다(Only select repositories).',
             'Permissions에서 Issues와 Pull requests는 "Read and write", Contents는 "Read-only"로 설정합니다. Metadata는 자동으로 읽기 권한이 붙습니다.',
             'Generate token을 누르고 github_pat_로 시작하는 토큰을 복사합니다. 토큰은 한 번만 보입니다.',
-          ],
-        },
-      },
-      {
-        id: 'oauth', label: '내 GitHub OAuth App', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'oauth', registration: 'user-client', issuer: 'https://github.com/login/oauth',
-        setup: 'GitHub는 앱 자동 등록을 지원하지 않아, 직접 만든 OAuth App이 필요합니다.',
-        client: {
-          url: 'https://github.com/settings/applications/new', urlLabel: 'GitHub OAuth App 만들기',
-          steps: [
-            'Application name에 "My-bot", Homepage URL에 http://127.0.0.1 을 입력합니다.',
-            'Authorization callback URL에 아래 콜백 주소를 그대로 붙여넣습니다.',
-            'Register application을 누른 뒤 Client ID를 복사하고, "Generate a new client secret"으로 비밀 값을 만들어 복사합니다.',
-            '아래 칸에 붙여넣고 연결을 누르면 GitHub 로그인 창이 열립니다.',
           ],
         },
       },
