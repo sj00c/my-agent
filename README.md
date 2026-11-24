@@ -151,7 +151,7 @@ Windows를 다시 시작하고 Docker Desktop을 한 번 켜서 약관에 동의
 
 ```powershell
 # 비공개 저장소라 git clone 때 GitHub 로그인 창이 뜸
-git clone -b dev https://github.com/sj00c/my-agent.git $HOME\my-agent
+git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
 # 빌드용 Python을 경로로 지정: Windows의 `python` 스토어 별칭이 새로 깐 Python을 가릴 수 있음
 $env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
@@ -329,7 +329,7 @@ Restart Windows, start Docker Desktop once and accept its terms, then in a new P
 
 ```powershell
 # The repository is private: git clone opens a GitHub sign-in window
-git clone -b dev https://github.com/sj00c/my-agent.git $HOME\my-agent
+git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
 # Python for the build, by path: Windows' `python` Store alias can shadow a fresh install
 $env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
