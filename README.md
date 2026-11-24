@@ -125,18 +125,43 @@ API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
 | 빌드 결과 | `dist\native\My-bot-win32-x64` 폴더 앱 (Python·봇 이미지 포함) | `dist/native/My-bot-darwin-<arch>/My-bot.app` |
 | 실행 조건 | 폴더만 있으면 실행 (Node.js·Python 불필요) | 저장소 폴더와 Node.js 필요 |
 
-#### Windows
+#### Windows (빈 PC부터)
 
-필요: Git, Node.js 22.18+, Python 3 + pip, Docker Desktop(실행 중)
+**PowerShell**에서 실행합니다(cmd 아님). 먼저 My-bot을 트레이까지 완전히 종료하세요. 켜져 있으면 `dist` 파일이 잠깁니다. `.git`이 없는 폴더(복사하거나 내려받은 빌드)는 그 자리에서 업데이트할 수 없으니 새로 클론합니다.
 
 ```powershell
-git clone https://github.com/sj00c/my-agent.git
-cd my-agent
+# 1) npm.ps1·서명된 모듈 실행 허용 (새 Windows는 스크립트를 전부 막음)
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+
+# 2) winget — `winget --version`이 실패할 때만 (Microsoft 공식 복구 방법)
+Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
+Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
+Repair-WinGetPackageManager -Latest -Force
+
+# 3) 빌드 도구와 Docker (Docker Desktop·WSL은 관리자 확인 창에서 "예")
+$w = '--accept-package-agreements', '--accept-source-agreements'
+winget install -e --id Git.Git @w
+winget install -e --id OpenJS.NodeJS.LTS @w
+winget install -e --id Python.Python.3.12 @w
+wsl --install --no-distribution
+winget install -e --id Docker.DockerDesktop @w
+```
+
+Windows를 다시 시작하고 Docker Desktop을 한 번 켜서 약관에 동의한 뒤, 새 PowerShell에서:
+
+```powershell
+# 비공개 저장소라 git clone 때 GitHub 로그인 창이 뜸
+git clone -b dev https://github.com/sj00c/my-agent.git $HOME\my-agent
+cd $HOME\my-agent
+# 빌드용 Python을 경로로 지정: Windows의 `python` 스토어 별칭이 새로 깐 Python을 가릴 수 있음
+$env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
 # deb.debian.org가 막힌 네트워크: $env:AGENT_DESK_APT_MIRROR = "ftp.kr.debian.org"
 npm ci
 npm run desktop:package:win:full
 .\dist\native\My-bot-win32-x64\My-bot.exe
 ```
+
+나중에 같은 폴더에서 업데이트: `git pull --ff-only`, `npm ci`, `npm run desktop:package:win:full`.
 
 - 처음 실행하면 Docker Desktop 시작, 봇 이미지 불러오기, Claude Code 설치를 앱이 자동으로 진행합니다.
 - 이후 Claude 또는 ChatGPT 계정으로 로그인합니다.
@@ -278,20 +303,45 @@ The repository holds the Windows and macOS code (about 6 MB). `npm ci` and the b
 | Build output | `dist\native\My-bot-win32-x64` folder app (Python and bot images included) | `dist/native/My-bot-darwin-<arch>/My-bot.app` |
 | Runs with | The folder alone (no Node.js or Python) | The repository folder and Node.js |
 
-#### Windows
+#### Windows (from a bare PC)
 
-Requires: Git, Node.js 22.18+, Python 3 + pip, Docker Desktop (running)
+Run in **PowerShell** (not cmd). Quit My-bot first (tray included); a running app locks the files in `dist`. A folder without `.git` (a copied or downloaded build) cannot be updated in place; clone fresh.
 
 ```powershell
-git clone https://github.com/sj00c/my-agent.git
-cd my-agent
+# 1) Allow npm.ps1 and signed modules (a fresh Windows blocks all scripts)
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
+
+# 2) winget, only if `winget --version` fails (Microsoft's documented repair route)
+Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
+Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
+Repair-WinGetPackageManager -Latest -Force
+
+# 3) Build tools and Docker (Docker Desktop and WSL ask for administrator approval)
+$w = '--accept-package-agreements', '--accept-source-agreements'
+winget install -e --id Git.Git @w
+winget install -e --id OpenJS.NodeJS.LTS @w
+winget install -e --id Python.Python.3.12 @w
+wsl --install --no-distribution
+winget install -e --id Docker.DockerDesktop @w
+```
+
+Restart Windows, start Docker Desktop once and accept its terms, then in a new PowerShell:
+
+```powershell
+# The repository is private: git clone opens a GitHub sign-in window
+git clone -b dev https://github.com/sj00c/my-agent.git $HOME\my-agent
+cd $HOME\my-agent
+# Python for the build, by path: Windows' `python` Store alias can shadow a fresh install
+$env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
 # Network blocking deb.debian.org: $env:AGENT_DESK_APT_MIRROR = "ftp.kr.debian.org"
 npm ci
 npm run desktop:package:win:full
 .\dist\native\My-bot-win32-x64\My-bot.exe
 ```
 
-- On first start the app starts Docker Desktop, loads the bot images and installs Claude Code by itself.
+Later updates in the same folder: `git pull --ff-only`, `npm ci`, `npm run desktop:package:win:full`.
+
+- On first start the app starts Docker Desktop, loads the bot images and installs Claude Code by itself (Claude Code through winget; without winget the setup item links Anthropic's installer).
 - Then sign in with a Claude or ChatGPT account.
 
 To deploy to another PC, copy the `dist\native\My-bot-win32-x64` folder and run `My-bot.exe`; that PC needs no Git, Node.js or Python. Without WSL or Docker Desktop, install them from Settings › 준비 상태 › 한 번에 준비 in the app (one administrator prompt, one restart).
