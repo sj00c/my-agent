@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ciState, devChannel, githubSlug, pullDev, run, type Run } from './dev-updates.js';
+import { ciState, devChannel, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
 
 const git = (cwd: string, ...args: string[]) => run('git', args, cwd).then(out => out.trim());
 
@@ -86,7 +86,7 @@ test('a pushed dev commit is offered only after its CI passes, then fast-forward
   assert.equal(channel.ci, 'success');
   assert.equal(channel.blocked, undefined);
 
-  await pullDev(app, channel.remote!, exec);
+  await pullChannel(app, channel.remote!, exec);
   assert.equal(await git(app, 'rev-parse', 'HEAD'), pushed);
   channel = (await devChannel(app, { run: exec }))!;
   assert.equal(channel.behind, 0);
@@ -115,9 +115,9 @@ test('uncommitted edits, diverged history and other branches block or narrow the
   channel = (await devChannel(app, { run: exec }))!;
   assert.equal(channel.ahead, 1);
   assert.match(channel.blocked ?? '', /갈라졌습니다/);
-  await assert.rejects(pullDev(app, channel.remote!, exec));
+  await assert.rejects(pullChannel(app, channel.remote!, exec));
 
-  // On a feature branch the app does not follow dev; an unpushed commit has no CI.
+  // On a feature branch the app follows nothing; an unpushed commit has no CI.
   await git(app, 'switch', '--quiet', '-c', 'feature');
   channel = (await devChannel(app, { run: exec }))!;
   assert.equal(channel.following, false);
@@ -125,6 +125,24 @@ test('uncommitted edits, diverged history and other branches block or narrow the
   assert.equal(channel.target?.subject, 'local only');
   assert.equal(channel.ci, 'none');
   assert.equal(channel.blocked, undefined);
+});
+
+test('a main checkout follows origin/main: dev pushes are not offered until they are merged to main', async t => {
+  const { app, developer, push } = await repos(t);
+  const ci = new Map<string, { status: string; conclusion?: string }[]>();
+  const exec = fakeRun(ci);
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
+  await git(app, 'fetch', '--quiet', 'origin', 'main:main');
+  await git(app, 'switch', '--quiet', 'main');
+  const pushed = await push('a.txt', '2\n', 'dev only');
+  ci.set(pushed, [{ status: 'completed', conclusion: 'success' }]);
+  let channel = (await devChannel(app, { run: exec }))!;
+  assert.deepEqual([channel.following, channel.branch, channel.behind], [true, 'main', 0]);
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.deepEqual([channel.behind, channel.target?.sha, channel.ci], [1, pushed, 'success']);
+  await pullChannel(app, channel.remote!, exec);
+  assert.equal(await git(app, 'rev-parse', 'HEAD'), pushed);
 });
 
 test('a folder that is not a git checkout has no dev channel', async t => {

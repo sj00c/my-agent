@@ -13,7 +13,7 @@ export function updateShown(status: LocalUpdateStatus | null): boolean {
 
 /**
  * One header button, shown only when there is an update: pressing it pulls (fast-forward), builds and restarts into the new
- * build, waiting for busy bots. What changed lives in the dev history on GitHub, not here.
+ * build, waiting for busy bots. What changed lives in the followed branch's history on GitHub, not here.
  */
 export function UpdateIndicator() {
   const [status, setStatus] = useState<LocalUpdateStatus | null>(null);

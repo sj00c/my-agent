@@ -5,7 +5,7 @@ import { defaultPreferences, isValidTimezone, notificationTones, shortcutKey, sh
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { isPackagedApp, resourceRoot } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, writeStamp } from './build-fingerprint.js';
-import { DEV_BRANCH, devChannel, pullDev, type Run } from './dev-updates.js';
+import { devChannel, pullChannel, type Run } from './dev-updates.js';
 
 const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
@@ -60,7 +60,7 @@ function validate(value: unknown): Preferences {
 }
 
 export interface PreferencesOptions {
-  /** How often the checkout is compared with origin/dev and GitHub CI (unset or 0: only on request). */
+  /** How often the checkout is compared with its origin branch and GitHub CI (unset or 0: only on request). */
   updateIntervalMs?: number;
   /** Test seam for git/gh. */
   run?: Run;
@@ -151,7 +151,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
     try { buildFingerprint = await fingerprint(true); } catch { /* Missing build artifacts are an available local update. */ }
     if (updating.has(context)) return status;
     const current = saved?.source === sourceFingerprint && !incoming;
-    const message = incoming ? `원격 ${DEV_BRANCH}에 새 커밋 ${incoming}개가 있습니다.`
+    const message = incoming ? `원격 ${git?.branch}에 새 커밋 ${incoming}개가 있습니다.`
       : current ? '실행 중인 앱이 이 소스로 빌드됐습니다.'
       : git?.dirty ? '커밋하지 않은 변경이 실행 중인 앱에 반영되지 않았습니다. 빌드하고 재시작하면 적용됩니다.'
       : '실행 중인 앱이 지금 소스보다 이전 빌드입니다. 빌드하고 재시작하면 적용됩니다.';
@@ -186,9 +186,9 @@ export function installPreferences(context: FeatureContext, options: Preferences
       git = await devChannel(root, options.run ? { run: options.run } : {});
       if (git?.blocked) throw new FeatureError(409, git.blocked);
       if (git?.following && git.behind > 0 && git.remote) {
-        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${DEV_BRANCH}의 CI 결과를 확인하지 못했습니다(${git.ci}). 통과한 커밋만 받습니다.`);
-        try { await pullDev(root, git.remote, options.run); }
-        catch (error) { throw new FeatureError(409, `원격 ${DEV_BRANCH}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
+        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}). 통과한 커밋만 받습니다.`);
+        try { await pullChannel(root, git.remote, options.run); }
+        catch (error) { throw new FeatureError(409, `원격 ${git.branch}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
         git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });
       }
     } catch (error) { updating.delete(context); throw error; }

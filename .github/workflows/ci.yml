@@ -1,4 +1,4 @@
-# Every push to dev/main (and PRs into them) is typechecked, tested and built. The desktop app follows origin/dev and
+# Every push to dev/main (and PRs into them) is typechecked, tested and built. A source checkout of the desktop app follows its own branch (main or dev) and
 # offers an update only for commits whose check runs here all passed (server/dev-updates.ts).
 name: CI
 
