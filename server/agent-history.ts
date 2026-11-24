@@ -3,20 +3,23 @@ import { existsSync } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { historySourceLabels, historySources, isHistorySource, type HistoryMessage, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../shared/agent-history.js';
+import { historyRoles, historySourceLabels, historySources, isHistorySource, type HistoryMessage, type HistoryRole, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../shared/agent-history.js';
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 
 /**
- * Read-only index of past sessions that local agent harnesses (Claude Code, Codex) keep on this computer.
+ * Read-only index of past sessions that local agent harnesses (Claude Code, Codex, GJC) keep on this computer.
+ * Besides user/assistant text it keeps one short line per tool call (Claude Code, GJC) and the harness's compaction
+ * summaries, so a bot can see how past work was done and where it stood; tool outputs and reasoning are never stored.
  * Off by default per source. The first enable reads every session file once; later syncs read only bytes appended since the
  * stored offset (session files are append-only JSONL), so a search costs a directory listing plus a stat per file.
  * Indexed sessions survive the harness's own cleanup of the original files; turning a source off deletes its index.
  */
 
-export interface HistoryRoots { claude: string; codex: string }
+export interface HistoryRoots { claude: string; codex: string; gjc: string }
 export const defaultHistoryRoots = (): HistoryRoots => ({
   claude: process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'),
   codex: process.env.CODEX_HOME || path.join(homedir(), '.codex'),
+  gjc: path.join(homedir(), '.gjc', 'agent'),
 });
 export interface AgentHistoryOptions { roots?: HistoryRoots; now?: () => number }
 export interface AgentHistoryService extends FeatureService {
@@ -28,9 +31,10 @@ const SYNC_INTERVAL_MS = 15_000;
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const MESSAGE_LIMIT = 20_000;
 const TOOL_OUTPUT_LIMIT = 30_000;
+const STEP_LIMIT = 300;
 
 interface RecordMeta { id?: string; title?: string; cwd?: string; branch?: string; at?: string; skip?: boolean }
-export interface ParsedRecord { meta: RecordMeta; message?: HistoryMessage }
+export interface ParsedRecord { meta: RecordMeta; messages?: HistoryMessage[] }
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : undefined;
@@ -38,7 +42,32 @@ const str = (value: unknown): string => typeof value === 'string' ? value : '';
 const texts = (content: unknown, accept: (type: string) => boolean): string => typeof content === 'string' ? content
   : Array.isArray(content) ? content.map(object).filter((block): block is Json => Boolean(block && accept(str(block.type)) && typeof block.text === 'string')).map(block => String(block.text)).join('\n') : '';
 
-/** One JSONL record of a harness session file → session metadata and at most one visible user/assistant message. */
+/** Argument keys that name what a tool call acted on, most specific first. */
+const STEP_KEYS = ['command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url', 'title', 'name', 'objective', 'agent', 'action', 'op', 'description'];
+
+/** One tool call → `name: main argument — intent`, whitespace-collapsed and bounded. Other arguments (file contents, code) are dropped. */
+export function toolStep(name: string, input: unknown): string {
+  const args = object(input) ?? {};
+  let detail = '';
+  for (const key of STEP_KEYS) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) { detail = value; break; }
+  }
+  if (!detail && Array.isArray(args.paths)) detail = args.paths.filter(item => typeof item === 'string').join(' ');
+  const intent = str(args._i).trim() || str(args.description).trim();
+  const head = [name, detail.replace(/\s+/g, ' ').trim()].filter(Boolean).join(': ');
+  return clip(intent && intent !== detail.trim() ? `${head} — ${intent}` : head, STEP_LIMIT);
+}
+
+/** Tool calls of one assistant record as a single `tool` message (one line per call), or nothing. */
+function toolSteps(content: unknown, type: string, argsKey: 'input' | 'arguments', at: string): HistoryMessage[] {
+  if (!Array.isArray(content)) return [];
+  const lines = content.map(object).filter((block): block is Json => Boolean(block && block.type === type && str(block.name)))
+    .map(block => toolStep(str(block.name), block[argsKey]));
+  return lines.length ? [{ role: 'tool', text: lines.join('\n'), at }] : [];
+}
+
+/** One JSONL record of a harness session file → session metadata and its visible messages (text, tool steps, summaries). */
 export function parseHistoryRecord(source: HistorySource, value: unknown): ParsedRecord | undefined {
   const record = object(value);
   if (!record) return undefined;
@@ -50,10 +79,39 @@ export function parseHistoryRecord(source: HistorySource, value: unknown): Parse
     const meta: RecordMeta = { id: str(record.sessionId), cwd: str(record.cwd), branch: str(record.gitBranch), at };
     // Meta records are harness-injected context; sidechains are subagent transcripts.
     if (record.isMeta === true || record.isSidechain === true) return { meta };
-    const text = texts(object(record.message)?.content, type => type === 'text').trim();
-    // Slash-command echoes and local command output are not conversation.
-    if (!text || (record.type === 'user' && /^<(command-|local-command-)/.test(text))) return { meta };
-    return { meta, message: { role: record.type === 'user' ? 'user' : 'assistant', text, at } };
+    const content = object(record.message)?.content;
+    const text = texts(content, type => type === 'text').trim();
+    if (record.type === 'user') {
+      // Slash-command echoes and local command output are not conversation.
+      if (!text || /^<(command-|local-command-)/.test(text)) return { meta };
+      return { meta, messages: [{ role: record.isCompactSummary === true ? 'summary' : 'user', text, at }] };
+    }
+    const messages: HistoryMessage[] = [...(text ? [{ role: 'assistant' as const, text, at }] : []), ...toolSteps(content, 'tool_use', 'input', at)];
+    return messages.length ? { meta, messages } : { meta };
+  }
+  if (source === 'gjc') {
+    // A session with a parent is a fork or subagent transcript of another session.
+    if (record.type === 'session') return { meta: { id: str(record.id), cwd: str(record.cwd), at, ...(str(record.title).trim() ? { title: str(record.title).trim() } : {}), ...(record.parentSession ? { skip: true } : {}) } };
+    if (record.type === 'header_patch') {
+      const title = str(object(record.patch)?.title).trim();
+      return title ? { meta: { title } } : undefined;
+    }
+    if (record.type === 'compaction') {
+      const text = str(record.summary).trim();
+      return text ? { meta: { at }, messages: [{ role: 'summary', text, at }] } : { meta: { at } };
+    }
+    if (record.type !== 'message') return undefined;
+    const message = object(record.message);
+    const content = message?.content;
+    if (message?.role === 'user') {
+      const text = texts(content, type => type === 'text').trim();
+      // Older GJC builds replayed evicted history as a user message; the compaction record carries it instead.
+      return text && !text.startsWith('[Compacted history') ? { meta: { at }, messages: [{ role: 'user', text, at }] } : { meta: { at } };
+    }
+    if (message?.role !== 'assistant') return { meta: { at } };
+    const text = texts(content, type => type === 'text').trim();
+    const messages: HistoryMessage[] = [...(text ? [{ role: 'assistant' as const, text, at }] : []), ...toolSteps(content, 'toolCall', 'arguments', at)];
+    return messages.length ? { meta: { at }, messages } : { meta: { at } };
   }
   const payload = object(record.payload) ?? {};
   if (record.type === 'session_meta') return { meta: { id: str(payload.id), cwd: str(payload.cwd), at: str(payload.timestamp) || at, skip: Boolean(payload.parent_thread_id) } };
@@ -69,7 +127,7 @@ export function parseHistoryRecord(source: HistorySource, value: unknown): Parse
     text = str(payload.message);
   }
   text = text.trim();
-  return role && text ? { meta: { at }, message: { role, text, at } } : undefined;
+  return role && text ? { meta: { at }, messages: [{ role, text, at }] } : undefined;
 }
 
 /** Calls `line` for every complete line from `offset`; returns the offset just past the last newline. */
@@ -131,7 +189,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_key, seq));`);
 
   const enabledSources = (): HistorySource[] => (db.prepare('SELECT source FROM feature_history_sources WHERE enabled=1').all() as { source: string }[]).map(row => row.source).filter(isHistorySource);
-  const sessionsDir = (source: HistorySource): string => source === 'claude' ? path.join(roots.claude, 'projects') : path.join(roots.codex, 'sessions');
+  const sessionsDir = (source: HistorySource): string => source === 'claude' ? path.join(roots.claude, 'projects') : source === 'gjc' ? path.join(roots.gjc, 'sessions') : path.join(roots.codex, 'sessions');
 
   async function listFiles(source: HistorySource): Promise<string[]> {
     const files: string[] = [];
@@ -140,8 +198,9 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       try { entries = await readdir(dir, { recursive }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
       for (const entry of entries) if (accept(path.basename(entry))) files.push(path.join(dir, entry));
     };
-    if (source === 'claude') {
-      // <projects>/<encoded cwd>/<session>.jsonl; deeper folders hold subagent transcripts.
+    if (source === 'claude' || source === 'gjc') {
+      // Claude: <projects>/<encoded cwd>/<session>.jsonl. GJC: <sessions>/<cwd key>/<stamp>_<id>.jsonl.
+      // In both, deeper folders hold subagent transcripts and session artifacts.
       const root = sessionsDir(source);
       let projects: string[];
       try { projects = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name); }
@@ -186,7 +245,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       try { value = JSON.parse(line); } catch { return; }
       const parsed = parseHistoryRecord(source, value);
       if (!parsed) return;
-      const { meta, message } = parsed;
+      const { meta, messages = [] } = parsed;
       if (meta.skip) { state.skip = true; return; }
       if (meta.id && !state.native_id) state.native_id = meta.id;
       if (meta.cwd && !state.cwd) state.cwd = meta.cwd;
@@ -196,10 +255,13 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
         if (!state.started_at) state.started_at = meta.at;
         if (meta.at > state.updated_at) state.updated_at = meta.at;
       }
-      if (!message || (previous?.role === message.role && previous.text === message.text)) return;
-      previous = message;
-      if (message.role === 'user' && !state.first_prompt) state.first_prompt = clip(message.text.replace(/\s+/g, ' '), 200);
-      added.push({ ...message, text: clip(message.text, MESSAGE_LIMIT) });
+      for (const message of messages) {
+        // Codex logs some turns twice (item and legacy event); repeated tool steps are real repeated work.
+        if (message.role !== 'tool' && previous?.role === message.role && previous.text === message.text) continue;
+        previous = message;
+        if (message.role === 'user' && !state.first_prompt) state.first_prompt = clip(message.text.replace(/\s+/g, ' '), 200);
+        added.push({ ...message, text: clip(message.text, MESSAGE_LIMIT) });
+      }
     });
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -315,7 +377,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     const row = db.prepare('SELECT * FROM feature_history_sessions WHERE key=? AND skip=0').get(id) as SessionRow | undefined;
     if (!row || !enabledSources().includes(row.source as HistorySource)) throw new FeatureError(404, '지난 대화 기록을 찾을 수 없습니다.');
     const messages = (db.prepare('SELECT role, text, at FROM feature_history_messages WHERE session_key=? AND seq>=? ORDER BY seq LIMIT ?').all(id, offset, limit) as { role: string; text: string; at: string }[])
-      .map(message => ({ role: message.role === 'assistant' ? 'assistant' as const : 'user' as const, text: message.text, at: message.at }));
+      .map(message => ({ role: (historyRoles as readonly string[]).includes(message.role) ? message.role as HistoryRole : 'user', text: message.text, at: message.at }));
     return { session: summary(row), messages, offset, total: Number(row.message_count) };
   }
 
@@ -359,7 +421,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   const available = (): boolean => enabledSources().length > 0;
   const searchTool: LocalTool = {
     name: 'agent_history_search', risk: 'read', available,
-    description: 'Search the user\'s past Claude Code / Codex sessions on this computer (only sources the user turned on in Settings). Matches every word against titles, folders and messages; an empty query lists the most recent sessions. Returns session ids for agent_history_read.',
+    description: 'Search the user\'s past Claude Code / Codex / GJC sessions on this computer (only sources the user turned on in Settings). Use it to learn how the user works and where past work stands: matches every word against titles, folders (cwd, e.g. a repo path), messages, tool steps and progress summaries; an empty query lists the most recent sessions. Returns session ids for agent_history_read.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       query: { type: 'string', maxLength: 500 }, source: { enum: [...historySources] }, limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
     } },
@@ -374,7 +436,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   };
   const readTool: LocalTool = {
     name: 'agent_history_read', risk: 'read', available,
-    description: 'Read the user and assistant messages of one past session found by agent_history_search. Long sessions are paged: pass offset (message index) to continue.',
+    description: 'Read one past session found by agent_history_search, in order. Roles: user and assistant are the conversation; tool is one line per tool call the agent made ("tool: main argument — intent", outputs are not kept), showing how the work was done; summary is the harness\'s own progress summary (goal, constraints, done/current steps) at that point — the latest summary is the best record of where the work stood. Long sessions are paged: pass offset (message index) to continue.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['id'], properties: {
       id: { type: 'string' }, offset: { type: 'integer', minimum: 0, default: 0 },
     } },

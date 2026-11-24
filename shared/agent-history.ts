@@ -1,7 +1,7 @@
 /** Local agent harnesses whose past sessions the app can index (read-only) from this computer. */
-export const historySources = ['claude', 'codex'] as const;
+export const historySources = ['claude', 'codex', 'gjc'] as const;
 export type HistorySource = typeof historySources[number];
-export const historySourceLabels: Record<HistorySource, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const historySourceLabels: Record<HistorySource, string> = { claude: 'Claude Code', codex: 'Codex', gjc: 'GJC' };
 export const isHistorySource = (value: unknown): value is HistorySource => typeof value === 'string' && (historySources as readonly string[]).includes(value);
 
 export interface HistorySourceStatus {
@@ -29,5 +29,11 @@ export interface HistorySessionSummary {
   /** Text around the first search hit. */
   snippet?: string;
 }
-export interface HistoryMessage { role: 'user' | 'assistant'; text: string; at: string }
+/**
+ * `tool`: one line per tool call the agent made (tool name, its main argument, and the stated intent), so a reader sees how
+ * the work was done. `summary`: the harness's own compaction summary (goal, constraints, progress) at that point.
+ */
+export type HistoryRole = 'user' | 'assistant' | 'tool' | 'summary';
+export const historyRoles: readonly HistoryRole[] = ['user', 'assistant', 'tool', 'summary'];
+export interface HistoryMessage { role: HistoryRole; text: string; at: string }
 export interface HistorySessionDetail { session: HistorySessionSummary; messages: HistoryMessage[]; offset: number; total: number }

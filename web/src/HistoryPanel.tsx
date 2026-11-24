@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { historySourceLabels, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../../shared/agent-history';
+import { historySourceLabels, type HistoryMessage, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../../shared/agent-history';
 import { Icon } from './Icon';
 import MessageMarkdown from './MessageMarkdown';
 import type { Translate } from './shell-locale';
@@ -12,8 +12,10 @@ const formatTime = (value: string, t: Translate) => {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(t('ko-KR', 'en-US'), { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 const json = (body: unknown): RequestInit => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const roleLabel = (message: HistoryMessage, source: HistorySource, t: Translate): string => message.role === 'user' ? t('사용자', 'User')
+  : message.role === 'tool' ? t('작업 단계', 'Tool steps') : message.role === 'summary' ? t('진행 요약', 'Progress summary') : historySourceLabels[source];
 
-/** Settings › 지난 대화 기록: turn local Claude Code / Codex session indexing on or off, then search and read past sessions. */
+/** Settings › 지난 대화 기록: turn local Claude Code / Codex / GJC session indexing on or off, then search and read past sessions. */
 export function HistoryPanel({ t }: { t: Translate }) {
   const [sources, setSources] = useState<HistorySourceStatus[] | null>(null);
   const [busy, setBusy] = useState<HistorySource | 'sync' | null>(null);
@@ -69,8 +71,9 @@ export function HistoryPanel({ t }: { t: Translate }) {
       {error && <p role="alert" className="native-error">{error}</p>}
       <ol className="history-messages">
         {open.messages.map((message, index) => <li key={index} className={message.role}>
-          <small>{message.role === 'user' ? t('사용자', 'User') : historySourceLabels[session.source]}{message.at ? ` · ${formatTime(message.at, t)}` : ''}</small>
-          {message.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={message.text} t={t} /> : <div className="message-content message-text">{message.text}</div>}
+          <small>{roleLabel(message, session.source, t)}{message.at ? ` · ${formatTime(message.at, t)}` : ''}</small>
+          {message.role === 'assistant' || message.role === 'summary' ? <MessageMarkdown className="message-content markdown" text={message.text} t={t} />
+            : message.role === 'tool' ? <pre className="message-content history-steps">{message.text}</pre> : <div className="message-content message-text">{message.text}</div>}
         </li>)}
       </ol>
       {open.messages.length < open.total && <button type="button" onClick={() => void show(session.id, open.messages.length)}>{t(`더 보기 (${open.total - open.messages.length}개 남음)`, `Show more (${open.total - open.messages.length} left)`)}</button>}
@@ -78,7 +81,7 @@ export function HistoryPanel({ t }: { t: Translate }) {
   }
 
   return <section className="native-panel history-panel" aria-label={t('지난 대화 기록', 'Past sessions')}>
-    <p>{t('이 컴퓨터에서 Claude Code·Codex로 나눈 지난 세션을 읽기 전용으로 모아 찾아봅니다. 켠 출처만 처음에 한 번 모두 읽고, 그 뒤에는 새로 추가된 부분만 읽습니다. 기본적으로 Claude Code는 30일이 지난 세션 파일을 지우지만 이미 색인한 내용은 남습니다. 일반 Claude 채팅처럼 서버에만 있는 대화는 포함되지 않습니다.', 'Collects past Claude Code and Codex sessions from this computer, read-only. A source is read in full once when turned on; later only appended parts are read. Claude Code deletes session files after 30 days by default, but indexed sessions remain. Server-only chats (such as regular Claude chats) are not included.')}</p>
+    <p>{t('이 컴퓨터에서 Claude Code·Codex·GJC로 나눈 지난 세션을 읽기 전용으로 모아 찾아봅니다. 대화와 함께 도구를 어떻게 썼는지(작업 단계)와 진행 요약도 남기고, 도구 출력과 추론 내용은 남기지 않습니다. 켠 출처만 처음에 한 번 모두 읽고, 그 뒤에는 새로 추가된 부분만 읽습니다. 기본적으로 Claude Code는 30일이 지난 세션 파일을 지우지만 이미 색인한 내용은 남습니다. 일반 Claude 채팅처럼 서버에만 있는 대화는 포함되지 않습니다.', 'Collects past Claude Code, Codex and GJC sessions from this computer, read-only. Besides the conversation it keeps how tools were used (tool steps) and progress summaries; tool output and reasoning are not kept. A source is read in full once when turned on; later only appended parts are read. Claude Code deletes session files after 30 days by default, but indexed sessions remain. Server-only chats (such as regular Claude chats) are not included.')}</p>
     {error && <p role="alert" className="native-error">{error}</p>}
     {!sources ? <p role="status">{t('불러오는 중…', 'Loading…')}</p> : <div className="gk-card product-toggles">
       {sources.map(source => <label key={source.id}>

@@ -102,7 +102,7 @@ API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
 
 ### 역할별 봇과 그룹 대화
 
-봇마다 이름, 아바타, 모델, 기억, 참고 자료, 쓰는 기능 묶음을 따로 둡니다. 템플릿 갤러리(기본 6개)로 봇을 바로 만들고, 2~6개 봇을 한 대화에 모아 `@봇`으로 일을 넘깁니다. 지난 Claude Code·Codex 대화도 색인해 검색할 수 있습니다.
+봇마다 이름, 아바타, 모델, 기억, 참고 자료, 쓰는 기능 묶음을 따로 둡니다. 템플릿 갤러리(기본 6개)로 봇을 바로 만들고, 2~6개 봇을 한 대화에 모아 `@봇`으로 일을 넘깁니다. 지난 Claude Code·Codex·GJC 대화도 색인해, 봇이 예전 작업 단계와 진행 요약까지 찾아 읽을 수 있습니다.
 
 ### 바탕화면에서 바로
 
@@ -255,7 +255,7 @@ Routines run on cron, interval, one-off, webhook, or GitHub events, with run his
 
 ### Bots per role, group chat
 
-Each bot has its own name, avatar, model, memory, reference material and feature groups. Create bots from the template gallery (6 bundled), put 2–6 bots in one conversation and hand work over with `@bot`. Past Claude Code and Codex sessions can be indexed and searched too.
+Each bot has its own name, avatar, model, memory, reference material and feature groups. Create bots from the template gallery (6 bundled), put 2–6 bots in one conversation and hand work over with `@bot`. Past Claude Code, Codex and GJC sessions can be indexed too, so a bot can search and read past tool steps and progress summaries.
 
 ### Right on the desktop
 

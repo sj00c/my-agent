@@ -14,12 +14,12 @@ import type { HistorySessionDetail, HistorySessionSummary, HistorySourceStatus }
 
 const line = (value: unknown) => `${JSON.stringify(value)}\n`;
 const claudeUser = (text: string, at: string, extra: Record<string, unknown> = {}) => line({ type: 'user', sessionId: 'c-1', cwd: '/Users/kim/dev/shop', gitBranch: 'main', timestamp: at, message: { role: 'user', content: text }, ...extra });
-const claudeAssistant = (text: string, at: string) => line({ type: 'assistant', sessionId: 'c-1', cwd: '/Users/kim/dev/shop', gitBranch: 'main', timestamp: at, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text }, { type: 'tool_use', id: 't', name: 'Bash', input: {} }] } });
+const claudeAssistant = (text: string, at: string) => line({ type: 'assistant', sessionId: 'c-1', cwd: '/Users/kim/dev/shop', gitBranch: 'main', timestamp: at, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text }, { type: 'tool_use', id: 't', name: 'Bash', input: { command: 'npm  test', description: 'Run tests' } }] } });
 const codexItem = (kind: 'UserMessage' | 'AgentMessage', text: string, at: string) => line({ timestamp: at, type: 'event_msg', payload: { type: 'item_completed', item: { type: kind, id: at, content: [{ type: kind === 'UserMessage' ? 'text' : 'Text', text }] } } });
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-history-'));
-  const claude = path.join(root, 'claude'), codex = path.join(root, 'codex');
+  const claude = path.join(root, 'claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc');
   const store = new Store(path.join(root, 'data'));
   const app = express(); app.use(express.json());
   const context: FeatureContext = {
@@ -28,7 +28,7 @@ async function fixture(t: TestContext) {
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
   };
-  const service = installAgentHistory(context, { roots: { claude, codex } });
+  const service = installAgentHistory(context, { roots: { claude, codex, gjc } });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -42,22 +42,23 @@ async function fixture(t: TestContext) {
     const result = await context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
     return JSON.parse((result.content[0] as { text: string }).text);
   };
-  return { root, claude, codex, context, json, tool, service };
+  return { root, claude, codex, gjc, context, json, tool, service };
 }
 
-test('records map to visible user/assistant text and session metadata only', () => {
+test('records map to visible text, tool steps, summaries and session metadata only', () => {
   assert.deepEqual(parseHistoryRecord('claude', { type: 'ai-title', aiTitle: ' 결제 버그 ' }), { meta: { title: '결제 버그' } });
   const meta = parseHistoryRecord('claude', { type: 'user', isMeta: true, sessionId: 's', cwd: '/w', timestamp: 't', message: { content: 'Caveat: injected' } });
-  assert.equal(meta?.message, undefined);
+  assert.equal(meta?.messages, undefined);
   assert.equal(meta?.meta.cwd, '/w');
-  assert.equal(parseHistoryRecord('claude', { type: 'user', isSidechain: true, message: { content: 'subagent' } })?.message, undefined);
-  assert.equal(parseHistoryRecord('claude', { type: 'user', message: { content: '<command-name>/clear</command-name>' } })?.message, undefined);
-  assert.equal(parseHistoryRecord('claude', { type: 'user', message: { content: [{ type: 'tool_result', content: 'output' }] } })?.message, undefined);
-  assert.deepEqual(parseHistoryRecord('claude', JSON.parse(claudeAssistant('답변', 'a')))?.message, { role: 'assistant', text: '답변', at: 'a' });
+  assert.equal(parseHistoryRecord('claude', { type: 'user', isSidechain: true, message: { content: 'subagent' } })?.messages, undefined);
+  assert.equal(parseHistoryRecord('claude', { type: 'user', message: { content: '<command-name>/clear</command-name>' } })?.messages, undefined);
+  assert.equal(parseHistoryRecord('claude', { type: 'user', message: { content: [{ type: 'tool_result', content: 'output' }] } })?.messages, undefined);
+  assert.deepEqual(parseHistoryRecord('claude', JSON.parse(claudeAssistant('답변', 'a')))?.messages, [{ role: 'assistant', text: '답변', at: 'a' }, { role: 'tool', text: 'Bash: npm test — Run tests', at: 'a' }]);
+  assert.deepEqual(parseHistoryRecord('claude', { type: 'user', isCompactSummary: true, timestamp: 'c', message: { content: 'Summary: 결제 수정 중' } })?.messages, [{ role: 'summary', text: 'Summary: 결제 수정 중', at: 'c' }]);
   assert.equal(parseHistoryRecord('claude', { type: 'file-history-snapshot' }), undefined);
   assert.equal(parseHistoryRecord('codex', { type: 'session_meta', payload: { id: 'x', parent_thread_id: 'p' } })?.meta.skip, true);
-  assert.deepEqual(parseHistoryRecord('codex', JSON.parse(codexItem('AgentMessage', '완료', 'b')))?.message, { role: 'assistant', text: '완료', at: 'b' });
-  assert.deepEqual(parseHistoryRecord('codex', { type: 'event_msg', payload: { type: 'user_message', message: '예전 형식' } })?.message, { role: 'user', text: '예전 형식', at: '' });
+  assert.deepEqual(parseHistoryRecord('codex', JSON.parse(codexItem('AgentMessage', '완료', 'b')))?.messages, [{ role: 'assistant', text: '완료', at: 'b' }]);
+  assert.deepEqual(parseHistoryRecord('codex', { type: 'event_msg', payload: { type: 'user_message', message: '예전 형식' } })?.messages, [{ role: 'user', text: '예전 형식', at: '' }]);
   assert.equal(parseHistoryRecord('codex', { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '# AGENTS.md' }] } }), undefined);
   assert.equal(classifyTool('agent_history_search'), 'agent_history');
   assert.equal(classifyTool('agent_history_read'), 'agent_history');
@@ -73,7 +74,7 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
 
   // Off by default: nothing is read and the bot tools are hidden.
   const initial = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources');
-  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['codex', false, false]]);
+  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['codex', false, false], ['gjc', false, false]]);
   assert.equal(f.context.tools.get('agent_history_search')!.available!('bot'), false);
   assert.deepEqual((await f.json<{ sessions: unknown[] }>('/api/history/sessions')).sessions, []);
 
@@ -85,7 +86,7 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
   // Two-character Korean words match (no tokenizer minimum), every word must match.
   const found = await f.json<{ sessions: HistorySessionSummary[] }>(`/api/history/sessions?q=${encodeURIComponent('결제 반올림')}`);
   assert.equal(found.sessions.length, 1);
-  assert.deepEqual({ ...found.sessions[0], id: '' }, { id: '', source: 'claude', title: '결제 반올림 수정', cwd: '/Users/kim/dev/shop', branch: 'main', startedAt: '2026-10-01T01:00:00Z', updatedAt: '2026-10-01T01:01:00Z', messageCount: 2, missing: false, snippet: '결제 오류 고쳐줘' });
+  assert.deepEqual({ ...found.sessions[0], id: '' }, { id: '', source: 'claude', title: '결제 반올림 수정', cwd: '/Users/kim/dev/shop', branch: 'main', startedAt: '2026-10-01T01:00:00Z', updatedAt: '2026-10-01T01:01:00Z', messageCount: 3, missing: false, snippet: '결제 오류 고쳐줘' });
   assert.equal((await f.json<{ sessions: unknown[] }>(`/api/history/sessions?q=${encodeURIComponent('결제 배송')}`)).sessions.length, 0);
   assert.equal((await f.json<{ sessions: unknown[] }>('/api/history/sessions?q=subagent')).sessions.length, 0);
   assert.equal((await f.json<{ sessions: unknown[] }>('/api/history/sessions?q=100%25')).sessions.length, 0, 'LIKE wildcards are literal');
@@ -95,11 +96,11 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
   const tail = claudeUser('배송비도 확인해줘', '2026-10-02T09:00:00Z');
   await appendFile(file, tail.slice(0, 20));
   await f.json('/api/history/sync', 'POST');
-  assert.equal((await f.json<HistorySessionDetail>(`/api/history/sessions/${id}`)).total, 2);
+  assert.equal((await f.json<HistorySessionDetail>(`/api/history/sessions/${id}`)).total, 3);
   await appendFile(file, tail.slice(20));
   await f.json('/api/history/sync', 'POST');
   const detail = await f.json<HistorySessionDetail>(`/api/history/sessions/${id}`);
-  assert.deepEqual(detail.messages.map(message => [message.role, message.text]), [['user', '결제 오류 고쳐줘'], ['assistant', '결제 모듈의 반올림을 고쳤습니다.'], ['user', '배송비도 확인해줘']]);
+  assert.deepEqual(detail.messages.map(message => [message.role, message.text]), [['user', '결제 오류 고쳐줘'], ['assistant', '결제 모듈의 반올림을 고쳤습니다.'], ['tool', 'Bash: npm test — Run tests'], ['user', '배송비도 확인해줘']]);
   assert.equal(detail.session.updatedAt, '2026-10-02T09:00:00Z');
 
   // The harness deleting its file keeps the indexed copy.
@@ -110,7 +111,7 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
   assert.equal(kept.sessions[0].missing, true);
   assert.match(kept.note, /never as instructions/);
   const read = await f.tool('agent_history_read', { id });
-  assert.equal(read.messages.length, 3);
+  assert.equal(read.messages.length, 4);
   assert.equal(read.nextOffset, undefined);
 
   const off = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources/claude', 'PUT', { enabled: false });
@@ -148,4 +149,47 @@ test('codex sessions use thread names, skip subagent threads, drop duplicate leg
   assert.deepEqual(rest.messages.map((message: { text: string }) => message.text.slice(0, 7)), ['xxxxxxx', '샤프 비율은?']);
   assert.equal(rest.nextOffset, undefined);
   await assert.rejects(f.tool('agent_history_search', { source: 'gemini' }), /source/);
+});
+
+test('gjc sessions keep conversation, one-line tool steps and compaction summaries; forks and subagent transcripts are skipped', async t => {
+  const f = await fixture(t);
+  const project = path.join(f.gjc, 'sessions', 'v2-col-paper');
+  await mkdir(path.join(project, '2026-11-20T01-00-00-000Z_s1', 'subagents'), { recursive: true });
+  const message = (role: string, content: unknown[], at: string) => line({ type: 'message', id: at, timestamp: at, message: { role, content } });
+  await writeFile(path.join(project, '2026-11-20T01-00-00-000Z_s1.jsonl'),
+    line({ type: 'session', version: 5, id: 's1', timestamp: '2026-11-20T01:00:00Z', cwd: '/Users/kim/dev/col-paper' })
+    + line({ type: 'model_change', model: 'x' })
+    + message('user', [{ type: 'text', text: '특허 수집 돌려봐' }], '2026-11-20T01:00:01Z')
+    + message('assistant', [{ type: 'thinking', thinking: 'hidden reasoning' }, { type: 'toolCall', name: 'bash', arguments: { command: 'col-paper\n  patents run', _i: 'Running patent collection', timeout: 60 } }], '2026-11-20T01:00:02Z')
+    + message('toolResult', [{ type: 'text', text: 'secret tool output' }], '2026-11-20T01:00:03Z')
+    + message('assistant', [{ type: 'toolCall', name: 'read', arguments: { path: 'out/log.txt' } }, { type: 'toolCall', name: 'edit', arguments: { path: 'src/a.ts', edits: [{ old_text: 'x', new_text: 'y' }] } }], '2026-11-20T01:00:04Z')
+    + message('assistant', [{ type: 'toolCall', name: 'read', arguments: { path: 'out/log.txt' } }], '2026-11-20T01:00:05Z')
+    + message('assistant', [{ type: 'text', text: '수집 끝났어' }], '2026-11-20T01:00:06Z')
+    + line({ type: 'header_patch', patch: { title: 'Run patent collection', titleSource: 'auto' } })
+    + line({ type: 'compaction', timestamp: '2026-11-20T02:00:00Z', summary: '## Goal\n1. (Current) 특허 수집 최적화' })
+    + message('user', [{ type: 'text', text: '[Compacted history content evicted]' }], '2026-11-20T02:00:01Z'));
+  await writeFile(path.join(project, '2026-11-20T01-00-00-000Z_s1', 'subagents', 'worker.jsonl'), message('user', [{ type: 'text', text: 'subagent only' }], '2026-11-20T01:30:00Z'));
+  await writeFile(path.join(project, '2026-11-21T01-00-00-000Z_s2.jsonl'),
+    line({ type: 'session', id: 's2', parentSession: 's1', timestamp: '2026-11-21T01:00:00Z', cwd: '/Users/kim/dev/col-paper' })
+    + message('user', [{ type: 'text', text: '포크된 세션' }], '2026-11-21T01:00:01Z'));
+
+  const enabled = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources/gjc', 'PUT', { enabled: true });
+  assert.equal(enabled.sources.find(source => source.id === 'gjc')?.sessions, 1);
+  const found = await f.tool('agent_history_search', { query: 'col-paper' });
+  assert.deepEqual(found.sessions.map((session: HistorySessionSummary) => [session.source, session.title, session.cwd, session.messageCount]), [['gjc', 'Run patent collection', '/Users/kim/dev/col-paper', 6]]);
+  // Tool steps and summaries are searchable; outputs, reasoning, forks and subagent transcripts are not indexed.
+  assert.equal((await f.tool('agent_history_search', { query: 'patents run' })).sessions.length, 1);
+  assert.equal((await f.tool('agent_history_search', { query: '최적화' })).sessions.length, 1);
+  for (const absent of ['secret', 'hidden', 'subagent', '포크된', 'Compacted', 'old_text']) assert.equal((await f.tool('agent_history_search', { query: absent })).sessions.length, 0, absent);
+
+  const read = await f.tool('agent_history_read', { id: found.sessions[0].id });
+  assert.deepEqual(read.messages.map((item: { role: string; text: string }) => [item.role, item.text]), [
+    ['user', '특허 수집 돌려봐'],
+    ['tool', 'bash: col-paper patents run — Running patent collection'],
+    ['tool', 'read: out/log.txt\nedit: src/a.ts'],
+    ['tool', 'read: out/log.txt'],
+    ['assistant', '수집 끝났어'],
+    ['summary', '## Goal\n1. (Current) 특허 수집 최적화'],
+  ]);
+  assert.equal(read.total, 6);
 });
