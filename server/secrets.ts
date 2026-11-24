@@ -157,6 +157,14 @@ export function secureStorageSupported(platform: NodeJS.Platform = process.platf
   return platform === 'darwin' || platform === 'win32';
 }
 
+/** Masks secret-looking values by shape (key=value pairs, bearer headers, well-known token prefixes) in text the app did not write. */
+export function redactTokenPatterns(text: string): string {
+  return text
+    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?)([^\s,;"']+)/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, 'Bearer [REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g, '[REDACTED]');
+}
+
 export function redactSecrets(text: string, values: readonly string[]): string {
   for (const value of [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length)) {
     text = text.split(value).join('[REDACTED]');

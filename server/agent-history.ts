@@ -5,21 +5,25 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { historyRoles, historySourceLabels, historySources, isHistorySource, type HistoryMessage, type HistoryRole, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../shared/agent-history.js';
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
+import { agentHomeTools } from './agent-home.js';
 
 /**
- * Read-only index of past sessions that local agent harnesses (Claude Code, Codex, GJC) keep on this computer.
- * Besides user/assistant text it keeps one short line per tool call (Claude Code, GJC) and the harness's compaction
+ * Read-only index of past sessions that local agent harnesses (Claude Code, Codex, GJC, OMP) keep on this computer.
+ * Besides user/assistant text it keeps one short line per tool call (Claude Code, GJC, OMP) and the harness's compaction
  * summaries, so a bot can see how past work was done and where it stood; tool outputs and reasoning are never stored.
+ * A turned-on source also opens its whole home folder to read-only browsing (agent-home.ts).
  * Off by default per source. The first enable reads every session file once; later syncs read only bytes appended since the
  * stored offset (session files are append-only JSONL), so a search costs a directory listing plus a stat per file.
  * Indexed sessions survive the harness's own cleanup of the original files; turning a source off deletes its index.
  */
 
-export interface HistoryRoots { claude: string; codex: string; gjc: string }
+/** Harness home folders; sessions live in claude/projects, codex/sessions and <gjc|omp>/agent/sessions. */
+export type HistoryRoots = Record<HistorySource, string>;
 export const defaultHistoryRoots = (): HistoryRoots => ({
   claude: process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'),
   codex: process.env.CODEX_HOME || path.join(homedir(), '.codex'),
-  gjc: path.join(homedir(), '.gjc', 'agent'),
+  gjc: path.join(homedir(), '.gjc'),
+  omp: path.join(homedir(), '.omp'),
 });
 export interface AgentHistoryOptions { roots?: HistoryRoots; now?: () => number }
 export interface AgentHistoryService extends FeatureService {
@@ -89,7 +93,12 @@ export function parseHistoryRecord(source: HistorySource, value: unknown): Parse
     const messages: HistoryMessage[] = [...(text ? [{ role: 'assistant' as const, text, at }] : []), ...toolSteps(content, 'tool_use', 'input', at)];
     return messages.length ? { meta, messages } : { meta };
   }
-  if (source === 'gjc') {
+  if (source === 'gjc' || source === 'omp') {
+    // OMP is GJC's predecessor and writes the same records, except that titles are `title` records.
+    if (record.type === 'title') {
+      const title = str(record.title).trim();
+      return title ? { meta: { title } } : undefined;
+    }
     // A session with a parent is a fork or subagent transcript of another session.
     if (record.type === 'session') return { meta: { id: str(record.id), cwd: str(record.cwd), at, ...(str(record.title).trim() ? { title: str(record.title).trim() } : {}), ...(record.parentSession ? { skip: true } : {}) } };
     if (record.type === 'header_patch') {
@@ -189,7 +198,8 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_key, seq));`);
 
   const enabledSources = (): HistorySource[] => (db.prepare('SELECT source FROM feature_history_sources WHERE enabled=1').all() as { source: string }[]).map(row => row.source).filter(isHistorySource);
-  const sessionsDir = (source: HistorySource): string => source === 'claude' ? path.join(roots.claude, 'projects') : source === 'gjc' ? path.join(roots.gjc, 'sessions') : path.join(roots.codex, 'sessions');
+  const sessionsDir = (source: HistorySource): string => source === 'claude' ? path.join(roots.claude, 'projects')
+    : source === 'codex' ? path.join(roots.codex, 'sessions') : path.join(roots[source], 'agent', 'sessions');
 
   async function listFiles(source: HistorySource): Promise<string[]> {
     const files: string[] = [];
@@ -198,8 +208,8 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       try { entries = await readdir(dir, { recursive }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
       for (const entry of entries) if (accept(path.basename(entry))) files.push(path.join(dir, entry));
     };
-    if (source === 'claude' || source === 'gjc') {
-      // Claude: <projects>/<encoded cwd>/<session>.jsonl. GJC: <sessions>/<cwd key>/<stamp>_<id>.jsonl.
+    if (source !== 'codex') {
+      // Claude: <projects>/<encoded cwd>/<session>.jsonl. GJC/OMP: <sessions>/<cwd key>/<stamp>_<id>.jsonl.
       // In both, deeper folders hold subagent transcripts and session artifacts.
       const root = sessionsDir(source);
       let projects: string[];
@@ -326,7 +336,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     return historySources.map(id => {
       const row = rows.get(id);
       return {
-        id, label: historySourceLabels[id], root: sessionsDir(id), exists: existsSync(sessionsDir(id)), enabled: row?.enabled === 1, sessions: counts.get(id) ?? 0,
+        id, label: historySourceLabels[id], root: sessionsDir(id), home: roots[id], exists: existsSync(sessionsDir(id)), enabled: row?.enabled === 1, sessions: counts.get(id) ?? 0,
         ...(row?.synced_at ? { syncedAt: row.synced_at } : {}), ...(row?.error ? { error: row.error } : {}),
       };
     });
@@ -421,7 +431,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   const available = (): boolean => enabledSources().length > 0;
   const searchTool: LocalTool = {
     name: 'agent_history_search', risk: 'read', available,
-    description: 'Search the user\'s past Claude Code / Codex / GJC sessions on this computer (only sources the user turned on in Settings). Use it to learn how the user works and where past work stands: matches every word against titles, folders (cwd, e.g. a repo path), messages, tool steps and progress summaries; an empty query lists the most recent sessions. Returns session ids for agent_history_read.',
+    description: 'Search the user\'s past Claude Code / Codex / GJC / OMP sessions on this computer (only sources the user turned on in Settings). Use it to learn how the user works and where past work stands: matches every word against titles, folders (cwd, e.g. a repo path), messages, tool steps and progress summaries; an empty query lists the most recent sessions. Returns session ids for agent_history_read.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       query: { type: 'string', maxLength: 500 }, source: { enum: [...historySources] }, limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
     } },
@@ -459,6 +469,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   };
   context.tools.set(searchTool.name, searchTool);
   context.tools.set(readTool.name, readTool);
+  for (const tool of agentHomeTools({ homes: () => enabledSources().map(source => ({ source, root: roots[source] })) })) context.tools.set(tool.name, tool);
 
   return { sync, sources, close() {} };
 }

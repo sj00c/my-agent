@@ -4,7 +4,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
-import { resolveSecret, redactSecrets } from './secrets.js';
+import { resolveSecret, redactSecrets, redactTokenPatterns } from './secrets.js';
 import { copyWorkspaceFileAtomic, readWorkspaceFile } from './files.js';
 import { taskRegistry } from './tasks.js';
 import { isLocalUpdateBusy } from './preferences.js';
@@ -30,9 +30,7 @@ const integer = (value: unknown, fallback: number, min: number, max: number): nu
   return n;
 };
 const inside = (root: string, value: string): boolean => value.startsWith(`${root}${path.sep}`);
-const scrub = (value: string, secrets: readonly string[] = []): string => redactSecrets(value, secrets)
-  .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)\s*[:=]\s*)([^\s,;]+)/gi, '$1[REDACTED]')
-  .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,})\b/g, '[REDACTED]');
+const scrub = (value: string, secrets: readonly string[] = []): string => redactTokenPatterns(redactSecrets(value, secrets));
 
 export function installHostTools(context: FeatureContext): FeatureService {
   const controllers = new Map<AbortController, string>();

@@ -1,7 +1,7 @@
 /** Local agent harnesses whose past sessions the app can index (read-only) from this computer. */
-export const historySources = ['claude', 'codex', 'gjc'] as const;
+export const historySources = ['claude', 'codex', 'gjc', 'omp'] as const;
 export type HistorySource = typeof historySources[number];
-export const historySourceLabels: Record<HistorySource, string> = { claude: 'Claude Code', codex: 'Codex', gjc: 'GJC' };
+export const historySourceLabels: Record<HistorySource, string> = { claude: 'Claude Code', codex: 'Codex', gjc: 'GJC', omp: 'OMP' };
 export const isHistorySource = (value: unknown): value is HistorySource => typeof value === 'string' && (historySources as readonly string[]).includes(value);
 
 export interface HistorySourceStatus {
@@ -9,6 +9,8 @@ export interface HistorySourceStatus {
   label: string;
   /** Folder the session files are read from. */
   root: string;
+  /** The harness home folder its settings, skills and memories are browsed in. */
+  home: string;
   exists: boolean;
   enabled: boolean;
   sessions: number;

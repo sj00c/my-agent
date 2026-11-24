@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -19,7 +19,7 @@ const codexItem = (kind: 'UserMessage' | 'AgentMessage', text: string, at: strin
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-history-'));
-  const claude = path.join(root, 'claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc');
+  const claude = path.join(root, 'claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc'), omp = path.join(root, 'omp');
   const store = new Store(path.join(root, 'data'));
   const app = express(); app.use(express.json());
   const context: FeatureContext = {
@@ -28,7 +28,7 @@ async function fixture(t: TestContext) {
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
   };
-  const service = installAgentHistory(context, { roots: { claude, codex, gjc } });
+  const service = installAgentHistory(context, { roots: { claude, codex, gjc, omp } });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -42,7 +42,7 @@ async function fixture(t: TestContext) {
     const result = await context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
     return JSON.parse((result.content[0] as { text: string }).text);
   };
-  return { root, claude, codex, gjc, context, json, tool, service };
+  return { root, claude, codex, gjc, omp, context, json, tool, service };
 }
 
 test('records map to visible text, tool steps, summaries and session metadata only', () => {
@@ -74,7 +74,7 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
 
   // Off by default: nothing is read and the bot tools are hidden.
   const initial = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources');
-  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['codex', false, false], ['gjc', false, false]]);
+  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['codex', false, false], ['gjc', false, false], ['omp', false, false]]);
   assert.equal(f.context.tools.get('agent_history_search')!.available!('bot'), false);
   assert.deepEqual((await f.json<{ sessions: unknown[] }>('/api/history/sessions')).sessions, []);
 
@@ -153,7 +153,7 @@ test('codex sessions use thread names, skip subagent threads, drop duplicate leg
 
 test('gjc sessions keep conversation, one-line tool steps and compaction summaries; forks and subagent transcripts are skipped', async t => {
   const f = await fixture(t);
-  const project = path.join(f.gjc, 'sessions', 'v2-col-paper');
+  const project = path.join(f.gjc, 'agent', 'sessions', 'v2-col-paper');
   await mkdir(path.join(project, '2026-11-20T01-00-00-000Z_s1', 'subagents'), { recursive: true });
   const message = (role: string, content: unknown[], at: string) => line({ type: 'message', id: at, timestamp: at, message: { role, content } });
   await writeFile(path.join(project, '2026-11-20T01-00-00-000Z_s1.jsonl'),
@@ -192,4 +192,68 @@ test('gjc sessions keep conversation, one-line tool steps and compaction summari
     ['summary', '## Goal\n1. (Current) 특허 수집 최적화'],
   ]);
   assert.equal(read.total, 6);
+});
+
+test('a turned-on source opens its home folder read-only: instructions, skills and history databases, never credentials or caches', async t => {
+  const f = await fixture(t);
+  const home = f.claude;
+  await mkdir(path.join(home, 'skills', 'col-patent'), { recursive: true });
+  await mkdir(path.join(home, 'cache'), { recursive: true });
+  await mkdir(path.join(home, 'projects', '-dev-x'), { recursive: true });
+  await writeFile(path.join(home, 'CLAUDE.md'), '# 규칙\nPlaywright 쓰지 마.\n특허 수집은 ego 브라우저로.\n');
+  await writeFile(path.join(home, 'skills', 'col-patent', 'SKILL.md'), '---\nname: col-patent\n---\n특허 수집 절차\n');
+  await writeFile(path.join(home, '.credentials.json'), '{"accessToken":"sk-ant-0123456789abcdefghij"}');
+  await writeFile(path.join(home, 'settings.json'), '{"env":{"API_KEY":"plain-value-123"},"model":"opus","note":"ghp_0123456789abcdefghijklmn"}');
+  await writeFile(path.join(home, 'cache', 'blob.txt'), '특허 cached');
+  await writeFile(path.join(home, 'projects', '-dev-x', 's.jsonl'), claudeUser('특허 transcript', '2026-10-01T00:00:00Z'));
+  const big = `${'가'.repeat(15_000)}\na${'나'.repeat(25_000)}\n끝\n`;
+  await writeFile(path.join(home, 'big.md'), big);
+  const outside = await mkdtemp(path.join(tmpdir(), 'my-bot-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(path.join(outside, 'id.txt'), 'outside');
+  await symlink(outside, path.join(home, 'linked'));
+  const { DatabaseSync } = await import('node:sqlite');
+  const history = new DatabaseSync(path.join(home, 'history.db'));
+  history.exec("CREATE TABLE history(id INTEGER PRIMARY KEY, prompt TEXT, cwd TEXT); CREATE VIRTUAL TABLE history_fts USING fts5(prompt); INSERT INTO history(prompt, cwd) VALUES ('첫 요청', '/a'), ('둘째 요청', '/b');");
+  history.close();
+  const agent = new DatabaseSync(path.join(home, 'agent.db'));
+  agent.exec("CREATE TABLE auth_credentials(k TEXT); CREATE TABLE settings(k TEXT);");
+  agent.close();
+
+  assert.equal(f.context.tools.get('agent_history_home_list')!.available!('bot'), false);
+  await f.json('/api/history/sources/claude', 'PUT', { enabled: true });
+  assert.equal(f.context.tools.get('agent_history_home_list')!.available!('bot'), true);
+
+  const top = await f.tool('agent_history_home_list', { source: 'claude' });
+  assert.deepEqual(top.entries.map((entry: { name: string; type: string }) => [entry.name, entry.type]), [
+    ['projects', 'dir'], ['skills', 'dir'], ['agent.db', 'database'], ['big.md', 'file'], ['CLAUDE.md', 'file'], ['history.db', 'database'], ['settings.json', 'file'],
+  ]);
+  assert.equal(top.hidden, 3, '.credentials.json, cache and a link leaving the home');
+  assert.match((await f.tool('agent_history_home_read', { source: 'claude', path: 'CLAUDE.md' })).text, /Playwright 쓰지 마/);
+  const settings = (await f.tool('agent_history_home_read', { source: 'claude', path: 'settings.json' })).text;
+  assert.match(settings, /"model":"opus"/);
+  assert.doesNotMatch(settings, /plain-value-123|ghp_0123/);
+
+  for (const blocked of ['.credentials.json', 'cache/blob.txt', 'linked/id.txt', '../outside']) await assert.rejects(f.tool('agent_history_home_read', { source: 'claude', path: blocked }), /비밀|캐시|허용|inside/, blocked);
+  await assert.rejects(f.tool('agent_history_home_read', { source: 'claude', path: 'agent.db' }), /인증 정보/);
+  await assert.rejects(f.tool('agent_history_home_list', { source: 'codex' }), /turned-on/);
+
+  const tables = await f.tool('agent_history_home_read', { source: 'claude', path: 'history.db' });
+  assert.deepEqual(tables.tables, [{ name: 'history', rows: 2 }]);
+  const rows = await f.tool('agent_history_home_read', { source: 'claude', path: 'history.db', table: 'history', limit: 1 });
+  assert.deepEqual([rows.rows, rows.nextOffset, rows.total], [[{ id: 2, prompt: '둘째 요청', cwd: '/b' }], 1, 2]);
+
+  // Pages end on a line when one fits, otherwise on a character boundary: multi-byte text never splits.
+  const pages: string[] = [];
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const page = await f.tool('agent_history_home_read', { source: 'claude', path: 'big.md', offset });
+    pages.push(page.text); offset = page.nextOffset;
+  }
+  assert.equal(pages[0], `${'가'.repeat(15_000)}\n`);
+  assert.equal(pages[1], `a${'나'.repeat(19_999)}`, '60 000 bytes cut one byte into a character');
+  assert.equal(pages.join(''), big);
+
+  const found = await f.tool('agent_history_home_search', { query: '특허 수집' });
+  assert.deepEqual(found.matches.map((match: { path: string; line: number }) => [match.path, match.line]).sort(), [['CLAUDE.md', 3], [path.join('skills', 'col-patent', 'SKILL.md'), 4]]);
+  assert.equal((await f.tool('agent_history_home_search', { query: 'transcript' })).matches.length, 0, 'transcripts are left to agent_history_search');
 });
