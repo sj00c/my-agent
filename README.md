@@ -153,20 +153,22 @@ Windows를 다시 시작하고 Docker Desktop을 한 번 켜서 약관에 동의
 # 비공개 저장소라 git clone 때 GitHub 로그인 창이 뜸
 git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
-# 빌드용 Python을 경로로 지정: Windows의 `python` 스토어 별칭이 새로 깐 Python을 가릴 수 있음
+# 빌드용 Python을 경로로 지정: Windows의 `python` 스토어 별칭이 새로 깐 Python을 가릴 수 있음.
+# 사용자 환경 변수로도 저장해 앱 안 업데이트가 같은 Python을 씀
 $env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
+[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $env:MYBOT_BUILD_PYTHON, 'User')
 # deb.debian.org가 막힌 네트워크: $env:AGENT_DESK_APT_MIRROR = "ftp.kr.debian.org"
 npm ci
 npm run desktop:package:win:full
 .\dist\native\My-bot-win32-x64\My-bot.exe
 ```
 
-나중에 같은 폴더에서 업데이트: `git pull --ff-only`, `npm ci`, `npm run desktop:package:win:full`.
+이후 업데이트는 앱 안에서 합니다. 이 PC에서 만든 앱은 만든 폴더(`source.json`)를 기억해서, 머리글 업데이트 아이콘이 CI를 통과한 커밋을 받아(`gh` 없이 git의 GitHub 로그인 사용) 빌드하고 앱 폴더를 다시 만듭니다. **재시작하여 업데이트**를 누르면 앱이 종료된 뒤 새 폴더로 바뀌고 다시 켜집니다. `package-lock.json`이 바뀌면 `npm ci`도 함께 하고, 고정된 Python 패키지가 그대로면 번들 Python과 불러온 봇 이미지는 다시 만들지 않고 옮겨 씁니다. 실패하면 이전 앱으로 되돌려 켜고 `%APPDATA%\My-bot\data\desktop\update.log`에 이유를 남깁니다. 봇 이미지(Dockerfile)가 바뀐 업데이트는 `npm run desktop:package:win:full`을 직접 실행합니다.
 
 - 처음 실행하면 Docker Desktop 시작, 봇 이미지 불러오기, Claude Code 설치를 앱이 자동으로 진행합니다.
 - 이후 Claude 또는 ChatGPT 계정으로 로그인합니다.
 
-다른 PC에 배포할 때는 `dist\native\My-bot-win32-x64` 폴더를 복사해 `My-bot.exe`를 실행합니다. 받는 PC에는 Git, Node.js, Python이 필요 없습니다. WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › 한 번에 준비로 설치합니다(관리자 확인 1회, 재부팅 1회).
+다른 PC에 배포할 때는 `dist\native\My-bot-win32-x64` 폴더를 복사해 `My-bot.exe`를 실행합니다. 받는 PC에는 Git, Node.js, Python이 필요 없습니다. 대신 그 PC에는 소스가 없으므로 앱 안 업데이트가 되지 않고, 새 폴더로 바꿔 줘야 합니다. WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › 한 번에 준비로 설치합니다(관리자 확인 1회, 재부팅 1회).
 
 ```powershell
 # 한 번에 준비와 같은 명령
@@ -331,20 +333,22 @@ Restart Windows, start Docker Desktop once and accept its terms, then in a new P
 # The repository is private: git clone opens a GitHub sign-in window
 git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
-# Python for the build, by path: Windows' `python` Store alias can shadow a fresh install
+# Python for the build, by path: Windows' `python` Store alias can shadow a fresh install.
+# Also saved as a user variable so in-app updates use the same Python
 $env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
+[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $env:MYBOT_BUILD_PYTHON, 'User')
 # Network blocking deb.debian.org: $env:AGENT_DESK_APT_MIRROR = "ftp.kr.debian.org"
 npm ci
 npm run desktop:package:win:full
 .\dist\native\My-bot-win32-x64\My-bot.exe
 ```
 
-Later updates in the same folder: `git pull --ff-only`, `npm ci`, `npm run desktop:package:win:full`.
+Later updates happen in the app. An app packaged on this PC remembers its checkout (`source.json`): the header update icon pulls commits that passed CI (through git's own GitHub sign-in, no `gh` needed), builds them and repackages the app folder. **Restart to update** quits the app, swaps in the new folder and starts it again. A changed `package-lock.json` also runs `npm ci`; the bundled Python (when its pins are unchanged) and the loaded bot images are carried over instead of rebuilt. A failed swap restores and starts the previous app and writes the reason to `%APPDATA%\My-bot\data\desktop\update.log`. After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` yourself.
 
 - On first start the app starts Docker Desktop, loads the bot images and installs Claude Code by itself (Claude Code through winget; without winget the setup item links Anthropic's installer).
 - Then sign in with a Claude or ChatGPT account.
 
-To deploy to another PC, copy the `dist\native\My-bot-win32-x64` folder and run `My-bot.exe`; that PC needs no Git, Node.js or Python. Without WSL or Docker Desktop, install them from Settings › 준비 상태 › 한 번에 준비 in the app (one administrator prompt, one restart).
+To deploy to another PC, copy the `dist\native\My-bot-win32-x64` folder and run `My-bot.exe`; that PC needs no Git, Node.js or Python, but having no checkout it cannot update in the app: replace the folder instead. Without WSL or Docker Desktop, install them from Settings › 준비 상태 › 한 번에 준비 in the app (one administrator prompt, one restart).
 
 ```powershell
 # Same commands as 한 번에 준비

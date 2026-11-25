@@ -16,6 +16,7 @@ import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences, typ
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
+import { WINDOWS_SWAP_SCRIPT, windowsSwapArguments } from './windows-update.js';
 
 const root = path.resolve(__dirname, '../..');
 // A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
@@ -25,6 +26,9 @@ const standalone = app.isPackaged && path.relative(process.resourcesPath, root) 
 const dataRoot = path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('appData'), 'My-bot', 'data'));
 const legacyDataRoot = standalone ? undefined : path.join(root, '.agent-desk');
 const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
+// The git checkout a Windows folder app was packaged from (resources/app/source.json): its in-app update pulls and
+// rebuilds there. The repository itself otherwise; none for a package built on another computer.
+const sourceDirectory = standalone ? readSourceCheckout() : root;
 const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
 const origin = 'http://127.0.0.1:4318';
 const stateDirectory = path.join(dataRoot, 'desktop');
@@ -319,39 +323,77 @@ async function consumeActivity(): Promise<void> {
   }
 }
 
+function readSourceCheckout(): string | undefined {
+  try {
+    const { checkout } = JSON.parse(readFileSync(path.join(root, 'source.json'), 'utf8')) as { checkout?: unknown };
+    return typeof checkout === 'string' && path.isAbsolute(checkout) ? checkout : undefined;
+  } catch { return undefined; }
+}
+
+/** Moves a staged update's freshly installed node_modules (package-lock.json changed) into the checkout. */
+async function installStagedModules(staging: string, checkout: string, moved: { from: string; to: string }[]): Promise<void> {
+  const staged = path.join(staging, 'node_modules');
+  const info = await lstat(staged).catch(() => undefined);
+  if (!info?.isDirectory() || info.isSymbolicLink()) return;
+  const current = path.join(checkout, 'node_modules');
+  const previous = path.join(staging, 'previous', 'node_modules');
+  await mkdir(path.dirname(previous), { recursive: true });
+  try { await rename(current, previous); moved.push({ from: current, to: previous }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  await rename(staged, current);
+  moved.push({ from: staged, to: current });
+}
+
 async function restartForUpdate(): Promise<void> {
   if (!ownedServer || ownedServer.exitCode !== null || updateRestarting) throw new Error('Restart is only available when this desktop owns its server. Stop an independently launched server yourself, then launch My-bot.');
+  if (!sourceDirectory) throw new Error('This app has no source checkout to update from.');
   updateRestarting = true;
   const replacements = ['server.js', 'web', 'desktop', 'local-build.json'];
-  const moved: { name: string; old: boolean; installed: boolean }[] = [];
+  const moved: { from: string; to: string }[] = [];
   let staging: string | undefined;
   try {
     const response = await fetch(`${origin}/api/preferences/update/restart-lock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: '{}', signal: AbortSignal.timeout(10000), redirect: 'error' });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Cannot restart while tasks are active.');
     staging = await realpath(body.stagedDirectory);
-    const allowedParent = await realpath(path.join(root, '.local-update'));
+    const allowedParent = await realpath(path.join(sourceDirectory, '.local-update'));
     if (path.dirname(staging) !== allowedParent || !path.basename(staging).startsWith('local-update-')) throw new Error('Invalid staged update directory.');
+    if (standalone) {
+      // The Windows folder app: the staged build was packaged into a whole new folder that replaces this one after exit.
+      if (process.platform !== 'win32') throw new Error('A packaged app updates itself on Windows only.');
+      const stagedApp = path.join(staging, 'dist', 'native', `My-bot-win32-${process.arch}`);
+      for (const file of ['My-bot.exe', path.join('resources', 'app', 'dist', 'server.js'), path.join('resources', 'app', 'dist', 'local-build.json')]) await access(path.join(stagedApp, file));
+      await persistState();
+      await stopOwnedServer();
+      await installStagedModules(staging, sourceDirectory, moved);
+      await mkdir(stateDirectory, { recursive: true });
+      const script = path.join(stateDirectory, 'update-helper.ps1');
+      await writeFile(script, WINDOWS_SWAP_SCRIPT);
+      const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const helper = spawn(powershell, windowsSwapArguments({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: path.join(stateDirectory, 'update.log'), script }), { detached: true, stdio: 'ignore', windowsHide: true });
+      await new Promise<void>((resolve, reject) => { helper.once('spawn', resolve); helper.once('error', reject); });
+      helper.unref();
+      app.quit();
+      return;
+    }
     for (const name of replacements) await access(path.join(staging, 'dist', name));
     await persistState();
     await stopOwnedServer();
     const backup = path.join(staging, 'previous');
-    await mkdir(backup);
+    await mkdir(backup, { recursive: true });
     for (const name of replacements) {
-      const record = { name, old: false, installed: false }; moved.push(record);
-      try { await rename(path.join(root, 'dist', name), path.join(backup, name)); record.old = true; }
+      const installed = path.join(root, 'dist', name), previous = path.join(backup, name);
+      try { await rename(installed, previous); moved.push({ from: installed, to: previous }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      await rename(path.join(staging, 'dist', name), path.join(root, 'dist', name));
-      record.installed = true;
+      await rename(path.join(staging, 'dist', name), installed);
+      moved.push({ from: path.join(staging, 'dist', name), to: installed });
     }
+    await installStagedModules(staging, root, moved);
     app.relaunch();
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     app.quit();
   } catch (error) {
-    if (staging) for (const item of moved.reverse()) {
-      if (item.installed) await rename(path.join(root, 'dist', item.name), path.join(staging, 'dist', item.name));
-      if (item.old) await rename(path.join(staging, 'previous', item.name), path.join(root, 'dist', item.name));
-    }
+    for (const item of moved.reverse()) await rename(item.to, item.from).catch(() => undefined);
     updateRestarting = false;
     if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
     throw error;
@@ -634,7 +676,7 @@ async function ensureServer(): Promise<void> {
   await access(path.join(root, 'dist', 'server.js'));
   await prepareCabinet();
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
-  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR']) delete environment[name];
+  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
   if (legacyDataRoot) environment.MYBOT_LEGACY_DATA_DIR = legacyDataRoot;
   let node: string;
   let cwd = root;
@@ -644,6 +686,7 @@ async function ensureServer(): Promise<void> {
     node = process.execPath;
     environment.ELECTRON_RUN_AS_NODE = '1';
     environment.MYBOT_RESOURCES_DIR = root;
+    if (sourceDirectory) environment.MYBOT_SOURCE_DIR = sourceDirectory;
     await mkdir(dataRoot, { recursive: true });
     cwd = dataRoot;
   } else node = await systemNode();

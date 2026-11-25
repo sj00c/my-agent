@@ -8,10 +8,10 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
+import { buildEnvironment, installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
 import { run, type Run } from './dev-updates.js';
-import { SOURCE_DIRECTORIES, fingerprint, writeStamp } from './build-fingerprint.js';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { SOURCE_DIRECTORIES, STAMP, fingerprint, lockHash, writeStamp } from './build-fingerprint.js';
+import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { defaultPreferences } from '../shared/preferences.js';
 
 async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
@@ -127,7 +127,7 @@ test('the update check compares the checkout with the build this process started
   for (const entry of [...SOURCE_DIRECTORIES, 'dist']) await mkdir(path.join(checkout, entry));
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
-  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build' });
+  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build', lock: 'lock' });
   const notGit: Run = async () => { throw new Error('not a git checkout'); };
   const app = await fixture(t, undefined, { root: checkout, run: notGit });
   const check = async () => (await fetch(`${app.base}/api/preferences/update/check`, { method: 'POST' })).json() as Promise<{ state: string }>;
@@ -136,7 +136,7 @@ test('the update check compares the checkout with the build this process started
   assert.equal((await check()).state, 'current', 'a test-only change does not ask for a rebuild');
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v2');
   // Rebuilding dist/ by hand while the app runs does not make the running app current.
-  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'rebuilt-on-disk' });
+  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'rebuilt-on-disk', lock: 'lock' });
   assert.equal((await check()).state, 'available');
 });
 
@@ -171,6 +171,56 @@ test('the staged update build gets scripts/ like npm run build in the checkout, 
   assert.equal(failed.state, 'failed');
   assert.match(failed.message, /^Local build failed \(1\)\.\n/);
   assert.match(failed.message, /server\/x\.ts\(1,1\): error TS2304: Cannot find name boom\.$/, 'the compiler error is shown without colors');
+});
+
+test('a changed package-lock.json installs fresh node_modules for the staged build, and a Windows folder app is repackaged from it', async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-staged-install-'));
+  const installed = await mkdtemp(path.join(tmpdir(), 'my-bot-installed-app-'));
+  t.after(() => Promise.all([rm(checkout, { recursive: true, force: true }), rm(installed, { recursive: true, force: true })]));
+  for (const entry of [...SOURCE_DIRECTORIES, 'node_modules']) await mkdir(path.join(checkout, entry));
+  await writeFile(path.join(checkout, 'node_modules', 'old.txt'), 'installed for the previous lock');
+  for (const file of ['tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), '{}');
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+  await writeFile(path.join(checkout, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"new":{}}}');
+  // npm and the Windows packager are stand-ins that record what they were asked to do.
+  await writeFile(path.join(checkout, 'scripts', 'fake-npm.mjs'), `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync('npm-calls.txt', JSON.stringify({ args, nodeEnv: process.env.NODE_ENV ?? null, port: process.env.PORT ?? null }) + '\\n');
+if (args[0] === 'ci') { mkdirSync('node_modules'); writeFileSync('node_modules/new.txt', 'installed for the new lock'); }
+if (args[0] === 'run') { mkdirSync('dist/web', { recursive: true }); mkdirSync('dist/desktop', { recursive: true }); writeFileSync('dist/server.js', ''); }`);
+  await writeFile(path.join(checkout, 'desktop', 'package.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs';
+mkdirSync('dist/native/My-bot-win32-' + process.arch, { recursive: true });
+writeFileSync('package-args.json', JSON.stringify(process.argv.slice(2)));`);
+  await mkdir(path.join(installed, 'dist'));
+  await writeFile(path.join(installed, STAMP), JSON.stringify({ source: 'old', build: 'old', lock: 'lock-of-the-running-build' }));
+  const previousPort = process.env.PORT;
+  process.env.PORT = '4318';
+  t.after(() => { if (previousPort === undefined) delete process.env.PORT; else process.env.PORT = previousPort; });
+  const notGit: Run = async () => { throw new Error('not a git checkout'); };
+  const app = await fixture(t, undefined, { root: checkout, installed, run: notGit, npm: [process.execPath, path.join(checkout, 'scripts', 'fake-npm.mjs')], repackage: true });
+  const started = await fetch(`${app.base}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+  assert.equal(started.status, 202);
+  let status: { state: string; message: string } = { state: 'building', message: '' };
+  for (let i = 0; i < 200 && status.state === 'building'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    status = await (await fetch(`${app.base}/api/preferences/update/status`)).json() as typeof status;
+  }
+  assert.equal(status.state, 'ready', status.message);
+  const staging = path.join(checkout, '.local-update', (await readdir(path.join(checkout, '.local-update')))[0]!);
+  const calls = (await readFile(path.join(staging, 'npm-calls.txt'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; nodeEnv: string | null; port: string | null });
+  assert.deepEqual(calls.map(call => call.args), [['ci', '--include=dev', '--no-audit', '--no-fund'], ['run', 'build']]);
+  assert.deepEqual(calls.map(call => call.nodeEnv), [null, 'production'], 'devDependencies are installed; only the build runs as production');
+  assert.deepEqual(calls.map(call => call.port), [null, null], "the server's own settings do not leak into the build");
+  const modules = await lstat(path.join(staging, 'node_modules'));
+  assert.ok(modules.isDirectory() && !modules.isSymbolicLink(), 'the staged build has its own node_modules, not a link to the old ones');
+  assert.equal(await readFile(path.join(checkout, 'node_modules', 'old.txt'), 'utf8'), 'installed for the previous lock', 'the checkout keeps its modules until restart');
+  assert.deepEqual(JSON.parse(await readFile(path.join(staging, 'package-args.json'), 'utf8')), ['--platform=win32', `--arch=${process.arch}`, `--source-checkout=${checkout}`, `--installed=${installed}`]);
+  assert.equal(JSON.parse(await readFile(path.join(staging, STAMP), 'utf8')).lock, await lockHash(checkout));
+});
+
+test('the staged build sees the OS basics npm needs on macOS and Windows, never the server settings', () => {
+  const env = buildEnvironment({ PATH: '/bin', Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', APPDATA: 'a', USERPROFILE: 'u', HTTPS_PROXY: 'p', PORT: '4318', AGENT_DESK_DATA_DIR: 'd', MYBOT_RESOURCES_DIR: 'r', ELECTRON_RUN_AS_NODE: '1', ANTHROPIC_API_KEY: 'secret' });
+  assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'HTTPS_PROXY', 'PATH', 'Path', 'SystemRoot', 'USERPROFILE']);
 });
 
 test('the staged build copies every top-level folder the build reads', async () => {

@@ -32,6 +32,13 @@ export async function fingerprint(directory: string, build: boolean): Promise<st
   return hash.digest('hex');
 }
 
-export async function writeStamp(directory: string, stamp: { source: string; build: string }): Promise<void> {
+/** Hash of package-lock.json: a build records it, so an update knows whether node_modules must be reinstalled first. */
+export async function lockHash(directory: string): Promise<string> {
+  return createHash('sha256').update(await readFile(path.join(directory, 'package-lock.json'))).digest('hex');
+}
+
+export interface BuildStamp { source: string; build: string; lock: string }
+
+export async function writeStamp(directory: string, stamp: BuildStamp): Promise<void> {
   await writeFile(path.join(directory, STAMP), JSON.stringify(stamp), { mode: 0o600 });
 }

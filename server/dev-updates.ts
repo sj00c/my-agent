@@ -2,7 +2,7 @@
 // channel other PCs clone) follows origin/main, a development checkout on `dev` follows origin/dev, any other branch
 // follows nothing. Reports incoming commits, local commits, uncommitted edits, and the GitHub Actions result of the
 // commit an update would build. Updates are fast-forward only and never install a commit whose CI failed or is running.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { DevChannel, DevCiState, DevCommit } from '../shared/preferences.js';
 
 /** Branches whose checkout follows the same branch on origin; `main` is the release channel. */
@@ -18,6 +18,21 @@ export const run: Run = (command, args, cwd) => new Promise((resolve, reject) =>
     else resolve(String(stdout));
   });
 });
+
+/**
+ * The github.com token git itself uses for this checkout (Git Credential Manager on Windows, the macOS keychain helper),
+ * read without prompting; null when git has none. Lets the CI check work on PCs without the GitHub CLI.
+ */
+export function gitCredentialToken(cwd: string): Promise<string | null> {
+  return new Promise(resolve => {
+    const child = spawn('git', ['credential', 'fill'], { cwd, windowsHide: true, timeout: 15_000, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' } });
+    let output = '';
+    child.stdout.on('data', chunk => { output += String(chunk); });
+    child.on('error', () => resolve(null));
+    child.on('close', code => resolve(code === 0 ? /^password=(\S+)$/m.exec(output)?.[1] ?? null : null));
+    child.stdin.end('protocol=https\nhost=github.com\n\n');
+  });
+}
 
 /** `owner/repo` of a GitHub remote URL (https or ssh). */
 export function githubSlug(url: string): string | null {
@@ -41,8 +56,30 @@ const commit = (line: string): DevCommit => {
   return { sha, date, subject: subject.join('\x1f') };
 };
 
-/** null when the folder is not a git checkout. `fetch: false` reuses the last fetched origin branch. */
-export async function devChannel(root: string, options: { run?: Run; fetch?: boolean } = {}): Promise<DevChannel | null> {
+export interface DevChannelOptions {
+  run?: Run;
+  /** `false` reuses the last fetched origin branch. */
+  fetch?: boolean;
+  /** Token for GitHub's REST API when the GitHub CLI is unavailable (default: git's own credential). */
+  githubToken?: (root: string) => Promise<string | null>;
+  /** Test seam for the REST fallback. */
+  http?: typeof fetch;
+}
+
+/** Check runs of one commit: the GitHub CLI when installed and signed in, else the REST API with git's credential. */
+async function checkRuns(slug: string, sha: string, root: string, exec: Run, options: DevChannelOptions): Promise<CheckRun[]> {
+  const path = `repos/${slug}/commits/${sha}/check-runs?per_page=100`;
+  let cliError: unknown;
+  try { return (JSON.parse(await exec('gh', ['api', path], root)) as { check_runs?: CheckRun[] }).check_runs ?? []; } catch (error) { cliError = error; }
+  const token = await (options.githubToken ?? gitCredentialToken)(root).catch(() => null);
+  if (!token) throw cliError instanceof Error ? cliError : new Error(String(cliError));
+  const response = await (options.http ?? fetch)(`https://api.github.com/${path}`, { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot' }, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`GitHub API ${response.status} (check-runs)`);
+  return ((await response.json()) as { check_runs?: CheckRun[] }).check_runs ?? [];
+}
+
+/** null when the folder is not a git checkout. */
+export async function devChannel(root: string, options: DevChannelOptions = {}): Promise<DevChannel | null> {
   const exec = options.run ?? run;
   const git = (...args: string[]) => exec('git', args, root).then(out => out.trim());
   let head: string;
@@ -71,8 +108,7 @@ export async function devChannel(root: string, options: { run?: Run; fetch?: boo
     if (!slug) ci = 'unknown';
     else {
       try {
-        const body = JSON.parse(await exec('gh', ['api', `repos/${slug}/commits/${targetSha}/check-runs?per_page=100`], root)) as { check_runs?: CheckRun[] };
-        ({ ci, url: ciUrl } = ciState(body.check_runs ?? []));
+        ({ ci, url: ciUrl } = ciState(await checkRuns(slug, targetSha, root, exec, options)));
       } catch (error) { ci = 'unknown'; errors.push(`GitHub CI: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }

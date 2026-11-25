@@ -150,3 +150,26 @@ test('a folder that is not a git checkout has no dev channel', async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(await devChannel(dir, { run: fakeRun(new Map()) }), null);
 });
+
+test('without the GitHub CLI the CI result comes from the REST API with git\'s own GitHub credential (Windows PCs)', async t => {
+  const { app } = await repos(t);
+  const head = await git(app, 'rev-parse', 'HEAD');
+  const noCli: Run = async (command, args, cwd) => {
+    if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/sj00c/my-agent.git\n';
+    if (command === 'gh') throw new Error("'gh' is not recognized as an internal or external command");
+    return run(command, args, cwd);
+  };
+  const requests: { url: string; authorization: string | null }[] = [];
+  const http: typeof fetch = async (input, init) => {
+    requests.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+    return Response.json({ check_runs: [{ status: 'completed', conclusion: 'success', html_url: 'https://github.com/sj00c/my-agent/actions/runs/1' }] });
+  };
+  const channel = (await devChannel(app, { run: noCli, githubToken: async () => 'synthetic-git-credential', http }))!;
+  assert.equal(channel.ci, 'success');
+  assert.equal(channel.error, undefined);
+  assert.deepEqual(requests, [{ url: `https://api.github.com/repos/sj00c/my-agent/commits/${head}/check-runs?per_page=100`, authorization: 'Bearer synthetic-git-credential' }]);
+
+  const signedOut = (await devChannel(app, { run: noCli, githubToken: async () => null, http }))!;
+  assert.equal(signedOut.ci, 'unknown');
+  assert.match(signedOut.error ?? '', /GitHub CI: 'gh' is not recognized/);
+});

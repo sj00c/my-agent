@@ -3,14 +3,31 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { defaultPreferences, isValidTimezone, notificationTones, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel } from '../shared/preferences.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
-import { isPackagedApp, resourceRoot } from './resources.js';
-import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, writeStamp } from './build-fingerprint.js';
+import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
+import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
 import { devChannel, pullChannel, type Run } from './dev-updates.js';
 
 const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
 
 const BUILD_OUTPUT_KEEP = 64 * 1024;
+
+/**
+ * What the staged build's tools may see of this process's environment: the OS basics npm, node and Electron need on
+ * macOS and Windows (Windows breaks without SystemRoot/APPDATA/USERPROFILE), proxies and CA settings, and the
+ * packaging knobs. Never the server's own settings (PORT, data folder, MYBOT_*, ELECTRON_RUN_AS_NODE).
+ */
+const BUILD_ENV = /^(PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|SystemDrive|windir|ComSpec|APPDATA|LOCALAPPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|npm_config_\w+|ELECTRON_MIRROR|ELECTRON_GET_USE_PROXY|MYBOT_BUILD_PYTHON|MYBOT_BUILD_CACHE|AGENT_DESK_APT_MIRROR)$/i;
+export function buildEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && BUILD_ENV.test(key)));
+}
+
+/** npm is npm.cmd on Windows, which Node runs only through a shell (CVE-2024-27980); arguments with spaces are quoted. */
+function spawnStep(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
+  const shell = process.platform === 'win32' && !path.isAbsolute(command);
+  const quoted = shell ? args.map(arg => /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg) : args;
+  return spawn(command, quoted, { cwd, env, shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+}
 /** The last lines of a failed build's output for the update button's tooltip (blank lines and ANSI colors dropped). */
 export function buildTail(output: string, lines = 15): string {
   const tail = output.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).slice(-lines).join('\n').slice(-2000);
@@ -64,7 +81,14 @@ export interface PreferencesOptions {
   updateIntervalMs?: number;
   /** Test seam for git/gh. */
   run?: Run;
+  /** The git checkout updates are pulled into and built from (default: sourceCheckout()). */
   root?: string;
+  /** Where the running build lives (default: the checkout, or resources/app of a packaged app). */
+  installed?: string;
+  /** The npm command and its leading arguments (test seam; default `npm`). */
+  npm?: string[];
+  /** Rebuild the Windows folder app after the build (default: a packaged app on Windows). */
+  repackage?: boolean;
 }
 
 export function installPreferences(context: FeatureContext, options: PreferencesOptions = {}): FeatureService {
@@ -106,25 +130,27 @@ export function installPreferences(context: FeatureContext, options: Preferences
     res.json({ ...row, month, since });
   }));
 
-  const root = options.root ?? resourceRoot();
-  const packagedMessage = 'This installed app has no source checkout to rebuild. Install a newer packaged build instead.';
-  const stamp = path.join(root, STAMP);
+  const root = options.root ?? sourceCheckout();
+  const installed = options.installed ?? options.root ?? resourceRoot();
+  // The Windows folder app runs its own copy, so an update also rebuilds that folder; the desktop swaps it on restart.
+  const repackage = options.repackage ?? (isPackagedApp() && process.platform === 'win32');
+  const packagedMessage = '이 앱은 소스 체크아웃 없이 만들어져 앱 안에서 업데이트할 수 없습니다. 이 PC에 저장소를 clone하고 npm run desktop:package:win으로 만든 앱은 업데이트 버튼으로 갱신됩니다.';
   let child: ChildProcess | undefined;
-  let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: isPackagedApp() ? packagedMessage : 'Local source updates only. No upstream release service is configured.', restartRequired: false };
+  let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: root ? 'Local source updates only. No upstream release service is configured.' : packagedMessage, restartRequired: false };
   let stagedDirectory: string | undefined;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
-  const fingerprint = (build: boolean, directory = root) => hashTree(directory, build);
+  const fingerprint = (build: boolean, directory = root!) => hashTree(directory, build);
   // The stamp of the build this process was started from. `dist/` can be rebuilt underneath a running app (by hand or by
   // a staged update), so only this boot-time record says whether the app the user is looking at matches the checkout.
-  const running = readFile(stamp, 'utf8').then(text => JSON.parse(text) as { source?: string; build?: string }, () => undefined);
+  const running = readFile(path.join(installed, STAMP), 'utf8').then(text => JSON.parse(text) as Partial<BuildStamp>, () => undefined);
   async function localVersion(): Promise<string> {
-    const metadata: unknown = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+    const metadata: unknown = JSON.parse(await readFile(path.join(root ?? installed, 'package.json'), 'utf8'));
     if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, 'Local package version is missing.');
     return metadata.version;
   }
   function stopBuild(): void {
     if (!child) return;
-    try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
+    try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL'); else if (child.pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }); else child.kill('SIGKILL'); }
     catch { /* Build already exited. */ }
   }
   let checking: Promise<LocalUpdateStatus> | undefined;
@@ -135,7 +161,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }
   async function checkNow(fetch: boolean): Promise<LocalUpdateStatus> {
     if (updating.has(context)) return status;
-    if (isPackagedApp()) throw new FeatureError(409, packagedMessage);
+    if (!root) throw new FeatureError(409, packagedMessage);
     const git = await devChannel(root, { fetch, ...(options.run ? { run: options.run } : {}) }) ?? undefined;
     if (updating.has(context)) return status;
     const incoming = git?.following ? git.behind : 0;
@@ -177,7 +203,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }));
   context.app.post('/api/preferences/update/apply', route(async (req, res) => {
     if (req.body?.confirm !== true) throw new FeatureError(400, 'Explicit rebuild confirmation is required.');
-    if (isPackagedApp()) throw new FeatureError(409, packagedMessage);
+    if (!root) throw new FeatureError(409, packagedMessage);
     if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all running and queued tasks to finish.');
     updating.add(context);
     // Incoming dev commits are fast-forwarded first, and only when their CI passed.
@@ -192,22 +218,34 @@ export function installPreferences(context: FeatureContext, options: Preferences
         git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });
       }
     } catch (error) { updating.delete(context); throw error; }
-    status = { ...status, state: 'building', message: 'Building local source using the installed dependencies. No packages are being upgraded.', restartRequired: false, ...(git ? { git } : {}) };
+    status = { ...status, state: 'building', message: 'Building the checked-out source in a staging folder. The running app is not modified.', restartRequired: false, ...(git ? { git } : {}) };
     try {
       status.version = await localVersion();
       const source = await fingerprint(false);
+      const lock = await lockHash(root);
+      // package-lock.json changed since the running build: the staged build installs its own node_modules (the desktop
+      // moves them into the checkout on restart). Unknown (a build from before locks were recorded): keep the checkout's.
+      const saved = await running;
+      const install = Boolean(saved?.lock) && saved?.lock !== lock;
       // Staged builds live in the checkout, not in the data folder: they are build output, not user data.
       await mkdir(path.join(root, '.local-update'), { recursive: true });
       if (stagedDirectory) await rm(stagedDirectory, { recursive: true, force: true });
-      stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
-      for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(stagedDirectory, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
-      await symlink(path.join(root, 'node_modules'), path.join(stagedDirectory, 'node_modules'), 'dir');
-      child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: stagedDirectory, env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+      const staging = stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
+      for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(staging, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
+      // A junction needs no Developer Mode or admin rights on Windows, unlike a directory symlink.
+      if (!install) await symlink(path.join(root, 'node_modules'), path.join(staging, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      const npm = options.npm ?? ['npm'];
+      const environment = buildEnvironment();
+      const steps: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
+      if (install) steps.push({ command: npm[0]!, args: [...npm.slice(1), 'ci', '--include=dev', '--no-audit', '--no-fund'], env: environment });
+      steps.push({ command: npm[0]!, args: [...npm.slice(1), 'run', 'build'], env: { ...environment, NODE_ENV: 'production' } });
+      // The Windows folder app is rebuilt from the staged build (system Node; its CA store for corporate proxies). The
+      // bundled Python is reused when its pins are unchanged; the desktop carries the loaded bot images over.
+      if (repackage) steps.push({ command: 'node', args: ['--use-system-ca', 'desktop/package.mjs', '--platform=win32', `--arch=${process.arch}`, `--source-checkout=${root}`, `--installed=${installed}`], env: environment });
       // The end of the build's output is what explains a failure; keep only that.
       let output = '';
       const keep = (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-BUILD_OUTPUT_KEEP); };
-      child.stdout?.on('data', keep); child.stderr?.on('data', keep);
-      const timer = setTimeout(stopBuild, 10 * 60_000);
+      const timer = setTimeout(stopBuild, (install || repackage ? 40 : 10) * 60_000);
       let finished = false;
       const finish = async (error?: string) => {
         if (finished) return;
@@ -216,14 +254,22 @@ export function installPreferences(context: FeatureContext, options: Preferences
         try {
           if (error) throw new Error(error);
           if (source !== await fingerprint(false)) throw new Error('Source changed during build. Check and rebuild again.');
-          const build = await fingerprint(true, stagedDirectory);
-          await writeStamp(stagedDirectory!, { source, build });
+          const build = await fingerprint(true, staging);
+          await writeStamp(staging, { source, build, lock });
           status = { ...status, state: 'ready', sourceFingerprint: source, buildFingerprint: build, message: 'Staged local build ready. Use the desktop to install and restart when idle. The running build has not been modified.', restartRequired: true };
         } catch (error) { status = { ...status, state: 'failed', message: error instanceof Error ? error.message : 'Local build failed.' }; }
         finally { updating.delete(context); child = undefined; context.changed('local-update'); }
       };
-      child.once('error', error => { void finish(error.message); });
-      child.once('exit', (code, signal) => { void finish(code === 0 ? undefined : `Local build failed (${signal || code}).${buildTail(output)}`); });
+      const next = (index: number) => {
+        const step = steps[index];
+        if (!step) { void finish(); return; }
+        child = spawnStep(step.command, step.args, staging, step.env);
+        child.stdout?.on('data', keep); child.stderr?.on('data', keep);
+        const label = index === steps.length - 1 && repackage ? 'Windows app packaging' : step.args.includes('ci') ? 'Dependency install' : 'Local build';
+        child.once('error', error => { void finish(`${label} failed: ${error.message}`); });
+        child.once('exit', (code, signal) => { if (code === 0) next(index + 1); else void finish(`${label} failed (${signal || code}).${buildTail(output)}`); });
+      };
+      next(0);
       res.status(202).json(status);
     } catch (error) { updating.delete(context); status = { ...status, state: 'failed', message: 'Unable to start local build.' }; throw error; }
   }));
@@ -231,7 +277,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   const interval = options.updateIntervalMs ?? 0;
   const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
   const tick = () => {
-    if (updating.has(context) || isPackagedApp()) return;
+    if (updating.has(context) || !root) return;
     const before = summary(status);
     void check().then(next => { if (summary(next) !== before) context.changed('local-update'); }, () => undefined);
   };

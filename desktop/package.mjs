@@ -52,6 +52,9 @@ const WINDOWS_WHEELS = [
 const WINDOWS_SDISTS = ['pyhwp==0.1b15 --hash=sha256:85146a1d0ef2a4bd356b2f15f78d172fbe85f9f1fc8c2d8d2a9f65ed23113328'];
 /** Import names the engines use; each must be a package or module in the bundled site-packages. */
 const WINDOWS_IMPORTS = ['hwpx', 'hwp5', 'lxml', 'pptx', 'openpyxl', 'fontTools', 'comtypes', 'pypdfium2', 'PIL', 'cryptography', 'olefile', 'xlsxwriter'];
+/** Marks a bundled Python with pythonKey(), so an in-app update can reuse an unchanged one. */
+const PYTHON_KEY_FILE = 'my-bot-python.sha256';
+
 /** Bot images: build contexts (always) and, with --with-images, `docker save`-format linux/amd64 archives. */
 const DOCKER_IMAGES = [{ name: 'runner', tag: 'agent-desk-runner:local' }, { name: 'computer', tag: 'agent-desk-computer:local' }];
 /** Chromium UI locales kept in the Windows package: the app's language plus en-US, Chromium's fallback. */
@@ -179,6 +182,12 @@ async function packageWindows(arch) {
       await cp(path.join(root, entry), path.join(appDirectory, entry), { recursive: true, filter: source => !/(^|[\\/])__pycache__$|\.(ts|swift)$/.test(source) });
     }
     for (const required of ['dist/web/index.html', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
+    // The build stamp tells the app which source it runs; source.json names the checkout the in-app update pulls and
+    // rebuilds (this PC's clone when packaged here, or --source-checkout=<path>). A package cross-built on another
+    // computer has none and cannot update itself.
+    await cp(path.join(root, 'dist/local-build.json'), path.join(appDirectory, 'dist/local-build.json'));
+    const checkout = option('source-checkout') ?? (process.platform === 'win32' ? root : undefined);
+    if (checkout) await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ checkout: path.resolve(checkout) }, null, 2)}\n`);
     const dependencies = serverDependencies(await readFile(path.join(root, 'dist/server.js'), 'utf8'), metadata);
     await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({ name: 'my-bot', productName: 'My-bot', version: metadata.version, private: true, type: 'module', main: 'dist/desktop/main.cjs', dependencies }, null, 2)}\n`);
     await cp(path.join(root, 'package-lock.json'), path.join(appDirectory, 'package-lock.json'));
@@ -190,7 +199,11 @@ async function packageWindows(arch) {
     // Declaration-only packages pulled in by dependencies (→ @types/node, …) are never loaded at run time.
     await rm(path.join(appDirectory, 'node_modules', '@types'), { recursive: true, force: true });
     if (dependencies.koffi) await access(path.join(appDirectory, 'node_modules', '@koromix', `koffi-win32-${arch}`));
-    await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
+    // An in-app update (--installed=<running resources/app>) reuses the installed Python when its pins are unchanged.
+    const installed = option('installed');
+    if (installed && await readFile(path.join(installed, 'python', PYTHON_KEY_FILE), 'utf8').catch(() => '') === pythonKey()) {
+      await cp(path.join(installed, 'python'), path.join(appDirectory, 'python'), { recursive: true });
+    } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
     const icon = await windowsIcon(staging);
     const [output] = await packager({
@@ -349,6 +362,11 @@ async function windowsWheels(cache) {
  * launchers and headers are not needed). Its ._pth adds site-packages and enables `import site`; a ._pth also keeps
  * PYTHONPATH and user site-packages out (engine.py puts its own folder on sys.path).
  */
+/** Identifies the bundled Python's content: the CPython build and every pinned package. */
+function pythonKey() {
+  return createHash('sha256').update(JSON.stringify([WINDOWS_PYTHON, WINDOWS_WHEELS, WINDOWS_SDISTS, WINDOWS_IMPORTS])).digest('hex');
+}
+
 async function bundleWindowsPython(target, cache) {
   const { version, sha256: expected } = WINDOWS_PYTHON;
   const zip = `python-${version}-embed-amd64.zip`;
@@ -373,6 +391,7 @@ async function bundleWindowsPython(target, cache) {
     missing.push(name);
   }
   if (missing.length) throw new Error(`The bundled Python lacks ${missing.join(', ')} in site-packages.`);
+  await writeFile(path.join(target, PYTHON_KEY_FILE), pythonKey());
 }
 
 /**
