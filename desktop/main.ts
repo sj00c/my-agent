@@ -760,12 +760,16 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
     if (!contents || (contents !== mainWindow?.webContents && contents !== panelWindow?.webContents)) return false;
     try { return new URL(requestingOrigin).origin === origin && new URL(contents.getURL()).origin === origin; } catch { return false; }
   };
+  // Copy buttons (device login codes, code blocks, messages) write through navigator.clipboard, which Electron asks
+  // for as clipboard-sanitized-write; reading the clipboard stays denied.
+  const clipboardWrite = (permission: string, contents: Electron.WebContents | null, requestingOrigin: string) => permission === 'clipboard-sanitized-write' && trusted(contents, requestingOrigin);
   window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (clipboardWrite(permission, contents, details.requestingUrl)) { callback(true); return; }
     if (permission !== 'media' || !trusted(contents, details.requestingUrl) || !details.isMainFrame || !('mediaTypes' in details) || !details.mediaTypes?.length || details.mediaTypes.some(type => type !== 'audio')) { callback(false); return; }
     if (process.platform === 'darwin') void systemPreferences.askForMediaAccess('microphone').then(callback).catch(() => callback(false));
     else callback(true);
   });
-  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => clipboardWrite(permission, contents, requestingOrigin) ||
     permission === 'media' && trusted(contents, requestingOrigin) && details.isMainFrame && details.mediaType === 'audio'
       && (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted'));
 }
