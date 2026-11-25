@@ -438,7 +438,7 @@ test('GitHub code login: the server polls the device grant, keeps the token, and
     polls++;
     return json(polls === 1 ? { error: 'authorization_pending' } : polls === 2 ? { error: 'slow_down', interval: 0.01 } : { access_token: token, token_type: 'bearer', scope: 'repo,read:org' });
   }) as typeof fetch;
-  const { values, base, request } = await connectorFixture(t, {
+  const { values, base, request, service } = await connectorFixture(t, {
     devices: deviceLogins(deviceFetch),
     fetch: async (_url, init) => new Response(JSON.stringify(new Headers(init?.headers).get('authorization') === `Bearer ${token}` ? { login: 'synthetic-octo' } : {}), { status: 200, headers: { 'Content-Type': 'application/json' } }),
   });
@@ -456,7 +456,8 @@ test('GitHub code login: the server polls the device grant, keeps the token, and
   }
   assert.equal(status, 'authorized');
   assert.ok(calls.every(call => call.includes(' Ov23li5mtjPzObxDB2vP ')), 'My-bot client ID only');
-  assert.ok(calls[0].endsWith('repo read:org'));
+  assert.ok(calls[0].endsWith('repo read:org notifications'), 'notifications scope for routine triggers on GitHub notifications');
+  assert.deepEqual(service.githubAccounts(), [], 'nothing is connected before the login completes');
   assert.equal((await request('/api/connectors/connect', 'POST', { ...body, catalogId: 'github', recipeId: 'pat', source: 'device' })).status, 400, 'flow is bound to the device recipe');
   const connected = await request('/api/connectors/connect', 'POST', body);
   assert.equal(connected.status, 200);
@@ -465,6 +466,7 @@ test('GitHub code login: the server polls the device grant, keeps the token, and
   assert.equal(result.status, 'connected');
   assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: `Bearer ${token}` } });
   assert.deepEqual([result.connector.accounts[0].identity, result.connector.preset], ['synthetic-octo', 'write']);
+  assert.deepEqual(service.githubAccounts(), [{ accountId: result.accountId, identity: 'synthetic-octo', token }], 'routine triggers reuse this login');
   assert.equal((await request('/api/connectors/connect', 'POST', { ...body, accountId: result.accountId, connectorId: result.connector.id })).status, 409, 'a token is taken once');
 });
 

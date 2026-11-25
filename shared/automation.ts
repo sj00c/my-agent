@@ -52,6 +52,7 @@ export interface ListenerConnection {
   id: string; provider: EventProvider; label: string; account: string | null; workspace: string | null;
   state: ListenerState; error: string | null; grants: ListenerGrant[]; grantsTruncated: boolean; scopes: string[] | null;
   /** Subscriptions (enabled routines) currently polled through this connection. */
-  subscriptions: number; credentialSource: 'token' | 'gh-cli';
+  /** `plugin`: the GitHub login of Plugins → GitHub (linked automatically); `token`/`gh-cli`: a credential added here. */
+  subscriptions: number; credentialSource: 'plugin' | 'token' | 'gh-cli';
   lastCheckedAt: string | null; lastPolledAt: string | null; lastEventAt: string | null; createdAt: string; updatedAt: string;
 }

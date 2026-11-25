@@ -67,6 +67,8 @@
 .event-source-state.listening, .event-source-state.connected { background: var(--sand-success-soft); color: var(--sand-success-text); }
 .event-source-state.error, .event-source-state.missing_scopes, .event-source-state.wrong_workspace, .event-source-state.reinstall_needed { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
 .event-source-add { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--sand-border-tertiary); }
+.event-source-alternative > summary { padding-top: 12px; color: var(--sand-text-secondary); font-size: 12px; cursor: pointer; }
+.event-source-alternative[open] > summary { padding-bottom: 10px; }
 
 /* The bot detail pane is narrow: one column. */
 .bot-pane .automation-layout { grid-template-columns: 1fr; gap: 14px; }

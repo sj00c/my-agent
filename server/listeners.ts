@@ -4,6 +4,7 @@ import { FeatureError, route, type FeatureContext, type FeatureService } from '.
 import { platformSecrets, type SecretStorage } from './secrets.js';
 import { ghCliToken } from './gh-cli.js';
 import { automationApi } from './automation.js';
+import type { GithubPluginAccount } from './connectors.js';
 import { providerEvents, type ListenerConnection, type ProviderEvent, type Routine } from '../shared/automation.js';
 
 /**
@@ -14,7 +15,7 @@ import { providerEvents, type ListenerConnection, type ProviderEvent, type Routi
 const storedConnectionSchema = z.object({
   id: z.string(), provider: z.literal('github'), label: z.string(), account: z.string().nullable(), workspace: z.string().nullable(),
   grants: z.array(z.object({ id: z.string(), name: z.string() })), grantsTruncated: z.boolean(), scopes: z.array(z.string()).nullable(),
-  credentialSource: z.enum(['token', 'gh-cli']), error: z.string().nullable(), authFailed: z.boolean(),
+  credentialSource: z.enum(['plugin', 'token', 'gh-cli']), pluginAccountId: z.string().nullable().default(null), error: z.string().nullable(), authFailed: z.boolean(),
   lastCheckedAt: z.string().nullable(), lastPolledAt: z.string().nullable(), lastEventAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
 });
 type StoredConnection = z.infer<typeof storedConnectionSchema>;
@@ -23,6 +24,8 @@ export interface ListenerDeps {
   fetch?: typeof fetch;
   /** Returns the GitHub CLI token; only called after explicit user consent. */
   ghToken?: () => Promise<string>;
+  /** Connected GitHub plugin accounts; each becomes an event connection without a separate credential. */
+  githubAccounts?: () => GithubPluginAccount[];
   /** Poll cadence per connection; default 60 s. */
   pollMs?: number;
   /** Disable the background timer (tests drive pollNow). */
@@ -35,6 +38,8 @@ const now = () => new Date().toISOString();
 const clip = (value: unknown, max: number): string | null => typeof value !== 'string' ? null : value.length > max ? `${value.slice(0, max)}…[truncated]` : value;
 const isoOrNull = (value: unknown): string | null => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const repoPattern = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const PLUGIN_SIGNED_OUT = '플러그인 → GitHub의 로그인이 끊겼습니다. 플러그인 → GitHub에서 다시 로그인하세요.';
+const PLUGIN_MANAGED = '플러그인 → GitHub 로그인으로 연결된 계정입니다. 플러그인 → GitHub에서 로그아웃하거나 다시 로그인하세요.';
 
 interface GithubUser { login?: string }
 interface GithubIssue {
@@ -143,6 +148,9 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
   db.exec(`CREATE TABLE IF NOT EXISTS listener_connections (id TEXT PRIMARY KEY, provider TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS listener_cursors (key TEXT PRIMARY KEY, connection_id TEXT NOT NULL, cursor TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`);
   const tokens = new Map<string, string>();
+  const pluginAccounts = deps.githubAccounts ?? (() => []);
+  /** Plugin token GitHub last rejected per connection: a new login (a different token) clears the failure. */
+  const rejectedPluginTokens = new Map<string, string>();
   const backoff = new Map<string, { until: number; failures: number }>();
   const inFlight = new Set<string>();
   let closed = false;
@@ -161,10 +169,17 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
   const subscribed = (connectionId: string): Routine[] => automationApi(context).eventRoutines().filter(routine => routine.schedule.kind === 'provider' && routine.schedule.connectionId === connectionId);
   const view = (connection: StoredConnection): ListenerConnection => {
     const subscriptions = subscribed(connection.id).length;
-    const { authFailed, ...rest } = connection;
+    const { authFailed, pluginAccountId, ...rest } = connection;
     return { ...rest, subscriptions, state: authFailed ? 'disconnected' : connection.error ? 'error' : subscriptions ? 'listening' : 'idle' };
   };
+  const pluginToken = (connection: StoredConnection): string | undefined => pluginAccounts().find(account => account.accountId === connection.pluginAccountId)?.token;
   const credential = async (id: string): Promise<string> => {
+    const connection = find(id);
+    if (connection?.credentialSource === 'plugin') {
+      const token = pluginToken(connection);
+      if (!token) throw new ProviderError(PLUGIN_SIGNED_OUT, true);
+      return token;
+    }
     const cached = tokens.get(id);
     if (cached) return cached;
     const stored = await vault.get<{ token?: unknown }>(`listener-${id}`);
@@ -185,6 +200,36 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     try { return await inspectAccount(fetcher, token); }
     catch (error) { throw new FeatureError(error instanceof ProviderError && error.auth ? 401 : 502, error instanceof Error ? error.message : 'Account check failed.'); }
   };
+  /**
+   * Every connected Plugins → GitHub account is an event connection by default: linked here without asking for a token,
+   * marked disconnected while that login is gone, and back as soon as the user signs in again. An account already added
+   * with its own token keeps that connection instead of gaining a second one.
+   */
+  let linking: Promise<void> | undefined;
+  const linkPluginAccounts = (): Promise<void> => linking ??= (async () => {
+    const accounts = pluginAccounts();
+    for (const account of accounts) {
+      if (closed) return;
+      const linked = list().find(connection => connection.credentialSource === 'plugin' && connection.pluginAccountId === account.accountId);
+      if (linked) {
+        const rejected = rejectedPluginTokens.get(linked.id);
+        if (linked.authFailed && (linked.error === PLUGIN_SIGNED_OUT || (rejected !== undefined && rejected !== account.token))) {
+          rejectedPluginTokens.delete(linked.id); backoff.delete(linked.id);
+          save({ ...linked, authFailed: false, error: null });
+        }
+        continue;
+      }
+      if (account.identity && list().some(connection => connection.account === account.identity && !connection.authFailed)) continue;
+      let inspected: Awaited<ReturnType<typeof inspectAccount>>;
+      try { inspected = await inspectAccount(fetcher, account.token); } catch { continue; } // Retried on the next sync.
+      if (closed || list().some(connection => connection.credentialSource === 'plugin' && connection.pluginAccountId === account.accountId)) continue;
+      save({ id: randomUUID(), provider: 'github', label: `GitHub · ${inspected.account ?? account.identity}`, ...inspected, credentialSource: 'plugin', pluginAccountId: account.accountId, error: null, authFailed: false, lastCheckedAt: now(), lastPolledAt: null, lastEventAt: null, createdAt: now(), updatedAt: now() });
+    }
+    for (const connection of list()) {
+      if (connection.credentialSource !== 'plugin' || connection.authFailed || accounts.some(account => account.accountId === connection.pluginAccountId)) continue;
+      save({ ...connection, authFailed: true, error: PLUGIN_SIGNED_OUT });
+    }
+  })().finally(() => { linking = undefined; });
 
   const pollConnection = async (connection: StoredConnection) => {
     const routines = subscribed(connection.id);
@@ -231,6 +276,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
       const current = find(connection.id); if (!current) return;
       const auth = error instanceof ProviderError && error.auth;
       if (auth) tokens.delete(connection.id);
+      if (auth && current.credentialSource === 'plugin') rejectedPluginTokens.set(connection.id, pluginToken(current) ?? '');
       save({ ...current, authFailed: auth || current.authFailed, error: error instanceof Error ? error.message : String(error), lastPolledAt: now() });
       throw error;
     }
@@ -262,12 +308,15 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     timer = setInterval(() => {
       if (closed || !context.isReady() || Date.now() - lastRun < pollMs) return;
       lastRun = Date.now();
-      markInactiveCursors();
-      for (const connection of list()) {
-        const wait = backoff.get(connection.id);
-        if (wait && wait.until > Date.now()) continue;
-        void pollNow(connection.id);
-      }
+      void linkPluginAccounts().catch(() => undefined).then(() => {
+        if (closed) return;
+        markInactiveCursors();
+        for (const connection of list()) {
+          const wait = backoff.get(connection.id);
+          if (wait && wait.until > Date.now()) continue;
+          void pollNow(connection.id);
+        }
+      });
     }, 5000);
     timer.unref();
   }
@@ -285,7 +334,10 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
   });
 
   const { app } = context;
-  app.get('/api/listeners', route((_req, res) => { res.json({ connections: list().map(view), events: providerEvents }); }));
+  app.get('/api/listeners', route(async (_req, res) => {
+    await linkPluginAccounts();
+    res.json({ connections: list().map(view), events: providerEvents });
+  }));
   app.post('/api/listeners', route(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (body.provider !== 'github') throw new FeatureError(400, 'Provider must be github.');
@@ -296,7 +348,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 80) : `GitHub · ${account.account ?? 'account'}`;
     await vault.set(`listener-${id}`, { token });
     tokens.set(id, token);
-    const connection: StoredConnection = { id, provider, label, ...account, credentialSource: source, error: null, authFailed: false, lastCheckedAt: now(), lastPolledAt: null, lastEventAt: null, createdAt: now(), updatedAt: now() };
+    const connection: StoredConnection = { id, provider, label, ...account, credentialSource: source, pluginAccountId: null, error: null, authFailed: false, lastCheckedAt: now(), lastPolledAt: null, lastEventAt: null, createdAt: now(), updatedAt: now() };
     save(connection);
     res.status(201).json({ connection: view(connection) });
   }));
@@ -305,6 +357,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (typeof body.label === 'string' && body.label.trim()) connection.label = body.label.trim().slice(0, 80);
     if (body.token !== undefined || body.importGhToken === true) {
+      if (connection.credentialSource === 'plugin') throw new FeatureError(409, PLUGIN_MANAGED);
       const { token, source } = await readToken(body);
       const account = await inspect(token);
       if (connection.account && account.account && connection.account !== account.account) throw new FeatureError(409, `This credential belongs to ${account.account}, not ${connection.account}. Add it as a separate connection instead.`);
@@ -320,7 +373,11 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     const connection = get(String(req.params.id));
     tokens.delete(connection.id);
     let token: string;
-    try { token = await credential(connection.id); } catch (error) { save({ ...connection, authFailed: true, error: error instanceof Error ? error.message : String(error) }); throw new FeatureError(401, 'Stored credential is missing. Reconnect the account.'); }
+    try { token = await credential(connection.id); } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      save({ ...connection, authFailed: true, error: message });
+      throw new FeatureError(401, message);
+    }
     try {
       Object.assign(connection, await inspectAccount(fetcher, token), { authFailed: false, error: null, lastCheckedAt: now() });
     } catch (error) {
@@ -337,6 +394,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
   }));
   app.delete('/api/listeners/:id', route(async (req, res) => {
     const connection = get(String(req.params.id));
+    if (connection.credentialSource === 'plugin') throw new FeatureError(409, PLUGIN_MANAGED);
     await vault.delete(`listener-${connection.id}`);
     tokens.delete(connection.id); backoff.delete(connection.id);
     const paused = automationApi(context).pauseRoutinesForConnection(connection.id);

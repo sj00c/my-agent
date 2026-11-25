@@ -386,7 +386,7 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context), installAutomation(context),
   // These depend on the automation service registered just above.
-  installListeners(context), installPlugins(context, connectors),
+  installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installPlugins(context, connectors),
   installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),

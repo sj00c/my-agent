@@ -114,7 +114,10 @@ export interface ConnectorsService extends FeatureService {
   restore(port: number): Promise<void>;
   /** Process and schema weight of connectors, checked against the connector weight budgets. */
   usage(sessionId?: string): ConnectorUsage;
+  /** Connected accounts of the GitHub plugin and their bearer tokens; server-side only (routine triggers reuse the login). */
+  githubAccounts(): GithubPluginAccount[];
 }
+export interface GithubPluginAccount { accountId: string; identity: string; token: string }
 /** Test seams for host integrations; production uses this Mac's `gh` and the network. */
 export interface ConnectorDeps {
   /** github.com account and token scopes of this Mac's GitHub CLI login, or null. Must not read the token. */
@@ -984,11 +987,15 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     context.changed('connectors');
   }
   /** Fills the account's public name after a GitHub connection; a generated label like "기본 계정" becomes that name. */
+  /** The bearer token a connected account sends (header credential or OAuth access token). */
+  function bearer(connection: Connection): string | undefined {
+    const header = Object.entries(connection.credentials.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+    return /^Bearer\s+(\S+)$/i.exec(header ?? '')?.[1] ?? connection.credentials.tokens?.access_token;
+  }
   async function detectIdentity(item: ConnectorRow, accountId: string): Promise<string | undefined> {
     const connection = connections.get(accountId);
     if (item.catalog_id !== 'github' || connection?.status !== 'connected') return;
-    const header = Object.entries(connection.credentials.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
-    const token = /^Bearer\s+(\S+)$/i.exec(header ?? '')?.[1] ?? connection.credentials.tokens?.access_token;
+    const token = bearer(connection);
     if (!token) return;
     let login: string | undefined;
     try {
@@ -1790,6 +1797,14 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       if (weight.budgets.some(budget => !budget.ok)) log(`[connectors] over budget: ${weight.budgets.filter(budget => !budget.ok).map(budget => `${budget.id} ${budget.value}/${budget.limit}`).join(', ')}`);
     },
     usage,
+    githubAccounts() {
+      const rows = store.db.prepare("SELECT * FROM feature_connectors WHERE catalog_id = 'github' AND enabled = 1 ORDER BY rowid").all() as unknown as ConnectorRow[];
+      return rows.flatMap(item => accountsOf(item.id).flatMap(owner => {
+        const connection = connections.get(owner.id);
+        const token = owner.enabled && connection?.status === 'connected' ? bearer(connection) : undefined;
+        return token ? [{ accountId: owner.id, identity: owner.identity, token }] : [];
+      }));
+    },
     async close() {
       closing = true;
       context.promptTransforms.delete(prompt);

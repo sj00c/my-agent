@@ -161,7 +161,7 @@ function FlowStatus({ flow, onCancel, onRetry, retryLabel = '다시 시도' }: {
  * Device-code login (e.g. GitHub): shows a short code, copies it and opens the provider's page; the server polls for
  * approval and keeps the token, so this side only hands the flow ID to the connect call.
  */
-function DeviceLogin({ name, target, disabled, onApproved }: { name: string; target: Record<string, unknown>; disabled?: boolean; onApproved(flowId: string): void }) {
+export function DeviceLogin({ name, target, disabled, onApproved }: { name: string; target: Record<string, unknown>; disabled?: boolean; onApproved(flowId: string): void }) {
   type State = { phase: 'idle' } | { phase: 'starting' } | { phase: 'code'; start: DeviceLoginStart; copied: boolean } | { phase: 'failed'; message: string };
   const [state, setState] = useState<State>({ phase: 'idle' });
   const flowId = state.phase === 'code' ? state.start.flowId : null;

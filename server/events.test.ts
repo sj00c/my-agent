@@ -151,3 +151,71 @@ test('provider events are bounded to 64 KiB and busy push events are recorded, n
   const statuses = (context.store.db.prepare('SELECT status FROM automation_runs WHERE routine_id=? ORDER BY rowid').all(routine.id) as { status: string }[]).map(row => row.status);
   assert.deepEqual(statuses.sort(), ['cancelled', 'failed', 'running'].sort());
 });
+
+test('a Plugins → GitHub login is an event connection without a token, follows sign-out and sign-in, and cannot be edited here', async t => {
+  const { context, app, vault, store } = await fixture(t);
+  const bot = store.create('claude', undefined, 'Synthetic plugin bot').session;
+  let accounts = [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }];
+  const authorizations: string[] = [];
+  let rejectToken = '';
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const authorization = String(new Headers(init?.headers).get('authorization'));
+    authorizations.push(authorization);
+    if (rejectToken && authorization === `Bearer ${rejectToken}`) return Response.json({ message: 'Bad credentials' }, { status: 401 });
+    if (url.pathname === '/user') return Response.json({ login: 'octo-synthetic' }, { headers: { 'x-oauth-scopes': 'repo, read:org, notifications' } });
+    if (url.pathname === '/user/repos') return Response.json([{ full_name: 'synthetic/repo', private: true }]);
+    if (url.pathname === '/repos/synthetic/repo/issues') return Response.json([]);
+    return new Response('{}', { status: 404 });
+  };
+  const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => accounts });
+  t.after(() => listeners.close());
+  const call = await serve(t, app);
+  type View = { id: string; credentialSource: string; state: string; error: string | null; account: string; grants: { id: string }[] };
+  const connections = async () => (await call('GET', '/api/listeners')).body.connections as View[];
+
+  const [linked, ...others] = await connections();
+  assert.equal(others.length, 0);
+  assert.equal(linked!.credentialSource, 'plugin');
+  assert.equal(linked!.account, 'octo-synthetic');
+  assert.deepEqual(linked!.grants.map(grant => grant.id), ['synthetic/repo']);
+  assert.equal((await connections()).length, 1, 'linking is idempotent');
+  assert.ok(authorizations.every(value => value === 'Bearer synthetic-plugin-token'), 'the plugin login is the credential');
+  assert.ok(!JSON.stringify(await connections()).includes('synthetic-plugin-token'), 'token never returned');
+
+  const routine = await call('POST', '/api/routines', { name: 'Issue triage', prompt: 'Triage the issue.', sessionId: bot.id, schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: linked!.id, event: 'issues', source: 'synthetic/repo' } });
+  assert.equal(routine.status, 201, 'routines can use the linked login right away');
+  assert.equal((await call('DELETE', `/api/listeners/${linked!.id}`)).status, 409, 'removed from Plugins → GitHub, not here');
+  assert.equal((await call('PATCH', `/api/listeners/${linked!.id}`, { token: 'ghp_synthetic_replacement' })).status, 409);
+
+  accounts = [];
+  const signedOut = (await connections())[0]!;
+  assert.equal(signedOut.state, 'disconnected');
+  assert.match(signedOut.error ?? '', /다시 로그인/);
+  accounts = [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }];
+  assert.equal((await connections())[0]!.state, 'listening', 'signing in again reconnects the same connection');
+
+  await listeners.pollNow(); // A new subscription's first poll only sets its cursor.
+  rejectToken = 'synthetic-plugin-token';
+  await listeners.pollNow();
+  assert.equal((await connections())[0]!.state, 'disconnected', 'a revoked login disconnects');
+  assert.equal((await connections())[0]!.state, 'disconnected', 'the rejected token is not retried');
+  accounts = [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-new-login' }];
+  assert.equal((await connections())[0]!.state, 'listening', 'a new login clears the failure');
+});
+
+test('a GitHub account already added with its own token is not linked a second time from Plugins', async t => {
+  const { context, app, vault } = await fixture(t);
+  const fakeFetch: typeof fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname === '/user') return Response.json({ login: 'octo-synthetic' }, { headers: { 'x-oauth-scopes': 'repo' } });
+    if (url.pathname === '/user/repos') return Response.json([]);
+    return new Response('{}', { status: 404 });
+  };
+  const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }] });
+  t.after(() => listeners.close());
+  const call = await serve(t, app);
+  assert.equal((await call('POST', '/api/listeners', { provider: 'github', token: 'ghp_synthetic_token_value' })).status, 201);
+  const connections = (await call('GET', '/api/listeners')).body.connections as { credentialSource: string }[];
+  assert.deepEqual(connections.map(connection => connection.credentialSource), ['token']);
+});

@@ -294,7 +294,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
     recipes: [
       {
         id: 'login', label: 'GitHub 로그인', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ',
-        device: { clientId: 'Ov23li5mtjPzObxDB2vP', scope: 'repo read:org', codeUrl: 'https://github.com/login/device/code', tokenUrl: 'https://github.com/login/oauth/access_token' },
+        device: { clientId: 'Ov23li5mtjPzObxDB2vP', scope: 'repo read:org notifications', codeUrl: 'https://github.com/login/device/code', tokenUrl: 'https://github.com/login/oauth/access_token' },
         setup: 'GitHub 페이지에서 화면의 코드 8자리를 입력하고 승인하면 연결됩니다. 토큰이나 앱을 만들 필요가 없습니다.',
       },
       {
