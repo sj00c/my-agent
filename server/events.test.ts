@@ -206,16 +206,24 @@ test('a Plugins → GitHub login is an event connection without a token, follows
 
 test('a GitHub account already added with its own token is not linked a second time from Plugins', async t => {
   const { context, app, vault } = await fixture(t);
+  let userCalls = 0;
   const fakeFetch: typeof fetch = async input => {
     const url = new URL(String(input));
-    if (url.pathname === '/user') return Response.json({ login: 'octo-synthetic' }, { headers: { 'x-oauth-scopes': 'repo' } });
+    if (url.pathname === '/user') { userCalls++; return Response.json({ login: 'octo-synthetic' }, { headers: { 'x-oauth-scopes': 'repo' } }); }
     if (url.pathname === '/user/repos') return Response.json([]);
     return new Response('{}', { status: 404 });
   };
-  const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }] });
+  // Plugins → GitHub does not always know the login name (identity ''); the account is matched by its GitHub login.
+  const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => [{ accountId: 'plugin-account', identity: '', token: 'synthetic-plugin-token' }] });
   t.after(() => listeners.close());
   const call = await serve(t, app);
-  assert.equal((await call('POST', '/api/listeners', { provider: 'github', token: 'ghp_synthetic_token_value' })).status, 201);
-  const connections = (await call('GET', '/api/listeners')).body.connections as { credentialSource: string }[];
-  assert.deepEqual(connections.map(connection => connection.credentialSource), ['token']);
+  const created = await call('POST', '/api/listeners', { provider: 'github', token: 'ghp_synthetic_token_value' });
+  assert.equal(created.status, 201);
+  const sources = async () => ((await call('GET', '/api/listeners')).body.connections as { credentialSource: string }[]).map(connection => connection.credentialSource);
+  assert.deepEqual(await sources(), ['token']);
+  const settled = userCalls;
+  assert.deepEqual(await sources(), ['token']);
+  assert.equal(userCalls, settled, 'the covered login is not looked up again on every sync');
+  assert.equal((await call('DELETE', `/api/listeners/${(created.body.connection as { id: string }).id}`)).status, 200);
+  assert.deepEqual(await sources(), ['plugin'], 'removing the token connection hands the account to the Plugins login');
 });

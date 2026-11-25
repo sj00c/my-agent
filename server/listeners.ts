@@ -205,6 +205,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
    * marked disconnected while that login is gone, and back as soon as the user signs in again. An account already added
    * with its own token keeps that connection instead of gaining a second one.
    */
+  const coveredPluginLogins = new Map<string, { token: string; login: string }>();
   let linking: Promise<void> | undefined;
   const linkPluginAccounts = (): Promise<void> => linking ??= (async () => {
     const accounts = pluginAccounts();
@@ -219,10 +220,16 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
         }
         continue;
       }
-      if (account.identity && list().some(connection => connection.account === account.identity && !connection.authFailed)) continue;
+      // The same GitHub login already connected here (a token or gh CLI connection) is not linked twice. The plugin may
+      // not know its login name, so a login looked up once is remembered for this token while that connection exists.
+      const connected = (login: string | null | undefined) => Boolean(login) && list().some(connection => connection.account === login && !connection.authFailed);
+      const covered = coveredPluginLogins.get(account.accountId);
+      if (connected(account.identity) || (covered?.token === account.token && connected(covered.login))) continue;
       let inspected: Awaited<ReturnType<typeof inspectAccount>>;
       try { inspected = await inspectAccount(fetcher, account.token); } catch { continue; } // Retried on the next sync.
       if (closed || list().some(connection => connection.credentialSource === 'plugin' && connection.pluginAccountId === account.accountId)) continue;
+      if (connected(inspected.account)) { coveredPluginLogins.set(account.accountId, { token: account.token, login: inspected.account! }); continue; }
+      coveredPluginLogins.delete(account.accountId);
       save({ id: randomUUID(), provider: 'github', label: `GitHub · ${inspected.account ?? account.identity}`, ...inspected, credentialSource: 'plugin', pluginAccountId: account.accountId, error: null, authFailed: false, lastCheckedAt: now(), lastPolledAt: null, lastEventAt: null, createdAt: now(), updatedAt: now() });
     }
     for (const connection of list()) {
