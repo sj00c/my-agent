@@ -218,6 +218,18 @@ writeFileSync('package-args.json', JSON.stringify(process.argv.slice(2)));`);
   assert.equal(JSON.parse(await readFile(path.join(staging, STAMP), 'utf8')).lock, await lockHash(checkout));
 });
 
+test('a release version bump does not count as a package change, a dependency change does', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'my-bot-lock-hash-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const write = (version: string, express: string) => writeFile(path.join(directory, 'package-lock.json'), JSON.stringify({ name: 'my-bot', version, lockfileVersion: 3, packages: { '': { name: 'my-bot', version }, 'node_modules/express': { version: express } } }));
+  await write('1.0.0', '5.1.0');
+  const before = await lockHash(directory);
+  await write('0.11.0', '5.1.0');
+  assert.equal(await lockHash(directory), before);
+  await write('0.11.0', '5.2.0');
+  assert.notEqual(await lockHash(directory), before);
+});
+
 test('the staged build sees the OS basics npm needs on macOS and Windows, never the server settings', () => {
   const env = buildEnvironment({ PATH: '/bin', Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', APPDATA: 'a', USERPROFILE: 'u', HTTPS_PROXY: 'p', PORT: '4318', AGENT_DESK_DATA_DIR: 'd', MYBOT_RESOURCES_DIR: 'r', ELECTRON_RUN_AS_NODE: '1', ANTHROPIC_API_KEY: 'secret' });
   assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'HTTPS_PROXY', 'PATH', 'Path', 'SystemRoot', 'USERPROFILE']);

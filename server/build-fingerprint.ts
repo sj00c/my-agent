@@ -32,9 +32,15 @@ export async function fingerprint(directory: string, build: boolean): Promise<st
   return hash.digest('hex');
 }
 
-/** Hash of package-lock.json: a build records it, so an update knows whether node_modules must be reinstalled first. */
+/**
+ * Hash of the installed packages in package-lock.json: a build records it, so an update knows whether node_modules must
+ * be reinstalled first. The app's own version (a release bump) does not change what is installed, so it is left out.
+ */
 export async function lockHash(directory: string): Promise<string> {
-  return createHash('sha256').update(await readFile(path.join(directory, 'package-lock.json'))).digest('hex');
+  const lock = JSON.parse(await readFile(path.join(directory, 'package-lock.json'), 'utf8')) as { version?: unknown; packages?: Record<string, { version?: unknown }> };
+  delete lock.version;
+  if (lock.packages?.['']) delete lock.packages[''].version;
+  return createHash('sha256').update(JSON.stringify(lock)).digest('hex');
 }
 
 export interface BuildStamp { source: string; build: string; lock: string }
