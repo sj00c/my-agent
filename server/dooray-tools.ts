@@ -1405,7 +1405,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'],
-      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). This is how every mail is written: it is NOT sent; the user opens the returned link, reviews and sends it in Dooray, or tells you to send it and you call dooray_mail_send with the returned draftId. to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept). replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app). The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
+      description: `Save a mail in the user's Dooray 임시 보관함 (drafts). This is how every mail is written: it is NOT sent; the user opens the returned link, reviews and sends it in Dooray, or tells you to send it and you call dooray_mail_send with the returned draftId. to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept); the user's own Dooray signature (name, title, phone, email) is added below it as the web app does, so never write those yourself. replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app). The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
       properties: {
         to: { type: 'array', items: { type: 'string' }, maxItems: 50 },
         cc: { type: 'array', items: { type: 'string' }, maxItems: 50 },
@@ -1472,6 +1472,19 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
    * Writes one mail into the user's Dooray 임시 보관함 through the web app's own draft form and attaches its files.
    * Every outgoing mail starts here; dooray_mail_send later sends such a draft by its ID.
    */
+  /**
+   * The user's own Dooray mail signature (설정 → 메일 → 서명) for this kind of mail, as the web app's write window adds it
+   * below the text; none when it is off for that kind or cannot be read (the draft is still saved).
+   */
+  async function mailSignature(kind: 'reply' | 'new', tool: ToolContext): Promise<string | null> {
+    type Setting = { enabled?: boolean; options?: { reply?: boolean; new?: boolean }; useIndex?: number; signatures?: { content?: string }[] };
+    const found = await host.web<{ content?: { value?: Setting } }>(tool.sessionId, '/v2/wapi/members/me/settings/mail.signature', tool.signal).catch(() => null);
+    const setting = found?.content?.value;
+    if (!setting?.enabled || setting.options?.[kind] === false) return null;
+    const content = setting.signatures?.[setting.useIndex ?? 0]?.content;
+    return typeof content === 'string' && content.trim() ? content : null;
+  }
+
   async function composeMailDraft(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext) {
     if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 플러그인 → 두레이에서 다시 연결하세요.');
     const replyTo = input.replyToMailId === undefined || input.replyToMailId === '' ? undefined : mailIdOf(input.replyToMailId, 'replyToMailId');
@@ -1496,10 +1509,11 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     if (to.length + cc.length + bcc.length > 50) throw new FeatureError(400, '받는 사람·참조·숨은 참조는 합쳐서 50명 이하여야 합니다.');
     requireSession(context, tool.sessionId);
     tool.signal.throwIfAborted();
+    const signature = await mailSignature(replyTo ? 'reply' : 'new', tool);
     // The Dooray web app's own draft form (captured from its write window); fields it does not need keep their defaults.
     const form = {
       id: null as string | null, users: { from: emailUser(account.name, account.email), to, cc, bcc }, subject, priority: 3,
-      body: { mimeType: 'text/html', content: textToHtml(content) }, fileList: [], fileIdList: [] as string[],
+      body: { mimeType: 'text/html', content: textToHtml(content) + (signature ? `<div><br></div><!-- begin signature -->${signature}<!-- end signature -->` : '') }, fileList: [], fileIdList: [] as string[],
       security: { level: 'normal', resend: true, autoDelete: false, retentionDays: 0 }, relation: replyTo ? { type: 'reply', mailId: replyTo } : {},
       reservation: { type: '', toBeSentAt: null, toBeSentTimezone: null }, individualSend: false, securityEditable: true, version: 0, mimeSize: 0,
     };

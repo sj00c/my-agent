@@ -774,6 +774,7 @@ test('mail drafts go to the Dooray drafts folder through the web app form, never
     calls.push({ path: target, ...(init ? { init } : {}) });
     if (target === `/v2/wapi/mails/${ORIGINAL}`) return { content: { id: ORIGINAL, subject: '[파랑새] 자문의견서 안내', users: { from: { type: 'emailUser', emailUser: { name: '박윤식', emailAddress: 'park@partner.example' } } } } } as T;
     if (target === '/v2/wapi/mail-drafts') return [{ id: DRAFT, version: 0, mimeSize: 900 }] as T;
+    if (target === '/v2/wapi/members/me/settings/mail.signature') return { content: { category: 'mail.signature', value: { enabled: true, options: { reply: true, forward: true, new: false }, useIndex: 1, signatures: [{ name: '영문', content: '<div>Na Sayong</div>' }, { name: '서명 (1)', content: '<div><strong>나사용</strong> 연구원<br>Tel 02-000-0000</div>' }] } } } as T;
     if (target.startsWith(`/v2/wapi/mail-drafts/${DRAFT}/files/attach-from-drive`)) return { contents: (init!.json as { fileId: string }[]).map(item => ({ driveFileId: item.fileId, name: item.fileId, resultCode: item.fileId === '9100000000000000009' ? -1 : 0, resultMessage: '' })) } as T;
     if (target === `/v2/wapi/mail-drafts/${DRAFT}/files` && init?.method === 'POST') return [{ id: '4469174934632962537', name: init.file!.name }] as T;
     if (target === `/v2/wapi/mail-drafts/${DRAFT}/files`) return { totalCount: 2, contents: [{ name: '자문의견서.hwpx', size: 82321 }, { name: '정리표.xlsx', size: 3 }] } as T;
@@ -794,7 +795,7 @@ test('mail drafts go to the Dooray drafts folder through the web app form, never
   const [form] = create.init!.json as Record<string, any>[];
   assert.deepEqual(form!.users.from, { type: 'emailUser', emailUser: { name: '나사용', emailAddress: 'me@corp.example' } });
   assert.deepEqual(form!.relation, { type: 'reply', mailId: ORIGINAL });
-  assert.equal(form!.body.content, '<div><div>감사합니다.</div><div><br></div><div>&lt;확인&gt; 했습니다</div></div>', 'plain text is escaped');
+  assert.equal(form!.body.content, '<div><div>감사합니다.</div><div><br></div><div>&lt;확인&gt; 했습니다</div></div><div><br></div><!-- begin signature --><div><strong>나사용</strong> 연구원<br>Tel 02-000-0000</div><!-- end signature -->', 'plain text is escaped; the chosen Dooray signature follows as the write window adds it');
   assert.deepEqual(calls.find(call => call.path.endsWith('/files/attach-from-mail'))!.init, { method: 'POST', json: { mailId: ORIGINAL } });
   const upload = calls.find(call => call.path === `/v2/wapi/mail-drafts/${DRAFT}/files` && call.init?.method === 'POST')!;
   assert.deepEqual([upload.init!.file!.name, Buffer.from(upload.init!.file!.bytes).toString()], ['정리표.xlsx', 'PK3']);
@@ -816,6 +817,7 @@ test('mail drafts go to the Dooray drafts folder through the web app form, never
   const second = calls.filter(call => call.path === '/v2/wapi/mail-drafts').at(-1)!;
   assert.deepEqual(((second.init!.json as any[])[0]).users.to, [{ type: 'emailUser', emailUser: { name: '김동료', emailAddress: 'kim@corp.example' } }]);
   assert.deepEqual(((second.init!.json as any[])[0]).relation, {});
+  assert.equal(((second.init!.json as any[])[0]).body.content, '<div><div>첨부 없음</div></div>', 'no signature on a new mail when the user turned it off for new mail');
   assert.ok(!calls.slice(before).some(call => call.init?.method === 'PUT'), 'no PUT without uploads');
 
   f.dooray.driveItems['9100000000000000003'] = { id: '9100000000000000003', driveId: '9000000000000000777', name: '발표영상.mp4', type: 'file', size: 80_000_000 };
