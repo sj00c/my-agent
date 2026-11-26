@@ -121,6 +121,8 @@ export interface DoorayService extends FeatureService {
 }
 /** Mail text handed to the goal guard; long enough for a quoted thread. */
 const MAIL_SOURCE_MAX = 60_000;
+/** How long one attachment download in the bot's browser may take (a large file over a slow link). */
+const FILE_DOWNLOAD_MS = 180_000;
 
 /**
  * API host for a company Dooray address when the API field is left empty: each Dooray cloud serves its API at
@@ -574,17 +576,44 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const lightPage = `${origin}/favicon.ico`;
     return withComputerPage(context, sessionId, signal, async page => {
       if (new URL(page.url()).origin !== origin) await page.goto(lightPage, { waitUntil: 'load', timeout: 45_000 }).catch(() => undefined);
-      const reply = await page.evaluate(async (url: string, limit: number) => {
-        const response = await fetch(url, { credentials: 'include' });
-        const type = response.headers.get('content-type') ?? '';
-        const length = Number(response.headers.get('content-length') ?? 0);
-        if (response.status !== 200 || /text\/html|json/.test(type) || length > limit) return { status: response.status, type, length, data: '' };
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length > limit) return { status: response.status, type, length: bytes.length, data: '' };
-        let text = '';
-        for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
-        return { status: response.status, type, length: bytes.length, data: btoa(text) };
-      }, target.pathname + target.search, maxBytes);
+      // The download runs in the page on its own and is polled: one evaluate awaiting a slow or large file would hit
+      // the CDP protocol timeout (30 s) and lose the attachment.
+      type Reply = { status: number; type: string; length: number; data: string; error?: string };
+      const key = `mybot-file-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await page.evaluate((url: string, limit: number, slot: string) => {
+        const jobs = ((globalThis as unknown as { __mybotFiles?: Record<string, unknown> }).__mybotFiles ??= {});
+        jobs[slot] = null;
+        void (async () => {
+          try {
+            const response = await fetch(url, { credentials: 'include' });
+            const type = response.headers.get('content-type') ?? '';
+            const length = Number(response.headers.get('content-length') ?? 0);
+            if (response.status !== 200 || /text\/html|json/.test(type) || length > limit) { jobs[slot] = { status: response.status, type, length, data: '' }; return; }
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytes.length > limit) { jobs[slot] = { status: response.status, type, length: bytes.length, data: '' }; return; }
+            let text = '';
+            for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+            jobs[slot] = { status: response.status, type, length: bytes.length, data: btoa(text) };
+          } catch (error) {
+            jobs[slot] = { status: 0, type: '', length: 0, data: '', error: String(error) };
+          }
+        })();
+      }, target.pathname + target.search, maxBytes, key);
+      const deadline = Date.now() + FILE_DOWNLOAD_MS;
+      const poll = (slot: string) => page.evaluate((id: string) => {
+        const jobs = (globalThis as unknown as { __mybotFiles?: Record<string, unknown> }).__mybotFiles ?? {};
+        const done = jobs[id];
+        if (done) delete jobs[id];
+        return (done ?? null) as Reply | null;
+      }, slot);
+      let reply = await poll(key);
+      while (!reply) {
+        signal.throwIfAborted();
+        if (Date.now() > deadline) throw new FeatureError(504, `첨부 파일을 ${FILE_DOWNLOAD_MS / 1000}초 안에 받지 못했습니다.`);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        reply = await poll(key);
+      }
+      if (reply.error) throw new FeatureError(502, `첨부 파일을 받지 못했습니다: ${reply.error.slice(0, 200)}`);
       if (reply.length > maxBytes) throw new FeatureError(413, `첨부 파일이 너무 큽니다(${Math.round(reply.length / 1e6)}MB).`);
       if (reply.status !== 200 || !reply.data) throw new FeatureError(502, `첨부 파일을 받지 못했습니다(HTTP ${reply.status}). 두레이 로그인이 풀렸을 수 있습니다.`);
       return Buffer.from(reply.data, 'base64');

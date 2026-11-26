@@ -20,7 +20,7 @@ const MAX_EDITS = 400;
 const MAX_EDIT_TEXT = 20_000;
 const ENGINE_TIMEOUT_MS = 240_000;
 const MAX_PREVIEWS = 6;
-const MAX_OUTPUT_CHARS = 120_000;
+const MAX_OUTPUT_CHARS = 40_000; // under the Claude Agent SDK's MCP result limit, which moves larger results out of reach
 
 export interface OfficeFormOptions {
   python?: string;
@@ -59,6 +59,71 @@ const OP_KEYS: Record<FormEdit['op'], readonly string[]> = {
 };
 
 /** Validates the edit list; throws FeatureError(400). */
+/**
+ * Most characters of inspect JSON one result may carry. The Claude Agent SDK moves a larger MCP result into a file only
+ * its own host can read, so the bot would see nothing of a big form (a 60-page RFP is ~270k characters).
+ */
+export const MAX_INSPECT_CHARS = 20_000;
+
+/** Whether slot/outline id `id` is `within` or inside it (t1 holds t1.r3.c0, not t10; Sheet1 holds Sheet1!B4). */
+const inside = (id: string, within: string) => id === within || (id.startsWith(within) && /^[.!:]/.test(id.slice(within.length)));
+
+/**
+ * The inspect result one call returns, within MAX_INSPECT_CHARS: only the part `within` when given; when it is still
+ * too large, a page of it — the outline (reading order, ids, labels, text; first page only, cut at half the budget) and
+ * the slots from `offset` that fit, with nextOffset for the rest and the form's parts for reading the outline by part.
+ */
+export function boundInspect(result: Record<string, unknown>, within?: string, offset = 0): Record<string, unknown> {
+  const pretty = (value: unknown) => JSON.stringify(value, null, 1).length;
+  const allSlots = Array.isArray(result.slots) ? result.slots as { id: string }[] : [];
+  const lineId = (line: string) => /^\s*\[([^\]]+)\]/.exec(line)?.[1] ?? '';
+  const slots = within ? allSlots.filter(slot => inside(slot.id, within)) : allSlots;
+  if (within && !slots.length) throw new FeatureError(400, `within ${JSON.stringify(within)}에 해당하는 칸이 없습니다. outline의 [id]를 쓰세요.`);
+  const lines = (typeof result.outline === 'string' ? result.outline.split('\n') : []).filter(line => !within || inside(lineId(line), within));
+  const whole = { ...result, ...(within ? { within } : {}), slots, outline: lines.join('\n') };
+  if (offset === 0 && pretty(whole) <= MAX_INSPECT_CHARS) return whole;
+  const { slots: _slots, outline: _outline, ...rest } = whole;
+  const page: Record<string, unknown> = { ...rest, truncated: true };
+  let size = pretty(rest) + 600;
+  if (offset === 0) {
+    const shown: string[] = [];
+    for (const line of lines) {
+      if (size + line.length + 3 > MAX_INSPECT_CHARS / 2) break;
+      size += line.length + 3;
+      shown.push(line);
+    }
+    page.outline = shown.join('\n');
+    if (shown.length < lines.length) {
+      const parts = new Map<string, number>();
+      for (const slot of slots) {
+        const key = within ? within + (/^[.!:][^.]*(?:\.c\d+)?/.exec(slot.id.slice(within.length))?.[0] ?? '') : slot.id.split(/[.!]/)[0]!;
+        parts.set(key, (parts.get(key) ?? 0) + 1);
+      }
+      page.outlineCut = `The outline stops before [${lineId(lines[shown.length]!)}]. Read the rest part by part with within (parts below).`;
+      if (parts.size <= 80) page.parts = [...parts].map(([id, count]) => ({ within: id, slots: count }));
+      size += pretty(page.outlineCut) + pretty(page.parts ?? null);
+    }
+  }
+  // Paged slots leave out empty fields (null, false), which are most of a slot.
+  const lean = (slot: object) => Object.fromEntries(Object.entries(slot).filter(([, value]) => value !== null && value !== false));
+  const picked: unknown[] = [];
+  let next = Math.max(0, offset);
+  for (; next < slots.length; next++) {
+    const slot = lean(slots[next]!);
+    const cost = pretty(slot) + 2;
+    if (picked.length && size + cost > MAX_INSPECT_CHARS) break;
+    size += cost;
+    picked.push(slot);
+  }
+  page.slots = picked;
+  page.slotRange = { from: Math.max(0, offset), to: next, of: slots.length };
+  if (next < slots.length) page.nextOffset = next;
+  page.note = 'Too large for one result: this is one page. Call office_inspect again with the same path'
+    + (within ? ` and within "${within}"` : '') + (next < slots.length ? ` and offset ${next} for the next slots` : '')
+    + '. Read every part you fill before filling it.';
+  return page;
+}
+
 export function parseEdits(value: unknown): FormEdit[] {
   if (!Array.isArray(value) || !value.length || value.length > MAX_EDITS) return bad(`edits must be an array of 1–${MAX_EDITS} edits.`);
   return value.map((item: unknown, index): FormEdit => {
@@ -160,6 +225,8 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       type: 'object', required: ['path'], additionalProperties: false, properties: {
         path: { type: 'string', description: 'Workspace-relative path of the form, or a `deliverable:<id>` ref.' },
         preview: { type: 'boolean', description: 'Also render the original with the real app (slower).' },
+        within: { type: 'string', description: 'Only this part: a table, cell or slide id from the outline (e.g. "t1", "t1.r3.c0", "s2", "Sheet1"). A large form returns truncated:true with its parts; read each part you fill this way.' },
+        offset: { type: 'integer', minimum: 0, description: 'Slot index to continue from, given as nextOffset by a truncated result.' },
       },
     },
     async execute(raw, call) {
@@ -167,8 +234,10 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       const python = await interpreter();
       const staged = await stage(call.sessionId, raw.path);
       try {
+        const within = typeof raw.within === 'string' && raw.within.trim() ? raw.within.trim() : undefined;
+        const offset = Number.isInteger(raw.offset) && Number(raw.offset) > 0 ? Number(raw.offset) : 0;
         const result = await runEngine(python, ['inspect', staged.file], null, call.signal);
-        const content: ToolResult['content'] = [text({ path: staged.input, ...result })];
+        const content: ToolResult['content'] = [text({ path: staged.input, ...boundInspect(result, within, offset) })];
         if (raw.preview === true && options.preview !== false) {
           const dir = path.join(staged.work, 'preview');
           const shown = await runEngine(python, ['preview', staged.file, dir], null, call.signal);

@@ -9,7 +9,7 @@ import type { FeatureContext, LocalTool, ToolResult } from './feature-context.js
 import { Store } from './store.js';
 import { taskRegistry } from './tasks.js';
 import { DEFAULT_PYTHONS, PYTHON_RETRY_MS, defaultPythons, findHwpPython, pythonEnv, pythonResolver } from './hwp-report.js';
-import { installOfficeForm, parseEdits, type OfficeFormOptions } from './office-form.js';
+import { MAX_INSPECT_CHARS, boundInspect, installOfficeForm, parseEdits, type OfficeFormOptions } from './office-form.js';
 
 const python = await findHwpPython(DEFAULT_PYTHONS);
 const skip = python ? false : 'python-hwpx is not installed';
@@ -416,6 +416,40 @@ test('a filled HWP or HWPX draft reports whether it stores scripts', { skip }, a
     const filled = json(await f.run('office_fill', { path: `form.${ext}`, edits: [{ op: 'replace', find: '기관명', replace: 'KIST' }] }));
     assert.equal(filled.hasScripts, false, JSON.stringify(filled));
   }
+});
+
+test('a large form is read in pages that fit one result: every slot once, by part with within, then by offset', () => {
+  const slots = [];
+  for (let t = 0; t < 12; t++) for (let r = 0; r < 40; r++) slots.push({ id: `t${t}.r${r}.c0`, kind: 'cell', text: `표 ${t} 행 ${r} 내용 `.repeat(6), label: null, placeholder: false, box: { widthMm: 40, heightMm: 8 } });
+  const outline = slots.map(slot => `[${slot.id}] ${slot.text}`).join('\n');
+  const result = { format: 'hwp', fonts: [], slots, outline };
+  const size = (value: unknown) => JSON.stringify(value, null, 1).length;
+  assert.ok(size(result) > MAX_INSPECT_CHARS * 5);
+  const first = boundInspect(result) as { truncated: boolean; parts: { within: string; slots: number }[]; nextOffset: number; outline: string; outlineCut: string };
+  assert.equal(first.truncated, true);
+  assert.deepEqual(first.parts.map(part => [part.within, part.slots]), Array.from({ length: 12 }, (_, t) => [`t${t}`, 40]), 't1 holds no t10 slots');
+  assert.match(first.outlineCut, /stops before \[t\d+\.r\d+\.c0\]/);
+  const seen: string[] = [];
+  let page = first as Record<string, unknown>;
+  for (;;) {
+    assert.ok(size(page) < MAX_INSPECT_CHARS * 1.2, `page of ${size(page)} characters`);
+    seen.push(...(page.slots as { id: string; label?: unknown; placeholder?: unknown }[]).map(slot => {
+      assert.equal('label' in slot || 'placeholder' in slot, false, 'paged slots leave out empty fields');
+      return slot.id;
+    }));
+    if (page.nextOffset === undefined) break;
+    page = boundInspect(result, undefined, page.nextOffset as number);
+    assert.equal(page.outline, undefined, 'the outline comes with the first page only');
+  }
+  assert.deepEqual(seen, slots.map(slot => slot.id));
+  const part = boundInspect(result, 't1') as { within: string; slots: { id: string }[]; truncated?: boolean; outline: string };
+  assert.equal(part.truncated, undefined);
+  assert.equal(part.slots.length, 40);
+  assert.ok(part.slots.every(slot => slot.id.startsWith('t1.')));
+  assert.equal(part.outline.split('\n').length, 40);
+  assert.throws(() => boundInspect(result, 't99'), /칸이 없습니다/);
+  const small = { format: 'hwp', slots: slots.slice(0, 3), outline: 'x' };
+  assert.deepEqual(boundInspect(small), small, 'a small form comes whole');
 });
 
 test('edits are validated before the engine runs', () => {

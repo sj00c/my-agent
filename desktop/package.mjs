@@ -12,6 +12,33 @@ import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The self-signed certificate My-bot is sealed with on this Mac (login keychain; codesign needs no trust for it). */
+const SIGNING_NAME = 'My-bot Local Signing';
+
+/** SIGNING_NAME, created once in the login keychain (openssl key + certificate with the codeSigning usage). */
+async function signingIdentity() {
+  const listed = execFileSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' });
+  if (listed.includes(`"${SIGNING_NAME}"`)) return SIGNING_NAME;
+  const dir = await mkdtemp(path.join(tmpdir(), 'mybot-signing-'));
+  try {
+    const config = path.join(dir, 'cert.cnf');
+    await writeFile(config, [
+      '[req]', 'distinguished_name=dn', 'x509_extensions=ext', 'prompt=no',
+      '[dn]', `CN=${SIGNING_NAME}`,
+      '[ext]', 'basicConstraints=critical,CA:false', 'keyUsage=critical,digitalSignature', 'extendedKeyUsage=critical,codeSigning', '',
+    ].join('\n'));
+    const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem'), bundle = path.join(dir, 'id.p12');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '7300', '-config', config], { stdio: 'pipe' });
+    // SHA1-3DES: the PKCS#12 encryption macOS `security import` reads; both LibreSSL (/usr/bin) and OpenSSL 3+ accept it.
+    execFileSync('openssl', ['pkcs12', '-export', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1', '-inkey', key, '-in', cert, '-out', bundle, '-passout', 'pass:mybot', '-name', SIGNING_NAME], { stdio: 'pipe' });
+    execFileSync('/usr/bin/security', ['import', bundle, '-k', path.join(homedir(), 'Library/Keychains/login.keychain-db'), '-P', 'mybot', '-T', '/usr/bin/codesign'], { stdio: 'pipe' });
+    console.log(`Created the code signing certificate "${SIGNING_NAME}" in the login keychain; grant Screen Recording to My-bot once more after this build.`);
+    return SIGNING_NAME;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 const require = createRequire(import.meta.url);
 const launch = process.argv.includes('--launch');
 // Windows package only: also export the linux/amd64 runner and computer images (docker buildx) into resources/app/images.
@@ -146,9 +173,11 @@ if (targetPlatform === 'win32') {
       if (error.code === 'ENOENT') console.warn('Computer-use helper not built (dist/helpers/MyBotComputerUse.app missing); packaging without it.');
       else throw error;
     }
-    // Ad-hoc seal the outer bundle (nested code keeps its own signature) so macOS binds Info.plist and the bundle
-    // identifier; UserNotifications delivery and permission state require a signed bundle.
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle], { stdio: 'pipe' });
+    // Seal the outer bundle (nested code keeps its own signature) so macOS binds Info.plist and the bundle identifier;
+    // UserNotifications delivery and permission state require a signed bundle. A local signing certificate keeps the
+    // designated requirement (identifier + certificate) the same across builds, so Screen Recording and other privacy
+    // grants survive a rebuild; an ad-hoc seal pins them to one build's cdhash and silently voids them on the next.
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', await signingIdentity(), bundle], { stdio: 'pipe' });
     args = [];
     console.log(`My-bot app: ${bundle}`);
   } finally {
