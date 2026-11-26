@@ -181,6 +181,12 @@ class _Container:
             raise HwpFormError("no BodyText/Section0 stream")
         self.section_paths = sections
         self.sections = [_parse_records(self._decode(p), p) for p in sections]
+        for p, recs in zip(sections, self.sections):
+            for i, r in enumerate(recs[:-1]):
+                # Hancom stores an empty paragraph without PARA_TEXT; a text record holding only the end mark
+                # makes Hancom refuse the whole file ("파일이 손상되었습니다").
+                if r.tag == _PARA_HEADER and recs[i + 1].tag == _PARA_TEXT and recs[i + 1].data == b"\r\x00":
+                    raise HwpFormError(f"{p}: empty paragraph carries a PARA_TEXT record; Hancom reports this file as damaged")
         self.docinfo = _DocInfo(_parse_records(self._decode("DocInfo"), "DocInfo"))
 
     def _decode(self, path: str) -> bytes:

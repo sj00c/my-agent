@@ -100,7 +100,7 @@ test('every judge prompt carries the proposed-values rule', async t => {
   for (const stage of ['plan', 'evidence', 'draft', 'final']) await f.call('goal_check', { stage, work: stage });
   await f.guard.reviewDeliverable(f.bot.id, '문서', new AbortController().signal);
   assert.equal(f.prompts.length, 6);
-  for (const prompt of f.prompts) assert.match(prompt, /targets\/KPIs[\s\S]*belong in "proposed"[\s\S]*evident inconsistency in the form/);
+  for (const prompt of f.prompts) assert.match(prompt, /targets\/KPIs[\s\S]*belongs in "proposed"[\s\S]*no basis[\s\S]*belongs in "confirm"[\s\S]*evident inconsistency in the form/);
 });
 
 test('goal_set refusals are capped: after two, the next goal is accepted with the findings and every audit is recorded', async t => {

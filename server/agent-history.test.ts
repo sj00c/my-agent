@@ -78,9 +78,15 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
   await writeFile(file, claudeUser('결제 오류 고쳐줘', '2026-10-01T01:00:00Z') + 'not json\n' + claudeAssistant('결제 모듈의 반올림을 고쳤습니다.', '2026-10-01T01:01:00Z') + line({ type: 'ai-title', aiTitle: '결제 반올림 수정' }));
   await writeFile(path.join(project, 'c-1', 'subagents', 'agent-1.jsonl'), claudeUser('subagent task', '2026-10-01T01:00:30Z'));
 
-  // Off by default: nothing is read and the bot tools are hidden.
+  // Local work on this computer is read by default; the claude.ai export waits for an upload.
   const initial = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources');
-  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['claude-desktop', false, false], ['claude-web', false, false], ['codex', false, false], ['gjc', false, false], ['omp', false, false]]);
+  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', true, true], ['claude-desktop', true, false], ['claude-web', false, false], ['codex', true, false], ['gjc', true, false], ['omp', true, false]]);
+  assert.equal(f.context.tools.get('agent_history_search')!.available!('bot'), true);
+  assert.equal((await f.json<{ sessions: unknown[] }>('/api/history/sessions')).sessions.length, 1, 'the first search indexes it');
+
+  // Turned off: nothing stays indexed and nothing is read; on again re-indexes.
+  for (const source of ['claude-desktop', 'codex', 'gjc', 'omp']) await f.json(`/api/history/sources/${source}`, 'PUT', { enabled: false });
+  assert.equal((await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources/claude', 'PUT', { enabled: false })).sources[0].sessions, 0);
   assert.equal(f.context.tools.get('agent_history_search')!.available!('bot'), false);
   assert.deepEqual((await f.json<{ sessions: unknown[] }>('/api/history/sessions')).sessions, []);
 
@@ -226,6 +232,9 @@ test('a turned-on source opens its home folder read-only: instructions, skills a
   agent.exec("CREATE TABLE auth_credentials(k TEXT); CREATE TABLE settings(k TEXT);");
   agent.close();
 
+  // On by default; turned off, its home folder closes with it.
+  assert.equal(f.context.tools.get('agent_history_home_list')!.available!('bot'), true);
+  for (const source of ['claude', 'claude-desktop', 'codex', 'gjc', 'omp']) await f.json(`/api/history/sources/${source}`, 'PUT', { enabled: false });
   assert.equal(f.context.tools.get('agent_history_home_list')!.available!('bot'), false);
   await f.json('/api/history/sources/claude', 'PUT', { enabled: true });
   assert.equal(f.context.tools.get('agent_history_home_list')!.available!('bot'), true);

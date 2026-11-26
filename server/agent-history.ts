@@ -278,7 +278,13 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       session_key TEXT NOT NULL REFERENCES feature_history_sessions(key) ON DELETE CASCADE, seq INTEGER NOT NULL,
       role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_key, seq));`);
 
-  const enabledSources = (): HistorySource[] => (db.prepare('SELECT source FROM feature_history_sources WHERE enabled=1').all() as { source: string }[]).map(row => row.source).filter(isHistorySource);
+  // Local work on this computer is read by default (read-only); a source is off only when turned off. The claude.ai
+  // export has nothing to read until a file is uploaded, which turns it on.
+  const sourceEnabled = (source: HistorySource, row: { enabled: number } | undefined): boolean => row ? row.enabled === 1 : !isImportedHistorySource(source);
+  const enabledSources = (): HistorySource[] => {
+    const rows = new Map((db.prepare('SELECT source, enabled FROM feature_history_sources').all() as { source: string; enabled: number }[]).map(row => [row.source, row]));
+    return historySources.filter(source => sourceEnabled(source, rows.get(source)));
+  };
   const sessionsDir = (source: FolderHistorySource): string => source === 'claude' ? path.join(roots.claude, 'projects')
     : source === 'claude-desktop' ? path.join(roots['claude-desktop'], 'local-agent-mode-sessions')
     : source === 'codex' ? path.join(roots.codex, 'sessions') : path.join(roots[source], 'agent', 'sessions');
@@ -466,7 +472,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       const root = imported ? '' : sessionsDir(id);
       return {
         id, label: historySourceLabels[id], root, home: isHarnessHomeSource(id) ? roots[id] : '', imported,
-        exists: imported ? (counts.get(id) ?? 0) > 0 : existsSync(root), enabled: row?.enabled === 1, sessions: counts.get(id) ?? 0,
+        exists: imported ? (counts.get(id) ?? 0) > 0 : existsSync(root), enabled: sourceEnabled(id, row), sessions: counts.get(id) ?? 0,
         ...(row?.synced_at ? { syncedAt: row.synced_at } : {}), ...(row?.error ? { error: row.error } : {}),
       };
     });

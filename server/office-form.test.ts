@@ -134,6 +134,36 @@ for (const ext of ['hwpx', 'hwp', 'pptx', 'xlsx'] as const) {
   });
 }
 
+/** Rewrites an HWP so every empty paragraph carries a PARA_TEXT holding only its end mark (what Hancom rejects as damaged). */
+const DAMAGE_EMPTY_PARAGRAPHS = String.raw`
+import sys
+sys.path.insert(0, sys.argv[1])
+import hwp5_patch as H
+src, out = sys.argv[2], sys.argv[3]
+cont = H._Container(src)
+recs, damaged = [], 0
+for r in cont.sections[0]:
+    recs.append(r)
+    if r.tag == H._PARA_HEADER and (int.from_bytes(r.data[:4], "little") & 0x7fffffff) == 1:
+        recs.append(H._Rec(H._PARA_TEXT, r.level + 1, b"\r\x00"))
+        damaged += 1
+assert damaged, "the fixture has no empty paragraph"
+cont.write(out, {"BodyText/Section0": cont.encode_stream(b"".join(H._encode(r.tag, r.level, r.data) for r in recs))})
+`;
+
+test('an HWP that Hancom reports as damaged is refused; emptying a cell never produces one', { skip }, async t => {
+  const f = await fixture(t);
+  const slots = json(await f.run('office_inspect', { path: 'form.hwp' })).slots as Slot[];
+  const name = slots.find(slot => slot.label?.includes('성명') && !slot.text.includes('성명'))!;
+  const agency = slots.find(slot => slot.text.includes('기관명'))!;
+  const filled = json(await f.run('office_fill', { path: 'form.hwp', edits: [{ op: 'set', id: name.id, text: '홍길동' }, { op: 'set', id: agency.id, text: '' }] })) as { deliverable: { ref: string } };
+  const reread = await f.run('office_inspect', { path: filled.deliverable.ref });
+  assert.notEqual(reread.isError, true, JSON.stringify(json(reread)));
+  py(DAMAGE_EMPTY_PARAGRAPHS, path.join(import.meta.dirname, 'office-form'), path.join(f.root, 'form.hwp'), path.join(f.root, 'damaged.hwp'));
+  await f.receive('damaged.hwp');
+  await assert.rejects(f.run('office_inspect', { path: 'damaged.hwp' }), /Hancom reports this file as damaged/);
+});
+
 test('a presentation form gains slides cloned from its own slides; its last slide is never deleted', { skip }, async t => {
   const f = await fixture(t);
   const slots = json(await f.run('office_inspect', { path: 'form.pptx' })).slots as Slot[];
