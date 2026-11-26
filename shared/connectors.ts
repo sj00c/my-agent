@@ -177,24 +177,14 @@ export interface ConnectorTokenGuide {
   /** Known prefixes, used only for a format hint. */
   prefixes?: string[];
 }
-/** Guided "register your own OAuth app" path for providers without dynamic registration. */
-export interface ConnectorClientGuide {
-  url: string;
-  urlLabel: string;
-  steps: string[];
-}
 export interface ConnectorRecipe {
   id: string;
   label: string;
-  /** Plain-language qualifier shown next to the connection choice, e.g. data region or read-only. */
-  variant?: string;
   transport: 'http' | 'sse';
   url: string;
   auth: 'oauth' | 'headers';
-  /** oauth: `dynamic` = server supports dynamic client registration; `user-client` = you must register your own OAuth client with the provider. */
-  registration?: 'dynamic' | 'user-client';
-  /** Static-client issuer published by the provider's authorization-server metadata. */
-  issuer?: string;
+  /** oauth: the server supports dynamic client registration (nothing to register). */
+  registration?: 'dynamic';
   /** headers: header name and value prefix, e.g. Authorization + `Bearer `. */
   headerName?: string;
   headerPrefix?: string;
@@ -203,7 +193,6 @@ export interface ConnectorRecipe {
   /** headers: the token comes from a device-code login against My-bot's own public OAuth client (nothing to register). */
   device?: ConnectorDeviceClient;
   token?: ConnectorTokenGuide;
-  client?: ConnectorClientGuide;
   setup: string;
 }
 export interface ConnectorCatalogEntry {
@@ -222,12 +211,10 @@ export interface ConnectorCatalogEntry {
   recommendedPreset?: ToolPreset;
   recipes: ConnectorRecipe[];
 }
-/** Easiest first: browser login, this Mac's CLI login, pasted token, then your own OAuth app. */
-export type ConnectMethod = 'login' | 'cli' | 'token' | 'advanced';
+/** Easiest first: browser login, this Mac's CLI login, then a pasted token. */
+export type ConnectMethod = 'login' | 'cli' | 'token';
 export function connectMethod(recipe: ConnectorRecipe): Exclude<ConnectMethod, 'cli'> {
-  if (recipe.device) return 'login';
-  if (recipe.auth === 'headers') return 'token';
-  return recipe.registration === 'user-client' ? 'advanced' : 'login';
+  return recipe.auth === 'headers' && !recipe.device ? 'token' : 'login';
 }
 /** OAuth 2.0 device authorization grant (RFC 8628) with a public client: no secret and no callback. */
 export interface ConnectorDeviceClient { clientId: string; scope: string; codeUrl: string; tokenUrl: string }
@@ -322,132 +309,7 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
       { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.notion.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결하면 Notion 승인 페이지가 열리며 접근할 워크스페이스를 고릅니다.' },
     ],
   },
-  {
-    id: 'atlassian', name: 'Atlassian (Jira · Confluence)', publisher: 'Atlassian', category: 'productivity', keywords: ['jira', 'confluence', 'bitbucket', 'rovo', '지라'],
-    description: 'Jira 이슈와 Confluence 문서를 찾아보고 정리합니다. Atlassian Rovo 크레딧이 쓰일 수 있습니다.',
-    docsUrl: 'https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/',
-    provenance: 'Atlassian Support: v2 엔드포인트 https://mcp.atlassian.com/v2/mcp, OAuth 재인증. 보호 리소스 메타데이터의 인증 서버가 동적 등록 엔드포인트를 공개함.',
-    verifiedAt,
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth (v2)', transport: 'http', url: 'https://mcp.atlassian.com/v2/mcp', auth: 'oauth', registration: 'dynamic', setup: '조직 관리자가 MCP 접근을 허용해야 할 수 있습니다.' },
-    ],
-  },
-  {
-    id: 'sentry', name: 'Sentry', publisher: 'Sentry', category: 'code', keywords: ['errors', 'monitoring', 'issues', '오류'],
-    description: 'Sentry 이슈, 오류, 프로젝트 정보를 분석합니다.',
-    docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
-    provenance: 'Sentry Docs: mcpServers 설정 URL https://mcp.sentry.dev/mcp, OAuth 로그인. 인증 서버가 동적 등록을 공개함.',
-    verifiedAt,
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.sentry.dev/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결 후 Sentry 조직과 권한을 승인하세요.' },
-    ],
-  },
-  {
-    id: 'stripe', name: 'Stripe', publisher: 'Stripe', category: 'finance', keywords: ['payments', 'billing', 'invoices', '결제'],
-    description: 'Stripe 리소스를 조회·관리하고 Stripe 문서를 검색합니다.',
-    docsUrl: 'https://docs.stripe.com/mcp',
-    provenance: 'Stripe Docs: https://mcp.stripe.com, OAuth 권장, OAuth 불가 시 에이전트 API 키를 Authorization: Bearer로 전달. 2026-11-30 이후 에이전트 태그 없는 키는 거부.',
-    verifiedAt,
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.stripe.com', auth: 'oauth', registration: 'dynamic', setup: '동의 화면에서 라이브/샌드박스 계정과 권한을 고릅니다. Stripe 사용자 설정의 OAuth sessions에서 철회할 수 있습니다.' },
-      {
-        id: 'agent-key', label: '에이전트 API 키', transport: 'http', url: 'https://mcp.stripe.com', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '2026년 12월부터 Stripe는 Agent 태그가 있는 제한 키만 받습니다. 일반 비밀 키(sk_)는 쓰지 마세요.',
-        token: {
-          url: 'https://dashboard.stripe.com/apikeys', prefixes: ['rk_live_', 'rk_test_'],
-          steps: [
-            '"Create restricted key(제한된 키 만들기)"를 누릅니다.',
-            '키 용도를 묻으면 "Authorizing agent access to your account"를 고릅니다.',
-            '리소스마다 None / Read / Write 중 필요한 만큼만 고릅니다. 환불·송금은 None을 권장합니다.',
-            'rk_로 시작하는 키를 복사합니다.',
-          ],
-        },
-      },
-    ],
-  },
-  {
-    id: 'cloudflare', name: 'Cloudflare', publisher: 'Cloudflare', category: 'code', keywords: ['dns', 'workers', 'r2', 'cdn'],
-    description: 'Cloudflare 계정 설정(DNS, Workers 등)과 개발자 문서를 대화로 다룹니다.',
-    docsUrl: 'https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/',
-    provenance: 'Cloudflare Docs: https://mcp.cloudflare.com/mcp, OAuth로 권한 선택, 또는 API 토큰을 Authorization 헤더의 bearer로 전달.',
-    verifiedAt,
-    recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.cloudflare.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '승인 화면에서 에이전트에 부여할 권한을 고르세요.' },
-      {
-        id: 'api-token', label: 'API 토큰', transport: 'http', url: 'https://mcp.cloudflare.com/mcp', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '필요한 권한만 가진 토큰을 권장합니다.',
-        token: {
-          url: 'https://dash.cloudflare.com/profile/api-tokens',
-          steps: [
-            '"Create Token"을 누르고 템플릿을 고르거나 "Custom token"을 만듭니다.',
-            '봇이 다룰 계정·도메인(Zone)과 필요한 권한만 추가합니다. 읽기만 필요하면 Read 권한만 고르세요.',
-            '생성된 토큰을 복사합니다. 토큰은 한 번만 보입니다.',
-          ],
-        },
-      },
-    ],
-  },
-  {
-    id: 'hubspot', name: 'HubSpot', publisher: 'HubSpot', category: 'sales', keywords: ['crm', 'contacts', 'deals', '영업'],
-    description: 'HubSpot CRM 레코드, 활동, 마케팅 콘텐츠를 조회·수정합니다.',
-    docsUrl: 'https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server',
-    provenance: 'HubSpot Developer Docs: https://mcp.hubspot.com, PKCE 필수 OAuth, HubSpot 계정에서 MCP connector를 만들어 Client ID/Secret과 Redirect URL을 사용.',
-    verifiedAt,
-    recipes: [
-      {
-        id: 'oauth', label: '내 HubSpot MCP connector', transport: 'http', url: 'https://mcp.hubspot.com', auth: 'oauth', registration: 'user-client', issuer: 'https://mcp.hubspot.com',
-        setup: 'HubSpot은 앱 자동 등록을 지원하지 않아, HubSpot 계정에서 MCP connector를 직접 만들어야 합니다.',
-        client: {
-          url: 'https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server', urlLabel: 'HubSpot 안내 문서 열기',
-          steps: [
-            'HubSpot 계정에서 Development → MCP Connectors로 이동해 새 connector를 만듭니다.',
-            'Redirect URL에 아래 콜백 주소를 그대로 붙여넣습니다.',
-            '만들어진 Client ID와 Client secret을 복사합니다.',
-            '아래 칸에 붙여넣고 연결을 누르면 HubSpot 로그인 창이 열립니다.',
-          ],
-        },
-      },
-    ],
-  },
-  {
-    id: 'asana', name: 'Asana', publisher: 'Asana', category: 'productivity', keywords: ['tasks', 'projects', '업무'],
-    description: 'Asana 작업과 프로젝트를 조회·관리합니다.',
-    docsUrl: 'https://developers.asana.com/docs/integrating-with-asanas-mcp-server',
-    provenance: 'Asana Developer Docs: V2 https://mcp.asana.com/v2/mcp, OAuth, 동적 등록 미지원 — 개발자 콘솔에서 MCP app을 미리 등록해야 함.',
-    verifiedAt,
-    recipes: [
-      {
-        id: 'oauth', label: '내 Asana MCP app', transport: 'http', url: 'https://mcp.asana.com/v2/mcp', auth: 'oauth', registration: 'user-client', issuer: 'https://app.asana.com',
-        setup: 'Asana는 앱 자동 등록을 지원하지 않아, Asana 개발자 콘솔에서 앱을 직접 만들어야 합니다.',
-        client: {
-          url: 'https://app.asana.com/0/my-apps', urlLabel: 'Asana 개발자 콘솔 열기',
-          steps: [
-            '"Create new app"을 누르고 앱 유형으로 "MCP app"을 고릅니다.',
-            'OAuth 탭의 Redirect URLs에 아래 콜백 주소를 추가합니다.',
-            'Manage distribution에서 사용할 워크스페이스를 허용합니다.',
-            'Client ID와 Client secret을 복사해 아래 칸에 붙여넣고 연결을 누르면 Asana 로그인 창이 열립니다.',
-          ],
-        },
-      },
-    ],
-  },
-  {
-    id: 'intercom', name: 'Intercom', publisher: 'Intercom', category: 'support', keywords: ['support', 'conversations', 'tickets', '고객'],
-    description: 'Intercom 고객 대화, 연락처, 티켓을 확인하고 정리합니다.',
-    docsUrl: 'https://developers.intercom.com/docs/guides/mcp',
-    provenance: 'Intercom Developer Docs: US https://mcp.intercom.com/mcp, EU https://mcp.eu.intercom.com/mcp (AU 미지원), OAuth 권장 또는 Bearer API 토큰.',
-    verifiedAt,
-    recipes: [
-      { id: 'us-oauth', label: 'US 호스팅 · OAuth', variant: '미국 데이터센터', transport: 'http', url: 'https://mcp.intercom.com/mcp', auth: 'oauth', registration: 'dynamic', setup: 'app.intercom.com 주소로 접속하는 워크스페이스입니다.' },
-      { id: 'eu-oauth', label: 'EU 호스팅 · OAuth', variant: '유럽 데이터센터', transport: 'http', url: 'https://mcp.eu.intercom.com/mcp', auth: 'oauth', registration: 'dynamic', setup: 'app.eu.intercom.com 주소로 접속하는 워크스페이스입니다.' },
-      {
-        id: 'us-token', label: 'US 호스팅 · API 토큰', variant: '미국 데이터센터', transport: 'http', url: 'https://mcp.intercom.com/mcp', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '토큰으로 연결하면 Fin Operator 도구는 제공되지 않습니다.',
-        token: { url: 'https://app.intercom.com/a/apps/_/developer-hub', steps: ['Developer Hub에서 "New app"을 눌러 내부용 앱을 만듭니다.', 'Authentication에서 사용자·회사 읽기, 대화 읽기·쓰기 권한이 있는지 확인합니다.', 'Access token을 복사합니다.'] },
-      },
-      {
-        id: 'eu-token', label: 'EU 호스팅 · API 토큰', variant: '유럽 데이터센터', transport: 'http', url: 'https://mcp.eu.intercom.com/mcp', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', setup: '토큰으로 연결하면 Fin Operator 도구는 제공되지 않습니다.',
-        token: { url: 'https://app.eu.intercom.com/a/apps/_/developer-hub', steps: ['Developer Hub에서 "New app"을 눌러 내부용 앱을 만듭니다.', 'Authentication에서 사용자·회사 읽기, 대화 읽기·쓰기 권한이 있는지 확인합니다.', 'Access token을 복사합니다.'] },
-      },
-    ],
-  },
+
 ];
 export function catalogRecipe(catalogId: string, recipeId: string): { entry: ConnectorCatalogEntry; recipe: ConnectorRecipe } | undefined {
   const entry = connectorCatalog.find(item => item.id === catalogId);

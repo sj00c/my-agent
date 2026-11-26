@@ -77,7 +77,7 @@ test('fresh Windows PC: Docker/WSL missing with consent installs, bundled Python
   const { items } = await setup.status(true);
   assert.deepEqual(items.map(entry => [entry.id, entry.state]), [
     ['docker', 'missing'], ['wsl', 'missing'], ['images', 'missing'], ['python', 'ok'],
-    ['hancom', 'missing'], ['hancom-security', 'unsupported'], ['office', 'missing'], ['accounts', 'action'],
+    ['hancom', 'missing'], ['office', 'missing'], ['accounts', 'action'],
   ]);
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
   assert.equal(byId(items, 'wsl').fix?.kind, 'consent');
@@ -239,14 +239,12 @@ test('a loaded archive is retagged when the image name is overridden', async () 
   assert.deepEqual(of('docker').at(-1), ['tag', 'agent-desk-runner:local', 'my/runner:1']);
 });
 
-test('macOS development: repository Dockerfiles, Docker download page, Windows-only items unsupported', async () => {
+test('macOS development: repository Dockerfiles, Docker download page, Windows-only items not listed', async () => {
   const dev = fake('darwin', { docker: args => args[0] === 'info' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok()) : ok(), ...allPython },
     { files: ['/res/computer/Dockerfile', '/res/package.json'] });
   const { items } = await dev.setup.status(true);
-  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'python', 'hancom', 'office', 'accounts']);
+  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'python', 'accounts']);
   assert.equal(byId(items, 'images').state, 'action', 'only the computer image is missing');
-  assert.equal(byId(items, 'hancom').state, 'unsupported');
-  assert.equal(byId(items, 'office').state, 'unsupported');
   await dev.setup.fix('images');
   await dev.setup.settled('images');
   assert.deepEqual(dev.of('docker').at(-1), ['build', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);

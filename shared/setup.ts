@@ -8,7 +8,7 @@ export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python'] as const sati
  * images. None of them shows an administrator prompt.
  */
 export const AUTO_PREPARE_ORDER = ['docker', 'images'] as const satisfies readonly SetupId[];
-export type SetupState = 'ok' | 'missing' | 'action' | 'unsupported';
+export type SetupState = 'ok' | 'missing' | 'action';
 
 /**
  * How an item is fixed. `auto` needs no administrator prompt and nothing outside the app's own files or the user's

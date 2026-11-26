@@ -65,7 +65,7 @@ function CredentialFields({ auth, recipe, onChange }: { auth: ConnectorInfo['aut
   const [extraHeaders, setExtraHeaders] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [issuer, setIssuer] = useState(recipe?.issuer ?? '');
+  const [issuer, setIssuer] = useState('');
   const [invalid, setInvalid] = useState('');
   const prefix = recipe?.headerPrefix ?? '';
   useEffect(() => {
@@ -86,10 +86,10 @@ function CredentialFields({ auth, recipe, onChange }: { auth: ConnectorInfo['aut
       {!recipe && <label>추가 헤더 (JSON, 가려짐)<input type="password" value={extraHeaders} onChange={event => setExtraHeaders(event.target.value)} placeholder={'{"X-API-Key":"…"}'} autoComplete="new-password" /></label>}
       {invalid && <p role="alert">{invalid}</p>}
     </> : <>
-      <p>{recipe?.registration === 'user-client' ? '이 서비스는 직접 등록한 OAuth 클라이언트가 필요합니다. 아래 콜백 URL을 등록하세요.' : '서비스가 동적 등록을 지원하면 비워 두세요. 아니면 아래 콜백 URL로 데스크톱 OAuth 클라이언트를 등록하세요.'}</p>
-      <label>Client ID<input value={clientId} required={recipe?.registration === 'user-client'} onChange={event => setClientId(event.target.value)} autoComplete="off" /></label>
+      <p>서비스가 동적 등록을 지원하면 비워 두세요. 아니면 아래 콜백 URL로 데스크톱 OAuth 클라이언트를 등록하세요.</p>
+      <label>Client ID<input value={clientId} onChange={event => setClientId(event.target.value)} autoComplete="off" /></label>
       <label>Client secret (필요한 경우)<input type="password" value={clientSecret} onChange={event => setClientSecret(event.target.value)} autoComplete="new-password" /></label>
-      {!recipe?.issuer && <label>인증 서버 issuer (정적 클라이언트에 필수)<input type="url" required={Boolean(clientId)} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="https://your-authorization-server" /></label>}
+      <label>인증 서버 issuer (정적 클라이언트에 필수)<input type="url" required={Boolean(clientId)} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="https://your-authorization-server" /></label>
     </>}
     <small>값은 {SECURE_STORE}에 저장되며 저장 후 다시 표시되지 않습니다.</small>
   </fieldset>;
@@ -254,15 +254,13 @@ function PermissionPanel({ item, entry, scope, sessionId, busy, act }: { item: C
 }
 
 interface Choice { key: string; method: ConnectMethod; recipe: ConnectorRecipe; title: string; detail: string }
-const methodIcons: Record<ConnectMethod, 'globe' | 'laptop' | 'key' | 'settings'> = { login: 'globe', cli: 'laptop', token: 'key', advanced: 'settings' };
+const methodIcons: Record<ConnectMethod, 'globe' | 'laptop' | 'key'> = { login: 'globe', cli: 'laptop', token: 'key' };
 function choicesFor(recipes: ConnectorRecipe[], gh: GitHubCliStatus | null): Choice[] {
-  const variant = (recipe: ConnectorRecipe) => recipe.variant ? ` · ${recipe.variant}` : '';
   const of = (method: ConnectMethod) => recipes.filter(recipe => method === 'cli' ? recipe.cliImport === 'gh' && gh?.available : connectMethod(recipe) === method);
   return [
-    ...of('login').map(recipe => ({ key: recipe.id, method: 'login' as const, recipe, title: `브라우저로 로그인${variant(recipe)}`, detail: recipe.setup })),
+    ...of('login').map(recipe => ({ key: recipe.id, method: 'login' as const, recipe, title: '브라우저로 로그인', detail: recipe.setup })),
     ...of('cli').map(recipe => ({ key: `${recipe.id}:cli`, method: 'cli' as const, recipe, title: `${THIS_COMPUTER}의 GitHub 로그인 사용`, detail: `GitHub CLI에 ${gh?.account} 계정으로 로그인되어 있습니다. 토큰을 만들 필요 없이 바로 연결합니다.` })),
-    ...of('token').map(recipe => ({ key: recipe.id, method: 'token' as const, recipe, title: `토큰 붙여넣기${variant(recipe)}`, detail: recipe.setup })),
-    ...of('advanced').map(recipe => ({ key: recipe.id, method: 'advanced' as const, recipe, title: `내 OAuth 앱으로 로그인${variant(recipe)}`, detail: recipe.setup })),
+    ...of('token').map(recipe => ({ key: recipe.id, method: 'token' as const, recipe, title: '토큰 붙여넣기', detail: recipe.setup })),
   ];
 }
 
@@ -282,17 +280,13 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
   const choice = choices.find(item => item.key === choiceKey) ?? choices[0];
   const [token, setToken] = useState('');
   const [consent, setConsent] = useState(false);
-  const [clientId, setClientId] = useState('');
-  const [clientSecret, setClientSecret] = useState('');
   const { flow, setFlow, start, cancel } = useConnectFlow(connectors, onReload);
   const existing = target ? [] : connectors.filter(item => catalogEntryFor(item)?.id === entry.id);
-  const simple = choices.filter(item => item.method !== 'advanced'), advanced = choices.filter(item => item.method === 'advanced');
   const submit = () => {
     if (!choice) return;
     const base = { ...(target ? { connectorId: target.connectorId } : { catalogId: entry.id, recipeId: choice.recipe.id }), sessionId };
     const body = choice.method === 'cli' ? { ...base, source: 'gh-cli', confirmed: consent }
       : choice.method === 'token' ? { ...base, token }
-      : choice.method === 'advanced' ? { ...base, clientId: clientId.trim(), clientSecret: clientSecret.trim() || undefined }
       : base;
     void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', body)).then(() => setToken(''));
   };
@@ -303,7 +297,7 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
     void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', { ...connectTarget, sessionId, source: 'device', flowId }));
   }, [start, connectTarget, sessionId]);
   const working = flow.phase === 'working' || flow.phase === 'waiting';
-  const ready = choice && (choice.method === 'login' || (choice.method === 'cli' && consent) || (choice.method === 'token' && tokenReady(token)) || (choice.method === 'advanced' && clientId.trim().length > 0));
+  const ready = choice && (choice.method === 'login' || (choice.method === 'cli' && consent) || (choice.method === 'token' && tokenReady(token)));
   if (flow.phase === 'done') {
     const connector = connectors.find(item => item.id === flow.connectorId);
     const account = connector?.accounts.find(item => item.id === flow.accountId);
@@ -316,7 +310,7 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
   const renderChoice = (item: Choice, index: number) => <label key={item.key} className="connect-choice" data-selected={item.key === choice?.key || undefined}>
     <input type="radio" name={`connect-${entry.id}-${target?.connectorId ?? 'new'}`} checked={item.key === choice?.key} disabled={working} onChange={() => { setChoiceKey(item.key); setFlow({ phase: 'idle' }); }} />
     <Icon name={methodIcons[item.method]} size={18} />
-    <span><strong>{item.title}{index === 0 && item.method !== 'advanced' && choices.length > 1 && <span className="gk-badge accent">추천</span>}</strong><small>{item.detail}</small></span>
+    <span><strong>{item.title}{index === 0 && choices.length > 1 && <span className="gk-badge accent">추천</span>}</strong><small>{item.detail}</small></span>
   </label>;
   const recipe = choice?.recipe;
   return <article className="connector-card connect-card">
@@ -327,10 +321,7 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
     </li>))}</ul>}
     {gh === undefined ? <div className="connect-status"><Icon name="loading" size={16} /><span>연결 방법을 확인하는 중…</span></div> : <>
       {choices.length > 1 && <div className="connect-choices" role="radiogroup" aria-label="연결 방법">
-        {simple.map(renderChoice)}
-        {advanced.length > 0 && (simple.length
-          ? <details className="connect-advanced" open={choice?.method === 'advanced' || undefined}><summary>고급: 직접 만든 OAuth 앱으로 연결</summary>{advanced.map((item, index) => renderChoice(item, simple.length + index))}</details>
-          : advanced.map(renderChoice))}
+        {choices.map(renderChoice)}
       </div>}
       {choice && recipe && <form className="connect-body" onSubmit={event => { event.preventDefault(); if (ready && !working) submit(); }}>
         {choices.length === 1 && <p className="connector-help">{choice.detail}</p>}
@@ -348,21 +339,10 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
           <li><span className="connect-step-title">연결</span><small>토큰은 {THIS_COMPUTER}의 {SECURE_STORE}에만 저장되고 다시 표시되지 않습니다.</small></li>
         </ol>}
         {choice.method === 'token' && !recipe.token && <TokenInput recipe={recipe} value={token} onChange={setToken} />}
-        {choice.method === 'advanced' && recipe.client && <ol className="connect-steps">
-          <li><span className="connect-step-title">OAuth 앱 만들기</span>
-            <a className="connector-button" href={recipe.client.url} target="_blank" rel="noopener noreferrer"><Icon name="link-external" size={14} />{recipe.client.urlLabel}</a>
-            <ul className="connect-step-list">{recipe.client.steps.map(step => <li key={step}>{step}</li>)}</ul>
-            <span className="connect-callback-label">콜백 주소</span><CopyField value={callbackUrl} />
-          </li>
-          <li><span className="connect-step-title">앱 정보 붙여넣기</span>
-            <label>Client ID<input value={clientId} onChange={event => setClientId(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-            <label>Client secret<input type="password" value={clientSecret} onChange={event => setClientSecret(event.target.value)} autoComplete="new-password" /></label>
-          </li>
-        </ol>}
         <FlowStatus flow={flow} onCancel={() => void cancel()} onRetry={() => setFlow({ phase: 'idle' })} />
         {device && flow.phase === 'idle' && <DeviceLogin name={entry.name} target={connectTarget} onApproved={deviceApproved} />}
         {!device && flow.phase !== 'waiting' && flow.phase !== 'failed' && <button type="submit" className="gk-primary connect-primary" disabled={!ready || working}>
-          {flow.phase === 'working' ? <><Icon name="loading" size={16} />연결하는 중…</> : choice.method === 'login' || choice.method === 'advanced' ? `${entry.name} 계정으로 로그인` : choice.method === 'cli' ? 'GitHub 로그인으로 연결' : '연결'}
+          {flow.phase === 'working' ? <><Icon name="loading" size={16} />연결하는 중…</> : choice.method === 'login' ? `${entry.name} 계정으로 로그인` : choice.method === 'cli' ? 'GitHub 로그인으로 연결' : '연결'}
         </button>}
         {flow.phase === 'failed' && flow.kind === 'auth' && choice.method === 'token' && recipe.token && <p className="connector-help">토큰을 다시 만들 때 위 단계의 권한을 모두 골랐는지 확인하세요.</p>}
       </form>}
@@ -370,7 +350,7 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
     {!target && <details className="connector-details"><summary>자세히</summary>
       <dl className="catalog-facts">
         <dt>제공</dt><dd>{entry.publisher} 공식 MCP 서버</dd>
-        {recipe && <><dt>주소</dt><dd><code>{recipe.url}</code></dd><dt>연결 방식</dt><dd>{recipe.transport === 'http' ? 'Streamable HTTP' : 'SSE'} · {authLabels[recipe.auth]}{recipe.registration === 'dynamic' ? ' · 자동(동적) 클라이언트 등록' : recipe.registration === 'user-client' ? ' · 직접 등록한 OAuth 앱' : ''}</dd></>}
+        {recipe && <><dt>주소</dt><dd><code>{recipe.url}</code></dd><dt>연결 방식</dt><dd>{recipe.transport === 'http' ? 'Streamable HTTP' : 'SSE'} · {authLabels[recipe.auth]}{recipe.registration === 'dynamic' ? ' · 자동(동적) 클라이언트 등록' : ''}</dd></>}
         <dt>확인한 내용</dt><dd>{entry.provenance} <small>(확인일 {entry.verifiedAt})</small></dd>
         <dt>공식 문서</dt><dd><a href={entry.docsUrl} target="_blank" rel="noopener noreferrer">{entry.docsUrl}</a></dd>
       </dl>

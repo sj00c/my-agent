@@ -46,7 +46,6 @@ const STATE_BADGE: Record<SetupItem['state'], { ko: string; en: string; tone: st
   ok: { ko: '준비됨', en: 'Ready', tone: ' ok' },
   missing: { ko: '없음', en: 'Missing', tone: ' warn' },
   action: { ko: '조치 필요', en: 'Action needed', tone: ' warn' },
-  unsupported: { ko: '해당 없음', en: 'Not applicable', tone: '' },
 };
 
 /** Settings → 준비 상태: what this PC still needs, each with its own explicit fix button. */

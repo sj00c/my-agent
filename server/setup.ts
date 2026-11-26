@@ -362,14 +362,14 @@ export function pickSecurityModule(names: readonly string[]): string | undefined
   return names.find(name => name.toLowerCase().includes('filepath'));
 }
 
-async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security?: Checked }> {
+/** Windows only (COM automation); other systems do not list it. */
+async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security?: Checked } | undefined> {
   const label = '한글(한컴오피스) 자동화';
-  if (deps.platform !== 'win32') return { hancom: { item: item('hancom', label, 'unsupported', 'Windows PC에서만 확인하는 항목입니다.', { optional: true }) } };
+  if (deps.platform !== 'win32') return undefined;
   const securityLabel = '한글 파일 접근 보안 모듈';
   if (!await comRegistered(deps, HWP_PROGID)) {
     return {
       hancom: { item: item('hancom', label, 'missing', '한컴오피스 한글이 설치되어 있지 않습니다. 한글이 없어도 HWP·HWPX 문서는 만들고 검사할 수 있으며, 한글로 그린 미리보기만 생략됩니다.', { optional: true }) },
-      security: { item: item('hancom-security', securityLabel, 'unsupported', '한글이 설치되어 있지 않아 필요하지 않습니다.', { optional: true }) },
     };
   }
   const hancom: Checked = { item: item('hancom', label, 'ok', `한글 자동화 개체(${HWP_PROGID})가 등록되어 있습니다.`, { optional: true }) };
@@ -407,9 +407,10 @@ function validateModulePath(deps: SetupDeps, value: unknown): string {
   return file;
 }
 
-async function checkOffice(deps: SetupDeps): Promise<Checked> {
+/** Windows only (COM automation); other systems do not list it. */
+async function checkOffice(deps: SetupDeps): Promise<Checked | undefined> {
   const label = 'PowerPoint · Excel';
-  if (deps.platform !== 'win32') return { item: item('office', label, 'unsupported', 'Windows PC에서만 확인하는 항목입니다.', { optional: true }) };
+  if (deps.platform !== 'win32') return undefined;
   const apps = [{ name: 'PowerPoint', progid: 'PowerPoint.Application' }, { name: 'Excel', progid: 'Excel.Application' }];
   const registered = await Promise.all(apps.map(app => comRegistered(deps, app.progid)));
   const missing = apps.filter((_, index) => !registered[index]).map(app => app.name);

@@ -97,7 +97,7 @@ test('plugin packages install, update, and remove only their own connectors and 
   await writeFile(path.join(packageDir, 'skills', 'triage.md'), 'Triage with severity labels.');
   await manifest('1.1.0', [
     { key: 'tracker', catalogId: 'notion', recipeId: 'oauth', instructions: 'Use the platform team.' },
-    { key: 'errors', catalogId: 'sentry', recipeId: 'oauth' },
+    { key: 'errors', catalogId: 'github', recipeId: 'login' },
   ], [{ name: 'triage', path: 'skills/triage.md' }]);
   const update = await request<PluginPreview>(`/api/plugins/${installed.body.id}/preview-update`, 'POST', {});
   assert.deepEqual(update.body.items.map(item => [item.key, item.action]), [['tracker', 'unchanged'], ['errors', 'create'], ['internal', 'remove'], ['triage', 'update'], ['standup', 'remove']]);
@@ -110,7 +110,7 @@ test('plugin packages install, update, and remove only their own connectors and 
   assert.equal(skills.skills.get('triage')!.instructions, 'Triage with severity labels.');
 
   const removal = await request<{ connectors: { name: string }[]; skills: string[] }>(`/api/plugins/${installed.body.id}/removal`);
-  assert.deepEqual([removal.body.connectors.map(item => item.name).sort(), removal.body.skills], [['Notion', 'Sentry'], ['triage']]);
+  assert.deepEqual([removal.body.connectors.map(item => item.name).sort(), removal.body.skills], [['GitHub', 'Notion'], ['triage']]);
   assert.equal((await request(`/api/plugins/${installed.body.id}`, 'DELETE')).status, 200);
   const remaining = (await request<{ connectors: ConnectorInfo[] }>('/api/connectors')).body.connectors;
   assert.deepEqual(remaining.map(item => item.name), ['Mine']);

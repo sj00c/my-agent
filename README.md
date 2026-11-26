@@ -77,7 +77,7 @@ API 키 없이 공식 CLI의 OAuth 로그인을 씁니다.
 | **두레이** | 업무·메신저·캘린더·위키·드라이브, 파일 올리기, 메일 알림, 통합 검색 | 개인 API 토큰 |
 | **Google** | Gmail·캘린더·드라이브, 여러 계정 | 내 Google Cloud OAuth 클라이언트 |
 | **메일함** | 봇별 IMAP/SMTP 메일 읽기·발송 | 앱 비밀번호 |
-| **MCP 카탈로그** | GitHub, Notion, Atlassian, Sentry 등 | 서비스별 로그인 |
+| **MCP 카탈로그** | GitHub, Notion | 서비스별 로그인 |
 | **이 Mac의 MCP** | `npx` 명령이나 로컬 서버를 MCP로 연결(kordoc 등) | 없음 |
 | **ego lite** | 내 ego lite 브라우저 사용 | ego lite 앱 |
 | **네이버 예약** | 매장·상품·빈 시간 조회, iCal 일정과 맞추기, 빈자리 감시 | 없음 |
@@ -257,7 +257,7 @@ Change the model for the next message mid-conversation, or use `fresh model memo
 | **Dooray** | Tasks, messenger, calendar, wiki, drive, file uploads, mail alerts, unified search | Personal API token |
 | **Google** | Gmail, Calendar, Drive, several accounts | Your own Google Cloud OAuth client |
 | **Inboxes** | Per-bot IMAP/SMTP read and send | App password |
-| **MCP catalog** | GitHub, Notion, Atlassian, Sentry and more | Each service's sign-in |
+| **MCP catalog** | GitHub, Notion | Each service's sign-in |
 | **MCP on this Mac** | `npx` commands or local servers as MCP (kordoc etc.) | Nothing |
 | **ego lite** | Use your ego lite browser | ego lite app |
 | **Naver Booking** | Shops, products, open slots, iCal matching, slot watches | Nothing |

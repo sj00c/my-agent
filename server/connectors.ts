@@ -297,7 +297,7 @@ function credentialInput(auth: ConnectorInfo['auth'], body: Record<string, unkno
   const recipe = catalog?.catalogId && catalog.recipeId ? catalogRecipe(catalog.catalogId, catalog.recipeId)?.recipe : undefined;
   if (auth === 'oauth' && body.clientId) {
     if (typeof body.clientId !== 'string' || body.clientId.length > 2048 || (body.clientSecret !== undefined && (typeof body.clientSecret !== 'string' || body.clientSecret.length > 16000))) throw new FeatureError(400, 'Invalid OAuth client credentials.');
-    credentials.client = { client_id: body.clientId, ...(body.clientSecret ? { client_secret: body.clientSecret as string } : {}), issuer: safeUrl(body.issuer || recipe?.issuer).href };
+    credentials.client = { client_id: body.clientId, ...(body.clientSecret ? { client_secret: body.clientSecret as string } : {}), issuer: safeUrl(body.issuer).href };
   }
   return credentials;
 }
@@ -1112,12 +1112,11 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       credentials = { headers: { [recipe.headerName ?? 'Authorization']: `${recipe.headerPrefix ?? ''}${token}` } };
     } else credentials = credentialInput('oauth', body, { catalogId: entry.id, recipeId: recipe.id });
     let owner: AccountRow | undefined = target && body.accountId ? account(target.id, body.accountId) : undefined;
-    if (recipe.registration === 'user-client' && !credentials.client && !owner?.credentials) throw new FeatureError(400, '이 서비스는 직접 만든 OAuth 앱의 Client ID가 필요합니다.');
     target ??= store.db.prepare("SELECT * FROM feature_connectors WHERE catalog_id = ? AND recipe_id = ? AND owner = '' ORDER BY rowid").get(entry.id, recipe.id) as unknown as ConnectorRow | undefined;
     let created: 'connector' | 'account' | 'reused' | null = null;
     if (!target) {
       const taken = Boolean(store.db.prepare('SELECT 1 FROM feature_connectors WHERE name = ?').get(entry.name));
-      const spec = connectorSpec({ catalogId: entry.id, recipeId: recipe.id, url: body.url, transport: body.transport, auth: body.auth, name: taken ? `${entry.name} (${recipe.variant ?? recipe.label})` : entry.name }, { host: body.hostConsent === true });
+      const spec = connectorSpec({ catalogId: entry.id, recipeId: recipe.id, url: body.url, transport: body.transport, auth: body.auth, name: taken ? `${entry.name} (${recipe.label})` : entry.name }, { host: body.hostConsent === true });
       if (spec.auth !== recipe.auth) throw new FeatureError(400, '연결 방식과 인증 방식이 맞지 않습니다.');
       const id = insert(spec);
       store.db.prepare('UPDATE feature_connectors SET preset = ? WHERE id = ?').run(entry.recommendedPreset ?? 'full', id);
@@ -1223,7 +1222,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const secretOwner = secretOwnerFor(spec.secretEnv, sessionId ? [sessionId] : []);
     const recipe = spec.catalogId && spec.recipeId ? catalogRecipe(spec.catalogId, spec.recipeId)?.recipe : undefined;
     const credentials = credentialInput(spec.auth, body, spec);
-    if (recipe?.registration === 'user-client' && !credentials.client) throw new FeatureError(400, '이 서비스는 직접 등록한 OAuth 클라이언트(Client ID)가 필요합니다.');
     const label = boundedText(body.accountLabel, '계정 이름', 80), identity = boundedText(body.identity, '계정 식별 정보', 200);
     // A bot-private secret keeps the connector to that bot unless the user widens it.
     const id = insert(spec, '', { secretOwner, botOnly: Boolean(secretOwner) });
@@ -1263,7 +1261,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     if (changingConnectors.has(item.id)) throw new FeatureError(409, 'Connector operation is in progress.');
     const credentials = credentialInput(item.auth, req.body, { catalogId: item.catalog_id || null, recipeId: item.recipe_id || null });
     const recipe = item.catalog_id ? catalogRecipe(item.catalog_id, item.recipe_id)?.recipe : undefined;
-    if (recipe?.registration === 'user-client' && recipe.auth === item.auth && !credentials.client) throw new FeatureError(400, '이 서비스는 계정마다 직접 등록한 OAuth 클라이언트(Client ID)가 필요합니다.');
     const id = insertAccount(item.id, req.body.label, req.body.identity);
     if (Object.keys(credentials).length) await storeCredentials(id, credentials);
     context.changed('connectors');
@@ -1488,10 +1485,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       if (recipe?.device) return { status: 'needs-credential', needs: 'login', instruction: '채팅에 나타난 연결 카드에서 사용자가 "로그인"을 누르고, 열린 페이지에 카드의 코드를 입력해 승인하면 됩니다. 토큰이나 앱을 만들 필요가 없습니다. 끝나면 다음 메시지부터 도구를 쓸 수 있습니다.' };
       return { status: 'needs-credential', needs: 'credential', ...(recipe?.token ? { tokenGuide: recipe.token.url } : {}), instruction: '채팅에 나타난 연결 카드에 사용자가 토큰을 직접 입력해야 합니다. 토큰을 채팅에 붙여넣으라고 요청하지 마세요. 입력이 끝나면 다음 메시지부터 도구를 쓸 수 있습니다.' };
     }
-    if (item.auth === 'oauth' && recipe?.registration === 'user-client' && !first.credentials) {
-      addCard(call.sessionId, item.id, first.id, 'credential');
-      return { status: 'needs-credential', needs: 'credential', instruction: '이 서비스는 사용자가 직접 만든 OAuth 앱(Client ID)이 필요합니다. 앱의 플러그인 > 설치됨에서 계정 설정을 마치도록 안내하세요.' };
-    }
     for (const owner of reconnect ? owners : [first]) {
       const onAbort = () => connections.get(owner.id)?.controller.abort();
       call.signal.addEventListener('abort', onAbort, { once: true });
@@ -1607,7 +1600,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       }).slice(0, 20).map(entry => ({
         catalogId: entry.id, name: entry.name, publisher: entry.publisher, category: connectorCategoryLabels[entry.category], description: entry.description, docsUrl: entry.docsUrl,
         installed: catalogStatus(entry.id).installed,
-        recipes: entry.recipes.map(recipe => ({ recipeId: recipe.id, label: recipe.label, ...(recipe.variant ? { variant: recipe.variant } : {}), transport: recipe.transport, url: recipe.url, auth: recipe.auth, method: connectMethod(recipe) })),
+        recipes: entry.recipes.map(recipe => ({ recipeId: recipe.id, label: recipe.label, transport: recipe.transport, url: recipe.url, auth: recipe.auth, method: connectMethod(recipe) })),
       }));
       return json({ entries, note: entries.length ? undefined : '카탈로그에 없으면 서비스가 문서로 제공하는 MCP URL이나 이 Mac에서 실행할 명령으로 connectors_add를 쓸 수 있습니다.' });
     },

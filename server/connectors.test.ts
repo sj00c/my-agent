@@ -266,13 +266,13 @@ test('MCP config export never contains credentials and imports back to the same 
   const source = await connectorFixture(t);
   const headerSecret = 'synthetic-export-header-secret', clientSecret = 'synthetic-export-client-secret';
   assert.equal((await source.request('/api/connectors', 'POST', { name: 'Headers', transport: 'http', url: 'https://headers.example.test/mcp', auth: 'headers', headers: { Authorization: `Bearer ${headerSecret}` }, instructions: 'Use for reports.' })).status, 201);
-  assert.equal((await source.request('/api/connectors', 'POST', { catalogId: 'asana', recipeId: 'oauth', clientId: 'synthetic-client', clientSecret })).status, 201);
+  assert.equal((await source.request('/api/connectors', 'POST', { name: 'Static', transport: 'http', url: 'https://static.example.test/mcp', auth: 'oauth', clientId: 'synthetic-client', clientSecret, issuer: 'https://auth.example.test' })).status, 201);
   assert.equal((await source.request('/api/connectors', 'POST', { name: 'Box', transport: 'stdio', auth: 'none', image: 'example/mcp:1', command: ['serve', '--stdio'], containerConsent: true })).status, 201);
   const exported = await source.request('/api/connectors/export');
   assert.equal(exported.status, 200);
   for (const secret of [headerSecret, clientSecret, 'synthetic-client']) assert.equal(exported.text.includes(secret), false);
   const config = JSON.parse(exported.text) as { mcpServers: Record<string, { headers?: unknown }> };
-  assert.deepEqual(Object.keys(config.mcpServers).sort(), ['Asana', 'Box', 'Headers']);
+  assert.deepEqual(Object.keys(config.mcpServers).sort(), ['Box', 'Headers', 'Static']);
   assert.equal(Object.values(config.mcpServers).some(server => server.headers !== undefined), false);
   const target = await connectorFixture(t);
   const preview = JSON.parse((await target.request('/api/connectors/import', 'POST', { config })).text) as { items: { name: string; action: string; reason?: string }[] };
@@ -307,17 +307,17 @@ test('catalog entries cite official HTTPS docs and recipes enforce their documen
     assert.ok(connectorCategories.includes(entry.category));
     for (const recipe of entry.recipes) {
       assert.match(recipe.url, /^https:\/\/[^?#]+$/);
-      if (recipe.registration === 'user-client') assert.match(recipe.issuer ?? '', /^https:\/\//);
+      if (recipe.auth === 'oauth') assert.equal(recipe.registration, 'dynamic', 'catalog OAuth needs no app of your own');
     }
   }
+  assert.deepEqual(connectorCatalog.map(entry => entry.id), ['github', 'notion']);
   const { request } = await connectorFixture(t);
-  assert.equal((await request('/api/connectors', 'POST', { catalogId: 'asana', recipeId: 'oauth' })).status, 400);
-  const created = await request('/api/connectors', 'POST', { catalogId: 'asana', recipeId: 'oauth', clientId: 'synthetic-client', url: 'https://mcp.asana.com/v2/mcp' });
+  const created = await request('/api/connectors', 'POST', { catalogId: 'notion', recipeId: 'oauth' });
   assert.equal(created.status, 201);
   const info = JSON.parse(created.text) as ConnectorInfo;
-  assert.deepEqual([info.name, info.url, info.auth, info.catalogId, info.hasCredentials], ['Asana', 'https://mcp.asana.com/v2/mcp', 'oauth', 'asana', true]);
+  assert.deepEqual([info.name, info.url, info.auth, info.catalogId, info.hasCredentials], ['Notion', 'https://mcp.notion.com/mcp', 'oauth', 'notion', false]);
   const catalog = JSON.parse((await request('/api/connectors/catalog')).text) as { status: { catalogId: string; installed: number; connected: number }[] };
-  assert.deepEqual(catalog.status.find(item => item.catalogId === 'asana'), { catalogId: 'asana', installed: 1, connected: 0 });
+  assert.deepEqual(catalog.status.find(item => item.catalogId === 'notion'), { catalogId: 'notion', installed: 1, connected: 0 });
 });
 
 test('legacy single-credential connectors migrate to a default account keeping their Keychain key', async t => {
@@ -362,7 +362,7 @@ test('connection failures map to plain-language categories without provider text
 
 test('a rejected token gets a friendly message and the one-step connect leaves nothing behind', async t => {
   const { values, base, request } = await connectorFixture(t);
-  const body = { catalogId: 'stripe', recipeId: 'agent-key', url: `${base}/synthetic-mcp`, transport: 'http', auth: 'headers', hostConsent: true };
+  const body = { catalogId: 'github', recipeId: 'pat', url: `${base}/synthetic-mcp`, transport: 'http', auth: 'headers', hostConsent: true };
   const rejected = await request('/api/connectors/connect', 'POST', { ...body, token: 'synthetic-rejected-token' });
   assert.equal(rejected.status, 400);
   assert.deepEqual(JSON.parse(rejected.text), { error: connectorErrorMessages.auth, kind: 'auth' });
@@ -374,12 +374,12 @@ test('a rejected token gets a friendly message and the one-step connect leaves n
   assert.equal(JSON.parse(unreachable.text).kind, 'network');
   assert.equal((await request('/api/connectors/connect', 'POST', { ...body, token: 'has space inside' })).status, 400);
   // "Bearer " pasted by mistake is stripped; the header prefix is applied once.
-  const connected = await request('/api/connectors/connect', 'POST', { ...body, token: 'Bearer synthetic-stripe-key-not-real' });
+  const connected = await request('/api/connectors/connect', 'POST', { ...body, token: 'Bearer synthetic-pat-not-real' });
   assert.equal(connected.status, 200);
   const result = JSON.parse(connected.text) as ConnectorConnectResult;
   assert.equal(result.status, 'connected');
-  assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: 'Bearer synthetic-stripe-key-not-real' } });
-  assert.equal(result.connector.preset, 'full');
+  assert.deepEqual(values.get(`connector-${result.accountId}`), { headers: { Authorization: 'Bearer synthetic-pat-not-real' } });
+  assert.equal(result.connector.preset, 'write');
   assert.match(result.connector.accounts[0].label, /^기본 계정$/);
 });
 
