@@ -13,6 +13,7 @@ import { DELIVERABLE_DIR } from '../shared/cabinet.js';
 import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imageMimeType } from './files.js';
+import { isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks } from './mail-turn.js';
 import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
@@ -282,13 +283,16 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           if (request.method === 'cancel') { if (request.targetId) activeCalls.get(request.targetId)?.abort(); return { cancelled: true }; }
           if (request.method === 'list') {
             const off = groups.disabled(sessionId);
-            return { tools: [...context.tools.values()].filter(tool => tool.available?.(sessionId) !== false && groups.allows(sessionId, tool.name, off)).map(listedTool) };
+            const mailTurn = isMailTurn(context, turnId);
+            return { tools: [...context.tools.values()].filter(tool => tool.available?.(sessionId) !== false && groups.allows(sessionId, tool.name, off) && !(mailTurn && mailTurnBlocks(tool))).map(listedTool) };
           }
           if (request.method !== 'call' || typeof request.tool !== 'string') throw new FeatureError(400, 'Invalid broker method.');
           const tool = context.tools.get(request.tool);
           if (!tool || tool.available?.(sessionId) === false) throw new FeatureError(404, 'Tool not found.');
           // Refused before review: the user switched this feature group off for the bot ("이 봇이 쓰는 기능").
           if (!groups.allows(sessionId, tool.name)) return textResult('This feature is turned off for this bot in its settings, so no operation was performed. Tell the user they can turn it on under the bot settings ("이 봇이 쓰는 기능").', true);
+          // Refused before review and regardless of approval settings: a received message never sends mail (mail-turn.ts).
+          if (isMailTurn(context, turnId) && mailTurnBlocks(tool)) return textResult(MAIL_TURN_REFUSAL, true);
           const input = request.input ?? {};
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
           const callAbort = new AbortController();
@@ -309,6 +313,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
             const edited = Object.keys(approved).filter(key => JSON.stringify(approved[key]) !== JSON.stringify(prepared.input[key]));
             const result = await executeInOrder(callScope, async () => {
               if (tool.available?.(sessionId) === false || !groups.allows(sessionId, tool.name)) throw new FeatureError(403, 'Tool access was revoked.');
+              if (isMailTurn(context, turnId) && mailTurnBlocks(tool)) throw new FeatureError(403, MAIL_TURN_REFUSAL);
               // Again on the approved input: the user may have edited it, and the files may have changed while the card was open.
               const sent = await outgoing(sessionId, tool, approved);
               const executed = await tool.execute(approved, callScope);

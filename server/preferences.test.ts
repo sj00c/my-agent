@@ -13,6 +13,7 @@ import { run, type Run } from './dev-updates.js';
 import { SOURCE_DIRECTORIES, STAMP, fingerprint, lockHash, writeStamp } from './build-fingerprint.js';
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { defaultPreferences } from '../shared/preferences.js';
+import { taskRegistry } from './tasks.js';
 
 async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-preferences-'));
@@ -256,3 +257,22 @@ test('the staged build copies every top-level folder the build reads', async () 
   assert.deepEqual([...read].filter(dir => !SOURCE_DIRECTORIES.includes(dir)), [], 'a folder the build reads is missing from SOURCE_DIRECTORIES');
 });
 
+
+test('a finished mail-request turn gives its notification the request title and deadline, nothing else', async t => {
+  const { context, base } = await fixture(t);
+  const bot = context.store.create('claude').session;
+  const registry = taskRegistry(context.store);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: '기반구축사업 평가자료' });
+  registry.updateTask(task.id, { deadline: '2026-11-27T09:00:00.000Z' });
+  registry.bindTurn('mail-turn', task.id);
+  context.store.append(bot.id, 'mail-turn', { type: 'user', text: '[두레이 메일] 새 메일', source: 'mail' });
+  context.store.append(bot.id, 'own-turn', { type: 'user', text: '이 메일 봐줘' });
+  registry.bindTurn('own-turn', task.id);
+  const read = async (turnId?: string) => (await (await fetch(`${base}/api/preferences/notifications/${bot.id}${turnId ? `?turnId=${turnId}` : ''}`)).json()) as { enabled: boolean; mail: unknown };
+  assert.deepEqual(await read('mail-turn'), { enabled: true, mail: { title: '기반구축사업 평가자료', deadline: '2026-11-27T09:00:00.000Z' } });
+  assert.equal((await read('own-turn')).mail, null, 'the user\'s own turn is a normal completion');
+  assert.equal((await read()).mail, null);
+  context.store.append(bot.id, 'alert-only', { type: 'user', text: '[두레이 메일] 공지', source: 'mail' });
+  assert.equal((await read('alert-only')).mail, null, 'a mail that filed no request (e.g. a notice) is a normal completion');
+  assert.equal(registry.listTasks().filter(entry => entry.kind === 'chat').length, 0, 'reading creates no chat folder');
+});

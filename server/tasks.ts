@@ -58,6 +58,8 @@ export interface TaskRegistry {
   bindTurn(turnId: string, taskId: string): void;
   /** The turn's request, else the bot's `채팅` folder. */
   taskFor(owner: string, turnId: string | undefined): CabinetTask;
+  /** The request this turn is bound to, if any (creates nothing). */
+  boundTask(owner: string, turnId: string): CabinetTask | undefined;
   task(id: string): CabinetTask | undefined;
   /** The request named by a tool's optional `task` input; it must belong to `owner` (400 bad id, 404 unknown, 403 another bot's). */
   ownedTask(owner: string, value: unknown): CabinetTask | undefined;
@@ -158,12 +160,12 @@ export function taskRegistry(store: Store): TaskRegistry {
     return getTask(id)!;
   }
 
+  function boundTask(owner: string, turnId: string): CabinetTask | undefined {
+    const bound = db.prepare(`${taskSelect} JOIN cabinet_turns b ON b.task_id = t.id WHERE b.turn_id = ? AND t.owner = ?`).get(turnId, owner) as unknown as TaskRow | undefined;
+    return bound ? toTask(bound) : undefined;
+  }
   function taskFor(owner: string, turnId: string | undefined): CabinetTask {
-    if (turnId) {
-      const bound = db.prepare(`${taskSelect} JOIN cabinet_turns b ON b.task_id = t.id WHERE b.turn_id = ? AND t.owner = ?`).get(turnId, owner) as unknown as TaskRow | undefined;
-      if (bound) return toTask(bound);
-    }
-    return ensureTask(owner, { kind: 'chat', key: `chat:${owner}` });
+    return (turnId ? boundTask(owner, turnId) : undefined) ?? ensureTask(owner, { kind: 'chat', key: `chat:${owner}` });
   }
 
   /** Writes a file into `<task>/<sub>/`, choosing a free name. */
@@ -210,6 +212,7 @@ export function taskRegistry(store: Store): TaskRegistry {
     ensureTask,
     bindTurn(turnId, taskId) { db.prepare('INSERT INTO cabinet_turns(turn_id, task_id) VALUES (?, ?) ON CONFLICT(turn_id) DO UPDATE SET task_id = excluded.task_id').run(turnId, taskId); },
     taskFor,
+    boundTask,
     task: getTask,
     taskByKey(owner, key) { const row = db.prepare(`${taskSelect} WHERE t.owner = ? AND t.key = ?`).get(owner, key) as unknown as TaskRow | undefined; return row && toTask(row); },
     claimUnboundUploads(owner, turnId) {

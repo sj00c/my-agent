@@ -6,6 +6,10 @@ import { FeatureError, requireSession, route, type FeatureContext, type FeatureS
 import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
 import { devChannel, pullChannel, type Run } from './dev-updates.js';
+import { taskRegistry } from './tasks.js';
+import type { CabinetTaskKind } from '../shared/cabinet.js';
+
+const MAIL_TASKS = new Set<CabinetTaskKind>(['mail', 'gmail', 'imap']);
 
 const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
@@ -50,7 +54,7 @@ export function assertWithinLocalBudget(context: FeatureContext): void {
 
 function withDefaults(value: Partial<Preferences> | null | undefined, base: Preferences = defaultPreferences): Preferences {
   const p = value && typeof value === 'object' ? value : {};
-  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, speech: { ...base.speech, ...p.speech }, budget: { ...base.budget, ...p.budget } };
+  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, standby: { ...base.standby, ...p.standby }, speech: { ...base.speech, ...p.speech }, budget: { ...base.budget, ...p.budget } };
 }
 
 function validate(value: unknown): Preferences {
@@ -63,6 +67,7 @@ function validate(value: unknown): Preferences {
   }
   if (p.quickChatShortcut && p.captureShortcut && shortcutKey(p.quickChatShortcut) === shortcutKey(p.captureShortcut)) throw new FeatureError(400, 'The quick-chat and capture shortcuts must be different.');
   if (typeof p.spellCheck !== 'boolean' || typeof p.hardwareAcceleration !== 'boolean') throw new FeatureError(400, 'Invalid spell-check or hardware acceleration preference.');
+  if (typeof p.standby?.openAtLogin !== 'boolean' || typeof p.standby.keepAwake !== 'boolean') throw new FeatureError(400, 'Invalid standby preference.');
   if (typeof p.timezone !== 'string' || (p.timezone && !isValidTimezone(p.timezone))) throw new FeatureError(400, 'Use an IANA timezone such as Asia/Seoul, or leave blank to follow the OS.');
   if (typeof p.speech?.enabled !== 'boolean' || typeof p.speech.autoSpeak !== 'boolean' || typeof p.speech.language !== 'string' || p.speech.language.length > 40 || typeof p.speech.voice !== 'string' || p.speech.voice.length > 300 || !Number.isFinite(p.speech.rate) || p.speech.rate < 0.5 || p.speech.rate > 2) throw new FeatureError(400, 'Invalid speech preferences.');
   for (const key of ['monthlyUsd', 'monthlyTokens'] as const) if (p.budget?.[key] !== null && (typeof p.budget?.[key] !== 'number' || !Number.isFinite(p.budget[key]) || p.budget[key]! < 0)) throw new FeatureError(400, 'Budget must be a nonnegative number or null.');
@@ -71,6 +76,7 @@ function validate(value: unknown): Preferences {
     notifications: { enabled: p.notifications.enabled, completed: p.notifications.completed, approval: p.notifications.approval, badge: p.notifications.badge },
     sound: { enabled: p.sound.enabled, tone: p.sound.tone },
     quickChatShortcut: p.quickChatShortcut, captureShortcut: p.captureShortcut, spellCheck: p.spellCheck, timezone: p.timezone, hardwareAcceleration: p.hardwareAcceleration,
+    standby: { openAtLogin: p.standby.openAtLogin, keepAwake: p.standby.keepAwake },
     speech: { enabled: p.speech.enabled, autoSpeak: p.speech.autoSpeak, language: p.speech.language, voice: p.speech.voice, rate: p.speech.rate },
     budget: { monthlyUsd: p.budget.monthlyUsd, monthlyTokens: p.budget.monthlyTokens },
   };
@@ -112,10 +118,21 @@ export function installPreferences(context: FeatureContext, options: Preferences
     context.changed('preferences');
     res.json(next);
   }));
+  /**
+   * The mail request a finished turn worked on, for its notification: only a turn started by a received mail that filed a
+   * request (goal_set) has one. The notification shows its short title and deadline, never the mail or the reply.
+   */
+  const mailRequest = (sessionId: string, turnId: string): { title: string; deadline: string | null } | null => {
+    const started = (db.prepare('SELECT payload FROM events WHERE session_id=? AND turn_id=?').all(sessionId, turnId) as { payload: string }[])
+      .some(entry => { const payload = JSON.parse(entry.payload) as { type?: string; source?: string }; return payload.type === 'user' && payload.source === 'mail'; });
+    if (!started) return null;
+    const task = taskRegistry(context.store).boundTask(sessionId, turnId);
+    return task && MAIL_TASKS.has(task.kind) ? { title: task.title, deadline: task.deadline } : null;
+  };
   context.app.get('/api/preferences/notifications/:sessionId', route((req, res) => {
     requireSession(context, req.params.sessionId);
     const row = db.prepare('SELECT enabled FROM preferences_notifications WHERE session_id=?').get(req.params.sessionId) as { enabled: number } | undefined;
-    res.json({ enabled: row ? !!row.enabled : true });
+    res.json({ enabled: row ? !!row.enabled : true, mail: typeof req.query.turnId === 'string' ? mailRequest(req.params.sessionId, req.query.turnId) : null });
   }));
   context.app.put('/api/preferences/notifications/:sessionId', route((req, res) => {
     requireSession(context, req.params.sessionId);

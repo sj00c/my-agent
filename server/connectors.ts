@@ -20,6 +20,7 @@ import { maskToolText } from './approvals.js';
 import { HostProcessTransport, hostCommandInput, isSecretEnv, loginShellPath, resolveExecutable } from './host-mcp.js';
 import { clearStaleStages, stageLimit, stageWorkspaceFiles, workspaceMount, writesFiles } from './workspace-files.js';
 import { taskRegistry, type TaskRegistry } from './tasks.js';
+import { mailTurnFlags } from './mail-turn.js';
 import { DELIVERABLE_REF } from '../shared/cabinet.js';
 import { appCacheDir, readWorkspaceFile } from './files.js';
 import {
@@ -646,7 +647,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       names.add(name);
       const fileNote = item.workspace_files ? ` 파일·폴더 경로는 ${workspaceMount}/... 또는 작업 폴더 기준 상대 경로로 쓰세요(이 Mac의 다른 경로는 거부). 결과 파일은 작업 폴더에 저장됩니다.` : '';
       context.tools.set(name, {
-        name, title: redactSecrets(`${item.name} · ${tool.name}`, values), description: redactSecrets(`[${label} / ${tool.name}]${fileNote} ${setting.description}`, values), inputSchema: tool.inputSchema, risk: 'external',
+        name, title: redactSecrets(`${item.name} · ${tool.name}`, values), description: redactSecrets(`[${label} / ${tool.name}]${fileNote} ${setting.description}`, values), inputSchema: tool.inputSchema, risk: 'external', ...mailTurnFlags(tool.name),
         available(sessionId) {
           if (connection.controller.signal.aborted || connections.get(accountId) !== connection || connection.status !== 'connected' || context.deletingSessions.has(sessionId) || !context.store.get(sessionId)) return false;
           return permitted(item.id, accountId, tool.name, sessionId);

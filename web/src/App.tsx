@@ -16,7 +16,7 @@ import { api, errorMessage, useSession } from './use-session';
 import type { BotSection, ProductBot } from '../../shared/product';
 import ArtifactPanel from './ArtifactPanel';
 import VoicePanel, { VoiceAutoReader } from './VoicePanel';
-import { BotRoster } from './BotRoster';
+import { BotRoster, rosterOrder } from './BotRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
 import { UpdateIndicator } from './UpdateIndicator';
@@ -127,6 +127,7 @@ export default function App() {
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const pluginCount = usePluginCount();
   const toggleSidebarRef = useRef<() => void>(() => {});
+  const jumpToBotRef = useRef<(slot: number) => void>(() => {});
   const mobile = windowWidth <= mobileWidth;
   // Compact rail: chosen by the user, or forced while the window cannot fit the expanded sidebar plus a 424px main area.
   const compact = !mobile && (collapsed || windowWidth < sidebarWidth + sidebar.mainMin);
@@ -335,6 +336,8 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key === ',') { event.preventDefault(); setSettings({ page: 'general' }); }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b' && !event.defaultPrevented) { event.preventDefault(); toggleSidebarRef.current(); }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setNewTaskOpen(true); }
+      // ⌘1…⌘9 / Ctrl+1…9: the Nth bot of the roster (9 = the last), like browser tabs. `code` keeps it layout-independent.
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && /^Digit[1-9]$/.test(event.code) && !event.defaultPrevented) { event.preventDefault(); jumpToBotRef.current(Number(event.code.slice(5))); }
     };
     window.addEventListener('keydown', keydown);
     return () => { stop?.(); window.removeEventListener('keydown', keydown); };
@@ -824,6 +827,11 @@ export default function App() {
     else setCollapsed(value => !value);
   }
   toggleSidebarRef.current = toggleSidebar;
+  jumpToBotRef.current = slot => {
+    const order = rosterOrder(rosterBots, sections);
+    const bot = slot === 9 ? order.at(-1) : order[slot - 1];
+    if (bot) selectSession(bot.id);
+  };
 
   /** Drag the sidebar edge: 240–400px; dragging below 210px collapses to the rail, past 220px from the rail expands. */
   function resizeSidebar(event: ReactPointerEvent<HTMLDivElement>) {

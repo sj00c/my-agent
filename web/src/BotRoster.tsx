@@ -19,6 +19,22 @@ export function rosterTime(iso: string, locale: Locale, t: Translate): string {
 
 interface Group { id: string; name?: string; bots: ProductBot[] }
 
+/** The roster's groups top to bottom (고정됨, 봇, then each section), hidden bots left out. */
+function rosterGroups(bots: ProductBot[], sections: BotSection[]): Group[] {
+  const visible = bots.filter(bot => !bot.profile.hidden);
+  const known = new Set(sections.map(section => section.id));
+  // Bots placed by hand keep their position; new ones (no position yet) stay on top in recent-activity order.
+  const ordered = (list: ProductBot[]) => list.map((bot, index) => ({ bot, index })).sort((a, b) => (a.bot.profile.position ?? -1) - (b.bot.profile.position ?? -1) || a.index - b.index).map(item => item.bot);
+  return [
+    { id: 'pinned', bots: ordered(visible.filter(bot => bot.profile.pinned)) },
+    { id: 'bots', bots: ordered(visible.filter(bot => !bot.profile.pinned && (!bot.profile.sectionId || !known.has(bot.profile.sectionId)))) },
+    ...[...sections].sort((a, b) => a.position - b.position).map(section => ({ id: section.id, name: section.name, bots: ordered(visible.filter(bot => !bot.profile.pinned && bot.profile.sectionId === section.id)) })),
+  ];
+}
+
+/** Bots in the order the roster shows them; ⌘1…⌘8 (Ctrl on Windows) pick the Nth and ⌘9 the last. */
+export const rosterOrder = (bots: ProductBot[], sections: BotSection[]): ProductBot[] => rosterGroups(bots, sections).flatMap(group => group.bots);
+
 export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDetails, t, locale }: { bots: ProductBot[]; sections: BotSection[]; selectedId: string | null; compact: boolean; onSelect: (id: string) => void; onDetails: (id: string) => void; t: Translate; locale: Locale }) {
   const [showHidden, setShowHidden] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -26,16 +42,8 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
   // Optimistic order after a drop, until the server's refreshed roster arrives.
   const [placed, setPlaced] = useState<{ group: string; ids: string[] } | null>(null);
   useEffect(() => setPlaced(null), [bots]);
-  const visible = bots.filter(bot => !bot.profile.hidden);
   const hidden = bots.filter(bot => bot.profile.hidden);
-  const known = new Set(sections.map(section => section.id));
-  // Bots placed by hand keep their position; new ones (no position yet) stay on top in recent-activity order.
-  const ordered = (list: ProductBot[]) => list.map((bot, index) => ({ bot, index })).sort((a, b) => (a.bot.profile.position ?? -1) - (b.bot.profile.position ?? -1) || a.index - b.index).map(item => item.bot);
-  const groups: Group[] = [
-    { id: 'pinned', bots: ordered(visible.filter(bot => bot.profile.pinned)) },
-    { id: 'bots', bots: ordered(visible.filter(bot => !bot.profile.pinned && (!bot.profile.sectionId || !known.has(bot.profile.sectionId)))) },
-    ...[...sections].sort((a, b) => a.position - b.position).map(section => ({ id: section.id, name: section.name, bots: ordered(visible.filter(bot => !bot.profile.pinned && bot.profile.sectionId === section.id)) })),
-  ].map(group => {
+  const groups: Group[] = rosterGroups(bots, sections).map(group => {
     if (!placed) return group;
     const moved = placed.ids.map(id => bots.find(bot => bot.id === id)).filter((bot): bot is ProductBot => !!bot);
     return group.id === placed.group ? { ...group, bots: moved } : { ...group, bots: group.bots.filter(bot => !placed.ids.includes(bot.id)) };

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, screen, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, powerSaveBlocker, screen, session, shell, systemPreferences } from 'electron';
 import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Point, Rectangle, ShortcutDetails } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -8,8 +8,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
-import { isKoreanDocumentName } from '../shared/cabinet.js';
-import { desktopPanelMetrics, desktopSurfaces } from '../shared/desktop.js';
+import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
+import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
 import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
 import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
@@ -31,6 +31,12 @@ const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
 const sourceDirectory = standalone ? readSourceCheckout() : root;
 const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
 const origin = 'http://127.0.0.1:4318';
+/**
+ * The desktop panel loads the same server under its other loopback name: Chromium keeps page zoom per host, so ⌘/Ctrl +/−
+ * in the main window does not also enlarge the fixed-size panel. The server accepts both hosts as same-origin.
+ */
+const panelOrigin = 'http://localhost:4318';
+const originOf = (panel: boolean) => panel ? panelOrigin : origin;
 const stateDirectory = path.join(dataRoot, 'desktop');
 const stateFile = path.join(stateDirectory, 'state.json');
 // Launch-time settings must be known before `ready`, when the server is not reachable yet.
@@ -186,12 +192,22 @@ function syncCaptureShortcut(): void {
   } catch (error) { captureShortcutError = error instanceof Error ? error.message : String(error); }
 }
 
+let keepAwakeId: number | null = null;
+/** A bot that waits for mail all day: start at sign-in (packaged app only) and hold off idle sleep while running. */
+function applyStandby(): void {
+  const { openAtLogin, keepAwake } = preferences.standby;
+  if (app.isPackaged && app.getLoginItemSettings().openAtLogin !== openAtLogin) app.setLoginItemSettings({ openAtLogin });
+  if (keepAwake && keepAwakeId === null) keepAwakeId = powerSaveBlocker.start('prevent-app-suspension');
+  if (!keepAwake && keepAwakeId !== null) { powerSaveBlocker.stop(keepAwakeId); keepAwakeId = null; }
+}
+
 async function refreshPreferences(): Promise<void> {
   const response = await fetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   if (!response.ok) throw new Error('Could not load desktop preferences.');
   preferences = { ...defaultPreferences, ...await response.json() as Preferences };
   nativeTheme.themeSource = preferences.theme;
   session.defaultSession.setSpellCheckerEnabled(preferences.spellCheck);
+  applyStandby();
   const launch = JSON.stringify({ hardwareAcceleration: preferences.hardwareAcceleration });
   if ((await readFile(launchFile, 'utf8').catch(() => '')) !== launch) {
     await mkdir(stateDirectory, { recursive: true });
@@ -252,7 +268,7 @@ function showNotification(body: string, onClick?: () => void): void {
   if (appTone && notificationPermission !== 'denied') void playTone(appTone).catch(() => undefined);
 }
 
-async function notifyActivity(sessionId: string, kind: 'completed' | 'approval'): Promise<void> {
+async function notifyActivity(sessionId: string, kind: 'completed' | 'approval', turnId?: string): Promise<void> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
   const visible = (mainWindow?.isFocused() && viewedSession === sessionId) || (panelWindow?.isFocused() && state.sessionId === sessionId);
   if (visible) { markRead(sessionId); return; }
@@ -260,10 +276,16 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval')
   updateBadge();
   await persistState();
   if (mainWindow?.isFocused() || panelWindow?.isFocused() || !preferences.notifications.enabled || !preferences.notifications[kind] || !Notification.isSupported()) return;
-  const response = await fetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
-  if (!response.ok || !(await response.json()).enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
+  const query = kind === 'completed' && turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
+  const response = await fetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}${query}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const setting = response.ok ? await response.json() as { enabled?: boolean; mail?: { title: string; deadline: string | null } | null } : undefined;
+  if (!setting?.enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
   const ko = preferences.locale === 'ko';
-  showNotification(kind === 'completed' ? (ko ? '작업이 완료되었습니다.' : 'Your task is complete.') : (ko ? '승인이 필요합니다.' : 'A task needs your approval.'), () => { markRead(sessionId); handoffSession(sessionId); });
+  // A mail request names its title and deadline only — never the mail or the reply.
+  const mail = setting.mail;
+  const body = mail ? `${ko ? '회신 초안 준비' : 'Reply draft ready'}: ${mail.title}${mail.deadline ? ` · ${ko ? '마감' : 'due'} ${formatDeadline(mail.deadline, resolveTimezone(preferences))}` : ''}`
+    : kind === 'completed' ? (ko ? '작업이 완료되었습니다.' : 'Your task is complete.') : (ko ? '승인이 필요합니다.' : 'A task needs your approval.');
+  showNotification(body, () => { markRead(sessionId); handoffSession(sessionId); });
 }
 
 let notifiedUpdate = '';
@@ -311,7 +333,7 @@ async function consumeActivity(): Promise<void> {
               } else if (typeof payload.sessionId === 'string' && payload.event) {
                 const event = payload.event;
                 if (event.type === 'status') scheduleTray();
-                if (event.type === 'status' && event.status === 'completed' && !event.quiet) await notifyActivity(payload.sessionId, 'completed');
+                if (event.type === 'status' && event.status === 'completed' && !event.quiet) await notifyActivity(payload.sessionId, 'completed', typeof event.turnId === 'string' ? event.turnId : undefined);
                 if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval');
               }
             } catch { /* An individual malformed frame must not terminate native activity. */ }
@@ -559,7 +581,7 @@ function persistState(): Promise<void> {
   // migration is about to replace (or in the folder of a different, older server).
   if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
-  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor });
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, zoom });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
     await mkdir(stateDirectory, { recursive: true });
     await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
@@ -723,7 +745,7 @@ async function ensureServer(): Promise<void> {
 }
 
 function secureWindow(window: BrowserWindow, panel: boolean): void {
-  const allowedURL = new URL(panel ? '/?desktop=panel' : '/', origin).href;
+  const allowedURL = new URL(panel ? '/?desktop=panel' : '/', originOf(panel)).href;
   window.webContents.setWindowOpenHandler(({ url }) => {
     void openExternal(url);
     return { action: 'deny' };
@@ -736,7 +758,7 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
     // Subframes may only load sandboxed artifact previews served (with their own CSP) by this server.
     try {
       const url = new URL(event.url);
-      if (url.origin === origin && /^\/api\/artifacts\/[^/]+\/(content|visual)$/.test(url.pathname)) return;
+      if (url.origin === originOf(panel) && /^\/api\/artifacts\/[^/]+\/(content|visual)$/.test(url.pathname)) return;
     } catch { /* Unparseable URLs are blocked below. */ }
     event.preventDefault();
   });
@@ -758,7 +780,8 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
   });
   const trusted = (contents: Electron.WebContents | null, requestingOrigin: string): boolean => {
     if (!contents || (contents !== mainWindow?.webContents && contents !== panelWindow?.webContents)) return false;
-    try { return new URL(requestingOrigin).origin === origin && new URL(contents.getURL()).origin === origin; } catch { return false; }
+    const expected = originOf(contents === panelWindow?.webContents);
+    try { return new URL(requestingOrigin).origin === expected && new URL(contents.getURL()).origin === expected; } catch { return false; }
   };
   // Copy buttons (device login codes, code blocks, messages) write through navigator.clipboard, which Electron asks
   // for as clipboard-sanitized-write; reading the clipboard stays denied.
@@ -789,6 +812,28 @@ function titleBarOverlay(): Electron.TitleBarOverlay {
   return { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#ececec' : '#1f1f1f', height: 52 };
 }
 
+let zoom = 1;
+/** The main window's zoom, kept across restarts (the panel is on another host, so it stays at 100%). */
+function applyZoom(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(zoom);
+}
+function changeZoom(direction: 1 | -1 | 0): void {
+  const next = nextZoom(zoom, direction);
+  if (next === zoom) return;
+  zoom = next; applyZoom();
+  void persistState().catch(() => undefined);
+}
+/** ⌘/Ctrl +, −, 0 in a My-bot window, whatever the keyboard layout (the View menu only shows them). */
+function zoomKeys(window: BrowserWindow): void {
+  window.webContents.on('before-input-event', (event, input) => {
+    const direction = zoomKey(input, process.platform === 'darwin');
+    if (direction === undefined) return;
+    event.preventDefault();
+    changeZoom(direction);
+  });
+  window.webContents.on('did-finish-load', () => window.webContents.setZoomFactor(zoom));
+}
+
 function showMain(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     rendererReady = false;
@@ -802,6 +847,7 @@ function showMain(): void {
     });
     const window = mainWindow;
     secureWindow(window, false);
+    zoomKeys(window);
     window.webContents.on('did-start-loading', () => { rendererReady = false; commandReady = false; });
     window.webContents.once('did-finish-load', () => { console.log(`My-bot desktop ready pid=${process.pid} origin=${origin}`); });
     window.once('ready-to-show', () => { if (!quitting) { window.show(); window.focus(); } });
@@ -976,7 +1022,7 @@ async function mountSession(value: unknown): Promise<void> {
       }
     });
     layoutPanel();
-    try { await window.loadURL(`${origin}/?desktop=panel`); }
+    try { await window.loadURL(`${panelOrigin}/?desktop=panel`); }
     catch (error) { unmountSession(); throw error; }
   } else {
     panelWindow.setIgnoreMouseEvents(!panelInteractive, { forward: true });
@@ -1016,7 +1062,13 @@ function updateMenu(): void {
       { type: 'separator' },
       { label: 'Quit My-bot', accelerator: 'CmdOrCtrl+Q', click: () => { app.quit(); } },
     ],
-  }, { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] }];
+  }, { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+  // Shown for discovery only: the keys are handled per window (zoomKeys) so + works without Shift and on every layout.
+  { label: 'View', submenu: [
+    { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, click: () => changeZoom(0) },
+    { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', registerAccelerator: false, click: () => changeZoom(1) },
+    { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, click: () => changeZoom(-1) },
+  ] }];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -1072,7 +1124,7 @@ function authorize(event: IpcMainInvokeEvent | IpcMainEvent, capability: 'both' 
   if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('Desktop IPC is only available to its trusted main frame.');
   const role = window === mainWindow ? 'main' : 'panel';
   const url = new URL(event.senderFrame.url);
-  if (url.origin !== origin || url.pathname !== '/' || url.hash || url.search !== (role === 'panel' ? '?desktop=panel' : '')) throw new Error('Untrusted desktop origin.');
+  if (url.origin !== originOf(role === 'panel') || url.pathname !== '/' || url.hash || url.search !== (role === 'panel' ? '?desktop=panel' : '')) throw new Error('Untrusted desktop origin.');
   if (capability !== 'both' && role !== capability) throw new Error('This desktop capability is not available in this window.');
   return role;
 }
@@ -1176,7 +1228,7 @@ function registerIPC(): void {
 }
 
 async function restoreState(): Promise<void> {
-  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown };
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; zoom?: unknown };
   try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch { return; }
   if (!saved || typeof saved !== 'object') return;
@@ -1184,6 +1236,7 @@ async function restoreState(): Promise<void> {
     if (/^[a-zA-Z0-9_-]{1,128}$/.test(id) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) unread.set(id, count);
   }
   if (typeof saved.activityCursor === 'string' && /^\d{1,20}$/.test(saved.activityCursor)) activityCursor = saved.activityCursor;
+  if (typeof saved.zoom === 'number' && (ZOOM_FACTORS as readonly number[]).includes(saved.zoom)) { zoom = saved.zoom; applyZoom(); }
   updateBadge();
   if (saved.orb && typeof saved.orb === 'object') {
     if (typeof saved.orb.display === 'string' && /^\d{1,20}$/.test(saved.orb.display)) orbDisplayId = saved.orb.display;

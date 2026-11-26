@@ -289,6 +289,7 @@ interface ToolSpec {
   required?: string[];
   draft?: ToolDraft;
   sends?: string[];
+  sendsMail?: true;
   run(input: Record<string, unknown>, account: GoogleAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
@@ -312,6 +313,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
     risk: spec.risk,
     ...(spec.draft ? { draft: spec.draft } : {}),
     ...(spec.sends ? { sends: spec.sends } : {}),
+    ...(spec.sendsMail ? { sendsMail: spec.sendsMail } : {}),
     get description() {
       const emails = host.accounts(spec.product).map(item => item.email);
       return emails.length ? `${spec.description} Connected account${emails.length > 1 ? 's (pass "account")' : ''}: ${emails.join(', ')}.` : spec.description;
@@ -567,7 +569,7 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'gmail_send', product: 'gmail', risk: 'external', draft: mailDraft, sends: ['attachments'],
+      name: 'gmail_send', product: 'gmail', risk: 'external', sendsMail: true, draft: mailDraft, sends: ['attachments'],
       description: 'Send a plain-text email from the user\'s Gmail after the user approves (the approval shows recipients, subject and body, and the user may edit them). Optional replyToMessageId replies in that thread; attachments are workspace-relative paths or deliverable:<id> references (max 10 files, 20 MB total).',
       required: ['to', 'subject', 'body'],
       properties: composeProperties,

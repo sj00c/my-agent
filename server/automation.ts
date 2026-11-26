@@ -3,6 +3,7 @@ import { CronExpressionParser } from 'cron-parser';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import type { EventProvider, ListenerGrant, ProviderEvent, Routine, RoutineEventFilter, RoutineRun, RoutineSchedule, Skill, SkillStep } from '../shared/automation.js';
 import { providerEvents } from '../shared/automation.js';
+import { BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
 import { QUIET_REPLY } from '../shared/types.js';
 import { z } from 'zod';
 
@@ -214,7 +215,7 @@ export function automationApi(context: FeatureContext): AutomationApi {
   if (!api) throw new Error('Automation service is not installed.');
   return api;
 }
-export function installAutomation(context: FeatureContext): FeatureService & { api: AutomationApi } {
+export function installAutomation(context: FeatureContext, options: { builtinSkills?: readonly BuiltinSkill[] } = {}): FeatureService & { api: AutomationApi } {
   const { db } = context.store;
   db.exec(`CREATE TABLE IF NOT EXISTS automation_skills (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS automation_routines (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT, token_hash TEXT, data TEXT NOT NULL);
@@ -223,7 +224,8 @@ export function installAutomation(context: FeatureContext): FeatureService & { a
     CREATE INDEX IF NOT EXISTS automation_runs_routine ON automation_runs(routine_id,started_at DESC);
     CREATE INDEX IF NOT EXISTS automation_runs_turn ON automation_runs(turn_id);
     CREATE TABLE IF NOT EXISTS automation_event_deliveries (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, delivered_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
-    CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);`);
+    CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);
+    CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY);`);
   // Submitted queued work is owned by the durable dispatcher. Never replay a running or unsubmitted action.
   db.prepare("UPDATE automation_runs SET status='interrupted',completed_at=?,error='Server restarted before dispatch or while running; not replayed.' WHERE status IN ('awaiting_approval','running')").run(now());
   let closed = false;
@@ -258,6 +260,11 @@ export function installAutomation(context: FeatureContext): FeatureService & { a
     context.changed('skills');
     return skill;
   };
+  // Bundled slash commands: seeded once by name, so the user's edits stay and a skill they delete stays deleted.
+  for (const builtin of options.builtinSkills ?? BUILTIN_SKILLS) {
+    if (!db.prepare('INSERT OR IGNORE INTO automation_builtin_skills(name) VALUES(?)').run(builtin.name).changes) continue;
+    if (!db.prepare('SELECT 1 FROM automation_skills WHERE name=?').get(builtin.name)) saveSkill({ ...builtin });
+  }
   const storeRoutine = (routine: Routine) => {
     db.prepare('INSERT INTO automation_routines(id,session_id,enabled,next_run_at,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,enabled=excluded.enabled,next_run_at=excluded.next_run_at,data=excluded.data').run(routine.id, routine.sessionId, Number(routine.enabled), routine.nextRunAt, JSON.stringify(routine));
     context.changed('routines', routine.sessionId);

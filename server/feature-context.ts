@@ -26,6 +26,10 @@ export interface LocalTool {
    * provenance before approval and again before execute, and shows `attachmentSources` on the approval card.
    */
   sends?: string[];
+  /** Sends mail to people (not a draft). Never available in a turn started by a received message (see mail-turn.ts). */
+  sendsMail?: true;
+  /** Clicks or types in a browser that may be signed in to mail (a plugin's browser). Also never available in such a turn. */
+  drivesBrowser?: true;
   /**
    * Validates and resolves the raw input before review. The approval card shows, and execute() receives, exactly the
    * returned input; `risk` overrides the declared risk for this call. execute() must still validate its input.

@@ -93,3 +93,22 @@ declare global {
     agentDeskCapture?: CaptureOverlayBridge;
   }
 }
+
+/** Window zoom steps (Chrome's): ⌘/Ctrl + and − move one step, ⌘/Ctrl 0 returns to 100%. */
+export const ZOOM_FACTORS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const;
+
+/** The zoom a key press asks for, or undefined when it is not a zoom key. `code` keeps it independent of the keyboard layout. */
+export function zoomKey(input: { type: string; code: string; meta: boolean; control: boolean; alt: boolean }, mac: boolean): 1 | -1 | 0 | undefined {
+  if (input.type !== 'keyDown' || input.alt || !(mac ? input.meta : input.control)) return undefined;
+  if (input.code === 'Equal' || input.code === 'NumpadAdd') return 1;
+  if (input.code === 'Minus' || input.code === 'NumpadSubtract') return -1;
+  if (input.code === 'Digit0' || input.code === 'Numpad0') return 0;
+  return undefined;
+}
+
+/** The next zoom factor: one step from the nearest step of `current`, 1 for a reset, clamped to the ends. */
+export function nextZoom(current: number, direction: 1 | -1 | 0): number {
+  if (direction === 0) return 1;
+  const nearest = ZOOM_FACTORS.reduce((best, factor, index) => Math.abs(factor - current) < Math.abs(ZOOM_FACTORS[best]! - current) ? index : best, 0);
+  return ZOOM_FACTORS[Math.min(ZOOM_FACTORS.length - 1, Math.max(0, nearest + direction))]!;
+}

@@ -14,6 +14,7 @@ import { fillInPage, fillableFrames, normalizeFillOrigin, secretsInPage, validat
 import type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
 import { bridgeSource, installWebAuthn } from './webauthn.js';
 import type { WebAuthnOutcome, WebAuthnService } from './webauthn.js';
+import { isMailTurn, isMailWebPage, MAIL_TURN_REFUSAL } from './mail-turn.js';
 import type { BrowserRecording, BrowserRecordingStep, ComputerStatus } from '../shared/computer.js';
 
 export type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
@@ -723,6 +724,8 @@ export function installComputer(context: FeatureContext): FeatureService {
         const guard = () => { if (call.signal.aborted) throw new FeatureError(409, '브라우저 작업이 취소되었습니다.'); if (s.humanOwned) throw new FeatureError(423, '사용자가 직접 제어 중입니다. 해제할 때까지 브라우저에 접근할 수 없습니다.'); };
         guard(); await launch(s); guard();
         const page = currentPage(s, input.tabId);
+        // This browser holds the Dooray web login: a turn started by a received message may read mail pages, never click or type there.
+        if (['click', 'type', 'key'].includes(definition.action) && isMailTurn(context, call.turnId) && isMailWebPage(page.url())) throw new FeatureError(403, MAIL_TURN_REFUSAL);
         if (definition.action === 'screenshot') {
           for (const frame of page.frames()) if (await frame.evaluate(secretsInPage).catch(() => false)) throw new FeatureError(423, '카드·비밀번호·인증 코드가 자동 입력된 화면은 모델이 캡처할 수 없습니다. 제출하거나 값을 지운 뒤 다시 시도하세요.');
           const bytes = await page.screenshot({ type: 'png' }); guard();

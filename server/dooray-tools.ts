@@ -400,6 +400,7 @@ interface ToolSpec {
   draft?: ToolDraft;
   /** Input keys holding workspace paths or `deliverable:` refs that are uploaded (provenance-checked by the tool bridge). */
   sends?: string[];
+  sendsMail?: true;
   messenger?: boolean;
   /** Resolves the input before review: the approval card shows, and run() receives, exactly what this returns. */
   prepare?(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<Record<string, unknown>>;
@@ -449,6 +450,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     risk: spec.risk,
     ...(spec.draft ? { draft: spec.draft } : {}),
     ...(spec.sends ? { sends: spec.sends } : {}),
+    ...(spec.sendsMail ? { sendsMail: spec.sendsMail } : {}),
     description: spec.description,
     inputSchema: { type: 'object', additionalProperties: false, ...(spec.required?.length ? { required: spec.required } : {}), properties: spec.properties },
     available: () => !host.isClosed() && !!host.account() && (!spec.messenger || host.messengerReadEnabled()),
@@ -1421,7 +1423,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'dooray_mail_send', risk: 'external',
+      name: 'dooray_mail_send', risk: 'external', sendsMail: true,
       description: `Send one mail that is already in the user's Dooray 임시 보관함, only when your user tells you to send it. Mail is always written as a draft first with dooray_mail_draft; this tool takes only that draftId (or its …/mail/write/draft/{id} link) and sends the draft unchanged, as the web app's 보내기 button does. The approval card shows the draft as Dooray holds it (from, to, cc, bcc, subject, body, files); to change anything save a new draft, or let your user edit it in Dooray and ask again. If the draft changes after approval nothing is sent. When Dooray holds it back (승인 메일 approval, required encryption, external or information-barrier recipients, blocked file types, …) it is NOT sent and stays in 임시 보관함; the reason and its link are returned so your user can finish it in Dooray. ${MAIL_WEB_HELP}`,
       required: ['draftId'],
       properties: { draftId: { type: 'string', description: 'draftId from dooray_mail_draft, or a …/mail/write/draft/{id} link.' } },

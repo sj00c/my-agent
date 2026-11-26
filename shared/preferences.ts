@@ -14,6 +14,8 @@ export interface Preferences {
   timezone: string;
   /** Requested Chromium GPU acceleration; applied by the desktop app on its next launch. */
   hardwareAcceleration: boolean;
+  /** A bot that waits for mail all day: the desktop app starts at sign-in and keeps the computer from idle sleep (the screen may still turn off). */
+  standby: { openAtLogin: boolean; keepAwake: boolean };
   speech: { enabled: boolean; autoSpeak: boolean; language: string; voice: string; rate: number };
   budget: { monthlyUsd: number | null; monthlyTokens: number | null };
 }
@@ -26,6 +28,7 @@ export const defaultPreferences: Preferences = {
   spellCheck: true,
   timezone: '',
   hardwareAcceleration: true,
+  standby: { openAtLogin: true, keepAwake: true },
   speech: { enabled: true, autoSpeak: false, language: 'ko-KR', voice: '', rate: 1 },
   budget: { monthlyUsd: null, monthlyTokens: null },
 };

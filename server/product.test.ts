@@ -11,10 +11,11 @@ import { FeatureError, type FeatureContext, type SubmitOptions, type ToolResult 
 import type { SessionEvent } from '../shared/types.js';
 import { installProduct } from './product.js';
 import { installAutomation } from './automation.js';
+import type { BuiltinSkill } from './builtin-skills.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 
-async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean } = {}) {
+async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean; builtinSkills?: readonly BuiltinSkill[] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-product-'));
   const store = new Store(root); const app = express(); app.use(express.json({ limit: '1mb' }));
   const busy = new Set<string>();
@@ -31,7 +32,7 @@ async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionI
   store.append(a.id, 'old-turn', { type: 'session', sdkSessionId: 'existing-sdk-session' });
   beforeMigration?.(store, a.id);
   const service = installProduct(context);
-  const automation = options.automation ? installAutomation(context) : undefined;
+  const automation = options.automation ? installAutomation(context, { builtinSkills: options.builtinSkills ?? [] }) : undefined;
   // Mirrors server/index.ts: body-parser limit errors carry their own HTTP status.
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 'status' in error && typeof error.status === 'number' ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -345,6 +346,22 @@ test('the skill list transform lists only this bot’s enabled skills and steps 
   assert.match(await transform(b.id, 'hi'), /- other-bot — Only for the other bot\.\n\nhi$/);
   const plain = store.create('claude', undefined, 'No skills').session;
   assert.equal(await transform(plain.id, 'hi'), 'hi');
+});
+
+test('bundled slash commands are seeded once: the user\'s edits stay and a deleted one stays deleted', async t => {
+  const builtinSkills = [{ name: 'mail', instructions: 'Bundled mail steps.', requirements: '', approvalBoundaries: '' }];
+  const { context, request } = await fixture(t, undefined, { automation: true, builtinSkills });
+  const skills = async () => (await (await request('/api/skills')).json()).skills as { id: string; name: string; instructions: string; sessionIds: string[] | null }[];
+  const [seeded] = await skills();
+  assert.equal(seeded?.name, 'mail');
+  assert.equal(seeded.sessionIds, null, 'every bot has it');
+  const reinstall = () => installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills: [...builtinSkills, { name: 'form', instructions: 'Bundled form steps.', requirements: '', approvalBoundaries: '' }] }).close();
+  assert.equal((await request(`/api/skills/${seeded.id}`, 'PATCH', { name: 'mail', instructions: 'My own mail steps.' })).status, 200);
+  await reinstall();
+  assert.deepEqual((await skills()).map(skill => [skill.name, skill.instructions]), [['form', 'Bundled form steps.'], ['mail', 'My own mail steps.']], 'a new bundled skill arrives; the edited one is kept');
+  assert.equal((await request(`/api/skills/${seeded.id}`, 'DELETE')).status, 200);
+  await reinstall();
+  assert.deepEqual((await skills()).map(skill => skill.name), ['form'], 'a deleted bundled skill is not seeded again');
 });
 
 test('reset-context clears the SDK session, records a divider event and refuses while busy', async t => {
