@@ -611,6 +611,32 @@ test('mail alerts: Dooray! News notices become one turn per mail, baseline first
   assert.equal(registry.detail(task.id)!.files.length, 2);
 });
 
+test('an older mail is handed to the mail bot as if it had just arrived, once', async t => {
+  const MAIL = '4400000000000000123';
+  const f = await fixture(t, { web: async <T>(_sessionId: string, target: string): Promise<T> => {
+    if (target === `/v2/wapi/mails/${MAIL}`) return { content: { id: MAIL, subject: 'RE: 과제 자료 요청', users: { from: { type: 'emailUser', emailUser: { name: '공성형', emailAddress: 'gong@corp.example' } } }, body: { mimeType: 'text/html', content: '<p>지난번 자료 정리해서 보내 주세요.</p>' }, createdAt: '2026-10-02T10:00:00+09:00' } } as T;
+    throw new FeatureError(404, 'not found');
+  } });
+  await f.connect();
+  assert.equal((await f.request(`/api/dooray/mail/${MAIL}/request`, 'POST')).status, 409, 'no mail bot yet');
+  const requests = f.store.create('claude', undefined, '받은 요청').session;
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { mailRouteSessionId: requests.id })).status, 200);
+  const handed = await f.request(`/api/dooray/mail/${MAIL}/request`, 'POST');
+  assert.equal(handed.status, 202, handed.text);
+  assert.equal(JSON.parse(handed.text).sessionId, requests.id);
+  const turn = f.submissions.at(-1)!;
+  assert.equal(turn.sessionId, requests.id);
+  assert.equal(turn.options?.source, 'mail');
+  assert.match(turn.text, /^\[두레이 메일\] 새 메일\n\n공성형 <gong@corp\.example> · .+\n제목: RE: 과제 자료 요청\n지난번 자료 정리해서 보내 주세요\.$/);
+  assert.match(turn.options?.modelInstructions ?? '', new RegExp(`dooray_mail_read with mailId "${MAIL}"`));
+  assert.equal((await f.request(`/api/dooray/mail/${MAIL}/request`, 'POST')).status, 409, 'handed over once');
+  const count = f.submissions.length;
+  const viaTool = await f.call('dooray_mail_request', { mailId: `https://kist.gov-dooray.com/mail/mails/${MAIL}` });
+  assert.equal(viaTool.isError, true, 'the tool refuses it too');
+  assert.equal(f.submissions.length, count);
+  assert.equal((await f.request('/api/dooray/mail/abc/request', 'POST')).status, 400);
+});
+
 test('dooray_search: one call covers mail, tasks, wiki and drive; a failing scope reports its error without hiding the others', async t => {
   const calls: { path: string; init?: DoorayWebInit }[] = [];
   const f = await fixture(t, { web: async <T>(_sessionId: string, path: string, _signal: AbortSignal, init?: DoorayWebInit): Promise<T> => {
