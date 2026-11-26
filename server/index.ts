@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { sseOpen, sseWrite } from './sse.js';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -127,11 +128,9 @@ app.use((req, res, next) => {
 
 function broadcast(id: string, event: SessionEvent): void {
   const frame = `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
-  for (const response of listeners.get(id) ?? []) {
-    if (!response.write(frame)) response.end(); // Replay resumes a slow client from its durable cursor.
-  }
+  for (const response of listeners.get(id) ?? []) sseWrite(response, frame);
   const activity = `id: ${event.id}\ndata: ${JSON.stringify({ sessionId: id, event })}\n\n`;
-  for (const response of activityListeners) if (!response.write(activity)) response.end();
+  for (const response of activityListeners) sseWrite(response, activity);
   for (const observer of eventObservers) {
     try { observer(id, event); } catch { console.error('Feature event observer failed.'); }
   }
@@ -145,7 +144,7 @@ function publish(id: string, turnId: string, payload: EventPayload): SessionEven
 
 function changed(topic: string, sessionId?: string): void {
   const frame = `event: feature\ndata: ${JSON.stringify({ topic, sessionId })}\n\n`;
-  for (const response of activityListeners) if (!response.write(frame)) response.end();
+  for (const response of activityListeners) sseWrite(response, frame);
   if (topic === 'host' || topic === 'local-update') dispatcher.wake();
 }
 
@@ -215,6 +214,7 @@ app.get('/api/activity', (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
+  sseOpen(res);
   if (cursor !== undefined) {
     const rows = store.db.prepare('SELECT id,session_id,turn_id,at,payload FROM events WHERE id>? ORDER BY id').iterate(cursor);
     for (const row of rows) {
@@ -226,7 +226,7 @@ app.get('/api/activity', (req, res) => {
     res.write(`id: ${row?.id ?? 0}\nevent: ready\ndata: {}\n\n`);
   }
   activityListeners.add(res);
-  const heartbeat = setInterval(() => { if (!res.write(': heartbeat\n\n')) res.end(); }, 15000);
+  const heartbeat = setInterval(() => sseWrite(res, ': heartbeat\n\n'), 15000);
   req.on('close', () => { clearInterval(heartbeat); activityListeners.delete(res); });
 });
 app.get('/api/auth', asyncRoute(async (_req, res) => { res.json({ providers: await auth.statuses() }); }));
@@ -288,11 +288,12 @@ app.get('/api/sessions/:id/events', (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
+  sseOpen(res);
   // Synchronous replay + registration is atomic relative to incoming runner events.
   for (const event of store.events(id, cursor)) res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
   const subscribers = listeners.get(id) ?? new Set<Response>();
   subscribers.add(res); listeners.set(id, subscribers);
-  const heartbeat = setInterval(() => { if (!res.write(': heartbeat\n\n')) res.end(); }, 15000);
+  const heartbeat = setInterval(() => sseWrite(res, ': heartbeat\n\n'), 15000);
   req.on('close', () => {
     clearInterval(heartbeat); subscribers.delete(res);
     if (!subscribers.size) listeners.delete(id);
