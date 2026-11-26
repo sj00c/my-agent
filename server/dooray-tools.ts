@@ -1265,7 +1265,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_search', risk: 'read',
-      description: `Search the user's company Dooray in one call: mail, tasks (all projects), wiki pages and drive files matching a keyword (the same integrated search as the Dooray web app). Use it when the user asks you to find something in Dooray. Do NOT use it to widen the context of a mail request: that mail's own quoted thread is its context, and unrelated material can pull the work off its goal. Returns ids and links: open details with dooray_mail_read (mailId), dooray_task_get (taskId), dooray_wiki_get (url). Unofficial web API through this bot's own browser with the user's Dooray web login (signing in once with a saved web login when needed); may break without notice. ${UNTRUSTED}`,
+      description: `Search the user's company Dooray in one call: mail, tasks (all projects), wiki pages and drive files matching a keyword (the same integrated search as the Dooray web app). Use it when the user asks you to find something in Dooray, and when a request arrives, to find earlier mails and tasks of the same work (same subject, sender or project); the request itself still defines what is asked. Returns ids and links: open details with dooray_mail_read (mailId), dooray_task_get (taskId), dooray_wiki_get (url). Unofficial web API through this bot's own browser with the user's Dooray web login (signing in once with a saved web login when needed); may break without notice. ${UNTRUSTED}`,
       required: ['query'],
       properties: {
         query: { type: 'string', minLength: 1, maxLength: 200, description: 'Keyword(s): document title, project/process name, person, number.' },

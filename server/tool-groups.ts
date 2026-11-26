@@ -20,13 +20,13 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
   payments: { label: '결제 카드', description: '저장한 결제 카드 목록을 보고 결제 화면에 카드 정보를 채웁니다.' },
   logins: { label: '저장된 웹 로그인', description: '비밀 저장소에 저장한 사이트 아이디·비밀번호를 봇 브라우저의 로그인 화면에 직접 입력합니다. 봇은 값을 보지 못합니다.' },
   onepassword: { label: '1Password', description: '허락한 1Password 보관함의 로그인 정보를 씁니다.' },
-  agent_history: { label: '지난 에이전트 대화', description: '이 컴퓨터의 Claude Code·Codex·GJC·OMP 지난 세션(작업 단계·진행 요약 포함)과 홈 폴더의 지침·규칙·스킬·메모리·설정을 읽기 전용으로 봅니다. 설정 > 지난 대화 기록에서 켠 출처만 씁니다.' },
+  agent_history: { label: '지난 에이전트 대화', description: '이 컴퓨터의 Claude Code·Claude 데스크톱(Cowork)·Codex·GJC·OMP 지난 세션(작업 단계·진행 요약 포함), 가져온 claude.ai 대화·프로젝트와 홈 폴더의 지침·규칙·스킬·메모리·설정을 읽기 전용으로 봅니다. 설정 > 지난 대화 기록에서 켠 출처만 씁니다.' },
 };
 
 const exact: Record<string, ToolGroupId> = {
   workspace_read: 'core', workspace_write: 'core', deliver: 'core', workspace_shell: 'core', web_search: 'core', deep_search: 'core', web_fetch: 'core', verify_sources: 'core',
   remember: 'core', forget_memory: 'core', list_memories: 'core', list_bots: 'core', send_to_bot: 'core',
-  request_secret: 'core', list_secret_references: 'core', event_sources_list: 'core',
+  request_secret: 'core', list_secret_references: 'core', event_sources_list: 'core', requests_search: 'core',
   host_command: 'host', host_transfer: 'host',
   calendar_free_time: 'naver_booking',
   list_payment_cards: 'payments', fill_payment_card: 'payments',

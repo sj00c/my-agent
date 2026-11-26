@@ -2,7 +2,7 @@ import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { historySources, type HistorySource } from '../shared/agent-history.js';
+import { harnessHomeSources, type HarnessHomeSource } from '../shared/agent-history.js';
 import { FeatureError, type LocalTool, type ToolResult } from './feature-context.js';
 import { redactTokenPatterns } from './secrets.js';
 
@@ -16,7 +16,7 @@ import { redactTokenPatterns } from './secrets.js';
  * pass the same rules and are not in a key store (~/.ssh, ~/.aws, ~/Library, …).
  */
 
-export interface HarnessHome { source: HistorySource; root: string }
+export interface HarnessHome { source: HarnessHomeSource; root: string }
 
 const SECRET_NAME = /credential|secret|auth|token|oauth|passw|keychain|cookie|session-env|^\.env(\.|$)|\.(pem|key|p12|pfx)$|id_rsa|id_ed25519|installation_id|install-id|machine-identity/i;
 /** Caches, binaries, browser/IDE/shell state and scratch folders: no knowledge of how the user works, and often secrets. */
@@ -132,7 +132,7 @@ export function agentHomeTools({ homes }: { homes: () => HarnessHome[] }): Local
     return value;
   };
   const available = () => homes().length > 0;
-  const sourceSchema = { enum: [...historySources], description: 'Harness home: claude = ~/.claude, codex = ~/.codex, gjc = ~/.gjc, omp = ~/.omp.' };
+  const sourceSchema = { enum: [...harnessHomeSources], description: 'Harness home: claude = ~/.claude, codex = ~/.codex, gjc = ~/.gjc, omp = ~/.omp.' };
 
   const list: LocalTool = {
     name: 'agent_history_home_list', risk: 'read', available,
@@ -215,7 +215,7 @@ export function agentHomeTools({ homes }: { homes: () => HarnessHome[] }): Local
       if (!terms.length) throw new FeatureError(400, 'query is required.');
       const targets = input.source === undefined ? homes() : [home(input.source)];
       const deadline = Date.now() + SEARCH_MS;
-      const matches: { source: HistorySource; path: string; line: number; text: string }[] = [];
+      const matches: { source: HarnessHomeSource; path: string; line: number; text: string }[] = [];
       let files = 0, truncated = false;
       const hits = (text: string) => { const lower = text.toLowerCase(); return terms.every(term => lower.includes(term)); };
       for (const target of targets) {

@@ -5,10 +5,11 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { strToU8, zipSync } from 'fflate';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { installAgentHistory, parseHistoryRecord } from './agent-history.js';
+import { claudeDesktopDir, installAgentHistory, parseClaudeExport, parseHistoryRecord } from './agent-history.js';
 import { classifyTool } from './tool-groups.js';
 import type { HistorySessionDetail, HistorySessionSummary, HistorySourceStatus } from '../shared/agent-history.js';
 
@@ -19,7 +20,7 @@ const codexItem = (kind: 'UserMessage' | 'AgentMessage', text: string, at: strin
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-history-'));
-  const claude = path.join(root, 'claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc'), omp = path.join(root, 'omp');
+  const claude = path.join(root, 'claude'), desktop = path.join(root, 'Claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc'), omp = path.join(root, 'omp');
   const store = new Store(path.join(root, 'data'));
   const app = express(); app.use(express.json());
   const context: FeatureContext = {
@@ -28,7 +29,7 @@ async function fixture(t: TestContext) {
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
   };
-  const service = installAgentHistory(context, { roots: { claude, codex, gjc, omp } });
+  const service = installAgentHistory(context, { roots: { claude, 'claude-desktop': desktop, codex, gjc, omp } });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -38,11 +39,16 @@ async function fixture(t: TestContext) {
     assert.equal(response.ok, true, `${method} ${url} → ${response.status} ${await response.clone().text()}`);
     return await response.json() as T;
   };
+  const raw = async (url: string, body: Uint8Array) => {
+    const response = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from(body) });
+    assert.equal(response.ok, true, `POST ${url} → ${response.status} ${await response.clone().text()}`);
+    return await response.json();
+  };
   const tool = async (name: string, input: Record<string, unknown>) => {
     const result = await context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
     return JSON.parse((result.content[0] as { text: string }).text);
   };
-  return { root, claude, codex, gjc, omp, context, json, tool, service };
+  return { root, claude, desktop, codex, gjc, omp, context, json, raw, tool, service };
 }
 
 test('records map to visible text, tool steps, summaries and session metadata only', () => {
@@ -74,7 +80,7 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
 
   // Off by default: nothing is read and the bot tools are hidden.
   const initial = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources');
-  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['codex', false, false], ['gjc', false, false], ['omp', false, false]]);
+  assert.deepEqual(initial.sources.map(source => [source.id, source.enabled, source.exists]), [['claude', false, true], ['claude-desktop', false, false], ['claude-web', false, false], ['codex', false, false], ['gjc', false, false], ['omp', false, false]]);
   assert.equal(f.context.tools.get('agent_history_search')!.available!('bot'), false);
   assert.deepEqual((await f.json<{ sessions: unknown[] }>('/api/history/sessions')).sessions, []);
 
@@ -256,4 +262,58 @@ test('a turned-on source opens its home folder read-only: instructions, skills a
   const found = await f.tool('agent_history_home_search', { query: '특허 수집' });
   assert.deepEqual(found.matches.map((match: { path: string; line: number }) => [match.path, match.line]).sort(), [['CLAUDE.md', 3], [path.join('skills', 'col-patent', 'SKILL.md'), 4]]);
   assert.equal((await f.tool('agent_history_home_search', { query: 'transcript' })).matches.length, 0, 'transcripts are left to agent_history_search');
+});
+
+test('Claude Desktop Cowork tasks index from local-agent-mode-sessions with their task titles, without opening the app folder', async t => {
+  assert.equal(claudeDesktopDir('darwin', {}, '/Users/kim'), path.join('/Users/kim', 'Library', 'Application Support', 'Claude'));
+  assert.equal(claudeDesktopDir('win32', { APPDATA: 'C:\\Users\\kim\\AppData\\Roaming' }, 'C:\\Users\\kim'), path.join('C:\\Users\\kim\\AppData\\Roaming', 'Claude'));
+  const f = await fixture(t);
+  const task = path.join(f.desktop, 'local-agent-mode-sessions', 'account', 'org', 'local_t1');
+  const project = path.join(task, '.claude', 'projects', '-sessions-brave-volta');
+  await mkdir(path.join(project, 's-1', 'subagents'), { recursive: true });
+  await writeFile(path.join(project, 's-1.jsonl'), claudeUser('수요조사서 검토해줘', '2026-03-04T01:01:00Z', { cwd: '/sessions/brave-volta' }) + claudeAssistant('검토 의견을 정리했습니다.', '2026-03-04T01:02:00Z') + line({ type: 'ai-title', aiTitle: 'AI title' }));
+  await writeFile(path.join(project, 's-1', 'subagents', 'agent-1.jsonl'), claudeUser('하위 작업', '2026-03-04T01:01:30Z'));
+  await writeFile(path.join(task, 'audit.jsonl'), line({ type: 'user', session_id: 'x', message: { role: 'user', content: '수요조사서 검토해줘' } }));
+  await writeFile(`${task}.json`, JSON.stringify({ sessionId: 'local_t1', title: '법무 수요조사서 검토', cliSessionId: 's-1' }));
+
+  const enabled = await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources/claude-desktop', 'PUT', { enabled: true });
+  const status = enabled.sources.find(source => source.id === 'claude-desktop')!;
+  assert.deepEqual([status.sessions, status.home, status.imported], [1, '', false]);
+  const found = await f.tool('agent_history_search', { query: '수요조사서' });
+  assert.deepEqual(found.sessions.map((session: HistorySessionSummary) => [session.source, session.title, session.messageCount]), [['claude-desktop', '법무 수요조사서 검토', 3]]);
+  // The app folder holds cookies and caches: it is never a browsable harness home.
+  await assert.rejects(f.tool('agent_history_home_list', { source: 'claude-desktop' }), /turned-on sources/);
+});
+
+test('claude.ai data export imports chats and projects, re-imports replace, and turning it off erases them', async t => {
+  const conversations = [{
+    uuid: 'chat-1', name: '과총 보고서 초안', created_at: '2026-05-01T00:00:00Z', updated_at: '2026-05-02T00:00:00Z', chat_messages: [
+      { uuid: 'm1', sender: 'human', text: '과총 보고서 초안 써줘', content: [{ type: 'text', text: '과총 보고서 초안 써줘' }], attachments: [{ file_name: '양식.hwp', extracted_content: '양식 본문' }], files: [{ file_name: 'logo.png' }], created_at: '2026-05-01T00:00:00Z' },
+      { uuid: 'm2', sender: 'assistant', text: '', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: '초안입니다.' }, { type: 'tool_use', name: 'web_search', input: { query: '과총 정책' } }], created_at: '2026-05-01T00:01:00Z' },
+    ],
+  }];
+  const projects = [{ uuid: 'p-1', name: '정책팀', description: '정책 보고서', prompt_template: 'KIST 서식으로 쓴다', created_at: '2026-04-01T00:00:00Z', docs: [{ filename: '서식.md', content: '개조식' }] }];
+  const sessions = parseClaudeExport(zipSync({ 'data/conversations.json': strToU8(JSON.stringify(conversations)), 'data/projects.json': strToU8(JSON.stringify(projects)), 'data/users.json': strToU8('[]') }));
+  assert.deepEqual(sessions.map(session => [session.nativeId, session.title, session.messages.map(message => [message.role, message.text])]), [
+    ['chat-1', '과총 보고서 초안', [['user', '과총 보고서 초안 써줘\n\n[첨부: 양식.hwp]\n양식 본문\n\n[파일: logo.png]'], ['assistant', '초안입니다.'], ['tool', 'web_search: 과총 정책']]],
+    ['project:p-1', '프로젝트: 정책팀', [['summary', '정책 보고서\n\n[프로젝트 지침]\nKIST 서식으로 쓴다'], ['summary', '[문서: 서식.md]\n개조식']]],
+  ]);
+  assert.throws(() => parseClaudeExport(strToU8('{"not":"a list"}')), /형식이 아닙니다/);
+  assert.throws(() => parseClaudeExport(zipSync({ 'other.txt': strToU8('x') })), /conversations.json이 없습니다/);
+
+  const f = await fixture(t);
+  const post = (body: Uint8Array) => f.raw('/api/history/import/claude-web', body);
+  const imported = await post(strToU8(JSON.stringify(conversations)));
+  assert.equal(imported.imported, 1);
+  const web = imported.sources.find((source: HistorySourceStatus) => source.id === 'claude-web');
+  assert.deepEqual([web.enabled, web.imported, web.sessions, web.root, web.home], [true, true, 1, '', '']);
+  await f.json('/api/history/sync', 'POST');
+  const found = await f.tool('agent_history_search', { query: '과총' });
+  assert.deepEqual(found.sessions.map((session: HistorySessionSummary) => [session.source, session.title, session.messageCount, session.missing]), [['claude-web', '과총 보고서 초안', 3, false]]);
+  // Importing the same chat again replaces it instead of duplicating messages.
+  await post(strToU8(JSON.stringify(conversations)));
+  assert.equal((await f.tool('agent_history_read', { id: found.sessions[0].id })).messages.length, 3);
+  await f.json('/api/history/sources/claude-web', 'PUT', { enabled: false });
+  assert.equal((await f.tool('agent_history_search', { query: '과총' }).catch(() => ({ sessions: [] }))).sessions.length, 0);
+  assert.equal(Number((f.context.store.db.prepare('SELECT COUNT(*) AS n FROM feature_history_messages').get() as { n: number }).n), 0);
 });

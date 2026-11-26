@@ -240,7 +240,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
   const goalSet: LocalTool = {
     name: 'goal_set', title: '목표 설정', risk: 'read',
     description: 'Fix the goal of a request BEFORE doing the work (research, report, reply). Restate exactly what the requester asks: request (their core ask, in their terms), deliverable, acceptance criteria (concrete, checkable against the finished deliverable), outOfScope and constraints (deadline, format, length, audience). '
-      + 'Pass mailId when the request came by Dooray mail: the mail itself, with its quoted thread history, plus what the user said about it since it arrived, is the whole context — do not gather other mails, tasks or wiki pages for it. Without mailId, the user message of this turn is the source. '
+      + 'Pass mailId when the request came by Dooray mail: the mail itself, with its quoted thread history, plus what the user said about it since it arrived, defines what is asked; related earlier work (requests_search, agent_history_search, dooray_search) may supply facts and status but adds no asks. Without mailId, the user message of this turn is the source. '
       + 'An independent auditor compares your goal with the source and refuses it when anything is missing, added or misread; fix and call again (after two refusals the next goal is accepted with the auditor\'s findings attached). The accepted goal replaces any earlier one for this bot. Then call goal_check at each checkpoint. The goal never stops a document from being saved; a finished document gets one review whose drift, missing and proposed items you report.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['request', 'deliverable', 'criteria'], properties: {

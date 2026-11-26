@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { historySourceLabels, type HistoryMessage, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../../shared/agent-history';
 import { Icon } from './Icon';
 import MessageMarkdown from './MessageMarkdown';
@@ -20,6 +20,8 @@ export function HistoryPanel({ t }: { t: Translate }) {
   const [sources, setSources] = useState<HistorySourceStatus[] | null>(null);
   const [busy, setBusy] = useState<HistorySource | 'sync' | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const importer = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistorySource | ''>('');
   const [list, setList] = useState<{ sessions: HistorySessionSummary[]; hasMore: boolean } | null>(null);
@@ -40,13 +42,27 @@ export function HistoryPanel({ t }: { t: Translate }) {
   }, [enabled, query, filter, sources]);
 
   const toggle = async (source: HistorySourceStatus, on: boolean) => {
-    if (on && !window.confirm(t(
+    if (on && source.imported) { importer.current?.click(); return; }
+    if (on && !source.home && !window.confirm(t(
+      `${source.label}의 지난 작업 기록을 모두 읽어 이 앱에 색인합니다. 켜 둔 동안 봇이 이 기록을 읽기 전용으로 볼 수 있습니다(봇별로 끌 수 있음). 원본이 지워져도 색인은 남고, 끄면 색인을 지웁니다.`,
+      `This reads every past ${source.label} session and indexes it in this app. While on, bots can read it read-only (switchable per bot). The index outlives deleted originals and is erased when turned off.`,
+    ))) return;
+    if (on && source.home && !window.confirm(t(
       `${source.label}의 지난 세션을 모두 읽어 이 앱에 색인합니다. 모든 프로젝트의 대화가 포함되며, 켜 둔 동안 봇이 이 기록과 ${source.home} 폴더(지침·규칙·스킬·메모리·설정·프롬프트 기록, 인증 정보와 캐시 제외)를 읽기 전용으로 볼 수 있습니다(봇별로 끌 수 있음). 원본이 지워져도 색인은 남고, 끄면 색인을 지웁니다.`,
       `This reads every past ${source.label} session and indexes it in this app. It includes conversations from all projects, and while on, bots can read it and the ${source.home} folder (instructions, rules, skills, memories, settings, prompt history; never credentials or caches) read-only (switchable per bot). The index outlives deleted originals and is erased when turned off.`,
     ))) return;
     setBusy(source.id); setError('');
     try { setSources((await api<{ sources: HistorySourceStatus[] }>(`/api/history/sources/${source.id}`, json({ enabled: on }))).sources); setOpen(null); }
     catch (cause) { setError(errorMessage(cause)); } finally { setBusy(null); }
+  };
+  const importExport = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy('claude-web'); setError(''); setNotice('');
+    try {
+      const result = await api<{ imported: number; sources: HistorySourceStatus[] }>('/api/history/import/claude-web', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+      setSources(result.sources); setOpen(null);
+      setNotice(t(`claude.ai 대화·프로젝트 ${result.imported}개를 가져왔습니다.`, `Imported ${result.imported} claude.ai chats and projects.`));
+    } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(null); }
   };
   const refresh = async () => {
     setBusy('sync'); setError('');
@@ -81,18 +97,21 @@ export function HistoryPanel({ t }: { t: Translate }) {
   }
 
   return <section className="native-panel history-panel" aria-label={t('지난 대화 기록', 'Past sessions')}>
-    <p>{t('이 컴퓨터에서 Claude Code·Codex·GJC·OMP로 나눈 지난 세션을 읽기 전용으로 모아 찾아봅니다. 대화와 함께 도구를 어떻게 썼는지(작업 단계)와 진행 요약도 남기고, 도구 출력과 추론 내용은 남기지 않습니다. 켠 출처는 홈 폴더(~/.claude·~/.codex·~/.gjc·~/.omp)의 지침·규칙·스킬·메모리·설정·프롬프트 기록도 봇이 읽기 전용으로 볼 수 있고, 인증 정보·캐시·브라우저 상태는 보이지 않으며 토큰 모양의 값은 가립니다. 켠 출처만 처음에 한 번 모두 읽고, 그 뒤에는 새로 추가된 부분만 읽습니다. 기본적으로 Claude Code는 30일이 지난 세션 파일을 지우지만 이미 색인한 내용은 남습니다. 일반 Claude 채팅처럼 서버에만 있는 대화는 포함되지 않습니다.', 'Collects past Claude Code, Codex, GJC and OMP sessions from this computer, read-only. Besides the conversation it keeps how tools were used (tool steps) and progress summaries; tool output and reasoning are not kept. A turned-on source also lets bots read its home folder (~/.claude, ~/.codex, ~/.gjc, ~/.omp): instructions, rules, skills, memories, settings and prompt history; credentials, caches and browser state stay hidden and token-like values are masked. A source is read in full once when turned on; later only appended parts are read. Claude Code deletes session files after 30 days by default, but indexed sessions remain. Server-only chats (such as regular Claude chats) are not included.')}</p>
+    <p>{t('이 컴퓨터에서 Claude Code·Claude 데스크톱·Codex·GJC·OMP로 나눈 지난 세션을 읽기 전용으로 모아 찾아봅니다. 대화와 함께 도구를 어떻게 썼는지(작업 단계)와 진행 요약도 남기고, 도구 출력과 추론 내용은 남기지 않습니다. 켠 출처는 홈 폴더(~/.claude·~/.codex·~/.gjc·~/.omp)의 지침·규칙·스킬·메모리·설정·프롬프트 기록도 봇이 읽기 전용으로 볼 수 있고, 인증 정보·캐시·브라우저 상태는 보이지 않으며 토큰 모양의 값은 가립니다. 켠 출처만 처음에 한 번 모두 읽고, 그 뒤에는 새로 추가된 부분만 읽습니다. 기본적으로 Claude Code는 30일이 지난 세션 파일을 지우지만 이미 색인한 내용은 남습니다. Claude 데스크톱의 Cowork 작업은 앱 폴더에서 읽고, claude.ai 채팅처럼 서버에만 있는 대화와 프로젝트는 claude.ai의 데이터 내보내기 파일을 올려 가져옵니다.', 'Collects past Claude Code, Claude Desktop, Codex, GJC and OMP sessions from this computer, read-only. Besides the conversation it keeps how tools were used (tool steps) and progress summaries; tool output and reasoning are not kept. A turned-on source also lets bots read its home folder (~/.claude, ~/.codex, ~/.gjc, ~/.omp): instructions, rules, skills, memories, settings and prompt history; credentials, caches and browser state stay hidden and token-like values are masked. A source is read in full once when turned on; later only appended parts are read. Claude Code deletes session files after 30 days by default, but indexed sessions remain. Claude Desktop Cowork tasks are read from the app folder; server-only claude.ai chats and projects come in by uploading the claude.ai data export.')}</p>
     {error && <p role="alert" className="native-error">{error}</p>}
     {!sources ? <p role="status">{t('불러오는 중…', 'Loading…')}</p> : <div className="gk-card product-toggles">
       {sources.map(source => <label key={source.id}>
         <span>
           <strong>{source.label} {source.enabled && <span className="gk-badge ok">{t(`세션 ${source.sessions}개`, `${source.sessions} sessions`)}</span>}{!source.exists && <span className="gk-badge">{t('기록 폴더 없음', 'No folder')}</span>}</strong>
-          <small><code>{source.home}</code>{source.syncedAt ? ` · ${t('마지막 확인', 'Checked')} ${formatTime(source.syncedAt, t)}` : ''}</small>
+          <small>{source.imported ? t('claude.ai 설정 › 개인정보 › 데이터 내보내기로 메일 받은 zip(또는 conversations.json)을 올립니다. 켜면 파일을 고릅니다.', 'Upload the zip (or conversations.json) from claude.ai Settings › Privacy › Export data. Turning it on asks for the file.') : <code>{source.home || source.root}</code>}{source.syncedAt ? ` · ${t('마지막 확인', 'Checked')} ${formatTime(source.syncedAt, t)}` : ''}</small>
           {source.error && <small className="history-error">{source.error}</small>}
         </span>
+        {source.imported && source.enabled && <button type="button" disabled={busy !== null} onClick={event => { event.preventDefault(); importer.current?.click(); }}><Icon name="cloud-upload" size={14} /> {t('다시 가져오기', 'Import again')}</button>}
         <input type="checkbox" checked={source.enabled} disabled={busy !== null} onChange={event => void toggle(source, event.target.checked)} />
       </label>)}
     </div>}
+    <input ref={importer} type="file" accept=".zip,.json,application/zip,application/json" hidden onChange={event => { void importExport(event.target.files?.[0]); event.target.value = ''; }} />
+    {notice && <p role="status">{notice}</p>}
     {busy && busy !== 'sync' && <p role="status">{t('세션 파일을 읽는 중…', 'Reading session files…')}</p>}
     {enabled && <>
       <div className="native-actions">

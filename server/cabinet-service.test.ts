@@ -164,3 +164,25 @@ test('deliver files under the named request of this bot and refuses another bot\
   await assert.rejects(deliver('missing'), (error: unknown) => error instanceof FeatureError && error.status === 404);
   assert.equal(registry.detail(theirs.id)!.files.length, 0);
 });
+
+test('requests_search finds earlier requests of every bot by title, mail key or file name, with status and files', async t => {
+  const { store, context } = await fixture(t);
+  const mailBot = store.create('claude', undefined, '메일 비서').session;
+  const other = store.create('claude', undefined, '두레이').session;
+  const registry = taskRegistry(store);
+  const first = registry.ensureTask(mailBot.id, { kind: 'mail', key: 'mail:111', title: '[과총] 정책 제안서 제출 요청' });
+  await registry.saveDeliverable(mailBot.id, { task: first, name: '정책제안서_KIST.hwpx', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
+  registry.updateTask(first.id, { status: 'delivered', replyDraft: 'https://dooray/draft/1' });
+  registry.ensureTask(other.id, { kind: 'chat', key: 'chat:y', title: '주간 보고' });
+  const search = async (input: Record<string, unknown>) => JSON.parse(((await context.tools.get('requests_search')!.execute(input, { sessionId: other.id, turnId: 't', signal: new AbortController().signal })).content[0] as { text: string }).text);
+
+  const found = await search({ query: '과총 제안서' });
+  assert.deepEqual(found.requests.map((item: { title: string; bot: string; status: string; replyDraft: string }) => [item.title, item.bot, item.status, item.replyDraft]), [['[과총] 정책 제안서 제출 요청', '메일 비서', 'delivered', 'https://dooray/draft/1']]);
+  assert.deepEqual(found.requests[0].files.map((file: { role: string; name: string }) => [file.role, file.name]), [['deliverable', '정책제안서_KIST.hwpx']]);
+  assert.equal((await search({ query: 'mail:111' })).requests.length, 1);
+  assert.equal((await search({ query: 'kist.hwpx' })).requests.length, 1, 'file names match, case-insensitive');
+  assert.equal((await search({ query: '과총', status: 'in_progress' })).requests.length, 0);
+  const recent = await search({ limit: 1 });
+  assert.equal(recent.requests.length, 1);
+  assert.equal(recent.hasMore, true);
+});
