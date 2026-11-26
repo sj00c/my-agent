@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { messagePreviewText } from '../../shared/attachments';
 import type { ThreadBranch } from '../../shared/threads';
 import { threadLimits } from '../../shared/threads';
 import type { Provider } from '../../shared/types';
@@ -19,7 +20,7 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
 }) {
   const branchId = target.kind === 'open' ? target.thread.branchSessionId : null;
   const rootEventId = target.kind === 'open' ? target.thread.rootEventId : target.rootEventId;
-  const rootText = target.kind === 'open' ? target.thread.rootPreview : target.rootText;
+  const rootText = messagePreviewText(target.kind === 'open' ? target.thread.rootPreview : target.rootText);
   const { state, loading, error: loadError, acceptTurn, reload } = useSession(branchId, () => {});
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);

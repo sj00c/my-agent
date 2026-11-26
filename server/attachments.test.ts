@@ -11,6 +11,8 @@ test('attached files round-trip between the prompt the model reads and the attac
   // Only a well-formed trailing block counts; a quoted header in the middle of a message stays text.
   const quoted = 'Attached files (uploaded to the workspace root):\n이건 설명이야';
   assert.deepEqual(splitAttachments(quoted), { text: quoted, names: [] });
+  // Windows line endings and a trailing newline are still the same block.
+  assert.deepEqual(splitAttachments(`${withAttachments('봐줘\n둘째 줄', names).replace(/\n/g, '\r\n')}\r\n`), { text: '봐줘\n둘째 줄', names });
 });
 
 test('previews and quotes name attachments instead of the prompt block', () => {

@@ -11,12 +11,14 @@ export function withAttachments(text: string, names: readonly string[]): string 
 }
 
 /** The typed text and the attached file names of a message made by `withAttachments`. */
-export function splitAttachments(text: string): { text: string; names: string[] } {
+export function splitAttachments(raw: string): { text: string; names: string[] } {
+  // Line endings can come back as CRLF on Windows; trailing blank lines do not change the block.
+  const text = raw.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
   const start = text.startsWith(attachmentHeader) ? 0 : text.lastIndexOf(`\n\n${attachmentHeader}\n`) + 2;
-  if (start === 1) return { text, names: [] };
+  if (start === 1) return { text: raw, names: [] };
   const lines = text.slice(start + attachmentHeader.length + 1).split('\n');
-  const names = lines.map(line => /^- `(.+)`$/.exec(line)?.[1]);
-  if (!names.length || names.some(name => !name)) return { text, names: [] };
+  const names = lines.map(line => /^- `(.+)`\s*$/.exec(line)?.[1]);
+  if (!names.length || names.some(name => !name)) return { text: raw, names: [] };
   return { text: text.slice(0, start).replace(/\n+$/, ''), names: names as string[] };
 }
 
