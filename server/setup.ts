@@ -1,6 +1,6 @@
 // Readiness of the PC My-bot runs on: Docker Desktop (+ WSL 2 on Windows), the bot images, the Python document engine,
 // Hancom/Office automation and the Claude/Codex sign-in. At start the app runs the steps that need no administrator
-// prompt by itself (start Docker Desktop, load the bundled images, per-user Claude Code); installs that do (winget,
+// prompt by itself (start Docker Desktop, load the bundled images); installs that do (winget,
 // WSL) start only from a click in Settings → 준비 상태 and let Windows show its own prompt — nothing is elevated silently.
 // Platform effects (processes, registry, files) go through SetupDeps so the logic is testable on any OS.
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -46,7 +46,6 @@ export interface SetupDeps {
   /** The 서류함 folder and whether the startup check could write to it (undefined: not checked yet); absent in tests that skip the item. */
   cabinet?(): { root: string; writable: boolean | undefined };
   /** The login flow's own CLI discovery (auth.ts findAgentCli). */
-  findCli(name: 'claude'): Promise<string | undefined>;
   images: Record<ImageKind, string>;
   /** Windows file dialog for the Hancom security module DLL; undefined when the user cancels. */
   pickFile(): Promise<string | undefined>;
@@ -65,8 +64,6 @@ export const HWP_MODULES_KEY = 'HKCU\\Software\\HNC\\HwpAutomation\\Modules';
 export const SECURITY_MODULE_NAME = 'FilePathCheckerModuleExample';
 export const WINGET_DOCKER_ARGS = ['install', '-e', '--id', 'Docker.DockerDesktop', '--accept-package-agreements', '--accept-source-agreements'] as const;
 /** Anthropic's official WinGet package (per-user, no administrator rights): https://code.claude.com/docs/en/install */
-export const WINGET_CLAUDE_ARGS = ['install', '-e', '--id', 'Anthropic.ClaudeCode', '--accept-package-agreements', '--accept-source-agreements'] as const;
-export const CLAUDE_INSTALL_URL = 'https://code.claude.com/docs/en/install';
 /** winget results that leave the package installed: done, no applicable upgrade, already installed, reboot to finish. */
 const WINGET_INSTALLED = new Set([0, 0x8A15002B, 0x8A150061, 0x8A150109]);
 const DEFAULT_IMAGES: Record<ImageKind, string> = { runner: 'agent-desk-runner:local', computer: 'agent-desk-computer:local' };
@@ -420,33 +417,6 @@ async function checkOffice(deps: SetupDeps): Promise<Checked> {
   return { item: item('office', label, 'missing', `${missing.join('·')}이(가) 설치되어 있지 않습니다. 양식은 채울 수 있지만 그 앱으로 그린 미리보기는 생략됩니다.`, { optional: true }) };
 }
 
-async function checkClaudeCli(deps: SetupDeps, cli: string | undefined, winget: () => Promise<boolean>): Promise<Checked> {
-  const label = 'Claude Code (로그인용)';
-  if (cli) return { item: item('claude-cli', label, 'ok', `공식 Claude Code CLI: ${cli}`, { optional: true }) };
-  const detail = 'Claude 구독으로 로그인하려면 공식 Claude Code CLI가 필요합니다 (Codex만 쓴다면 필요 없음).';
-  const guide: SetupFix = { kind: 'manual', label: '설치 안내 열기', url: CLAUDE_INSTALL_URL };
-  if (deps.platform !== 'win32' || !await winget()) return { item: item('claude-cli', label, 'missing', detail, { optional: true, fix: guide }) };
-  return {
-    item: item('claude-cli', label, 'missing', `${detail} Anthropic 공식 WinGet 패키지를 이 사용자 계정에 설치하며 관리자 권한은 필요하지 않습니다.`, { optional: true, fix: { kind: 'auto', label: 'Claude Code 설치 (winget)' } }),
-    plan: {
-      cancelNote: ' 이미 시작된 설치는 끝까지 진행될 수 있습니다.',
-      run: async fix => {
-        fix.log('winget으로 Claude Code를 설치합니다.');
-        const result = await deps.run('winget', WINGET_CLAUDE_ARGS, { signal: fix.signal, onLine: fix.log, timeout: 30 * 60_000 });
-        fix.signal.throwIfAborted();
-        // Windows exit codes are DWORDs; winget's HRESULTs arrive as large unsigned numbers.
-        const code = result.code === null ? null : result.code >>> 0;
-        if (code === null || !WINGET_INSTALLED.has(code)) {
-          throw new SetupFailure(code === null ? 'winget을 실행하지 못했습니다.' : `Claude Code 설치에 실패했습니다 (winget 코드 0x${code.toString(16).toUpperCase()}). 설치 안내(${CLAUDE_INSTALL_URL})를 따라 직접 설치할 수 있습니다.`);
-        }
-        const found = await deps.findCli('claude');
-        if (!found) throw new SetupFailure('설치는 끝났지만 claude 실행 파일을 찾지 못했습니다. My-bot을 다시 시작한 뒤 확인하세요.');
-        return `Claude Code를 설치했습니다 (${found}). 이제 Claude로 로그인할 수 있습니다.`;
-      },
-    },
-  };
-}
-
 function checkCabinet(deps: SetupDeps, cabinet: { root: string; writable: boolean | undefined }): Checked {
   const label = '서류함';
   if (cabinet.writable) return { item: item('cabinet', label, 'ok', `${cabinet.root} — 받은 파일과 봇이 만든 문서를 요청별로 모아 두는 폴더입니다.`, { optional: true }) };
@@ -457,13 +427,12 @@ function checkCabinet(deps: SetupDeps, cabinet: { root: string; writable: boolea
   return { item: item('cabinet', label, 'action', `${cabinet.root} — ${state}. ${hint}`, { optional: true }) };
 }
 
-async function checkAccounts(deps: SetupDeps, claudeCli: string | undefined): Promise<Checked> {
+async function checkAccounts(deps: SetupDeps): Promise<Checked> {
   const providers = await deps.accounts();
   const detail = providers.map(provider => `${provider.name}: ${provider.configured ? '연결됨' : '로그인 필요'}`).join(' · ');
   if (providers.some(provider => provider.configured)) return { item: item('accounts', 'Claude · Codex 로그인', 'ok', detail) };
-  const install = claudeCli ? '' : ' Claude로 로그인하려면 먼저 위의 "Claude Code (로그인용)"을 설치하세요.';
-  return { item: item('accounts', 'Claude · Codex 로그인', 'action', `${detail}. 봇을 쓰려면 둘 중 하나에 로그인하세요.${install}`,
-    { fix: { kind: 'manual', label: claudeCli ? '로그인 화면 열기' : 'Claude Code 설치 후 로그인 화면 열기', target: 'accounts' } }) };
+  return { item: item('accounts', 'Claude · Codex 로그인', 'action', `${detail}. 봇을 쓰려면 둘 중 하나에 로그인하세요.`,
+    { fix: { kind: 'manual', label: '로그인 화면 열기', target: 'accounts' } }) };
 }
 
 /** Checks the requested items (all by default) and the fix each one would run. */
@@ -471,21 +440,19 @@ export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>
   const want = (id: SetupId) => !only || only.has(id);
   const windows = deps.platform === 'win32';
   const docker = want('docker') || want('wsl') || want('images') ? await probeDocker(deps) : undefined;
-  const claudeCli = want('claude-cli') || want('accounts') ? await deps.findCli('claude') : undefined;
   let wingetProbe: Promise<boolean> | undefined;
   const winget = () => wingetProbe ??= probeWinget(deps);
   const cabinet = want('cabinet') && deps.cabinet ? checkCabinet(deps, deps.cabinet()) : undefined;
-  const [dockerItem, wsl, images, python, hancom, office, cli, accounts] = await Promise.all([
+  const [dockerItem, wsl, images, python, hancom, office, accounts] = await Promise.all([
     want('docker') ? checkDocker(deps, docker!, winget) : undefined,
     want('wsl') && windows ? checkWsl(deps, docker!) : undefined,
     want('images') ? checkImages(deps, docker!) : undefined,
     want('python') ? checkPython(deps) : undefined,
     want('hancom') || want('hancom-security') ? checkHancom(deps) : undefined,
     want('office') ? checkOffice(deps) : undefined,
-    want('claude-cli') ? checkClaudeCli(deps, claudeCli, winget) : undefined,
-    want('accounts') ? checkAccounts(deps, claudeCli) : undefined,
+    want('accounts') ? checkAccounts(deps) : undefined,
   ]);
-  const checked = [dockerItem, wsl, images, python, cabinet, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, cli, accounts]
+  const checked = [dockerItem, wsl, images, python, cabinet, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, accounts]
     .filter((entry): entry is Checked => Boolean(entry));
   return { items: checked.map(entry => entry.item), plans: Object.fromEntries(checked.flatMap(entry => entry.plan ? [[entry.item.id, entry.plan]] : [])) };
 }
@@ -789,7 +756,6 @@ async function pickDllWindows(): Promise<string | undefined> {
 
 export interface SetupOptions {
   accounts: () => Promise<ProviderReadiness[]>;
-  findCli: SetupDeps['findCli'];
   images: Record<ImageKind, string>;
   /** The 서류함 location and the startup write check; the app server passes it, so the checklist shows the item. */
   cabinet?: SetupDeps['cabinet'];
@@ -804,7 +770,7 @@ export function systemSetupDeps(options: SetupOptions): SetupDeps {
   return {
     platform, env: process.env, run: runProcess, launch: launchDetached, exists: existsSync, resources: resourcePath,
     pythons: DEFAULT_PYTHONS, bundledPython: platform === 'win32' ? resourcePath('python', 'python.exe') : undefined,
-    accounts: options.accounts, findCli: options.findCli, images: options.images, cabinet: options.cabinet, pickFile: pickDllWindows, sleep,
+    accounts: options.accounts, images: options.images, cabinet: options.cabinet, pickFile: pickDllWindows, sleep,
     ...options.deps,
   };
 }

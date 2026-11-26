@@ -1,13 +1,13 @@
 /** Readiness checklist of the PC My-bot runs on (Settings → 준비 상태). */
-export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'cabinet', 'hancom', 'hancom-security', 'office', 'claude-cli', 'accounts'] as const;
+export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'cabinet', 'hancom', 'hancom-security', 'office', 'accounts'] as const;
 export type SetupId = typeof SETUP_IDS[number];
 /** "한 번에 준비" order: each step needs the ones before it (Docker needs WSL, images need Docker). */
-export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python', 'claude-cli'] as const satisfies readonly SetupId[];
+export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python'] as const satisfies readonly SetupId[];
 /**
  * Steps the app runs by itself when it starts, if their fix is `auto`: starting Docker Desktop, loading the bundled bot
- * images and the per-user Claude Code install. None of them shows an administrator prompt.
+ * images. None of them shows an administrator prompt.
  */
-export const AUTO_PREPARE_ORDER = ['docker', 'images', 'claude-cli'] as const satisfies readonly SetupId[];
+export const AUTO_PREPARE_ORDER = ['docker', 'images'] as const satisfies readonly SetupId[];
 export type SetupState = 'ok' | 'missing' | 'action' | 'unsupported';
 
 /**

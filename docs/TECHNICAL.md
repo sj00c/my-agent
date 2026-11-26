@@ -39,9 +39,9 @@ Claude·Codex 공식 CLI는 패키지에 들어가지 않습니다(서버는 SDK
 
 **설정 → 준비 상태**(필수 항목이 비어 있으면 대화 위에 준비 배너)는 이 PC를 점검하고 고칩니다(`GET /api/setup/status[?fresh=1]`, `POST /api/setup/fix|cancel|pick {id}`; 진행 기록은 `setup` 기능 이벤트로 갱신, 긴 작업은 `중지` 가능). 관리자 권한은 앱이 직접 얻지 않고 Windows 확인 창이 뜹니다.
 
-**자동 준비**: 앱 서버가 시작되면 관리자 확인 창이 필요 없는 단계(`AUTO_PREPARE_ORDER`: Docker Desktop 시작 → 앱에 들어 있는 봇 이미지 `docker load` → 사용자별 Claude Code winget 설치)를 버튼 없이 바로 실행합니다(`fix.kind: 'auto'`, 진행은 준비 배너에 표시, `모두 중지`로 취소). 할 일이 없으면 실행하지 않습니다. 이미지를 인터넷에서 빌드해야 하는 경우(이미지 파일이 없는 패키지)와 WSL·Docker Desktop 설치는 시간이 오래 걸리거나 관리자 권한이 필요해 버튼으로만 시작합니다.
+**자동 준비**: 앱 서버가 시작되면 관리자 확인 창이 필요 없는 단계(`AUTO_PREPARE_ORDER`: Docker Desktop 시작 → 앱에 들어 있는 봇 이미지 `docker load`)를 버튼 없이 바로 실행합니다(`fix.kind: 'auto'`, 진행은 준비 배너에 표시, `모두 중지`로 취소). 할 일이 없으면 실행하지 않습니다. 이미지를 인터넷에서 빌드해야 하는 경우(이미지 파일이 없는 패키지)와 WSL·Docker Desktop 설치는 시간이 오래 걸리거나 관리자 권한이 필요해 버튼으로만 시작합니다.
 
-**한 번에 준비**(준비 상태 맨 위와 배너, `POST /api/setup/fix-all`, 중지 `POST /api/setup/fix-all/cancel`)는 실행할 단계 목록·관리자 확인 창·디스크와 시간을 한 번 보여 주고 동의를 받은 뒤 WSL 2 → Docker Desktop(설치 또는 시작) → 봇 이미지 → Python 엔진 → Claude Code 순으로, 준비되지 않았고 자동·동의 수정이 있는 항목만 하나씩 실행합니다(단계마다 직전에 다시 점검, 단계별 작업 기록은 각 항목에 표시). 첫 실패에서 멈추고 그 이유를 보여 줍니다. WSL 설치와 Docker Desktop 설치는 재부팅(또는 로그아웃)이 필요하지만 이어서 함께 설치하고, Docker 엔진이 필요한 단계(Docker 시작·이미지)만 건너뛴 뒤 `restart` 상태로 끝나 재부팅은 한 번입니다. 재부팅 후 My-bot을 열면 자동 준비가 남은 단계를 이어 갑니다. 끝나면 남은 항목, 로그인 필요 여부(`로그인 화면 열기`), 선택 사항인 한글 보안 모듈(라이선스 때문에 직접 등록)을 요약합니다. macOS에서는 기존 항목 외에 새로 설치하는 것이 없습니다.
+**한 번에 준비**(준비 상태 맨 위와 배너, `POST /api/setup/fix-all`, 중지 `POST /api/setup/fix-all/cancel`)는 실행할 단계 목록·관리자 확인 창·디스크와 시간을 한 번 보여 주고 동의를 받은 뒤 WSL 2 → Docker Desktop(설치 또는 시작) → 봇 이미지 → Python 엔진 순으로, 준비되지 않았고 자동·동의 수정이 있는 항목만 하나씩 실행합니다(단계마다 직전에 다시 점검, 단계별 작업 기록은 각 항목에 표시). 첫 실패에서 멈추고 그 이유를 보여 줍니다. WSL 설치와 Docker Desktop 설치는 재부팅(또는 로그아웃)이 필요하지만 이어서 함께 설치하고, Docker 엔진이 필요한 단계(Docker 시작·이미지)만 건너뛴 뒤 `restart` 상태로 끝나 재부팅은 한 번입니다. 재부팅 후 My-bot을 열면 자동 준비가 남은 단계를 이어 갑니다. 끝나면 남은 항목, 로그인 필요 여부(`로그인 화면 열기`), 선택 사항인 한글 보안 모듈(라이선스 때문에 직접 등록)을 요약합니다. macOS에서는 기존 항목 외에 새로 설치하는 것이 없습니다.
 
 - **Docker Desktop**: 실행 중이면 준비됨. Windows에서 설치되어 있으면 `Docker Desktop 시작`(엔진을 4분까지 기다림), 없으면 동의 후 `winget install -e --id Docker.DockerDesktop --accept-package-agreements --accept-source-agreements`(winget이 없으면 공식 설치 안내 링크) — 설치 뒤 재부팅·약관 동의 안내. 서버 시작 후 설치된 Docker는 `%ProgramFiles%\Docker\Docker\resources\bin`을 PATH에 더해 찾습니다. macOS는 점검과 다운로드 페이지 링크만.
 - **WSL 2**(Windows): `wsl --status`/`--version`으로 확인하고 동의 후 `wsl --install --no-distribution`(재부팅 필요) 또는 `wsl --update`.
@@ -49,7 +49,6 @@ Claude·Codex 공식 CLI는 패키지에 들어가지 않습니다(서버는 SDK
 - **문서 엔진 (Python)**: 엔진이 쓰는 인터프리터(python-hwpx를 import하는 첫 후보)에서 python-hwpx·pyhwp·olefile·lxml·python-pptx·openpyxl·fontTools·pypdfium2·Pillow(Windows는 comtypes도)를 import해 봅니다. 앱에 포함된 Python이 아니면 `python -m pip install --user <빠진 패키지>`로 설치하고, 포함된 Python이 손상되었으면 재설치를 안내합니다.
 - **한글 자동화·보안 모듈**(Windows, 선택): `HKCR\HWPFrame.HwpObject`(64·32비트 보기) 등록과 `HKCU\Software\HNC\HwpAutomation\Modules`의 파일 경로 보안 모듈을 확인합니다. 한컴 오토메이션은 개인·비상업적 이용만 무료이고 상업적 이용은 한컴 라이선스가 필요해 모듈을 포함·다운로드하지 않습니다: [한컴디벨로퍼](https://developer.hancom.com/hwpautomation)에서 받은 DLL을 사용자가 고르면(파일 선택 창 또는 경로 입력) `FilePathCheckerModuleExample` 값으로 HKCU에만 등록합니다.
 - **PowerPoint · Excel**(Windows, 선택): `PowerPoint.Application`·`Excel.Application` 등록만 확인합니다.
-- **Claude Code (로그인용)**(선택, Claude 구독 로그인에 필요): 로그인 흐름과 같은 탐색(`findAgentCli`: PATH·`%USERPROFILE%\.local\bin`·`%APPDATA%\npm`·`%LOCALAPPDATA%\Microsoft\WinGet\Links`)으로 `claude`를 찾습니다. Windows는 동의 후 Anthropic 공식 WinGet 패키지 `winget install -e --id Anthropic.ClaudeCode --accept-package-agreements --accept-source-agreements`(관리자 권한 불필요)를 설치하고 다시 찾으며, winget이 없거나 macOS면 [설치 안내](https://code.claude.com/docs/en/install) 링크만 보여 줍니다.
 - **Claude · Codex 로그인**: 하나라도 연결되면 준비됨, 아니면 기존 로그인 화면을 엽니다(`claude`가 없으면 먼저 설치하라고 안내).
 
 Windows PC에는 Docker Desktop(WSL2)이 필요합니다. Windows에서는 `이 Mac 앱` 제어·`host_command`(`/bin/sh`)·호스트 MCP 연결·시스템 음성이 비활성화되고, 작업 폴더 파일 접근은 `openat` 대신 경로 검사 방식(심볼릭 링크·정션·8.3 별칭 거부)을 사용합니다.
@@ -58,7 +57,7 @@ Windows에서 비밀 값(비밀 저장소·카드·웹 로그인·메일·연결
 
 ## 인증
 
-공식 Claude Code CLI와 Codex CLI가 `PATH`에 있어야 로그인 버튼을 사용할 수 있습니다. 앱의 **설정 및 계정 → 에이전트 계정 → 로그인**을 누른 뒤 공식 브라우저에서 승인하세요. API 키는 사용하지 않습니다.
+로그인은 공식 Claude Code·Codex CLI로 합니다(`findAgentCli`: `PATH`에 있으면 그것을, 없으면 SDK 패키지에 들어 있는 실행 파일을 씁니다). 앱의 **설정 및 계정 → 에이전트 계정 → 로그인**을 누른 뒤 공식 브라우저에서 승인하세요. API 키는 사용하지 않습니다.
 
 - **Claude Pro / Max:** 공식 `claude setup-token` 흐름을 실행합니다. 브라우저가 일회성 승인 코드를 보여 주면 앱의 `OAuth 승인 코드` 칸에 입력하세요. 비밀번호나 `sk-…` 토큰을 입력하는 곳이 아닙니다. 서버는 CLI의 커서 이동·화면 지움·줄바꿈을 터미널 화면으로 복원하고, 완료 안내까지 나온 전체 토큰만 앱 전용 macOS Keychain에 저장합니다. 원시 인증 출력은 메모리에서만 처리하고 시도 종료 시 폐기합니다. 호스트 Claude CLI의 인증정보는 가져오지 않습니다.
 - Claude 장기 토큰은 1년 후 만료되어 다시 로그인해야 합니다. 이 연결은 개인·로컬 공식 CLI 연결이며, Anthropic이 승인한 제3자 OAuth 제품 통합이 아닙니다. **Claude 구독 OAuth를 제3자 제품으로 배포하려면 Anthropic의 사전 승인이 필요합니다.**

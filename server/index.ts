@@ -14,7 +14,7 @@ import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } f
 import { health, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
 import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
-import { AuthError, AuthManager, findAgentCli } from './auth.js';
+import { AuthError, AuthManager } from './auth.js';
 import type { RunCredential } from './auth.js';
 import { modelCatalog } from './models.js';
 import { isModelInput } from '../shared/models.js';
@@ -392,7 +392,7 @@ const services: FeatureService[] = [
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context),
-  installSetup(context, { accounts: () => auth.readiness(), findCli: name => findAgentCli(name, process.platform), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
+  installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
     cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) }),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });

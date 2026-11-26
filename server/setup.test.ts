@@ -7,8 +7,8 @@ import type { ProviderReadiness } from '../shared/types.js';
 import { blockingItems, type SetupId, type SetupItem } from '../shared/setup.js';
 import type { FeatureContext } from './feature-context.js';
 import {
-  CLAUDE_INSTALL_URL, createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, installSetup, parseRegValues, pickSecurityModule,
-  runProcess, SECURITY_MODULE_NAME, WINGET_CLAUDE_ARGS, WINGET_DOCKER_ARGS, type RunOptions, type RunResult, type SetupDeps,
+  createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, installSetup, parseRegValues, pickSecurityModule,
+  runProcess, SECURITY_MODULE_NAME, WINGET_DOCKER_ARGS, type RunOptions, type RunResult, type SetupDeps,
 } from './setup.js';
 
 type Handler = (args: readonly string[], options?: RunOptions) => RunResult | Promise<RunResult>;
@@ -48,7 +48,6 @@ function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extr
     resources: (...parts) => ['/res', ...parts].join('/'),
     pythons: ['python'],
     accounts: async () => signedIn(true),
-    findCli: async () => 'C:\\Users\\kim\\.local\\bin\\claude.exe',
     images: { runner: 'agent-desk-runner:local', computer: 'agent-desk-computer:local' },
     pickFile: async () => undefined,
     sleep: async () => undefined,
@@ -74,18 +73,16 @@ test('fresh Windows PC: Docker/WSL missing with consent installs, bundled Python
     wsl: () => fail(1, 'Windows Subsystem for Linux is not installed.'),
     reg: () => fail(),
     ...python({ 'C:\\My-bot\\resources\\python\\python.exe': [] }, name => name),
-  }, { pythons: ['C:\\My-bot\\resources\\python\\python.exe', 'python'], bundledPython: 'C:\\My-bot\\resources\\python\\python.exe', accounts: async () => signedIn(false), findCli: async () => undefined });
+  }, { pythons: ['C:\\My-bot\\resources\\python\\python.exe', 'python'], bundledPython: 'C:\\My-bot\\resources\\python\\python.exe', accounts: async () => signedIn(false), });
   const { items } = await setup.status(true);
   assert.deepEqual(items.map(entry => [entry.id, entry.state]), [
     ['docker', 'missing'], ['wsl', 'missing'], ['images', 'missing'], ['python', 'ok'],
-    ['hancom', 'missing'], ['hancom-security', 'unsupported'], ['office', 'missing'], ['claude-cli', 'missing'], ['accounts', 'action'],
+    ['hancom', 'missing'], ['hancom-security', 'unsupported'], ['office', 'missing'], ['accounts', 'action'],
   ]);
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
   assert.equal(byId(items, 'wsl').fix?.kind, 'consent');
   assert.equal(byId(items, 'images').fix, undefined, 'images wait for Docker');
-  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'auto', label: 'Claude Code 설치 (winget)' });
-  assert.deepEqual(byId(items, 'accounts').fix, { kind: 'manual', label: 'Claude Code 설치 후 로그인 화면 열기', target: 'accounts' });
-  assert.match(byId(items, 'accounts').detail, /먼저 위의 "Claude Code \(로그인용\)"을 설치/);
+  assert.deepEqual(byId(items, 'accounts').fix, { kind: 'manual', label: '로그인 화면 열기', target: 'accounts' });
   assert.deepEqual(blockingItems(items).map(entry => entry.id), ['docker', 'wsl', 'images', 'accounts']);
 });
 
@@ -100,10 +97,9 @@ test('winget missing from PATH is found in the App Installer alias folder', asyn
   const apps = 'C:\\Users\\kim\\AppData\\Local\\Microsoft\\WindowsApps';
   const env = { PATH: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\kim\\AppData\\Local' };
   const { setup } = fake('win32', { winget: () => env.PATH.includes(apps) ? ok('v1.29') : fail(null, 'ENOENT'), wsl: () => fail(), reg: () => fail(), ...allPython },
-    { env, files: [`${apps}\\winget.exe`], findCli: async () => undefined });
+    { env, files: [`${apps}\\winget.exe`], });
   const { items } = await setup.status(true);
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
-  assert.deepEqual(byId(items, 'claude-cli').fix, { kind: 'auto', label: 'Claude Code 설치 (winget)' });
 });
 
 test('Docker Desktop install runs the exact winget command and accepts reboot-required as installed', async () => {
@@ -247,8 +243,7 @@ test('macOS development: repository Dockerfiles, Docker download page, Windows-o
   const dev = fake('darwin', { docker: args => args[0] === 'info' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok()) : ok(), ...allPython },
     { files: ['/res/computer/Dockerfile', '/res/package.json'] });
   const { items } = await dev.setup.status(true);
-  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'python', 'hancom', 'office', 'claude-cli', 'accounts']);
-  assert.equal(byId(items, 'claude-cli').state, 'ok');
+  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'python', 'hancom', 'office', 'accounts']);
   assert.equal(byId(items, 'images').state, 'action', 'only the computer image is missing');
   assert.equal(byId(items, 'hancom').state, 'unsupported');
   assert.equal(byId(items, 'office').state, 'unsupported');
@@ -426,7 +421,7 @@ test('HTTP routes: status, fix validation and 202 job start', async t => {
   const changes: string[] = [];
   const context = { app, changed: (topic: string) => { changes.push(topic); } } as unknown as FeatureContext;
   const deps: Partial<SetupDeps> = fake('darwin', { docker: dockerRunning, ...python({ python: ['lxml'] }), '/abs/python': () => ok() }).deps;
-  const service = installSetup(context, { accounts: async () => signedIn(true), findCli: async () => undefined, images: { runner: 'r', computer: 'c' }, deps });
+  const service = installSetup(context, { accounts: async () => signedIn(true), images: { runner: 'r', computer: 'c' }, deps });
   app.use((error: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -449,7 +444,7 @@ test('HTTP routes: 한 번에 준비 starts with 202 and cancel needs a running 
   const app = express();
   app.use(express.json());
   const context = { app, changed: () => undefined } as unknown as FeatureContext;
-  const service = installSetup(context, { accounts: async () => signedIn(true), findCli: async () => undefined, images: { runner: 'r', computer: 'c' }, deps: fake('darwin', { docker: dockerRunning, ...allPython }).deps });
+  const service = installSetup(context, { accounts: async () => signedIn(true), images: { runner: 'r', computer: 'c' }, deps: fake('darwin', { docker: dockerRunning, ...allPython }).deps });
   app.use((error: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -475,42 +470,9 @@ test('runProcess streams cleaned lines, reports exit codes, and kills on cancel'
   assert.equal((await runProcess('definitely-not-a-program-mybot', [])).code, null);
 });
 
-test('Claude Code CLI: Windows installs the official WinGet package and re-checks the login discovery', async () => {
-  let installed = false;
-  const { setup, of } = fake('win32', { winget: args => { if (args[0] === 'install') installed = true; return ok(); }, reg: () => fail(), ...allPython },
-    { findCli: async () => installed ? 'C:\\Users\\kim\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe' : undefined, accounts: async () => signedIn(false) });
-  const item = byId((await setup.status(true)).items, 'claude-cli');
-  assert.equal(item.state, 'missing');
-  assert.equal(item.optional, true);
-  await setup.fix('claude-cli');
-  const job = await setup.settled('claude-cli');
-  assert.equal(job?.state, 'done');
-  assert.match(job?.message ?? '', /WinGet\\Links\\claude\.exe/);
-  assert.deepEqual(of('winget').at(-1), [...WINGET_CLAUDE_ARGS]);
-  assert.deepEqual(WINGET_CLAUDE_ARGS, ['install', '-e', '--id', 'Anthropic.ClaudeCode', '--accept-package-agreements', '--accept-source-agreements']);
-  const after = await setup.status();
-  assert.equal(byId(after.items, 'claude-cli').state, 'ok');
-  assert.equal(byId(after.items, 'accounts').fix?.label, '로그인 화면 열기');
-});
-
-test('Claude Code CLI: install that leaves no discoverable claude fails; macOS and no-winget only link the install guide', async () => {
-  const lost = fake('win32', { winget: () => ok(), reg: () => fail(), ...allPython }, { findCli: async () => undefined });
-  await lost.setup.fix('claude-cli');
-  const job = await lost.setup.settled('claude-cli');
-  assert.equal(job?.state, 'failed');
-  assert.match(job?.message ?? '', /다시 시작/);
-
-  for (const [platform, handlers] of [['darwin', allPython], ['win32', { reg: () => fail(), ...allPython }]] as const) {
-    const { setup } = fake(platform, handlers, { findCli: async () => undefined });
-    const item = byId((await setup.status(true)).items, 'claude-cli');
-    assert.deepEqual(item.fix, { kind: 'manual', label: '설치 안내 열기', url: CLAUDE_INSTALL_URL });
-    await assert.rejects(setup.fix('claude-cli'), /안내/);
-  }
-});
-
 /** A Windows PC whose state changes as fixes run; `reboot()` applies what WSL/Docker installs need a restart for. */
-function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stopped' | 'running'; images?: boolean; pythonMissing?: string[]; claude?: boolean; pipFails?: boolean } = {}) {
-  const pc = { wsl: start.wsl ?? 'ok', wslPending: false, docker: start.docker ?? 'running', dockerPending: false, images: start.images ?? true, pythonMissing: start.pythonMissing ?? [], claude: start.claude ?? true };
+function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stopped' | 'running'; images?: boolean; pythonMissing?: string[]; pipFails?: boolean } = {}) {
+  const pc = { wsl: start.wsl ?? 'ok', wslPending: false, docker: start.docker ?? 'running', dockerPending: false, images: start.images ?? true, pythonMissing: start.pythonMissing ?? [] };
   const order: string[] = [];
   const handlers: Record<string, Handler> = {
     wsl: args => {
@@ -520,7 +482,6 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
     winget: args => {
       if (args[0] === '--version') return ok('v1.9');
       if (args.includes('Docker.DockerDesktop')) { order.push('winget docker'); pc.dockerPending = true; return ok(); }
-      if (args.includes('Anthropic.ClaudeCode')) { order.push('winget claude'); pc.claude = true; return ok(); }
       return fail();
     },
     docker: args => {
@@ -536,7 +497,6 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
   const files = () => [...pc.docker === 'missing' ? [] : [WIN_APP], '/res/images/agent-desk-runner.tar.gz', '/res/images/agent-desk-computer.tar.gz'];
   const rig = fake('win32', handlers, {
     launch: command => { order.push(`launch ${command}`); pc.docker = 'running'; },
-    findCli: async () => pc.claude ? 'C:\\Users\\kim\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe' : undefined,
     accounts: async () => signedIn(false),
   });
   rig.deps.exists = file => files().includes(file);
@@ -548,20 +508,20 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
 }
 
 test('한 번에 준비 runs missing steps in dependency order, skips ok items, and summarises sign-in and the optional Hancom module', async () => {
-  const { setup, order } = windowsPc({ docker: 'stopped', images: false, pythonMissing: ['lxml'], claude: false });
+  const { setup, order } = windowsPc({ docker: 'stopped', images: false, pythonMissing: ['lxml'] });
   assert.equal((await setup.fixAll()).state, 'running');
   await assert.rejects(setup.fix('python'), /진행 중/);
   await assert.rejects(setup.fixAll(), /진행 중/);
   const run = await setup.runSettled();
   assert.equal(run?.state, 'done');
-  assert.deepEqual(run?.ran, ['docker', 'images', 'python', 'claude-cli'], 'WSL was already ok');
-  assert.deepEqual(order, [`launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz', 'pip', 'winget claude']);
+  assert.deepEqual(run?.ran, ['docker', 'images', 'python'], 'WSL was already ok');
+  assert.deepEqual(order, [`launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz', 'pip']);
   assert.equal(run?.needsLogin, true);
   assert.match(run?.message ?? '', /로그인하세요/);
   const status = await setup.status();
   assert.equal(status.run?.state, 'done');
-  assert.deepEqual(status.jobs.map(job => [job.id, job.state]), [['docker', 'done'], ['images', 'done'], ['python', 'done'], ['claude-cli', 'done']]);
-  for (const id of ['docker', 'images', 'python', 'claude-cli'] as const) assert.equal(byId(status.items, id).state, 'ok');
+  assert.deepEqual(status.jobs.map(job => [job.id, job.state]), [['docker', 'done'], ['images', 'done'], ['python', 'done']]);
+  for (const id of ['docker', 'images', 'python'] as const) assert.equal(byId(status.items, id).state, 'ok');
 });
 
 test('한 번에 준비 runs the WSL and Docker installs back to back, asks for one restart, and the app resumes by itself', async () => {
@@ -582,12 +542,9 @@ test('한 번에 준비 runs the WSL and Docker installs back to back, asks for 
 });
 
 test('the app start runs only steps without an administrator prompt, and nothing when they are ready', async () => {
-  const fresh = windowsPc({ wsl: 'missing', docker: 'missing', images: false, claude: false });
-  await fresh.setup.autoPrepare();
-  const run = await fresh.setup.runSettled();
-  assert.equal(run?.state, 'done');
-  assert.deepEqual(run?.ran, ['claude-cli']);
-  assert.deepEqual(fresh.order, ['winget claude'], 'WSL and Docker Desktop installs wait for a click');
+  const fresh = windowsPc({ wsl: 'missing', docker: 'missing', images: false });
+  assert.equal(await fresh.setup.autoPrepare(), undefined);
+  assert.deepEqual(fresh.order, [], 'WSL and Docker Desktop installs wait for a click');
 
   const ready = windowsPc();
   assert.equal(await ready.setup.autoPrepare(), undefined);
@@ -628,13 +585,12 @@ test('the closing summary re-checks a step that just finished before listing it 
 });
 
 test('한 번에 준비 stops on the first failure with its message', async () => {
-  const { setup, order } = windowsPc({ pythonMissing: ['lxml'], claude: false, pipFails: true });
+  const { setup, order } = windowsPc({ pythonMissing: ['lxml'], pipFails: true });
   await setup.fixAll();
   const run = await setup.runSettled();
   assert.equal(run?.state, 'failed');
   assert.match(run?.message ?? '', /^문서 엔진 \(Python\): pip 설치에 실패했습니다/);
   assert.deepEqual(run?.ran, ['python']);
-  assert.ok(!order.includes('winget claude'), 'later steps do not run');
 });
 
 test('cancelling 한 번에 준비 stops the current step and the run', async () => {
@@ -657,7 +613,7 @@ test('cancelling 한 번에 준비 stops the current step and the run', async ()
 });
 
 test('한 번에 준비 on macOS installs nothing new: check-only items are skipped', async () => {
-  const { setup, calls } = fake('darwin', { docker: dockerRunning, ...allPython }, { findCli: async () => undefined });
+  const { setup, calls } = fake('darwin', { docker: dockerRunning, ...allPython }, { });
   await setup.fixAll();
   const run = await setup.runSettled();
   assert.equal(run?.state, 'done');
