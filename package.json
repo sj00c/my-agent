@@ -15,7 +15,7 @@
     "build": "tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js && npm run desktop:build && tsx scripts/stamp-build.ts",
     "start": "cross-env NODE_ENV=production node dist/server.js",
     "desktop:build": "esbuild desktop/main.ts desktop/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist/desktop --out-extension:.js=.cjs",
-    "desktop:package": "node --use-system-ca desktop/package.mjs",
+    "desktop:package": "npm run build && node --use-system-ca desktop/package.mjs",
     "desktop:package:win": "npm run build && node --use-system-ca desktop/package.mjs --platform=win32 --arch=x64",
     "desktop:package:win:full": "npm run build && node --use-system-ca desktop/package.mjs --platform=win32 --arch=x64 --with-images",
     "desktop": "npm run build && node desktop/package.mjs --launch",
