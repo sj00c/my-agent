@@ -5,6 +5,8 @@ import type { ThreadBranch } from '../../shared/threads';
 import type { FormatKind } from './composer-format';
 import { EmojiPicker, ReactionBar, reactionLimits, type ReactionPrefsApi } from './EmojiReactions';
 import { Icon, type IconName } from './Icon';
+import { artifactContentUrl } from '../../shared/artifacts';
+import { isImageName } from '../../shared/attachments';
 import type { Locale, Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
@@ -182,9 +184,15 @@ export function ReferenceChips({ recipient, skill, onRemoveRecipient, onRemoveSk
 }
 
 export interface AttachmentRef { id: string; name: string; size: number; status: 'pending' | 'failed' | 'attached'; error?: string }
-export function AttachmentChips({ items, onRemove, onRetry, t }: { items: AttachmentRef[]; onRemove: (id: string) => void; onRetry: (id: string) => void; t: Translate }) {
+/** Pictures show as thumbnails once uploaded (as they will in the sent message); other files as chips. */
+export function AttachmentChips({ items, sessionId, onRemove, onRetry, t }: { items: AttachmentRef[]; sessionId?: string; onRemove: (id: string) => void; onRetry: (id: string) => void; t: Translate }) {
   if (!items.length) return null;
-  return <ul className="attachment-chips" aria-label={t('다음 메시지에 첨부할 파일', 'Files attached to the next message')}>{items.map(item => <li key={item.id} className={`attachment-chip ${item.status}`} title={item.error || item.name}>
+  return <ul className="attachment-chips" aria-label={t('다음 메시지에 첨부할 파일', 'Files attached to the next message')}>{items.map(item => item.status === 'attached' && sessionId && isImageName(item.name)
+    ? <li key={item.id} className="attachment-thumb" title={item.name}>
+      <img src={artifactContentUrl(sessionId, item.name)} alt={item.name} />
+      <button type="button" onClick={() => onRemove(item.id)} aria-label={`${item.name}: ${t('첨부 목록에서 제거', 'Remove from attachments')}`} title={t('메시지 참조에서 제거 (업로드된 파일은 작업 공간에 남습니다)', 'Remove reference (the uploaded file stays in the workspace)')}><Icon name="close" size={12} /></button>
+    </li>
+    : <li key={item.id} className={`attachment-chip ${item.status}`} title={item.error || item.name}>
     <Icon name={item.status === 'pending' ? 'loading' : item.status === 'failed' ? 'warning' : 'file'} size={14} />
     <span className="attachment-name">{item.name}</span>
     <small>{item.status === 'pending' ? t('업로드 중', 'Uploading') : item.status === 'failed' ? item.error || t('실패', 'Failed') : `${Math.max(1, Math.round(item.size / 1024)).toLocaleString()} KB`}</small>

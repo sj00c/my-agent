@@ -9,7 +9,9 @@ import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 import { BotAvatar } from './BotAvatar';
 import { Icon } from './Icon';
 import InlineTool, { hiddenTool } from './InlineTool';
+import MessageAttachments from './MessageAttachments';
 import MessageMarkdown from './MessageMarkdown';
+import { splitAttachments, withAttachments } from '../../shared/attachments';
 import type { ChatMessage, ToolActivity } from './session-state';
 import { useShellPreferences, type Translate } from './shell-locale';
 import { api, errorMessage, useSession } from './use-session';
@@ -501,7 +503,7 @@ export default function DesktopPanel() {
         });
         uploadedCaptures.current.add(key);
       }
-      const text = [submitted, attached.length ? `Attached files (uploaded to the workspace root):\n${attached.map(capture => `- \`${capture.name}\``).join('\n')}` : ''].filter(Boolean).join('\n\n');
+      const text = withAttachments(submitted, attached.map(capture => capture.name));
       const result = await api<{ turnId: string; queued: boolean }>(`/api/sessions/${encodeURIComponent(id)}/messages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, mode: 'queue' }),
       });
@@ -731,7 +733,11 @@ export default function DesktopPanel() {
                   <span className="sr-only">{entry.message.role === 'user' ? t('나', 'You') : entry.message.role === 'error' ? t('실행 오류', 'Execution error') : name}</span>
                   {entry.message.role === 'assistant'
                     ? <MessageMarkdown className="message-content markdown" text={entry.message.text} sessionId={id} streaming={entry.message.key === streamingKey} t={t} />
-                    : <div className="message-content message-text">{entry.message.text}</div>}
+                    : (() => {
+                      const sent = splitAttachments(entry.message.text);
+                      if (!sent.names.length || !id) return <div className="message-content message-text">{entry.message.text}</div>;
+                      return <><MessageAttachments sessionId={id} names={sent.names} />{sent.text.trim() && <div className="message-content message-text">{sent.text}</div>}</>;
+                    })()}
                 </div>
               </article>)}
             {approvals.requests.length > 0 && id && <div className="dp-approvals" aria-label={t('승인 대기', 'Pending approvals')}>

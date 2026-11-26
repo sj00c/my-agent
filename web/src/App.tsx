@@ -28,6 +28,8 @@ import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, Inlin
 import { ConnectorChatCards } from './ConnectorsPanel';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
 import { useReactionPrefs } from './EmojiReactions';
+import MessageAttachments from './MessageAttachments';
+import { messagePreviewText, splitAttachments, withAttachments } from '../../shared/attachments';
 import MessageMarkdown from './MessageMarkdown';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
 import { Onboarding, onboardingPending } from './Onboarding';
@@ -54,12 +56,6 @@ function isFailedSend(value: unknown): value is FailedSend {
 }
 function isStoredAttachment(value: unknown): value is AttachmentRef & { sessionId: string } {
   return Boolean(value && typeof value === 'object' && 'id' in value && 'sessionId' in value && 'name' in value && 'status' in value && value.status === 'attached' && typeof value.name === 'string' && typeof value.sessionId === 'string');
-}
-/** Attachments are referenced explicitly at the end of the prompt, so a leading /skill command still applies. */
-function withAttachments(text: string, names: string[]): string {
-  if (!names.length) return text;
-  const block = `Attached files (uploaded to the workspace root):\n${names.map(name => `- \`${name}\``).join('\n')}`;
-  return text.trim() ? `${text}\n\n${block}` : block;
 }
 /** Never overwrite: pick `name (2).ext`, `name (3).ext`, … against existing and in-flight names. */
 function uniqueName(name: string, taken: Set<string>): string {
@@ -995,9 +991,16 @@ export default function App() {
                     {entry.value.role === 'user' && entry.value.source && <span className="message-source">{sourceLabel(entry.value.source, t)}</span>}
                     <div className="message-meta sr-only"><span>{entry.value.role === 'user' ? entry.value.source ? sourceLabel(entry.value.source, t) : t('나', 'You') : entry.value.role === 'error' ? t('실행 오류', 'Execution error') : botName || providerName}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></div>
                     {(() => {
-                      const content = entry.value.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={entry.value.text} sessionId={selectedId} onArtifact={openArtifact} streaming={entry.value.key === streamingKey} t={t} /> : <div className="message-content message-text">{entry.value.text}</div>;
+                      const sent = entry.value.role === 'user' ? splitAttachments(entry.value.text) : undefined;
+                      const content = entry.value.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={entry.value.text} sessionId={selectedId} onArtifact={openArtifact} streaming={entry.value.key === streamingKey} t={t} />
+                        : sent?.names.length && selectedId ? <>
+                          <MessageAttachments sessionId={selectedId} names={sent.names} onOpen={openArtifact} />
+                          {sent.text.trim() && <div className="message-content message-text">{sent.text}</div>}
+                        </>
+                        : <div className="message-content message-text">{entry.value.text}</div>;
                       if (!selectedId || entry.value.role === 'error') return content;
-                      return <MessageActions sessionId={selectedId} eventId={entry.value.order} text={entry.value.text} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} prefs={reactionPrefs} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: entry.value.text }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: entry.value.text, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} onChange={conversationFeatures.refresh} t={t} />;
+                      const shown = entry.value.role === 'user' ? messagePreviewText(entry.value.text) : entry.value.text;
+                      return <MessageActions sessionId={selectedId} eventId={entry.value.order} text={shown} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} prefs={reactionPrefs} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} onChange={conversationFeatures.refresh} t={t} />;
                     })()}
                   </div>
                 </article>;
@@ -1018,7 +1021,7 @@ export default function App() {
           {selectedId && <QueueStatus key={selectedId} sessionId={selectedId} revision={queueRevision} t={t} />}
           {reply && <div className="composer-reference"><Icon name="arrow-bend-up-left" size={14} /><span>{t('답장', 'Reply')}: {reply.text.slice(0, 160)}</span><button className="sand-icon-button" onClick={() => setReply(null)} aria-label={t('답장 취소', 'Cancel reply')}><Icon name="close" size={14} /></button></div>}
           <ReferenceChips recipient={recipient ? sessions.find(item => item.id === recipient)?.profile.label || sessions.find(item => item.id === recipient)?.title || recipient : undefined} skill={skillReference} onRemoveRecipient={() => setRecipient(null)} onRemoveSkill={() => setDraft(draft.replace(/^\s*\/[a-z][a-z0-9-]*\s?/, ''))} t={t} />
-          <AttachmentChips items={sessionAttachments} onRemove={removeAttachment} onRetry={retryAttachment} t={t} />
+          <AttachmentChips items={sessionAttachments} sessionId={selectedId ?? undefined} onRemove={removeAttachment} onRetry={retryAttachment} t={t} />
           {voiceOpen && selectedId && <section className="composer-voice"><button className="sand-icon-button" onClick={() => setVoiceOpen(false)} aria-label={t('음성 패널 닫기', 'Close voice panel')}><Icon name="close" size={14} /></button><VoicePanel key={selectedId} sessionId={selectedId} onDictation={text => setDrafts(current => ({ ...current, [selectedId]: [current[selectedId], text].filter(Boolean).join(' ') }))} /></section>}
           {operationError && <div className="notice danger composer-notice" role="alert"><Icon name="error" size={14} /><p>{operationError}</p><button className="sand-icon-button" aria-label={t('오류 메시지 닫기', 'Dismiss error')} onClick={() => setOperationError('')}><Icon name="close" size={14} /></button></div>}
           {uploadNotice && <div className="upload-notice" role="status"><Icon name="check" size={14} /><span>{uploadNotice}</span><button className="sand-icon-button" aria-label={t('알림 닫기', 'Dismiss notice')} onClick={() => setUploadNotice('')}><Icon name="close" size={14} /></button></div>}
