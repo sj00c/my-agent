@@ -12,6 +12,7 @@ import { CodeBlock, korean } from './CodeBlock';
 import { MermaidDiagram } from './MermaidDiagram';
 import type { Translate } from './shell-locale';
 import './message-markdown.css';
+import { remarkInlineHtml } from './markdown-inline-html';
 
 /** Per-expression and per-message bounds: larger or excess math is shown as LaTeX source. */
 const mathSourceLimit = 4_000, mathNodeLimit = 300;
@@ -136,7 +137,7 @@ export default memo(function MessageMarkdown({ text, sessionId, onArtifact, stre
     },
   }), [sessionId, onArtifact, t]);
   // singleTilde off: Korean text uses "~" for ranges (2,600만~4,200만); only "~~text~~" is strikethrough.
-  const remarkPlugins = useMemo<Options['remarkPlugins']>(() => [[remarkGfm, { singleTilde: false }], remarkMath, [remarkBounds, { streaming }]], [streaming]);
+  const remarkPlugins = useMemo<Options['remarkPlugins']>(() => [[remarkGfm, { singleTilde: false }], remarkMath, remarkInlineHtml, [remarkBounds, { streaming }]], [streaming]);
   const source = normalizeMathDelimiters(text);
   const needsKatex = !rehypeKatex && mayContainMath(source);
   const [, setKatexLoaded] = useState(false);
