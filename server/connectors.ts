@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import type { Request } from 'express';
@@ -26,7 +27,7 @@ import { DELIVERABLE_REF } from '../shared/cabinet.js';
 import { appCacheDir, readWorkspaceFile } from './files.js';
 import {
   catalogRecipe, classifyConnectorTool, readPresetNotice, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
-  formatCommandLine, hostConnectorTemplates, isLoopbackUrl, presetAllows, toolPresets,
+  formatCommandLine, hostConnectorTemplates, templateToolAccess, isLoopbackUrl, presetAllows, toolPresets,
   type ConnectorAccount, type ConnectorCatalogStatus, type ConnectorChatCard, type ConnectorConnectResult, type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo,
   CONNECTOR_SCHEMA_BUDGET, type ConnectorUsage,
   type GitHubCliStatus, type McpConfigFile, type McpServerConfig, type ToolAccess, type ToolPreset,
@@ -566,7 +567,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         name: tool.name, description: tool.description, enabled: Boolean(tool.enabled), available: accounts.some(entry => entry.availableTools.includes(tool.name)),
         access: (tool.access || classifyConnectorTool({ name: tool.name })) as ToolAccess, ...(sessionId ? { sessionEnabled: allowed(item.id, sessionId, tool.name) } : {}),
       })),
-      accounts, instructions: item.instructions, catalogId: item.catalog_id || null, recipeId: item.recipe_id || null, owner: item.owner || null,
+      accounts, instructions: item.instructions, catalogId: item.catalog_id || null, recipeId: item.recipe_id || null, templateId: item.template_id || null, owner: item.owner || null,
       preset: (toolPresets as string[]).includes(item.preset) ? item.preset as ToolPreset : null,
       ...(item.read_notice ? { notice: readPresetNotice } : {}),
     };
@@ -719,7 +720,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     current(accountId, connection);
     connection.tools = [];
     const values = credentialsValues(connection.credentials, connection.secretValues);
-    const { preset, workspace_files: workspaceFiles } = row(connection.connectorId);
+    const { preset, workspace_files: workspaceFiles, template_id: templateId } = row(connection.connectorId);
     for (const discoveredTool of discovered) {
       const tool = sanitizeConnectorTool(discoveredTool, values);
       if (!tool) {
@@ -728,7 +729,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       }
       connection.tools.push(tool);
       // Workspace-file connectors only touch the calling bot's workspace, so a tool's output-path parameter decides read vs write.
-      const access = classifyConnectorTool(discoveredTool, workspaceFiles ? { writes: writesFiles(discoveredTool.inputSchema) } : undefined);
+      const access = templateToolAccess(templateId, tool.name) ?? classifyConnectorTool(discoveredTool, workspaceFiles ? { writes: writesFiles(discoveredTool.inputSchema) } : undefined);
       // New tools follow the connector's permission preset. An existing switch is kept unless the tool's tier changed (a new
       // rule or a changed schema); then the preset decides again, so a tool never stays on under a tier its preset excludes.
       const hasPreset = (toolPresets as string[]).includes(preset);
@@ -913,6 +914,22 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     if (accountsOf(connectorId).some(entry => entry.label === name)) throw new FeatureError(409, '같은 이름의 계정이 이미 있습니다.');
     store.db.prepare('INSERT INTO feature_connector_accounts (id, connector_id, label, identity, position) VALUES (?, ?, ?, ?, ?)').run(id, connectorId, name, boundedText(identity, '계정 식별 정보', 200), count);
     return id;
+  }
+  /**
+   * A template that takes a folder (Obsidian vault) runs its pinned arguments plus one existing absolute folder,
+   * and each folder is connected once. `except` is the connector being edited.
+   */
+  function checkTemplateFolder(templateId: string, args: readonly string[], except = ''): void {
+    const template = hostConnectorTemplates.find(entry => entry.id === templateId);
+    if (!template?.folderArg) return;
+    const folder = args.at(-1) ?? '';
+    if (args.length !== template.args.length + 1 || template.args.some((arg, index) => args[index] !== arg) || !path.isAbsolute(folder)) {
+      throw new FeatureError(400, `${template.name}에는 ${template.folderArg.label}의 전체 경로가 필요합니다. ${template.folderArg.hint}`);
+    }
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new FeatureError(400, `${template.folderArg.label}를 찾을 수 없습니다: ${folder}`);
+    const same = (store.db.prepare('SELECT id, name, command FROM feature_connectors WHERE template_id = ? AND id != ?').all(templateId, except) as { id: string; name: string; command: string }[])
+      .find(row => { try { return path.resolve(String((JSON.parse(row.command) as string[]).at(-1))) === path.resolve(folder); } catch { return false; } });
+    if (same) throw new FeatureError(409, `이 ${template.folderArg.label}는 이미 "${same.name}"으로 연결되어 있습니다.`);
   }
   function insert(spec: ConnectorSpec, owner = '', scope: { secretOwner?: string; botOnly?: boolean } = {}): string {
     const id = randomUUID();
@@ -1222,6 +1239,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const body = req.body;
     const sessionId = session(body.sessionId);
     const spec = connectorSpec(body, { container: body.containerConsent === true, host: body.hostConsent === true });
+    checkTemplateFolder(spec.templateId ?? '', spec.command);
     const secretOwner = secretOwnerFor(spec.secretEnv, sessionId ? [sessionId] : []);
     const recipe = spec.catalogId && spec.recipeId ? catalogRecipe(spec.catalogId, spec.recipeId)?.recipe : undefined;
     const credentials = credentialInput(spec.auth, body, spec);
@@ -1245,6 +1263,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const body: Record<string, unknown> = { name: item.name, transport: item.transport, url: item.url, auth: item.auth, image: item.image, instructions: item.instructions, ...launch, ...req.body, catalogId: undefined };
     const sameContainer = body.transport === 'stdio' && item.transport === 'stdio' && body.image === item.image && JSON.stringify(body.command) === item.command;
     const spec = connectorSpec(body, { container: req.body.containerConsent === true || sameContainer, host: true });
+    checkTemplateFolder(item.template_id, spec.command, item.id);
     const target = localTarget(spec);
     if (target && target !== localTarget(before) && req.body.hostConsent !== true) throw new FeatureError(400, '이 Mac에서 실행하거나 로컬 주소로 연결하도록 바꾸려면 명시적으로 동의해야 합니다.');
     const secretOwner = secretOwnerFor(spec.secretEnv, [item.secret_owner, sessionId ?? ''].filter(Boolean));
@@ -1519,6 +1538,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           throw new FeatureError(400, `${template.name}에는 folder(${template.folderArg.label}의 전체 경로)가 필요합니다. ${template.folderArg.hint}${choices}`);
         }
         args = [...template.args, folder];
+        checkTemplateFolder(template.id, args);
       }
       const folderName = template.folderArg ? path.basename(String(args.at(-1))) : '';
       body = { name: input.name || (folderName ? `${template.name} · ${folderName}` : template.name), transport: 'host', auth: 'none', command: template.command, args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };

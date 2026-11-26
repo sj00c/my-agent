@@ -537,13 +537,36 @@ test('the kordoc template adds a pinned, workspace-confined connector for every 
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
 });
 
-test('the obsidian template needs an absolute vault folder and passes it as the last argument', async t => {
+test('obsidian connects one existing vault folder per connection: bot add, app add, duplicates and vault edits are checked', async t => {
   const f = await fixture(t);
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-vaults-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const work = path.join(root, 'work'), notes = path.join(root, 'notes');
+  await mkdir(work); await mkdir(notes);
   await assert.rejects(f.prepare('connectors_add', { template: 'obsidian' }), /folder\(볼트 폴더/);
   await assert.rejects(f.prepare('connectors_add', { template: 'obsidian', folder: 'Documents/vault' }), /전체 경로/);
-  const card = await f.prepare('connectors_add', { template: 'obsidian', folder: '/Users/kim/Documents/Obsidian/work' });
-  assert.deepEqual([card.input.name, card.input.commandLine, card.input.workspaceFiles, card.input.preset], ['Obsidian · work', 'npx -y @bitbonsai/mcpvault@0.18.4 /Users/kim/Documents/Obsidian/work', false, 'write']);
+  await assert.rejects(f.prepare('connectors_add', { template: 'obsidian', folder: path.join(root, 'gone') }), /찾을 수 없습니다/);
+  const card = await f.prepare('connectors_add', { template: 'obsidian', folder: work });
+  assert.deepEqual([card.input.name, card.input.commandLine, card.input.workspaceFiles, card.input.preset], ['Obsidian · work', `npx -y @bitbonsai/mcpvault@0.18.4 ${work}`, false, 'write']);
   assert.match(String(card.input.instructions), /search_notes/);
+  const template = hostConnectorTemplates.find(entry => entry.id === 'obsidian')!;
+  const add = (folder: string, args = [...template.args, folder]) => f.request('/api/connectors', 'POST', { name: 'Obsidian', transport: 'host', auth: 'none', command: template.command, args, templateId: 'obsidian', hostConsent: true });
+  assert.equal((await add(path.join(root, 'gone'))).status, 400);
+  assert.equal((await add(work, [...template.args, '--other', work])).status, 400, 'only the pinned arguments plus the vault');
+  const created = await add(work);
+  assert.equal(created.status, 201);
+  const info = JSON.parse(created.text) as ConnectorInfo;
+  assert.equal(info.templateId, 'obsidian');
+  assert.equal((await add(work + path.sep)).status, 409, 'the same vault is connected once');
+  await assert.rejects(f.prepare('connectors_add', { template: 'obsidian', folder: work }), /이미 "Obsidian"/);
+  const edit = (folder: string, hostConsent = true) => f.request(`/api/connectors/${info.id}/config`, 'PUT', { name: 'Obsidian · notes', args: [...template.args, folder], hostConsent });
+  assert.equal((await edit(path.join(root, 'gone'))).status, 400);
+  assert.equal((await edit(work)).status, 200, 'saving the same vault is not a duplicate of itself');
+  assert.equal((await edit(notes, false)).status, 400, 'running a different command needs consent again');
+  const moved = await edit(notes);
+  assert.equal(moved.status, 200);
+  assert.deepEqual((JSON.parse(moved.text) as ConnectorInfo).command.at(-1), notes);
+  assert.equal((await add(work)).status, 201, 'the old vault is free again');
 });
 
 /** HWP 5 bytes: an OLE compound file header plus the HWP FileHeader signature. */

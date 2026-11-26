@@ -374,7 +374,8 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
   const matches = connectorCatalog.filter(entry => (category === 'all' || entry.category === category) && (!needle || [entry.name, entry.publisher, entry.description, ...entry.keywords].some(text => text.toLowerCase().includes(needle))));
   const showGoogle = Boolean(onGoogle) && (category === 'all' || category === 'productivity' || category === 'communication') && (!needle || googleKeywords.some(word => word.startsWith(needle) || needle.includes(word)));
   const showObsidian = (category === 'all' || category === 'productivity') && (!needle || obsidianKeywords.some(word => word.startsWith(needle) || needle.includes(word)));
-  if (obsidian) return <ObsidianSetup sessionId={sessionId} busy={busy} act={act} onBack={() => setObsidian(false)} onDone={async () => { await onReload(); onInstalled(); }} />;
+  const obsidianConnected = connectors.filter(item => item.templateId === 'obsidian' && item.status === 'connected').length;
+  if (obsidian) return <ObsidianSetup connectors={connectors} sessionId={sessionId} busy={busy} act={act} onBack={() => setObsidian(false)} onDone={async () => { await onReload(); onInstalled(); }} />;
   const entry = connectorCatalog.find(item => item.id === selected);
   if (entry) return <ConnectCard key={entry.id} entry={entry} recipes={entry.recipes} connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={onReload} onBack={() => setSelected(null)} onFinish={onInstalled} />;
   const groups: [ConnectorCategory | 'results', ConnectorCatalogEntry[]][] = category === 'all' && !needle
@@ -402,7 +403,7 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
       <ul className="gk-provider-grid"><li><button type="button" className="gk-provider" onClick={() => setObsidian(true)} aria-label="Obsidian 볼트 연결">
         <span className="gk-tile connector-logo" style={{ background: '#7c3aed', color: '#fff' }} aria-hidden>O</span>
         <span className="gk-provider-text"><strong>Obsidian</strong><span>{obsidianTemplate.description}</span></span>
-        <span className="gk-pill" aria-hidden>연결</span>
+        <span className={`gk-pill${obsidianConnected ? ' added' : ''}`} aria-hidden>{obsidianConnected ? `볼트 ${obsidianConnected}개 연결됨 · 추가` : '연결'}</span>
       </button></li></ul>
     </section>}
     {groups.map(([group, entries]) => <section key={group} aria-label={group === 'results' ? '검색 결과' : connectorCategoryLabels[group]}>
@@ -422,34 +423,57 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
 const obsidianKeywords = ['obsidian', '옵시디언', 'vault', '볼트', 'note', '노트', 'markdown', '마크다운'];
 const obsidianTemplate = hostConnectorTemplates.find(template => template.id === 'obsidian')!;
 
-/** One connection per vault: the user picks a vault Obsidian already knows on this computer, or types its folder. */
-function ObsidianSetup({ sessionId, busy, act, onBack, onDone }: { sessionId?: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onBack(): void; onDone(): Promise<void> }) {
+/** The vault an Obsidian connection runs on: its last program argument. */
+function obsidianVaultOf(item: ConnectorInfo): string { return item.templateId === 'obsidian' ? item.command.at(-1) ?? '' : ''; }
+const sameFolder = (a: string, b: string) => a.replace(/[\\/]+$/, '') === b.replace(/[\\/]+$/, '');
+
+/**
+ * One connection per vault. The user picks a vault Obsidian already knows on this computer or types its folder;
+ * nothing is added until they confirm. With `target`, the same form moves an existing connection to another vault.
+ */
+function ObsidianSetup({ connectors, target, sessionId, busy, act, onBack, onDone }: { connectors: ConnectorInfo[]; target?: ConnectorInfo; sessionId?: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onBack(): void; onDone(): Promise<void> | void }) {
   const [vaults, setVaults] = useState<{ path: string; name: string }[] | null>(null);
-  const [folder, setFolder] = useState('');
+  const current = target ? obsidianVaultOf(target) : '';
+  const [folder, setFolder] = useState(current);
   const [consent, setConsent] = useState(false);
+  const taken = (vault: string) => connectors.find(item => item.id !== target?.id && item.templateId === 'obsidian' && sameFolder(obsidianVaultOf(item), vault));
   useEffect(() => {
     let disposed = false;
-    void request<{ vaults: { path: string; name: string }[] }>('/api/connectors/obsidian-vaults').then(data => { if (!disposed) { setVaults(data.vaults); setFolder(current => current || data.vaults[0]?.path || ''); } }).catch(() => { if (!disposed) setVaults([]); });
+    void request<{ vaults: { path: string; name: string }[] }>('/api/connectors/obsidian-vaults').then(data => {
+      if (disposed) return;
+      setVaults(data.vaults);
+      setFolder(value => value || data.vaults.find(vault => !taken(vault.path))?.path || '');
+    }).catch(() => { if (!disposed) setVaults([]); });
     return () => { disposed = true; };
   }, []);
-  const template = obsidianTemplate, name = folder.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
-  return <form className="connector-catalog" onSubmit={event => { event.preventDefault(); void act(async () => {
-    await request('/api/connectors', 'POST', {
-      name: `${template.name} · ${name}`, transport: 'host', auth: 'none', command: template.command, args: [...template.args, folder.trim()],
-      workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions, preset: template.preset, hostConsent: consent, sessionId,
-    });
+  const template = obsidianTemplate, trimmed = folder.trim(), name = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const duplicate = trimmed ? taken(trimmed) : undefined, unchanged = Boolean(target) && sameFolder(trimmed, current);
+  return <form className={target ? 'connector-more' : 'connector-catalog'} onSubmit={event => { event.preventDefault(); void act(async () => {
+    const args = [...template.args, trimmed];
+    const saved = target
+      ? await request<ConnectorInfo>(`/api/connectors/${target.id}/config`, 'PUT', { name: `${template.name} · ${name}`, args, hostConsent: consent, sessionId })
+      : await request<ConnectorInfo>('/api/connectors', 'POST', {
+        name: `${template.name} · ${name}`, transport: 'host', auth: 'none', command: template.command, args,
+        workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions, preset: template.preset, hostConsent: consent, sessionId,
+      });
+    await request(`/api/connectors/${saved.id}/connect`, 'POST', {});
   }).then(async ok => { if (ok) await onDone(); }); }}>
-    <button type="button" className="link-button connector-back" onClick={onBack}><Icon name="chevron-left" size={14} />앱 목록</button>
-    <h3>Obsidian</h3>
-    <p className="connector-help">{template.description} 볼트를 하나 고르면 그 볼트만 연결됩니다. 다른 볼트도 쓰려면 한 번 더 추가하세요.</p>
+    <button type="button" className="link-button connector-back" onClick={onBack}><Icon name="chevron-left" size={14} />{target ? '닫기' : '앱 목록'}</button>
+    {!target && <><h3>Obsidian</h3><p className="connector-help">{template.description} 볼트를 하나 고르면 그 볼트만 연결됩니다. 다른 볼트도 쓰려면 한 번 더 추가하세요.</p></>}
+    {target && <p className="connector-help">이 연결이 다룰 볼트를 바꿉니다. 지금: <code>{current}</code></p>}
     {vaults === null ? <p className="connector-help">이 컴퓨터의 볼트를 찾는 중…</p> : vaults.length > 0 && <fieldset className="connector-fields"><legend>이 컴퓨터의 Obsidian 볼트</legend>
-      {vaults.map(vault => <label className="connector-check" key={vault.path}><input type="radio" name="obsidian-vault" checked={folder === vault.path} onChange={() => setFolder(vault.path)} /><span><strong>{vault.name}</strong> <small>{vault.path}</small></span></label>)}
+      {vaults.map(vault => { const other = taken(vault.path); return <label className="connector-check" key={vault.path}>
+        <input type="radio" name={`obsidian-vault-${target?.id ?? 'new'}`} disabled={Boolean(other)} checked={sameFolder(trimmed, vault.path)} onChange={() => setFolder(vault.path)} />
+        <span><strong>{vault.name}</strong> <small>{vault.path}{other ? ` · "${other.name}"으로 연결됨` : ''}</small></span>
+      </label>; })}
     </fieldset>}
+    {vaults !== null && !vaults.length && <p className="connector-help">이 컴퓨터의 Obsidian에서 연 볼트를 찾지 못했습니다. 볼트 폴더 경로를 직접 넣으세요.</p>}
     <label>{template.folderArg!.label}<input required value={folder} onChange={event => setFolder(event.target.value)} placeholder="/Users/이름/Documents/Obsidian/내볼트" spellCheck={false} /></label>
     <small>{template.folderArg!.hint}</small>
+    {duplicate && <p className="connector-help">이 볼트는 이미 "{duplicate.name}"으로 연결되어 있습니다.</p>}
     <p className="connector-note"><Icon name="warning" size={14} />npm의 {template.args.find(arg => arg.startsWith('@'))}를 이 컴퓨터에서 내 권한으로 실행해 볼트 파일을 직접 읽고 씁니다. Obsidian 앱은 켜 두지 않아도 됩니다. 노트 지우기·옮기기 도구는 꺼진 채로 시작합니다.</p>
     <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />이 프로그램을 이 컴퓨터에서 내 권한으로 실행하는 것에 동의합니다.</label>
-    <button disabled={busy || !name} type="submit">볼트 연결</button>
+    <button disabled={busy || !name || Boolean(duplicate) || unchanged} type="submit">{target ? '볼트 바꾸기' : '볼트 연결'}</button>
   </form>;
 }
 
@@ -536,11 +560,10 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
     <p className="connector-help">서비스 운영자가 제공한 MCP 주소를 입력하거나, 이 Mac에서 실행할 MCP 서버 명령을 입력하세요. 저장한 뒤 설치됨 탭에서 연결합니다. 채팅에서 봇에게 "○○ MCP 추가해줘"라고 요청해도 됩니다.</p>
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="내 업무 계정" /></label>
     <label>전송 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
-    {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
+    {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.filter(template => !template.folderArg).map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
       setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions, templateId: template.id });
-      setHost({ ...emptyHostDraft, command: template.command, args: [...template.args, ...(template.folderArg ? [''] : [])].join('\n'), workspaceFiles: template.workspaceFiles });
+      setHost({ ...emptyHostDraft, command: template.command, args: template.args.join('\n'), workspaceFiles: template.workspaceFiles });
     }}>{template.name} 채우기</button>)}</div>}
-    {transport === 'host' && (() => { const folder = hostConnectorTemplates.find(template => template.id === extras?.templateId)?.folderArg; return folder && <small>프로그램 인수 마지막 줄에 {folder.label} 경로를 넣으세요. {folder.hint}</small>; })()}
     {transport === 'stdio' ? <ContainerFields image={image} command={command} consent={consent} onImage={setImage} onCommand={setCommand} onConsent={setConsent} />
       : transport === 'host' ? <HostFields draft={host} sessionId={sessionId} onChange={setHost} /> : <>
       <label>MCP 서비스 URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://your-service.example/mcp 또는 http://127.0.0.1:포트/mcp" /></label>
@@ -682,6 +705,7 @@ function AddAccount({ item, callbackUrl, busy, act, onDone }: { item: ConnectorI
 function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, busy, act, onReload }: { item: ConnectorInfo; connectors: ConnectorInfo[]; scope: 'global' | 'bot'; sessionId?: string; callbackUrl: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void> }) {
   const [panel, setPanel] = useState<'none' | 'permissions' | 'add' | 'more'>('none');
   const [editing, setEditing] = useState(false);
+  const [vault, setVault] = useState(false);
   const entry = catalogEntryFor(item);
   const recipe = entry?.recipes.find(candidate => candidate.id === item.recipeId);
   const current = presetOf(item);
@@ -734,10 +758,12 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
         {entry && <><dt>공식 문서</dt><dd><a href={entry.docsUrl} target="_blank" rel="noopener noreferrer">{entry.docsUrl}</a></dd></>}
       </dl></details>
       <div className="connector-actions">
-        <button type="button" disabled={busy} onClick={() => setEditing(!editing)}>설정 편집</button>
+        {item.templateId === 'obsidian' && <button type="button" disabled={busy} aria-expanded={vault} onClick={() => { setVault(!vault); setEditing(false); }}>볼트 바꾸기</button>}
+        <button type="button" disabled={busy} onClick={() => { setEditing(!editing); setVault(false); }}>설정 편집</button>
         <a className="connector-button" href={`/api/connectors/export?id=${encodeURIComponent(item.id)}`} download={`${item.name}.mcp.json`}>내보내기</a>
         <button type="button" disabled={busy || Boolean(item.owner)} title={item.owner ? '플러그인 패키지에서 제거하세요.' : undefined} onClick={() => { if (window.confirm(`${item.name} 연결과 모든 계정의 저장된 로그인 정보를 삭제할까요?`)) void act(() => request(`/api/connectors/${item.id}`, 'DELETE')); }}>제거</button>
       </div>
+      {vault && <ObsidianSetup connectors={connectors} target={item} sessionId={sessionId} busy={busy} act={act} onBack={() => setVault(false)} onDone={() => setVault(false)} />}
       {editing && <ConfigEditor item={item} sessionId={sessionId} busy={busy} act={act} onDone={() => setEditing(false)} />}
     </div>}
     {connected === 0 && item.accounts.length > 1 && <small className="connector-help">계정 {item.accounts.length}개 중 연결된 계정이 없습니다.</small>}

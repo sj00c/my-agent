@@ -2,10 +2,10 @@
 export type ToolAccess = 'read' | 'write' | 'full';
 export type ToolPreset = ToolAccess;
 export const toolPresets: ToolPreset[] = ['read', 'write', 'full'];
-export const toolPresetLabels: Record<ToolPreset, string> = { read: '읽기만', write: '읽기 + 작성(댓글·이슈)', full: '전체' };
+export const toolPresetLabels: Record<ToolPreset, string> = { read: '읽기만', write: '읽기 + 작성', full: '전체' };
 export const toolPresetDescriptions: Record<ToolPreset, string> = {
   read: '조회·검색·미리보기만 합니다. 기존 파일은 바꾸지 않고 새 결과 파일(미리보기 등)만 만들 수 있습니다.',
-  write: '조회에 더해 댓글·이슈처럼 되돌리기 쉬운 작성만 합니다. 병합·삭제·푸시·저장소 생성·포크는 꺼집니다.',
+  write: '조회에 더해 댓글·이슈·노트처럼 되돌리기 쉬운 작성만 합니다. 삭제·옮기기·병합·푸시·저장소 생성·포크는 꺼집니다.',
   full: '서비스가 제공하는 모든 도구를 켭니다. 병합·삭제 같은 위험한 작업도 포함됩니다.',
 };
 /** Shown once on connectors already set to `read` when the meaning of `read` changed. */
@@ -137,6 +137,8 @@ export interface ConnectorInfo {
   instructions: string;
   catalogId: string | null;
   recipeId: string | null;
+  /** Ready-made host connector it was added from (`kordoc`, `obsidian`), else null. */
+  templateId: string | null;
   /** `plugin:<packageId>` when a plugin package owns this connector. */
   owner: string | null;
   /** Permission preset last applied to the tool switches; null when tools were set individually or never preset. */
@@ -330,6 +332,8 @@ export interface HostConnectorTemplate {
   instructions: string;
   /** The server takes one folder on this computer as its last argument (e.g. an Obsidian vault). */
   folderArg?: { label: string; hint: string };
+  /** Tiers for tools the name rules misjudge (e.g. a read-only link lookup, or a rename that should stay off under `write`). */
+  toolAccess?: Record<string, ToolAccess>;
 }
 export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   id: 'kordoc', name: 'kordoc', docsUrl: 'https://github.com/chrisryugj/kordoc',
@@ -340,9 +344,15 @@ export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   id: 'obsidian', name: 'Obsidian', docsUrl: 'https://github.com/bitbonsai/mcpvault',
   description: 'Obsidian 볼트(Markdown 노트 폴더)의 노트를 찾고 읽고 쓰고, 태그·프런트매터·위키 링크를 다룹니다(MIT, npm @bitbonsai/mcpvault 0.18.4). 볼트 파일을 직접 다루므로 Obsidian 앱이 꺼져 있어도 됩니다. 볼트 하나에 연결 하나입니다.',
   command: 'npx', args: ['-y', '@bitbonsai/mcpvault@0.18.4'], workspaceFiles: false, preset: 'write',
+  toolAccess: { wiki_link: 'read', manage_tags: 'write', update_frontmatter: 'write', move_note: 'full', move_file: 'full', delete_note: 'full' },
   folderArg: { label: '볼트 폴더', hint: 'Obsidian에서 볼트 관리 › 볼트 폴더의 전체 경로(예: /Users/이름/Documents/Obsidian/내볼트, C:\\Users\\이름\\Documents\\내볼트)' },
-  instructions: '사용자의 Obsidian 볼트입니다. 노트를 찾을 때는 search_notes(본문·제목), 폴더는 list_directory, 읽기는 read_note·read_multiple_notes(긴 노트는 get_note_outline 뒤 read_note_lines)를 씁니다. 새 노트는 write_note, 부분 수정은 patch_note, 속성은 update_frontmatter·manage_tags로 합니다. 노트 사이 연결은 [[노트 이름]] 위키 링크로 씁니다. 지우기(delete_note)와 옮기기는 사용자가 요청할 때만 합니다.',
+  instructions: '사용자의 Obsidian 볼트입니다. 노트를 찾을 때는 search_notes(본문·제목), 폴더는 list_directory, 읽기는 read_note·read_multiple_notes(긴 노트는 get_note_outline 뒤 read_note_lines)를 씁니다. 새 노트는 write_note, 부분 수정은 patch_note, 속성은 update_frontmatter·manage_tags로 합니다. 노트 사이 연결은 [[노트 이름]] 위키 링크로 씁니다. 지우기(delete_note)·옮기기·이름 바꾸기(move_note, move_file)는 기본으로 꺼져 있고, 켜져 있어도 사용자가 요청할 때만 합니다.',
 }];
+/** A template's own tier for a tool, when the name rules would misjudge it. */
+export function templateToolAccess(templateId: string, toolName: string): ToolAccess | undefined {
+  const overrides = hostConnectorTemplates.find(entry => entry.id === templateId)?.toolAccess;
+  return overrides && Object.hasOwn(overrides, toolName) ? overrides[toolName] : undefined;
+}
 
 /** Documented `mcpServers` interchange format (Claude Code `.mcp.json` / Claude Desktop style). Never contains credentials. */
 export interface McpServerConfig {
