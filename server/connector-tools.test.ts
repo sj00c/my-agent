@@ -542,7 +542,7 @@ test('the obsidian template needs an absolute vault folder and passes it as the 
   await assert.rejects(f.prepare('connectors_add', { template: 'obsidian' }), /folder\(볼트 폴더/);
   await assert.rejects(f.prepare('connectors_add', { template: 'obsidian', folder: 'Documents/vault' }), /전체 경로/);
   const card = await f.prepare('connectors_add', { template: 'obsidian', folder: '/Users/kim/Documents/Obsidian/work' });
-  assert.deepEqual([card.input.commandLine, card.input.workspaceFiles, card.input.preset], ['npx -y @bitbonsai/mcpvault@0.18.4 /Users/kim/Documents/Obsidian/work', false, 'write']);
+  assert.deepEqual([card.input.name, card.input.commandLine, card.input.workspaceFiles, card.input.preset], ['Obsidian · work', 'npx -y @bitbonsai/mcpvault@0.18.4 /Users/kim/Documents/Obsidian/work', false, 'write']);
   assert.match(String(card.input.instructions), /search_notes/);
 });
 

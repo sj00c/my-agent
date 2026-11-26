@@ -15,6 +15,7 @@ import { FeatureError, listedTool, requireSession, route, type FeatureContext, t
 import { z } from 'zod';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { ghCliStatus, ghCliToken } from './gh-cli.js';
+import { obsidianVaults } from './obsidian.js';
 import { deviceLogins, type DeviceLogins } from './device-login.js';
 import { maskToolText } from './approvals.js';
 import { HostProcessTransport, hostCommandInput, isSecretEnv, loginShellPath, resolveExecutable } from './host-mcp.js';
@@ -1162,6 +1163,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       res.status(kind === 'auth' || kind === 'cancelled' ? 400 : kind === 'timeout' ? 504 : 502).json({ error: message, kind });
     }
   }));
+  // Vaults are only listed for the user to pick from; nothing is connected until they choose one.
+  app.get('/api/connectors/obsidian-vaults', route((_req, res) => { res.json({ vaults: obsidianVaults() }); }));
   app.post('/api/connectors/:id/notice', route((req, res) => {
     const item = row(String(req.params.id));
     store.db.prepare('UPDATE feature_connectors SET read_notice = 0 WHERE id = ?').run(item.id);
@@ -1510,10 +1513,15 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       let args = template.args;
       if (template.folderArg) {
         const folder = typeof input.folder === 'string' ? input.folder.trim() : '';
-        if (!folder || !path.isAbsolute(folder)) throw new FeatureError(400, `${template.name}에는 folder(${template.folderArg.label}의 전체 경로)가 필요합니다. ${template.folderArg.hint}`);
+        if (!folder || !path.isAbsolute(folder)) {
+          const known = template.id === 'obsidian' ? obsidianVaults() : [];
+          const choices = known.length ? ` 이 컴퓨터의 Obsidian이 아는 볼트: ${known.map(vault => vault.path).join(', ')}. 어느 볼트인지 사용자에게 물어보세요.` : '';
+          throw new FeatureError(400, `${template.name}에는 folder(${template.folderArg.label}의 전체 경로)가 필요합니다. ${template.folderArg.hint}${choices}`);
+        }
         args = [...template.args, folder];
       }
-      body = { name: input.name || template.name, transport: 'host', auth: 'none', command: template.command, args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
+      const folderName = template.folderArg ? path.basename(String(args.at(-1))) : '';
+      body = { name: input.name || (folderName ? `${template.name} · ${folderName}` : template.name), transport: 'host', auth: 'none', command: template.command, args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
       preset = template.preset;
     } else if (input.transport === 'host') {
       body = { name: input.name, transport: 'host', auth: 'none', command: input.command, args: input.args, env: input.env, secretEnv: input.secretEnv, cwd: input.cwd, workspaceFiles: input.workspaceFiles };
