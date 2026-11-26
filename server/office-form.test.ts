@@ -164,6 +164,41 @@ test('an HWP that Hancom reports as damaged is refused; emptying a cell never pr
   await assert.rejects(f.run('office_inspect', { path: 'damaged.hwp' }), /Hancom reports this file as damaged/);
 });
 
+/** Puts a blank 16pt spacer paragraph above the 기관명 paragraph of the HWP fixture, as forms often pad a cell. */
+const ADD_SPACER = String.raw`
+import sys
+sys.path.insert(0, sys.argv[1])
+import hwp5_patch as H
+src, out = sys.argv[2], sys.argv[3]
+cont = H._Container(src)
+recs = cont.sections[0]
+i = next(k for k, r in enumerate(recs) if r.tag == H._PARA_TEXT and r.data.decode("utf-16le").startswith("기관명")) - 1
+hdr = bytearray(recs[i].data)
+hdr[0:4] = (1).to_bytes(4, "little")
+hdr[4:8] = bytes(4)
+hdr[12:18] = (1).to_bytes(2, "little") + bytes(4)
+spacer = [H._Rec(H._PARA_HEADER, recs[i].level, bytes(hdr)), H._Rec(H._PARA_CHAR_SHAPE, recs[i].level + 1, (0).to_bytes(4, "little") + (5).to_bytes(4, "little"))]
+lst = max(k for k in range(i) if recs[k].tag == 72 and recs[k].level == recs[i].level)
+lh = bytearray(recs[lst].data)
+lh[0:2] = (int.from_bytes(lh[0:2], "little") + 1).to_bytes(2, "little")
+recs = recs[:lst] + [H._Rec(72, recs[lst].level, bytes(lh))] + recs[lst + 1:i] + spacer + recs[i:]
+cont.write(out, {"BodyText/Section0": cont.encode_stream(b"".join(H._encode(r.tag, r.level, r.data) for r in recs))})
+`;
+
+test('setting a cell keeps the style of its written text, not of a blank spacer line above it', { skip }, async t => {
+  const f = await fixture(t);
+  py(ADD_SPACER, path.join(import.meta.dirname, 'office-form'), path.join(f.root, 'form.hwp'), path.join(f.root, 'spaced.hwp'));
+  await f.receive('spaced.hwp');
+  const slots = json(await f.run('office_inspect', { path: 'spaced.hwp' })).slots as (Slot & { font: { sizePt: number } })[];
+  const agency = slots.find(slot => /^t\d+\.r\d+\.c\d+$/.test(slot.id) && slot.text.includes('기관명'))!;
+  assert.equal(slots.find(slot => slot.id === `${agency.id}.p0`)?.font.sizePt, 16, 'the fixture cell opens with a 16pt spacer');
+  const filled = json(await f.run('office_fill', { path: 'spaced.hwp', edits: [{ op: 'set', id: agency.id, text: '한국과학기술연구원\n정책실' }] })) as { applied: { font: { sizePt: number } }[]; deliverable: { ref: string } };
+  assert.equal(filled.applied[0]!.font.sizePt, 10);
+  const after = (json(await f.run('office_inspect', { path: filled.deliverable.ref })).slots as (Slot & { font: { sizePt: number } })[])
+    .filter(slot => slot.id.startsWith(`${agency.id}.p`));
+  assert.deepEqual(after.map(slot => [slot.text, slot.font.sizePt]), [['한국과학기술연구원', 10], ['정책실', 10]]);
+});
+
 test('a presentation form gains slides cloned from its own slides; its last slide is never deleted', { skip }, async t => {
   const f = await fixture(t);
   const slots = json(await f.run('office_inspect', { path: 'form.pptx' })).slots as Slot[];

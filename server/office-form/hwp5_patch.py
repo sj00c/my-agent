@@ -1606,11 +1606,15 @@ class _Editor:
             return self._styled(self._applied(ident, "set", lines, obj.para, obj.para.cell), st)
         if isinstance(obj, (_Cell, _Caption)):
             paras = [q for q in obj.lst.paras if not q.deleted]
-            first = paras[0]
+            # The new text takes the style of the cell's first written paragraph, not of a blank spacer line above it
+            # (forms often open a cell with a tiny empty paragraph for padding).
+            first = next((q for q in paras if q.display().strip()), paras[0])
             self._refuse_checks(ident, paras)
             head, rest = self._split_lines(first, lines)
             st = self._set_tokens(first, head, plain=plain)
-            for q in paras[1:]:
+            for q in paras:
+                if q is first:
+                    continue
                 if q.has_ext(None):
                     # keep images/tables/fields of other paragraphs; only their text goes
                     self._set_tokens(q, "")
