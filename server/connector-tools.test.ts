@@ -537,6 +537,15 @@ test('the kordoc template adds a pinned, workspace-confined connector for every 
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
 });
 
+test('the obsidian template needs an absolute vault folder and passes it as the last argument', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.prepare('connectors_add', { template: 'obsidian' }), /folder\(볼트 폴더/);
+  await assert.rejects(f.prepare('connectors_add', { template: 'obsidian', folder: 'Documents/vault' }), /전체 경로/);
+  const card = await f.prepare('connectors_add', { template: 'obsidian', folder: '/Users/kim/Documents/Obsidian/work' });
+  assert.deepEqual([card.input.commandLine, card.input.workspaceFiles, card.input.preset], ['npx -y @bitbonsai/mcpvault@0.18.4 /Users/kim/Documents/Obsidian/work', false, 'write']);
+  assert.match(String(card.input.instructions), /search_notes/);
+});
+
 /** HWP 5 bytes: an OLE compound file header plus the HWP FileHeader signature. */
 const HWP5 = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504), Buffer.from('HWP Document File')]);
 

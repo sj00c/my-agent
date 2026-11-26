@@ -493,8 +493,9 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
     <label>전송 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
     {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
       setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions, templateId: template.id });
-      setHost({ ...emptyHostDraft, command: template.command, args: template.args.join('\n'), workspaceFiles: template.workspaceFiles });
+      setHost({ ...emptyHostDraft, command: template.command, args: [...template.args, ...(template.folderArg ? [''] : [])].join('\n'), workspaceFiles: template.workspaceFiles });
     }}>{template.name} 채우기</button>)}</div>}
+    {transport === 'host' && (() => { const folder = hostConnectorTemplates.find(template => template.id === extras?.templateId)?.folderArg; return folder && <small>프로그램 인수 마지막 줄에 {folder.label} 경로를 넣으세요. {folder.hint}</small>; })()}
     {transport === 'stdio' ? <ContainerFields image={image} command={command} consent={consent} onImage={setImage} onCommand={setCommand} onConsent={setConsent} />
       : transport === 'host' ? <HostFields draft={host} sessionId={sessionId} onChange={setHost} /> : <>
       <label>MCP 서비스 URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://your-service.example/mcp 또는 http://127.0.0.1:포트/mcp" /></label>

@@ -328,12 +328,20 @@ export interface HostConnectorTemplate {
   workspaceFiles: boolean;
   preset: ToolPreset;
   instructions: string;
+  /** The server takes one folder on this computer as its last argument (e.g. an Obsidian vault). */
+  folderArg?: { label: string; hint: string };
 }
 export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   id: 'kordoc', name: 'kordoc', docsUrl: 'https://github.com/chrisryugj/kordoc',
   description: 'HWP·HWPX·PDF·Office 문서를 Markdown으로 읽고, 양식을 채우고(patch_document), 새 HWPX를 쓰고, 비교·검수·미리보기 렌더링을 합니다(MIT, npm kordoc 4.24.56). 봇 작업 폴더의 파일만 다룹니다.',
   command: 'npx', args: ['-y', 'kordoc@4.24.56', 'mcp'], workspaceFiles: true, preset: 'write',
   instructions: '한글(HWP·HWPX)·PDF·Office 문서 읽기·양식 채우기·작성·렌더·검수·비교에 씁니다. 파일 경로는 /workspace/... 로 주세요. 양식 채우기: parse_document(keep_layout_tables: true)로 읽고, 맨 위 "[포맷: …]" 줄을 뺀 뒤 표 칸·문구를 고쳐 patch_document로 저장합니다(끝 빈 칸은 keep_trailing_empty_cols: true). 결과는 out/ 같은 폴더에 저장하세요: 받은 원본이나 서류함 결과물(deliverable:<id>)에서 patch_document로 만든 .hwp/.hwpx는 자동으로 서류함 결과물이 되고 돌려주는 deliverable:<id> 참조로 보냅니다. HWP에 문단을 더하거나 지우면 kordoc은 .rewrite.hwpx 대체본을 내는데, 한글에서 표가 늘어나 쪽 수가 몇 배가 되므로 결과물로 쓰지 마세요: .hwp에 문단을 더할 때는 office_fill을 쓰세요. 채운 뒤에는 render_document로 쪽 수가 원본과 같은지 확인하세요(좁은 칸에 긴 값을 넣으면 줄이 늘어 쪽이 넘어갈 수 있습니다).',
+}, {
+  id: 'obsidian', name: 'Obsidian', docsUrl: 'https://github.com/bitbonsai/mcpvault',
+  description: 'Obsidian 볼트(Markdown 노트 폴더)의 노트를 찾고 읽고 쓰고, 태그·프런트매터·위키 링크를 다룹니다(MIT, npm @bitbonsai/mcpvault 0.18.4). 볼트 파일을 직접 다루므로 Obsidian 앱이 꺼져 있어도 됩니다. 볼트 하나에 연결 하나입니다.',
+  command: 'npx', args: ['-y', '@bitbonsai/mcpvault@0.18.4'], workspaceFiles: false, preset: 'write',
+  folderArg: { label: '볼트 폴더', hint: 'Obsidian에서 볼트 관리 › 볼트 폴더의 전체 경로(예: /Users/이름/Documents/Obsidian/내볼트, C:\\Users\\이름\\Documents\\내볼트)' },
+  instructions: '사용자의 Obsidian 볼트입니다. 노트를 찾을 때는 search_notes(본문·제목), 폴더는 list_directory, 읽기는 read_note·read_multiple_notes(긴 노트는 get_note_outline 뒤 read_note_lines)를 씁니다. 새 노트는 write_note, 부분 수정은 patch_note, 속성은 update_frontmatter·manage_tags로 합니다. 노트 사이 연결은 [[노트 이름]] 위키 링크로 씁니다. 지우기(delete_note)와 옮기기는 사용자가 요청할 때만 합니다.',
 }];
 
 /** Documented `mcpServers` interchange format (Claude Code `.mcp.json` / Claude Desktop style). Never contains credentials. */

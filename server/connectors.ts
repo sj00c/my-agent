@@ -1507,7 +1507,13 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       const template = hostConnectorTemplates.find(entry => entry.id === input.template);
       if (!template) throw new FeatureError(400, `알 수 없는 template입니다. ${hostConnectorTemplates.map(entry => entry.id).join(', ')} 중 하나를 쓰세요.`);
       // A template fixes what runs (pinned version) and its file confinement; the approval card shows it like any host command.
-      body = { name: input.name || template.name, transport: 'host', auth: 'none', command: template.command, args: template.args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
+      let args = template.args;
+      if (template.folderArg) {
+        const folder = typeof input.folder === 'string' ? input.folder.trim() : '';
+        if (!folder || !path.isAbsolute(folder)) throw new FeatureError(400, `${template.name}에는 folder(${template.folderArg.label}의 전체 경로)가 필요합니다. ${template.folderArg.hint}`);
+        args = [...template.args, folder];
+      }
+      body = { name: input.name || template.name, transport: 'host', auth: 'none', command: template.command, args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
       preset = template.preset;
     } else if (input.transport === 'host') {
       body = { name: input.name, transport: 'host', auth: 'none', command: input.command, args: input.args, env: input.env, secretEnv: input.secretEnv, cwd: input.cwd, workspaceFiles: input.workspaceFiles };
@@ -1616,6 +1622,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       cwd: { type: 'string', description: 'Absolute working folder; default is a private folder' }, instructions: { type: 'string', maxLength: connectorInstructionLimit },
       workspaceFiles: { type: 'boolean', description: 'host: file-path arguments must be in the calling bot\'s workspace (/workspace/... or relative); files are staged per call and results copied back' },
       template: { type: 'string', enum: hostConnectorTemplates.map(entry => entry.id), description: 'Ready-made server on this Mac with a pinned version and settings' },
+      folder: { type: 'string', description: 'template obsidian: absolute path of the vault folder' },
       preset: { type: 'string', enum: toolPresets, description: 'Tool switches by risk: read, write (read + writes), full' },
       scope: { type: 'string', enum: ['bot', 'all'], default: 'bot' },
     } },
