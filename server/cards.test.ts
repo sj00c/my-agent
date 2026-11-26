@@ -15,6 +15,8 @@ import type { SecureFillKind } from './computer.js';
 
 const NUMBER = '4111111111111111';
 const CVC = '737';
+/** A secret printed as a value, not digits that happen to sit inside an id or timestamp (e.g. `…05:37:12.737Z`). */
+const shows = (text: string, secret: string) => new RegExp(`(?<![0-9A-Za-z])${secret}(?![0-9A-Za-z])`).test(text);
 
 class MemoryVault implements SecretStorage {
   readonly values = new Map<string, unknown>();
@@ -74,7 +76,7 @@ test('card numbers and security codes never leave secure storage through API or 
   f.review(() => ({ approved: true, input: {} }));
   const tool = await f.call('list_payment_cards', {});
   for (const output of [created.text, listed.text, tool]) {
-    assert.ok(!output.includes(NUMBER) && !output.includes(CVC) && !output.includes('411111'), 'raw card data leaked');
+    assert.ok(!shows(output, NUMBER) && !shows(output, CVC) && !output.includes('411111'), 'raw card data leaked');
     assert.match(output, /•••• 1111/);
   }
   const card = JSON.parse(created.text).card;
@@ -102,10 +104,10 @@ test('card fill resolves secure values only after approval and only for the exac
   assert.equal(f.fills[0]!.origin, 'https://shop.example.com');
   assert.equal(f.fills[0]!.fields.find(field => field.kind === 'cc-number')?.value, NUMBER);
   assert.equal(f.fills[0]!.fields.find(field => field.kind === 'cc-csc')?.value, CVC);
-  assert.ok(!result.includes(NUMBER) && !result.includes(CVC));
+  assert.ok(!shows(result, NUMBER) && !shows(result, CVC));
   assert.match(result, /cc-number/);
   const uses = await f.request(`/api/cards/uses?sessionId=${f.bot.id}`);
-  assert.ok(!uses.text.includes(NUMBER) && !uses.text.includes(CVC));
+  assert.ok(!shows(uses.text, NUMBER) && !shows(uses.text, CVC));
   assert.match(uses.text, /shop\.example\.com/);
 });
 
