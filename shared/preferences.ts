@@ -82,3 +82,8 @@ export interface LocalUpdateStatus {
   checkedAt?: string; message: string; restartRequired: boolean;
   git?: DevChannel;
 }
+/** A new commit on the followed origin branch whose CI passed and that this checkout can fast-forward to. A stale local build alone is not one. */
+export function upstreamUpdate(status: LocalUpdateStatus | null | undefined): boolean {
+  const git = status?.git;
+  return status?.state === 'available' && !!git?.following && git.behind > 0 && !git.blocked && git.ci === 'success' && !!git.target;
+}

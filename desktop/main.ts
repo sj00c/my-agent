@@ -12,7 +12,7 @@ import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
 import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
-import { defaultPreferences, resolveTimezone, shortcutKey, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
+import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
@@ -294,9 +294,8 @@ async function notifyUpdate(): Promise<void> {
   const response = await fetch(`${origin}/api/preferences/update/status`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) return;
   const status = await response.json() as LocalUpdateStatus;
-  const git = status.git;
-  if (status.state !== 'available' || !git?.following || !git.behind || git.blocked || git.ci !== 'success' || !git.target || git.target.sha === notifiedUpdate) return;
-  notifiedUpdate = git.target.sha;
+  if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
+  notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
   showNotification(preferences.locale === 'ko' ? '업데이트가 있어요. Restart to update를 누르세요.' : 'Update available. Press Restart to update.', () => { mainWindow?.show(); mainWindow?.focus(); });
 }

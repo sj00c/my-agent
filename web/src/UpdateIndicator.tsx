@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { LocalUpdateStatus } from '../../shared/preferences';
+import { upstreamUpdate, type LocalUpdateStatus } from '../../shared/preferences';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
 import { api, errorMessage } from './use-session';
 
-/** Whether the header shows the button: something can be installed, is being installed, or failed and can be retried. */
+/** Whether the header shows the button: a checked new upstream commit, or an update that is being installed or failed and can be retried. */
 export function updateShown(status: LocalUpdateStatus | null): boolean {
   if (!status) return false;
   if (status.state === 'ready' || status.state === 'building' || status.state === 'failed') return true;
-  return status.state === 'available' && !status.git?.blocked;
+  return upstreamUpdate(status);
 }
 
 /**
- * One header button, shown only when there is an update: pressing it pulls (fast-forward), builds and restarts into the new
+ * One header button, absent until a check finds a new upstream commit: pressing it pulls (fast-forward), builds and restarts into the new
  * build, waiting for busy bots. What changed lives in the followed branch's history on GitHub, not here.
  */
 export function UpdateIndicator() {
