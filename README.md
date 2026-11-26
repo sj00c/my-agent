@@ -165,7 +165,7 @@ npm run desktop:package:win:full
 
 이후 업데이트는 앱 안에서 합니다. 이 PC에서 만든 앱은 만든 폴더(`source.json`)를 기억해서, 머리글 업데이트 아이콘이 CI를 통과한 커밋을 받아(`gh` 없이 git의 GitHub 로그인 사용) 빌드하고 앱 폴더를 다시 만듭니다. **재시작하여 업데이트**를 누르면 앱이 종료된 뒤 새 폴더로 바뀌고 다시 켜집니다. `package-lock.json`이 바뀌면 `npm ci`도 함께 하고, 고정된 Python 패키지가 그대로면 번들 Python과 불러온 봇 이미지는 다시 만들지 않고 옮겨 씁니다. 실패하면 이전 앱으로 되돌려 켜고 `%APPDATA%\My-bot\data\desktop\update.log`에 이유를 남깁니다. 봇 이미지(Dockerfile)가 바뀐 업데이트는 `npm run desktop:package:win:full`을 직접 실행합니다.
 
-- 처음 실행하면 Docker Desktop 시작, 봇 이미지 불러오기, Claude Code 설치를 앱이 자동으로 진행합니다.
+- 처음 실행하면 Docker Desktop 시작과 봇 이미지 불러오기를 앱이 자동으로 진행합니다. Claude·ChatGPT 로그인(구독 OAuth)은 앱에 들어 있는 공식 Claude Code·Codex CLI로 하므로 따로 설치할 것이 없습니다(설치돼 있으면 그것을 씁니다).
 - 이후 Claude 또는 ChatGPT 계정으로 로그인합니다.
 
 다른 PC에 배포할 때는 `dist\native\My-bot-win32-x64` 폴더를 복사해 `My-bot.exe`를 실행합니다. 받는 PC에는 Git, Node.js, Python이 필요 없습니다. 대신 그 PC에는 소스가 없으므로 앱 안 업데이트가 되지 않고, 새 폴더로 바꿔 줘야 합니다. WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › 한 번에 준비로 설치합니다(관리자 확인 1회, 재부팅 1회).
@@ -345,7 +345,7 @@ npm run desktop:package:win:full
 
 Later updates happen in the app. An app packaged on this PC remembers its checkout (`source.json`): the header update icon pulls commits that passed CI (through git's own GitHub sign-in, no `gh` needed), builds them and repackages the app folder. **Restart to update** quits the app, swaps in the new folder and starts it again. A changed `package-lock.json` also runs `npm ci`; the bundled Python (when its pins are unchanged) and the loaded bot images are carried over instead of rebuilt. A failed swap restores and starts the previous app and writes the reason to `%APPDATA%\My-bot\data\desktop\update.log`. After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` yourself.
 
-- On first start the app starts Docker Desktop, loads the bot images and installs Claude Code by itself (Claude Code through winget; without winget the setup item links Anthropic's installer).
+- On first start the app starts Docker Desktop and loads the bot images by itself. Claude and ChatGPT sign-in (subscription OAuth) uses the official Claude Code and Codex CLIs bundled with the app, so nothing else needs installing (an installed CLI is used first).
 - Then sign in with a Claude or ChatGPT account.
 
 To deploy to another PC, copy the `dist\native\My-bot-win32-x64` folder and run `My-bot.exe`; that PC needs no Git, Node.js or Python, but having no checkout it cannot update in the app: replace the folder instead. Without WSL or Docker Desktop, install them from Settings › 준비 상태 › 한 번에 준비 in the app (one administrator prompt, one restart).

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { AuthError, AuthManager, authorizationUrl, completedClaudeToken, credentialRedactor, parseCodexCredential } from './auth.js';
+import { AuthError, AuthManager, authorizationUrl, bundledAgentCli, completedClaudeToken, credentialRedactor, findAgentCli, parseCodexCredential } from './auth.js';
 import type { CredentialStore } from './windows-credentials.js';
 
 const access = 'test-only-access-credential-not-valid';
@@ -160,4 +160,19 @@ test('Windows keeps the Claude token in Credential Manager scoped to the data ro
   const linux = new AuthManager(root, () => false, () => [], { platform: 'linux', instanceKey: root });
   assert.match((await linux.status('claude')).message, /macOS 또는 Windows/);
   await linux.close();
+});
+
+test('a fresh PC logs in with the CLIs the agent SDKs ship when neither claude nor codex is installed', async t => {
+  const previous = process.env.PATH;
+  const empty = await mkdtemp(path.join(tmpdir(), 'my-bot-no-cli-'));
+  t.after(async () => { process.env.PATH = previous; await rm(empty, { recursive: true, force: true }); });
+  process.env.PATH = empty;
+  for (const name of ['claude', 'codex']) {
+    const found = await findAgentCli(name, process.platform);
+    assert.ok(found, `${name} falls back to the SDK-shipped CLI`);
+    assert.equal(found, bundledAgentCli(name, process.platform, process.arch));
+    assert.ok((await stat(found!)).isFile());
+  }
+  assert.equal(bundledAgentCli('codex', 'aix' as NodeJS.Platform, 'ppc64'), undefined, 'an unsupported platform has none');
+  assert.equal(bundledAgentCli('gemini', process.platform, process.arch), undefined);
 });

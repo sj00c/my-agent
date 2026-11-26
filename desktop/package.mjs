@@ -198,6 +198,12 @@ async function packageWindows(arch) {
     await rm(path.join(appDirectory, 'package-lock.json'));
     // Declaration-only packages pulled in by dependencies (→ @types/node, …) are never loaded at run time.
     await rm(path.join(appDirectory, 'node_modules', '@types'), { recursive: true, force: true });
+    // The agent SDKs are here only for the login CLIs they ship (server/auth.ts); the bots run inside Docker. Codex's
+    // code-mode helper is never used by `codex login`.
+    const codexTarget = { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' }[arch];
+    await rm(path.join(appDirectory, 'node_modules', '@openai', `codex-win32-${arch}`, 'vendor', codexTarget, 'bin', 'codex-code-mode-host.exe'), { force: true });
+    await access(path.join(appDirectory, 'node_modules', '@anthropic-ai', `claude-agent-sdk-win32-${arch}`, 'claude.exe'));
+    await access(path.join(appDirectory, 'node_modules', '@openai', `codex-win32-${arch}`, 'vendor', codexTarget, 'bin', 'codex.exe'));
     if (dependencies.koffi) await access(path.join(appDirectory, 'node_modules', '@koromix', `koffi-win32-${arch}`));
     // An in-app update (--installed=<running resources/app>) reuses the installed Python when its pins are unchanged.
     const installed = option('installed');
@@ -451,6 +457,8 @@ function serverDependencies(source, metadata) {
     [new RegExp(`\\bimport\\(\\s*"${specifier}"\\s*\\)`, 'g'), false],
     [new RegExp(`\\brequire\\(\\s*"${specifier}"\\s*\\)`, 'g'), false],
     [new RegExp(`\\(import\\.meta\\.url\\)\\(\\s*"${specifier}"\\s*\\)`, 'g'), false],
+    // import.meta.resolve locates a package's files without loading it (server/auth.ts: the SDK-shipped login CLIs).
+    [new RegExp(`\\bimport\\.meta\\.resolve\\(\\s*"${specifier}"\\s*\\)`, 'g'), false],
   ];
   for (const [pattern, required] of patterns) {
     for (const [, imported] of source.matchAll(pattern)) {

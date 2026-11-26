@@ -3,6 +3,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { access, chmod, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -156,13 +157,45 @@ function childExit(child: ChildProcessWithoutNullStreams, collect: (chunk: strin
 }
 
 /** The official `claude` / `codex` CLI the login flow runs: PATH on macOS/Linux, PATH + installer folders on Windows. */
-export async function findAgentCli(name: string, platform: NodeJS.Platform): Promise<string | undefined> {
-  if (platform === 'win32') return findWindowsExecutable(name, process.env);
+/**
+ * The official CLI for a login: an installed one on PATH first, else the one the agent SDKs ship (the Claude Agent SDK
+ * and the Codex SDK each carry the full CLI binary for this platform), so a fresh PC logs in without installing either.
+ */
+export async function findAgentCli(name: string, platform: NodeJS.Platform, arch: string = process.arch): Promise<string | undefined> {
+  if (platform === 'win32') return findWindowsExecutable(name, process.env) ?? bundledAgentCli(name, platform, arch);
   for (const directory of (process.env.PATH || '/usr/bin:/bin').split(path.delimiter)) {
     if (!directory || !path.isAbsolute(directory)) continue;
     const candidate = path.join(directory, name);
     try { await access(candidate, constants.X_OK); if (statSync(candidate).isFile()) return candidate; } catch { /* Try the next PATH entry. */ }
   }
+  return bundledAgentCli(name, platform, arch);
+}
+
+/** Codex platform packages are keyed by Rust target triple (as in @openai/codex-sdk's own lookup). */
+const CODEX_TARGETS: Record<string, string> = {
+  'darwin-arm64': 'aarch64-apple-darwin', 'darwin-x64': 'x86_64-apple-darwin',
+  'win32-x64': 'x86_64-pc-windows-msvc', 'win32-arm64': 'aarch64-pc-windows-msvc',
+  'linux-x64': 'x86_64-unknown-linux-musl', 'linux-arm64': 'aarch64-unknown-linux-musl',
+};
+
+/** The CLI binary inside the installed agent SDK for this platform, or undefined when it is not installed. */
+export function bundledAgentCli(name: string, platform: NodeJS.Platform, arch: string): string | undefined {
+  const exe = platform === 'win32' ? '.exe' : '';
+  try {
+    if (name === 'claude') {
+      const sdk = createRequire(import.meta.resolve('@anthropic-ai/claude-agent-sdk'));
+      const file = path.join(path.dirname(sdk.resolve(`@anthropic-ai/claude-agent-sdk-${platform}-${arch}/package.json`)), `claude${exe}`);
+      return statSync(file).isFile() ? file : undefined;
+    }
+    if (name === 'codex') {
+      const target = CODEX_TARGETS[`${platform}-${arch}`];
+      if (!target) return undefined;
+      const codex = createRequire(createRequire(import.meta.resolve('@openai/codex-sdk')).resolve('@openai/codex/package.json'));
+      const file = path.join(path.dirname(codex.resolve(`@openai/codex-${platform}-${arch}/package.json`)), 'vendor', target, 'bin', `codex${exe}`);
+      return statSync(file).isFile() ? file : undefined;
+    }
+  } catch { /* The SDK or its platform package is not installed. */ }
+  return undefined;
 }
 
 async function privateDirectory(directory: string): Promise<void> {
