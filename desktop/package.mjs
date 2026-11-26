@@ -13,13 +13,27 @@ import { createGzip } from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The self-signed certificate My-bot is sealed with on this Mac (login keychain; codesign needs no trust for it). */
+/** The self-signed certificate My-bot is sealed with on this Mac; codesign needs no trust for it. */
 const SIGNING_NAME = 'My-bot Local Signing';
+/**
+ * A keychain of its own holds only that key. Its password guards nothing secret and lets the build unlock it and allow
+ * codesign on the key without the login-keychain prompt (a hidden prompt stalls the build).
+ */
+const SIGNING_KEYCHAIN = path.join(homedir(), 'Library/Keychains/my-bot-signing.keychain-db');
+const SIGNING_PASSWORD = 'my-bot-signing';
 
-/** SIGNING_NAME, created once in the login keychain (openssl key + certificate with the codeSigning usage). */
+/** [keychain, identity] for codesign: SIGNING_NAME in SIGNING_KEYCHAIN, both created once (openssl key + certificate). */
 async function signingIdentity() {
-  const listed = execFileSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' });
-  if (listed.includes(`"${SIGNING_NAME}"`)) return SIGNING_NAME;
+  const security = (...args) => execFileSync('/usr/bin/security', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try { await access(SIGNING_KEYCHAIN); } catch {
+    security('create-keychain', '-p', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
+    security('set-keychain-settings', SIGNING_KEYCHAIN); // never locks itself
+  }
+  security('unlock-keychain', '-p', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
+  // codesign looks identities up only in the search list, even with --keychain.
+  const searched = [...security('list-keychains', '-d', 'user').matchAll(/"([^"]+)"/g)].map(match => match[1]);
+  if (!searched.includes(SIGNING_KEYCHAIN)) security('list-keychains', '-d', 'user', '-s', ...searched, SIGNING_KEYCHAIN);
+  if (security('find-identity', '-p', 'codesigning', SIGNING_KEYCHAIN).includes(`"${SIGNING_NAME}"`)) return [SIGNING_KEYCHAIN, SIGNING_NAME];
   const dir = await mkdtemp(path.join(tmpdir(), 'mybot-signing-'));
   try {
     const config = path.join(dir, 'cert.cnf');
@@ -32,9 +46,10 @@ async function signingIdentity() {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '7300', '-config', config], { stdio: 'pipe' });
     // SHA1-3DES: the PKCS#12 encryption macOS `security import` reads; both LibreSSL (/usr/bin) and OpenSSL 3+ accept it.
     execFileSync('openssl', ['pkcs12', '-export', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1', '-inkey', key, '-in', cert, '-out', bundle, '-passout', 'pass:mybot', '-name', SIGNING_NAME], { stdio: 'pipe' });
-    execFileSync('/usr/bin/security', ['import', bundle, '-k', path.join(homedir(), 'Library/Keychains/login.keychain-db'), '-P', 'mybot', '-T', '/usr/bin/codesign'], { stdio: 'pipe' });
-    console.log(`Created the code signing certificate "${SIGNING_NAME}" in the login keychain; grant Screen Recording to My-bot once more after this build.`);
-    return SIGNING_NAME;
+    security('import', bundle, '-k', SIGNING_KEYCHAIN, '-P', 'mybot', '-T', '/usr/bin/codesign');
+    security('set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
+    console.log(`Created the code signing certificate "${SIGNING_NAME}" in ${SIGNING_KEYCHAIN}; grant Screen Recording to My-bot once more after this build.`);
+    return [SIGNING_KEYCHAIN, SIGNING_NAME];
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -177,7 +192,8 @@ if (targetPlatform === 'win32') {
     // UserNotifications delivery and permission state require a signed bundle. A local signing certificate keeps the
     // designated requirement (identifier + certificate) the same across builds, so Screen Recording and other privacy
     // grants survive a rebuild; an ad-hoc seal pins them to one build's cdhash and silently voids them on the next.
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', await signingIdentity(), bundle], { stdio: 'pipe' });
+    const [keychain, identity] = await signingIdentity();
+    execFileSync('/usr/bin/codesign', ['--force', '--keychain', keychain, '--sign', identity, bundle], { stdio: 'pipe', timeout: 120_000 });
     args = [];
     console.log(`My-bot app: ${bundle}`);
   } finally {
