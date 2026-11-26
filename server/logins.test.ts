@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type Browser } from 'puppeteer-core';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult } from './feature-context.js';
 import { fillLoginPage, installWebLogins, type LoginFillRequest } from './logins.js';
@@ -30,7 +30,7 @@ class MemoryVault implements SecretStorage {
 async function listen(app: express.Express) {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => { const closed = Promise.withResolvers<void>(); server.close(error => error ? closed.reject(error) : closed.resolve()); return closed.promise; } };
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => { const closed = Promise.withResolvers<void>(); server.close(error => error ? closed.reject(error) : closed.resolve()); server.closeAllConnections(); return closed.promise; } };
 }
 
 async function fixture(t: TestContext) {
@@ -169,19 +169,28 @@ const pages: Record<string, string> = {
   none: `<p>로그인 입력란이 없는 페이지</p>`,
 };
 
-test('in-page login fill detects SSO fields, fires input events, tags the password and submits (local Chrome)', { skip: CHROME ? false : 'Chrome/Chromium not installed' }, async t => {
+test('in-page login fill detects SSO fields, fires input events, tags the password and submits (local Chrome)', { skip: CHROME ? false : 'Chrome/Chromium not installed', timeout: 120_000 }, async t => {
   const app = express();
   const posted: Record<string, string>[] = [];
   app.get('/page/:name', (req, res) => { res.type('html').send(`<!doctype html><meta charset="utf-8"><body>${pages[req.params.name] ?? ''}</body>`); });
   app.post('/submitted', express.urlencoded({ extended: false }), (req, res) => { posted.push({ ...req.body }); res.type('html').send('<p>done</p>'); });
   const server = await listen(app);
   const profile = await mkdtemp(path.join(tmpdir(), 'my-bot-login-chrome-'));
-  // Registered before launch: a failed launch must not leave the test server open (the runner would never exit).
-  t.after(async () => { await server.close(); await rm(profile, { recursive: true, force: true }); });
+  let browser: Browser | undefined;
+  // One cleanup, registered before launch, browser first: a hung Chrome keeps connections to the test server open, and a
+  // server waiting on them (or a close that never returns) would keep the runner from exiting until the CI job times out.
+  t.after(async () => {
+    if (browser) {
+      const chrome = browser.process();
+      await Promise.race([browser.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 5_000))]);
+      chrome?.kill('SIGKILL');
+    }
+    await server.close();
+    await rm(profile, { recursive: true, force: true });
+  });
   // Linux CI runners (Ubuntu 24 AppArmor) refuse Chrome's user-namespace sandbox; this only loads loopback test pages.
   const sandbox = process.platform === 'linux' ? ['--no-sandbox'] : [];
-  const browser = await puppeteer.launch({ executablePath: CHROME!, headless: true, userDataDir: profile, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions', ...sandbox] });
-  t.after(() => browser.close());
+  browser = await puppeteer.launch({ executablePath: CHROME!, headless: true, userDataDir: profile, protocolTimeout: 30_000, args: ['--no-first-run', '--no-default-browser-check', '--disable-extensions', ...sandbox] });
   const page = await browser.newPage();
   const origin = server.base;
   const values = (frame = page.mainFrame()) => frame.evaluate(new Function("return [...document.querySelectorAll('input')].map(el => [el.name || el.id, el.value]);") as () => [string, string][]);
