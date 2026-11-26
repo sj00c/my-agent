@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions } from './feature-context.js';
-import { doorayApiForTenant, fileApiLocation, installDooray, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
+import { doorayApiForTenant, fileApiLocation, installDooray, MAIL_BOT_TITLE, parseDoorayJson, type DoorayOptions, type DoorayService } from './dooray.js';
 import type { DoorayWebInit } from './dooray-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
@@ -309,6 +309,35 @@ test('token goes only to Keychain and never into SQLite, status, errors or tool 
   assert.equal((await f.request('/api/dooray/account', 'DELETE')).status, 200);
   assert.equal(f.vault.values.has('dooray-token'), false);
   assert.equal(f.sqlite(), JSON.stringify([[], [], []]));
+});
+
+test('mail gets its own pinned bot when mail alerts have none, once, and a bot the user chose stays', async t => {
+  const f = await fixture(t, { mailBot: true });
+  // The roster's table (installed by the product feature in the app).
+  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, position INTEGER)');
+  const mailBots = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
+  const account = () => ({ ...f.store.db.prepare('SELECT route_session_id AS route, mail_route_session_id AS mail FROM dooray_account').get() }) as { route: string | null; mail: string | null };
+  await f.connect();
+  const [bot] = mailBots();
+  assert.ok(bot, 'connecting with mail alerts on (the default) makes the mail bot');
+  assert.deepEqual(account(), { route: null, mail: bot.id }, 'only mail goes to it; tasks and messenger wait for a bot the user picks');
+  assert.deepEqual({ ...f.store.db.prepare('SELECT pinned, hidden, position FROM product_profiles WHERE session_id = ?').get(bot.id) }, { pinned: 1, hidden: 0, position: null });
+  await f.restart(); await new Promise(resolve => setImmediate(resolve));
+  await f.connect();
+  assert.equal(mailBots().length, 1, 'restarts and reconnecting never make a second one');
+  // Mail on the general bot by choice: turning mail off and on, a restart or reconnecting leaves it there.
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { routeSessionId: f.bot.id, mailRouteSessionId: null })).status, 200);
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: false })).status, 200);
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: true, mailRouteSessionId: null })).status, 200);
+  await f.restart(); await new Promise(resolve => setImmediate(resolve));
+  await f.connect();
+  assert.deepEqual(account(), { route: f.bot.id, mail: null });
+  assert.equal(mailBots().length, 1);
+  // Turning mail back on without naming a bot gets the dedicated one again (its old one is reused only if still chosen).
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: false })).status, 200);
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: true })).status, 200);
+  assert.equal(mailBots().length, 2);
+  assert.equal(account().mail, mailBots().find(item => item.id !== bot.id)!.id);
 });
 
 test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped across restarts', async t => {

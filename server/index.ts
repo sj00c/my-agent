@@ -368,7 +368,7 @@ app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => 
 const approvals = installApprovals(context, { review: createActionReviewer(context, auth) });
 const bridge = createToolBridge(context);
 const connectors = installConnectors(context);
-const dooray = installDooray(context);
+const dooray = installDooray(context, { mailBot: true });
 const cabinet = installCabinet(context);
 // Goal checks run as independent, tool-less calls on the bot's own provider and model.
 const goals = installGoalGuard(context, {

@@ -12,6 +12,9 @@ import { withComputerPage } from './computer.js';
 import type { Page } from 'puppeteer-core';
 import { fillSavedLogin } from './logins.js';
 import { MAIL_RELATED_WORK } from './mail-turn.js';
+import { pinBot } from './product.js';
+
+export const MAIL_BOT_TITLE = '메일 비서';
 
 const TOKEN_KEY = 'dooray-token';
 /** Re-read this much before the cursor: list filters exclude both bounds to the second and clocks drift; dedupe absorbs the overlap. */
@@ -99,6 +102,8 @@ export function messageText(value: unknown): string {
 
 export interface DoorayOptions {
   vault?: SecretStorage; fetch?: typeof fetch; autoPoll?: boolean; now?: () => number;
+  /** Make and pin the dedicated mail bot when mail alerts have none (the app sets it; needs the roster's tables). */
+  mailBot?: boolean;
   /** Test seam for the browser-session web calls (dooray_mail_list / dooray_mail_read). */
   web?: <T>(sessionId: string, path: string, signal: AbortSignal, init?: DoorayWebInit) => Promise<T>;
   /** Test seam for binary downloads (mail attachments). */
@@ -207,6 +212,21 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   const resetCursors = (streams: Stream[]) => {
     for (const stream of streams) db.prepare(`UPDATE dooray_account SET ${stream}_cursor = NULL, ${stream}_floor = NULL, ${stream}_polled_at = NULL, ${stream}_error = NULL, ${stream}_delivered = 0 WHERE id = 1`).run();
     if (streams.includes('messenger')) db.prepare('DELETE FROM dooray_channels').run();
+  };
+  /**
+   * Mail goes to its own pinned bot: when mail alerts are on and no mail bot is chosen, one is made and pinned on top, so
+   * requests never need a chat opened by hand. `unrouted` only fills a mail stream that reaches no bot at all (startup,
+   * reconnecting): a mail stream the user left on the general Dooray bot stays there.
+   */
+  const ensureMailBot = (when: 'unrouted' | 'unassigned'): void => {
+    const row = accountRow();
+    if (!options.mailBot || closed || !row || !row.deliver_mail || row.mail_route_session_id && store.get(row.mail_route_session_id)) return;
+    if (when === 'unrouted' && row.route_session_id && store.get(row.route_session_id)) return;
+    const bot = store.create('claude', undefined, MAIL_BOT_TITLE).session;
+    pinBot(db, bot.id);
+    if (!targetOf(row, 'mail')) resetCursors(['mail']);
+    db.prepare('UPDATE dooray_account SET mail_route_session_id = ? WHERE id = 1').run(bot.id);
+    context.changed('product', bot.id);
   };
   const streamStatus = (row: AccountRow, stream: Stream): DoorayStreamStatus => {
     const enabled = !!targetOf(row, stream) && streamOn(row, stream);
@@ -676,6 +696,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       db.prepare("INSERT INTO dooray_account (id, base_url, web_url, tenant, member_id, name, email, organization_id, status, error, route_session_id, deliver_tasks, deliver_messenger, poll_minutes, connected_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, NULL, 1, 1, 3, ?)")
         .run(baseUrl, webUrl, tenant, me.id, name, email, me.defaultOrganization?.id ?? null, iso(now()));
     }
+    ensureMailBot(existing && existing.member_id === me.id ? 'unrouted' : 'unassigned');
     schedule(2000);
     context.changed('dooray');
     res.json(status());
@@ -723,6 +744,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       typeof messengerScope === 'string' ? messengerScope : row.messenger_scope,
       pollMinutes ?? row.poll_minutes, tenant === undefined ? row.tenant : tenant, webUrlOf(row.base_url, tenant === undefined ? row.tenant : tenant),
     );
+    // Turning mail on without naming its bot gets the dedicated one; naming one (or null: the general bot) is the user's choice.
+    if (deliverMail === true && !row.deliver_mail && mailRouteSessionId === undefined) ensureMailBot('unassigned');
     failures = 0;
     schedule(2000);
     context.changed('dooray');
@@ -764,6 +787,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       const flag = (value: unknown, current: number) => value === undefined ? current : Number(value);
       db.prepare('UPDATE dooray_account SET deliver_tasks = ?, deliver_messenger = ?, deliver_mail = ?, messenger_scope = ? WHERE id = 1')
         .run(flag(next.tasks, row.deliver_tasks), flag(next.messenger, row.deliver_messenger), flag(next.mail, row.deliver_mail), scope);
+      if (next.mail === true && !row.deliver_mail) ensureMailBot('unassigned');
       failures = 0; schedule(2000); context.changed('dooray');
       const saved = accountRow()!;
       return { content: [{ type: 'text', text: JSON.stringify({ tasks: !!saved.deliver_tasks, messenger: !!saved.deliver_messenger, mail: !!saved.deliver_mail, messengerScope: saved.messenger_scope }) }] };
@@ -781,7 +805,11 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     context.changed('dooray');
   };
   context.beforeDeleteSession.add(cleanup);
+  // After every feature is installed (the roster's tables come later in startup).
   schedule(5000);
+  const startup = setImmediate(() => {
+    try { ensureMailBot('unrouted'); schedule(5000); } catch (error) { console.error('Dooray mail bot setup failed', error); }
+  });
   return {
     poll,
     mailTurns(sessionId) {
@@ -805,6 +833,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       ].join('\n');
     },
     async close() {
+      clearImmediate(startup);
       closed = true; lifetime.abort();
       clearTimeout(timer); timer = undefined;
       for (const tool of [...tools, alertsTool]) if (context.tools.get(tool.name) === tool) context.tools.delete(tool.name);

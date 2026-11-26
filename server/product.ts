@@ -38,6 +38,12 @@ const isAvatarShape = (value: unknown): value is AvatarShape | '' => value === '
 const isAvatarColor = (value: unknown): value is AvatarColor | '' => value === '' || avatarColors.includes(value as AvatarColor);
 const toolText = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 
+/** Pins a bot to the top of the roster (the pinned group); its place there is the user's to change. */
+export function pinBot(db: FeatureContext['store']['db'], sessionId: string): void {
+  db.prepare('INSERT OR IGNORE INTO product_profiles(session_id) VALUES (?)').run(sessionId);
+  db.prepare('UPDATE product_profiles SET pinned=1,hidden=0,position=NULL WHERE session_id=?').run(sessionId);
+}
+
 export function installProduct(context: FeatureContext): FeatureService {
   const { app, store } = context;
   const db = store.db;
