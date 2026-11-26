@@ -13,6 +13,8 @@ export interface BotProfile {
   pinned: boolean; hidden: boolean; notifications: boolean; lastReadEvent: number; unreadCount: number;
   /** Manual order inside its roster group (drag and drop); null = not placed yet, shown first by recent activity. */
   position: number | null;
+  /** The bot mail requests go to: fixed above every other bot, not dragged, hidden or pinned like them. */
+  inbox: boolean;
 }
 /** Latest user/assistant message, clipped for the roster row. */
 /** `incoming`: a turn the user did not type (routine, mail, another bot); shown without the "You:" prefix. */

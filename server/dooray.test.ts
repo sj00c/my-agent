@@ -311,17 +311,17 @@ test('token goes only to Keychain and never into SQLite, status, errors or tool 
   assert.equal(f.sqlite(), JSON.stringify([[], [], []]));
 });
 
-test('mail gets its own pinned bot when mail alerts have none, once, and a bot the user chose stays', async t => {
+test('mail gets its own request bot when mail alerts have none, once, and a bot the user chose stays', async t => {
   const f = await fixture(t, { mailBot: true });
   // The roster's table (installed by the product feature in the app).
-  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, position INTEGER)');
+  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)');
   const mailBots = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
   const account = () => ({ ...f.store.db.prepare('SELECT route_session_id AS route, mail_route_session_id AS mail FROM dooray_account').get() }) as { route: string | null; mail: string | null };
   await f.connect();
   const [bot] = mailBots();
   assert.ok(bot, 'connecting with mail alerts on (the default) makes the mail bot');
   assert.deepEqual(account(), { route: null, mail: bot.id }, 'only mail goes to it; tasks and messenger wait for a bot the user picks');
-  assert.deepEqual({ ...f.store.db.prepare('SELECT pinned, hidden, position FROM product_profiles WHERE session_id = ?').get(bot.id) }, { pinned: 1, hidden: 0, position: null });
+  assert.deepEqual({ ...f.store.db.prepare('SELECT hidden, inbox FROM product_profiles WHERE session_id = ?').get(bot.id) }, { hidden: 0, inbox: 1 });
   await f.restart(); await new Promise(resolve => setImmediate(resolve));
   await f.connect();
   assert.equal(mailBots().length, 1, 'restarts and reconnecting never make a second one');
@@ -333,11 +333,11 @@ test('mail gets its own pinned bot when mail alerts have none, once, and a bot t
   await f.connect();
   assert.deepEqual(account(), { route: f.bot.id, mail: null });
   assert.equal(mailBots().length, 1);
-  // Turning mail back on without naming a bot gets the dedicated one again (its old one is reused only if still chosen).
+  // Turning mail back on without naming a bot sends it to the request bot again; it is never made twice.
   assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: false })).status, 200);
   assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: true })).status, 200);
-  assert.equal(mailBots().length, 2);
-  assert.equal(account().mail, mailBots().find(item => item.id !== bot.id)!.id);
+  assert.deepEqual(account(), { route: f.bot.id, mail: bot.id });
+  assert.equal(mailBots().length, 1);
 });
 
 test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped across restarts', async t => {

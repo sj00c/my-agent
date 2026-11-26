@@ -38,10 +38,16 @@ const isAvatarShape = (value: unknown): value is AvatarShape | '' => value === '
 const isAvatarColor = (value: unknown): value is AvatarColor | '' => value === '' || avatarColors.includes(value as AvatarColor);
 const toolText = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 
-/** Pins a bot to the top of the roster (the pinned group); its place there is the user's to change. */
-export function pinBot(db: FeatureContext['store']['db'], sessionId: string): void {
+/** The bot that holds mail requests (one at most), when it still exists. */
+export function inboxBot(db: FeatureContext['store']['db']): string | undefined {
+  const row = db.prepare('SELECT p.session_id AS id FROM product_profiles p JOIN sessions s ON s.id = p.session_id WHERE p.inbox = 1 LIMIT 1').get();
+  return row ? String(row.id) : undefined;
+}
+/** Makes a bot the one fixed mail-request bot at the top of the roster. */
+export function markInbox(db: FeatureContext['store']['db'], sessionId: string): void {
+  db.prepare('UPDATE product_profiles SET inbox = 0 WHERE inbox = 1').run();
   db.prepare('INSERT OR IGNORE INTO product_profiles(session_id) VALUES (?)').run(sessionId);
-  db.prepare('UPDATE product_profiles SET pinned=1,hidden=0,position=NULL WHERE session_id=?').run(sessionId);
+  db.prepare('UPDATE product_profiles SET inbox = 1, hidden = 0 WHERE session_id = ?').run(sessionId);
 }
 
 export function installProduct(context: FeatureContext): FeatureService {
@@ -80,6 +86,7 @@ export function installProduct(context: FeatureContext): FeatureService {
   if (!profileColumns.some(column => column.name === 'avatar_shape')) db.exec("ALTER TABLE product_profiles ADD COLUMN avatar_shape TEXT NOT NULL DEFAULT ''");
   if (!profileColumns.some(column => column.name === 'avatar_color')) db.exec("ALTER TABLE product_profiles ADD COLUMN avatar_color TEXT NOT NULL DEFAULT ''");
   if (!profileColumns.some(column => column.name === 'position')) db.exec('ALTER TABLE product_profiles ADD COLUMN position INTEGER');
+  if (!profileColumns.some(column => column.name === 'inbox')) db.exec('ALTER TABLE product_profiles ADD COLUMN inbox INTEGER NOT NULL DEFAULT 0');
   const changed = (id?: string) => context.changed('product', id);
   const sections = () => db.prepare('SELECT id,name,position FROM product_sections ORDER BY position,name').all() as unknown as BotSection[];
   function profile(id: string): BotProfile {
@@ -91,7 +98,7 @@ export function installProduct(context: FeatureContext): FeatureService {
     return { sessionId: id, label: String(row.label), avatar: String(row.avatar), color: String(row.color),
       avatarShape: isAvatarShape(row.avatar_shape) ? row.avatar_shape : '', avatarColor: isAvatarColor(row.avatar_color) ? row.avatar_color : '', sectionId: row.section_id as string | null,
       pinned: Boolean(row.pinned), hidden: Boolean(row.hidden), notifications: notification ? Boolean(notification.enabled) : true, lastReadEvent: Number(row.last_read_event), unreadCount: Number(unread.count),
-      position: row.position === null || row.position === undefined ? null : Number(row.position) };
+      position: row.position === null || row.position === undefined ? null : Number(row.position), inbox: Boolean(row.inbox) };
   }
   function updateProfile(id: string, input: Record<string, unknown>) {
     const current = profile(id);

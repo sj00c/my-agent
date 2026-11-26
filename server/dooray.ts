@@ -12,9 +12,9 @@ import { withComputerPage } from './computer.js';
 import type { Page } from 'puppeteer-core';
 import { fillSavedLogin } from './logins.js';
 import { MAIL_RELATED_WORK } from './mail-turn.js';
-import { pinBot } from './product.js';
+import { inboxBot, markInbox } from './product.js';
 
-export const MAIL_BOT_TITLE = '메일 비서';
+export const MAIL_BOT_TITLE = '받은 요청';
 
 const TOKEN_KEY = 'dooray-token';
 /** Re-read this much before the cursor: list filters exclude both bounds to the second and clocks drift; dedupe absorbs the overlap. */
@@ -214,19 +214,19 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (streams.includes('messenger')) db.prepare('DELETE FROM dooray_channels').run();
   };
   /**
-   * Mail goes to its own pinned bot: when mail alerts are on and no mail bot is chosen, one is made and pinned on top, so
-   * requests never need a chat opened by hand. `unrouted` only fills a mail stream that reaches no bot at all (startup,
-   * reconnecting): a mail stream the user left on the general Dooray bot stays there.
+   * Mail goes to its own bot, fixed at the top of the roster: when mail alerts are on and no mail bot is chosen, the
+   * request bot gets it (made the first time), so requests never need a chat opened by hand. `unrouted` only fills a mail
+   * stream that reaches no bot at all (startup, reconnecting): a mail stream the user left on the general Dooray bot stays.
    */
   const ensureMailBot = (when: 'unrouted' | 'unassigned'): void => {
     const row = accountRow();
     if (!options.mailBot || closed || !row || !row.deliver_mail || row.mail_route_session_id && store.get(row.mail_route_session_id)) return;
     if (when === 'unrouted' && row.route_session_id && store.get(row.route_session_id)) return;
-    const bot = store.create('claude', undefined, MAIL_BOT_TITLE).session;
-    pinBot(db, bot.id);
+    let id = inboxBot(db);
+    if (!id) { id = store.create('claude', undefined, MAIL_BOT_TITLE).session.id; markInbox(db, id); }
     if (!targetOf(row, 'mail')) resetCursors(['mail']);
-    db.prepare('UPDATE dooray_account SET mail_route_session_id = ? WHERE id = 1').run(bot.id);
-    context.changed('product', bot.id);
+    db.prepare('UPDATE dooray_account SET mail_route_session_id = ? WHERE id = 1').run(id);
+    context.changed('product', id);
   };
   const streamStatus = (row: AccountRow, stream: Stream): DoorayStreamStatus => {
     const enabled = !!targetOf(row, stream) && streamOn(row, stream);

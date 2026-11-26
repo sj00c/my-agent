@@ -19,13 +19,23 @@ export function rosterTime(iso: string, locale: Locale, t: Translate): string {
 
 interface Group { id: string; name?: string; bots: ProductBot[] }
 
-/** The roster's groups top to bottom (고정됨, 봇, then each section), hidden bots left out. */
+/** The mail-request bot's mark: an inbox tray instead of a character, so it reads as a fixed place, not one more bot. */
+function InboxTile({ size, status, unread }: { size: number; status?: 'working' | 'failed'; unread?: number }) {
+  return <span className={`inbox-tile${status ? ` ${status}` : ''}`} style={{ width: size, height: size }} aria-hidden="true">
+    <Icon name="inbox" size={Math.round(size * 0.5)} />
+    {unread ? <span className="inbox-tile-badge">{unread > 99 ? '99+' : unread}</span> : null}
+  </span>;
+}
+
+/** The roster's groups top to bottom (the mail-request bot, 고정됨, 봇, then each section), hidden bots left out. */
 function rosterGroups(bots: ProductBot[], sections: BotSection[]): Group[] {
-  const visible = bots.filter(bot => !bot.profile.hidden);
+  const inbox = bots.filter(bot => bot.profile.inbox);
+  const visible = bots.filter(bot => !bot.profile.hidden && !bot.profile.inbox);
   const known = new Set(sections.map(section => section.id));
   // Bots placed by hand keep their position; new ones (no position yet) stay on top in recent-activity order.
   const ordered = (list: ProductBot[]) => list.map((bot, index) => ({ bot, index })).sort((a, b) => (a.bot.profile.position ?? -1) - (b.bot.profile.position ?? -1) || a.index - b.index).map(item => item.bot);
   return [
+    { id: 'inbox', bots: inbox },
     { id: 'pinned', bots: ordered(visible.filter(bot => bot.profile.pinned)) },
     { id: 'bots', bots: ordered(visible.filter(bot => !bot.profile.pinned && (!bot.profile.sectionId || !known.has(bot.profile.sectionId)))) },
     ...[...sections].sort((a, b) => a.position - b.position).map(section => ({ id: section.id, name: section.name, bots: ordered(visible.filter(bot => !bot.profile.pinned && bot.profile.sectionId === section.id)) })),
@@ -42,7 +52,7 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
   // Optimistic order after a drop, until the server's refreshed roster arrives.
   const [placed, setPlaced] = useState<{ group: string; ids: string[] } | null>(null);
   useEffect(() => setPlaced(null), [bots]);
-  const hidden = bots.filter(bot => bot.profile.hidden);
+  const hidden = bots.filter(bot => bot.profile.hidden && !bot.profile.inbox);
   const groups: Group[] = rosterGroups(bots, sections).map(group => {
     if (!placed) return group;
     const moved = placed.ids.map(id => bots.find(bot => bot.id === id)).filter((bot): bot is ProductBot => !!bot);
@@ -50,8 +60,9 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
   }).filter(group => group.bots.length || dragId);
   if (showHidden && hidden.length) groups.push({ id: 'hidden', name: t('숨긴 봇', 'Hidden bots'), bots: hidden });
 
+  const fixed = (group: Group) => group.id === 'hidden' || group.id === 'inbox';
   const over = (group: Group, index: number) => (event: DragEvent) => {
-    if (!dragId || group.id === 'hidden') return;
+    if (!dragId || fixed(group)) return;
     event.preventDefault(); event.stopPropagation();
     event.dataTransfer.dropEffect = 'move';
     const box = event.currentTarget.getBoundingClientRect();
@@ -74,7 +85,7 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
     try { await api('/api/product/bots/order', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: target.group, botIds: ids }) }); }
     catch { setPlaced(null); }
   };
-  const dragProps = (group: Group, bot: ProductBot, index: number) => group.id === 'hidden' ? {} : {
+  const dragProps = (group: Group, bot: ProductBot, index: number) => fixed(group) ? {} : {
     draggable: true,
     onDragStart: (event: DragEvent) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', bot.id); setDragId(bot.id); },
     onDragEnd: () => { setDragId(null); setDrop(null); },
@@ -82,21 +93,21 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
     onDrop: (event: DragEvent) => void finish(event),
   };
   const marker = (group: Group, index: number) => drop?.group === group.id && drop.index === index ? ' drop-before' : drop?.group === group.id && index === group.bots.length - 1 && drop.index === group.bots.length ? ' drop-after' : '';
-  const groupDrop = (group: Group) => group.id === 'hidden' ? {} : { onDragOver: over(group, -1), onDrop: (event: DragEvent) => void finish(event) };
+  const groupDrop = (group: Group) => fixed(group) ? {} : { onDragOver: over(group, -1), onDrop: (event: DragEvent) => void finish(event) };
 
   const row = (group: Group) => (bot: ProductBot, index: number) => {
     const name = bot.profile.label || bot.title;
     const selected = bot.id === selectedId;
     const unread = bot.profile.unreadCount > 0 && !selected;
     const status = bot.status === 'running' ? 'working' as const : bot.status === 'failed' ? 'failed' as const : undefined;
-    if (compact) return <li key={bot.id} className={`rail-item${selected ? ' selected' : ''}${bot.id === dragId ? ' dragging' : ''}${marker(group, index)}`} {...dragProps(group, bot, index)}>
+    if (compact) return <li key={bot.id} className={`rail-item${bot.profile.inbox ? ' inbox' : ''}${selected ? ' selected' : ''}${bot.id === dragId ? ' dragging' : ''}${marker(group, index)}`} {...dragProps(group, bot, index)}>
       <button className="rail-bot" onClick={() => onSelect(bot.id)} title={name} aria-label={`${name}${unread ? ` · ${t('읽지 않음', 'Unread')} ${bot.profile.unreadCount}` : ''}`} aria-current={selected ? 'page' : undefined}>
-        <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={44} status={status} unread={unread ? bot.profile.unreadCount : undefined} decorative />
+        {bot.profile.inbox ? <InboxTile size={44} status={status} unread={unread ? bot.profile.unreadCount : undefined} /> : <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={44} status={status} unread={unread ? bot.profile.unreadCount : undefined} decorative />}
       </button>
     </li>;
-    return <li key={bot.id} className={`roster-item${selected ? ' selected' : ''}${unread ? ' unread' : ''}${bot.id === dragId ? ' dragging' : ''}${marker(group, index)}`} {...dragProps(group, bot, index)}>
-      <button className="roster-bot" onClick={() => onSelect(bot.id)} aria-current={selected ? 'page' : undefined} aria-label={`${name}${unread ? ` · ${t('읽지 않음', 'Unread')} ${bot.profile.unreadCount}` : ''}${bot.profile.pinned ? ` · ${t('고정됨', 'Pinned')}` : ''}`}>
-        <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={40} status={status} decorative />
+    return <li key={bot.id} className={`roster-item${bot.profile.inbox ? ' inbox' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}${bot.id === dragId ? ' dragging' : ''}${marker(group, index)}`} {...dragProps(group, bot, index)}>
+      <button className="roster-bot" onClick={() => onSelect(bot.id)} aria-current={selected ? 'page' : undefined} aria-label={`${name}${unread ? ` · ${t('읽지 않음', 'Unread')} ${bot.profile.unreadCount}` : ''}${bot.profile.inbox ? ` · ${t('메일 요청', 'Mail requests')}` : bot.profile.pinned ? ` · ${t('고정됨', 'Pinned')}` : ''}`}>
+        {bot.profile.inbox ? <InboxTile size={40} status={status} /> : <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={40} status={status} decorative />}
         <span className="roster-copy">
           <span className="roster-line"><span className="roster-name">{name}</span><time className="roster-time" dateTime={bot.preview?.at ?? bot.updatedAt}>{rosterTime(bot.preview?.at ?? bot.updatedAt, locale, t)}</time></span>
           <span className="roster-line"><span className="roster-preview">{bot.status === 'running' ? t('응답 중…', 'Responding…') : bot.preview ? `${bot.preview.role === 'user' ? `${t('나', 'You')}: ` : ''}${bot.preview.text}` : t('아직 메시지가 없습니다', 'No messages yet')}</span>{unread && <span className="roster-unread" aria-hidden="true" />}</span>
@@ -106,16 +117,17 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
     </li>;
   };
 
+  const groupLabel = (group: Group) => group.name ?? (group.id === 'inbox' ? t('메일 요청', 'Mail requests') : group.id === 'pinned' ? t('고정됨', 'Pinned') : t('봇', 'Bots'));
   const fold = hidden.length > 0 && (compact
     ? <button className="rail-fold sand-icon-button" aria-pressed={showHidden} onClick={() => setShowHidden(value => !value)} title={showHidden ? t('숨긴 봇 접기', 'Collapse hidden bots') : `${t('숨긴 봇', 'Hidden bots')} ${hidden.length}`} aria-label={`${t('숨긴 봇', 'Hidden bots')} ${hidden.length}`}><Icon name={showHidden ? 'eye' : 'eye-closed'} size={16} /></button>
     : <button className="roster-fold" aria-expanded={showHidden} onClick={() => setShowHidden(value => !value)}><span>{t('숨긴 봇', 'Hidden bots')}</span><span className="roster-fold-count">{hidden.length}</span><Icon name={showHidden ? 'chevron-up' : 'chevron-down'} size={12} /></button>);
 
   if (compact) return <>
-    {groups.map((group, index) => <Fragment key={group.id}>{index > 0 && <hr className="rail-separator" />}<ul className="rail-group" aria-label={group.name ?? (group.id === 'pinned' ? t('고정됨', 'Pinned') : t('봇', 'Bots'))} {...groupDrop(group)}>{group.bots.map(row(group))}</ul></Fragment>)}
+    {groups.map((group, index) => <Fragment key={group.id}>{index > 0 && <hr className="rail-separator" />}<ul className="rail-group" aria-label={groupLabel(group)} {...groupDrop(group)}>{group.bots.map(row(group))}</ul></Fragment>)}
     {fold}
   </>;
   return <>
-    {groups.map(group => <section className={`roster-section${drop?.group === group.id && !group.bots.length ? ' drop-empty' : ''}`} key={group.id} aria-label={group.name ?? (group.id === 'pinned' ? t('고정됨', 'Pinned') : t('봇', 'Bots'))} {...groupDrop(group)}>
+    {groups.map(group => <section className={`roster-section${group.id === 'inbox' ? ' roster-inbox' : ''}${drop?.group === group.id && !group.bots.length ? ' drop-empty' : ''}`} key={group.id} aria-label={groupLabel(group)} {...groupDrop(group)}>
       {(group.name || dragId && group.id === 'pinned') && <h3>{group.name ?? t('고정됨', 'Pinned')}</h3>}
       <ul>{group.bots.map(row(group))}</ul>
       {dragId && !group.bots.length && <p className="roster-drop-hint">{t('여기에 놓기', 'Drop here')}</p>}
