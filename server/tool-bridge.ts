@@ -291,7 +291,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           if (!tool || tool.available?.(sessionId) === false) throw new FeatureError(404, 'Tool not found.');
           // Refused before review: the user switched this feature group off for the bot ("이 봇이 쓰는 기능").
           if (!groups.allows(sessionId, tool.name)) return textResult('This feature is turned off for this bot in its settings, so no operation was performed. Tell the user they can turn it on under the bot settings ("이 봇이 쓰는 기능").', true);
-          // Refused before review and regardless of approval settings: a received message never sends mail (mail-turn.ts).
+          // A received message's work ends at a draft: sending mail is not part of that turn (mail-turn.ts).
           if (isMailTurn(context, turnId) && mailTurnBlocks(tool)) return textResult(MAIL_TURN_REFUSAL, true);
           const input = request.input ?? {};
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
