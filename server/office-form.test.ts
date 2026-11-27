@@ -199,6 +199,65 @@ test('setting a cell keeps the style of its written text, not of a blank spacer 
   assert.deepEqual(after.map(slot => [slot.text, slot.font.sizePt]), [['한국과학기술연구원', 10], ['정책실', 10]]);
 });
 
+/** Reads back the marks of a filled HWP: memo numbers and texts, the colour of the text of each memo-wrapped paragraph, and whether ID_MAPPINGS counts every char shape. */
+const READ_MARKS = String.raw`
+import sys, json, struct
+sys.path.insert(0, sys.argv[1])
+import hwp5_patch as H
+cont = H._Container(sys.argv[2])
+recs = cont.sections[0]
+di = cont.docinfo_recs
+counts = struct.unpack_from("<10i", next(r for r in di if r.tag == H._TAG_ID_MAPPINGS).data)
+shapes = [r.data for r in di if r.tag == H._TAG_CHAR_SHAPE]
+memos, wrapped, red = [], [], []
+for j, r in enumerate(recs):
+    if r.tag == H._MEMO_LIST:
+        n = struct.unpack_from("<I", r.data)[0]
+        texts, k = [], j + 1
+        while k < len(recs) and recs[k].tag != H._MEMO_LIST:
+            if recs[k].tag == H._PARA_TEXT:
+                texts.append(recs[k].data.decode("utf-16-le").rstrip("\r"))
+            k += 1
+        memos.append([n, texts])
+    elif r.tag == H._CTRL_HEADER and H._memo_command(r.data):
+        p = j
+        while recs[p].tag != H._PARA_HEADER:
+            p -= 1
+        para = H._Para(0, p, j, recs)
+        units = [u for t in para.toks for u in t.units]
+        assert units[:8] == list(H._MEMO_BEGIN), units[:8]
+        wrapped.append(para.display())
+        red.append(sorted({struct.unpack_from("<I", shapes[t.shape], 52)[0] & 0xFFFFFF == 0xFF for t in para.toks if t.kind == H._T}))
+print(json.dumps({"memos": memos, "wrapped": wrapped, "red": red, "countsMatch": counts[9] == len(shapes)}, ensure_ascii=False))
+`;
+
+test('an HWP answer can be written in red and carry a Hancom memo with its basis; other formats refuse the marks', { skip }, async t => {
+  const f = await fixture(t);
+  const slots = json(await f.run('office_inspect', { path: 'form.hwp' })).slots as Slot[];
+  const name = slots.find(slot => slot.label?.includes('성명') && !slot.text.includes('성명'))!;
+  const filled = json(await f.run('office_fill', { path: 'form.hwp', edits: [
+    { op: 'set', id: name.id, text: '홍길동', check: true, note: '근거: 요청 메일(11/5)\n확인: 담당자 이름' },
+    { op: 'replace', find: '기관명', replace: '한국과학기술연구원' },
+  ] })) as { applied: { marks?: string[] }[]; deliverable: { ref: string } };
+  assert.deepEqual(filled.applied[0]!.marks, ['red', 'memo']);
+  const engine = path.join(import.meta.dirname, 'office-form');
+  const read = (file: string) => JSON.parse(py(READ_MARKS, engine, file)) as { memos: [number, string[]][]; wrapped: string[]; red: boolean[][]; countsMatch: boolean };
+  const first = read(f.filed(filled));
+  assert.deepEqual(first.memos, [[1, ['근거: 요청 메일(11/5)', '확인: 담당자 이름']]]);
+  assert.deepEqual(first.wrapped, ['홍길동']);
+  assert.deepEqual(first.red, [[true]], 'every character of the unsure answer is red');
+  assert.equal(first.countsMatch, true, 'ID_MAPPINGS counts the added red char shape');
+  // A filled result can be filled again: the memo it has stays and a new one takes the next number, in black.
+  const again = json(await f.run('office_fill', { path: filled.deliverable.ref, filename: 'again', edits: [{ op: 'replace', find: '한국과학기술연구원', replace: '한국과학기술연구원 정책실' }] }));
+  const slots2 = json(await f.run('office_inspect', { path: (again as { deliverable: { ref: string } }).deliverable.ref })).slots as Slot[];
+  const agency = slots2.find(slot => slot.text.includes('한국과학기술연구원 정책실'))!;
+  const third = json(await f.run('office_fill', { path: (again as { deliverable: { ref: string } }).deliverable.ref, filename: 'third', edits: [{ op: 'set', id: agency.id, text: '한국과학기술연구원', note: '근거: 서명란' }] }));
+  const last = read(f.filed(third));
+  assert.deepEqual(last.memos.map(memo => memo[0]), [1, 2]);
+  assert.deepEqual(last.red, [[true], [false]]);
+  await assert.rejects(f.run('office_fill', { path: 'form.hwpx', edits: [{ op: 'set', id: name.id, text: '홍길동', note: '근거' }] }), /HWP forms only/);
+});
+
 test('a presentation form gains slides cloned from its own slides; its last slide is never deleted', { skip }, async t => {
   const f = await fixture(t);
   const slots = json(await f.run('office_inspect', { path: 'form.pptx' })).slots as Slot[];

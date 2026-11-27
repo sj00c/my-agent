@@ -94,7 +94,7 @@ export function parseJudgeReply<T>(text: string | null, schema: z.ZodType<T>): T
 
 /** One rule for every judge prompt (audit and all progress stages), so planning content is never mistaken for drift. */
 const proposedRule = [
-  'Values the request leaves to the author — targets/KPIs, schedules and multi-year plans, budgets, classifications and check boxes, TRL or N/A — are in scope, never "drift" or "added". Such a value with a basis the work names (the request, its attachments or examples, related earlier work, a source actually read) belongs in "proposed"; one with no basis, or any figure, status, fact, plan, structure or assessment that looks invented or is generic filler, belongs in "confirm" and the work is not finished while it stands as if settled (left as [확인 필요] it is fine).',
+  'Values the request leaves to the author — targets/KPIs, schedules and multi-year plans, budgets, classifications and check boxes, TRL or N/A — are in scope, never "drift" or "added". Such a value with a basis the work names (the request, its attachments or examples, related earlier work, a source actually read) belongs in "proposed"; one with no basis, or any figure, status, fact, plan, structure or assessment that looks invented or is generic filler, belongs in "confirm" and the work is not finished while it stands as if settled. It is fine when such a spot is left as the form had it and listed for the user, or written in red text marked as the author\'s judgment; a spot left open on purpose because only a person can decide it is not missing work.',
   'Correcting an evident inconsistency in the form itself (e.g. a period that contradicts the form\'s own dates) is in scope.',
   '"drift" is only content that serves a different request.',
 ].join(' ');

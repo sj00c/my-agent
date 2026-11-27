@@ -693,6 +693,10 @@ test('tools send dooray-cli request shapes with the dooray-api header', async t 
   assert.deepEqual(direct.body, { text: '회의 10분 늦어요', organizationMemberId: KIM });
   assert.ok(f.dooray.requests.some(item => item.path === '/common/v1/members' && item.query.externalEmailAddresses === 'kim@corp.example'));
 
+  const toMe = await f.call('dooray_messenger_to_me', { text: '확인할 것: 관리번호' });
+  assert.equal(toMe.isError, false, toMe.text);
+  assert.deepEqual(f.dooray.requests.filter(item => item.path === '/messenger/v1/channels/direct-send').at(-1)!.body, { text: '확인할 것: 관리번호', organizationMemberId: ME }, 'only to the connected member');
+
   await f.call('dooray_messenger_send', { channelId: '4100000000000000002', text: '확인했습니다' });
   assert.deepEqual(f.dooray.requests.find(item => item.method === 'POST' && item.path === '/messenger/v1/channels/4100000000000000002/logs')!.body, { text: '확인했습니다' });
 

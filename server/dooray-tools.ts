@@ -431,6 +431,7 @@ const TOOL_TITLES: Record<string, string> = {
   dooray_messenger_read: '두레이 메신저 읽기',
   dooray_messenger_file_save: '두레이 메신저 파일 받기',
   dooray_messenger_send: '두레이 메신저 보내기',
+  dooray_messenger_to_me: '두레이 메신저 나에게 보내기',
   dooray_member_search: '두레이 사람 찾기',
   dooray_wiki_get: '두레이 위키 보기',
   dooray_search: '두레이 검색',
@@ -1210,7 +1211,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'dooray_messenger_send', risk: 'external', draft: sendDraft,
+      name: 'dooray_messenger_send', risk: 'external', draft: sendDraft, sendsMail: true,
       description: 'Send a Dooray Messenger message: a direct message to a member (email or member ID in "to") or a message to a room ("channelId"). The user may edit the text before it is sent.',
       required: ['text'],
       properties: { to: { type: 'string', description: 'Member email or ID for a 1:1 message.' }, channelId: { type: 'string', description: 'Room ID from dooray_messenger_channels.' }, text: { type: 'string', maxLength: MAX_SEND } },
@@ -1230,6 +1231,20 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
         tool.signal.throwIfAborted();
         const sent = await host.request<{ id?: string }>(`messenger/v1/channels/${channel}/logs`, { method: 'POST', json: { text: body } }, tool.signal);
         return result({ sent: true, channelId: channel, logId: sent.result?.id });
+      },
+    }),
+    define({
+      name: 'dooray_messenger_to_me', risk: 'write',
+      description: 'Send a Dooray Messenger message to your user (their own 1:1 chat), e.g. what they must confirm or decide about work you finished. It reaches only your user, so it is allowed in turns started by a received mail.',
+      required: ['text'],
+      properties: { text: { type: 'string', maxLength: MAX_SEND } },
+      async run(input, account, tool) {
+        const body = text(input.text, 'text', MAX_SEND, { required: true, multiline: true })!;
+        if (!body.trim()) throw new FeatureError(400, '빈 메시지는 보낼 수 없습니다.');
+        requireSession(context, tool.sessionId);
+        tool.signal.throwIfAborted();
+        const sent = await host.request<{ id?: string; channelId?: string }>('messenger/v1/channels/direct-send', { method: 'POST', json: { text: body, organizationMemberId: account.memberId } }, tool.signal);
+        return result({ sent: true, to: 'me', channelId: sent.result?.channelId, logId: sent.result?.id });
       },
     }),
     define({

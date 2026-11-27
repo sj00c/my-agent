@@ -29,8 +29,8 @@ export interface OfficeFormOptions {
 }
 
 export type FormEdit =
-  | { op: 'set'; id: string; text: string; plain?: boolean }
-  | { op: 'insert_after'; id: string; text: string; like?: string; plain?: boolean }
+  | { op: 'set'; id: string; text: string; plain?: boolean; check?: boolean; note?: string }
+  | { op: 'insert_after'; id: string; text: string; like?: string; plain?: boolean; check?: boolean; note?: string }
   | { op: 'delete'; id: string }
   | { op: 'replace'; find: string; replace: string }
   | { op: 'check'; id: string; value: boolean; option?: string }
@@ -52,9 +52,15 @@ const plain = (raw: Record<string, unknown>, field: string): { plain?: boolean }
   if (typeof raw.plain !== 'boolean') return bad(`${field}.plain must be true or false.`);
   return { plain: raw.plain };
 };
+/** HWP marks on written text: `check` colours it red (unsure, to be confirmed), `note` attaches a Hancom memo (its basis). */
+const MAX_NOTE = 1000;
+const marks = (raw: Record<string, unknown>, field: string): { check?: boolean; note?: string } => {
+  if (raw.check !== undefined && typeof raw.check !== 'boolean') return bad(`${field}.check must be true or false.`);
+  return { ...(raw.check === true ? { check: true } : {}), ...(raw.note === undefined ? {} : { note: str(raw.note, `${field}.note`, MAX_NOTE) }) };
+};
 /** Keys each op accepts; anything else is refused so a misremembered field (e.g. add_slide "text") is not silently ignored. */
 const OP_KEYS: Record<FormEdit['op'], readonly string[]> = {
-  set: ['id', 'text', 'plain'], insert_after: ['id', 'text', 'like', 'plain'], delete: ['id'], replace: ['find', 'replace'],
+  set: ['id', 'text', 'plain', 'check', 'note'], insert_after: ['id', 'text', 'like', 'plain', 'check', 'note'], delete: ['id'], replace: ['find', 'replace'],
   check: ['id', 'value', 'option'], tick: ['id', 'option'], add_slide: ['like', 'after', 'set'], delete_slide: ['id'],
 };
 
@@ -138,8 +144,8 @@ export function parseEdits(value: unknown): FormEdit[] {
     }
     const id = () => str(raw.id, `${field}.id`, 200);
     switch (raw.op) {
-      case 'set': return { op: 'set', id: id(), text: str(raw.text, `${field}.text`, MAX_EDIT_TEXT, true), ...plain(raw, field) };
-      case 'insert_after': return { op: 'insert_after', id: id(), text: str(raw.text, `${field}.text`, MAX_EDIT_TEXT), ...(raw.like === undefined ? {} : { like: str(raw.like, `${field}.like`, 200) }), ...plain(raw, field) };
+      case 'set': return { op: 'set', id: id(), text: str(raw.text, `${field}.text`, MAX_EDIT_TEXT, true), ...plain(raw, field), ...marks(raw, field) };
+      case 'insert_after': return { op: 'insert_after', id: id(), text: str(raw.text, `${field}.text`, MAX_EDIT_TEXT), ...(raw.like === undefined ? {} : { like: str(raw.like, `${field}.like`, 200) }), ...plain(raw, field), ...marks(raw, field) };
       case 'delete': {
         const target = id();
         if (/^s\d+$/.test(target)) return bad(`${field}: "${target}" is a slide; remove slides with {"op":"delete_slide","id":"${target}"} (delete removes a paragraph).`);
@@ -256,9 +262,10 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
       + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■. '
-      + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words (including [확인 필요]) into number/amount/date cells — leave them empty and list them, or formulas break. '
+      + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words into number/amount/date cells — leave them empty and list them, or formulas break. '
       + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
       + 'Only text changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
+      + 'HWP marks (outside the body): check:true writes the text in red, for your own judgment the user must confirm; note:"근거: …" attaches a Hancom memo beside it with the source it rests on (and "확인: …" for red text). Never write [확인 필요] or source notes into the body itself. '
       + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
       + 'Never sends anything; the user reviews the file. The result is returned as deliverable.ref (`deliverable:<id>`): pass that ref to a send tool as the attachment, or to office_inspect/office_fill to continue from the result; the user finds the file in 서류함.',
     inputSchema: {
@@ -273,6 +280,8 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
               id: { type: 'string' }, text: { type: 'string' }, like: { type: 'string' },
               find: { type: 'string' }, replace: { type: 'string' }, value: { type: 'boolean' }, option: { type: 'string' },
               plain: { type: 'boolean', description: 'set/insert_after over blue/red/italic guide text: true forces the document\'s black style, false keeps the guide style; omit for automatic.' },
+              check: { type: 'boolean', description: 'HWP set/insert_after: write this text in red because it is your judgment, not a fact a source states; the user confirms it.' },
+              note: { type: 'string', description: 'HWP set/insert_after: a Hancom memo beside the text with its basis ("근거: <file, page or mail and date>") and, for red text, what to confirm ("확인: …"). Not part of the body.' },
             },
           },
         },
@@ -284,6 +293,10 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       const edits = parseEdits(raw.edits);
       const python = await interpreter();
       const staged = await stage(call.sessionId, raw.path);
+      if (staged.ext !== 'hwp' && edits.some(edit => 'check' in edit || 'note' in edit)) {
+        await rm(staged.work, { recursive: true, force: true });
+        return bad(`check and note (red text, memos) are made for HWP forms only; this form is ${staged.ext}. Fill without them and list what to confirm and the basis in your report.`);
+      }
       try {
         const out = path.join(staged.work, `filled.${staged.ext}`);
         const dir = path.join(staged.work, 'preview');

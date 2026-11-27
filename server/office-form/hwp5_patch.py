@@ -66,6 +66,7 @@ _TAG_ID_MAPPINGS = 17
 _TAG_FACE_NAME = 19
 _TAG_CHAR_SHAPE = 21
 _TAG_PARA_SHAPE = 25
+_TAG_STYLE = 26
 _PARA_HEADER = 66
 _PARA_TEXT = 67
 _PARA_CHAR_SHAPE = 68
@@ -84,6 +85,43 @@ _INL_CTRL = frozenset((4, 5, 6, 7, 8, 9, 19, 20))
 _TEXTLIKE_CHAR = {10: "\n", 24: "-", 30: " ", 31: " "}
 _DEFAULT_TAB = (9, 4000, 0, 256, 0, 0, 0, 9)
 _LAST_BIT = 0x80000000
+_RED = 0x000000FF  # COLORREF 0x00BBGGRR
+# A Hancom memo is a field: begin/end chars in the text, a "%unk" CTRL_HEADER whose command is
+# MEMO/65535/<n>/<FILETIME low>/<FILETIME high>/<author>/\;; and a MEMO_LIST <n> group after the section body.
+# The char layouts are copied from memos Hancom wrote (the end char carries the memo number at [5]).
+_MEMO_BEGIN = (3, 0x6D65, 0x2525, 0, 0, 0, 0, 3)
+_MEMO_END = (4, 0x6D65, 0x0025, 0xFF01, 0x00FF, 0, 0, 4)
+_MEMO_AUTHOR = "My-bot"
+
+
+def _memo_command(data: bytes) -> str | None:
+    if data[:4] != b"knu%" or len(data) < 11:
+        return None
+    n = struct.unpack_from("<H", data, 9)[0]
+    cmd = data[11 : 11 + 2 * n].decode("utf-16-le", "replace")
+    return cmd if cmd.startswith("MEMO/") else None
+
+
+def _memo_numbers(recs) -> list[int]:
+    out = []
+    for r in recs:
+        if r.tag == _MEMO_LIST and len(r.data) >= 4:
+            out.append(struct.unpack_from("<I", r.data, 0)[0])
+        elif r.tag == _CTRL_HEADER:
+            cmd = _memo_command(r.data)
+            parts = cmd.split("/") if cmd else []
+            if len(parts) > 2 and parts[2].isdigit():
+                out.append(int(parts[2]))
+    return out
+
+
+def _memo_ctrl(n: int) -> bytes:
+    import time
+
+    ft = int((time.time() + 11644473600) * 10_000_000)
+    cmd = f"MEMO/65535/{n}/{ft & 0xFFFFFFFF}/{ft >> 32}/{_MEMO_AUTHOR}/\\;;".encode("utf-16-le")
+    field_id = 0x6D000000 | (n & 0xFFFFFF)
+    return b"knu%" + b"\x01\x80\x00\x00\x00" + struct.pack("<H", len(cmd) // 2) + cmd + struct.pack("<II", field_id, n)
 _MM = 25.4 / 7200.0
 
 _PLACEHOLDER = re.compile(
@@ -187,7 +225,8 @@ class _Container:
                 # makes Hancom refuse the whole file ("파일이 손상되었습니다").
                 if r.tag == _PARA_HEADER and recs[i + 1].tag == _PARA_TEXT and recs[i + 1].data == b"\r\x00":
                     raise HwpFormError(f"{p}: empty paragraph carries a PARA_TEXT record; Hancom reports this file as damaged")
-        self.docinfo = _DocInfo(_parse_records(self._decode("DocInfo"), "DocInfo"))
+        self.docinfo_recs = _parse_records(self._decode("DocInfo"), "DocInfo")
+        self.docinfo = _DocInfo(self.docinfo_recs)
 
     def _decode(self, path: str) -> bytes:
         data = self.cf.read(path)
@@ -230,6 +269,7 @@ class _DocInfo:
         faces: list[str] = []
         self.char_shapes: list[bytes] = []
         self.para_shapes: list[bytes] = []
+        self.styles: list[tuple[str, int, int]] = []  # (name, para shape, char shape) by style id
         for r in recs:
             if r.tag == _TAG_ID_MAPPINGS:
                 counts = list(struct.unpack_from(f"<{len(r.data) // 4}i", r.data))
@@ -240,6 +280,18 @@ class _DocInfo:
                 self.char_shapes.append(r.data)
             elif r.tag == _TAG_PARA_SHAPE:
                 self.para_shapes.append(r.data)
+            elif r.tag == _TAG_STYLE:
+                # STYLE: name, English name (WORD length + UTF-16), kind, next style, lang id, para shape, char shape
+                d = r.data
+                try:
+                    n = struct.unpack_from("<H", d, 0)[0]
+                    name = d[2 : 2 + 2 * n].decode("utf-16-le", "replace")
+                    o = 2 + 2 * n
+                    o += 2 + 2 * struct.unpack_from("<H", d, o)[0]
+                    ps, cs = struct.unpack_from("<HH", d, o + 4)
+                except struct.error:
+                    name, ps, cs = "", 0, 0
+                self.styles.append((name, ps, cs))
         # FACE_NAME records come grouped by language: hangul, latin, hanja, japanese, other, symbol, user
         self.faces_by_lang: list[list[str]] = []
         pos = 0
@@ -1328,6 +1380,12 @@ class _Editor:
         self.dirty_sections: set[int] = set()
         self.form_mods: dict[tuple[int, int], bytes] = {}  # (section, FORM_OBJECT record) -> new payload
         self._doc_runs_cache: collections.Counter | None = None
+        self.new_char_shapes: list[bytes] = []  # CHAR_SHAPE records appended to DocInfo (red copies)
+        self._red: dict[int, int] = {}  # char shape -> its red copy
+        self.memos: dict[int, list[tuple[int, list[str]]]] = {}  # section -> (memo number, text lines) to append
+        self._memo_next = 1 + max(
+            [m for recs in cont.sections for m in _memo_numbers(recs)] or [0]
+        )
 
     # -- token edits
     def _set_tokens(
@@ -1510,6 +1568,74 @@ class _Editor:
         p.relayout = p.relayout or relayout
         self.dirty_sections.add(p.sec)
 
+    # -- marks: red text for unsure content, Hancom memos for the basis of what was written
+    def _red_shape(self, cs: int) -> int:
+        """Id of a copy of char shape `cs` in red (added to DocInfo once per source shape)."""
+
+        if cs not in self._red:
+            di = self.cont.docinfo
+            d = bytearray(di.char_shapes[cs] if 0 <= cs < len(di.char_shapes) else b"")
+            if len(d) < 56:
+                raise HwpFormError(f"check: char shape {cs} is too short to recolour")
+            struct.pack_into("<I", d, 52, _RED)
+            di.char_shapes.append(bytes(d))
+            self.new_char_shapes.append(bytes(d))
+            self._red[cs] = len(di.char_shapes) - 1
+        return self._red[cs]
+
+    def _mark(self, paras: list[_Para], check: bool, note: str | None) -> list[str]:
+        """Colour the newly written text of `paras` red (`check`) and/or wrap them in a memo holding `note`."""
+
+        marks = []
+        paras = [q for q in paras if not q.deleted]
+        if check:
+            n = 0
+            for q in paras:
+                for t in q.toks:
+                    if t.kind == _T and t.opos is None:
+                        t.shape = self._red_shape(t.shape)
+                        n += 1
+                self._touch(q, relayout=False)
+            if n:
+                marks.append("red")
+        lines = [ln.strip() for ln in (note or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+        lines = [ln for ln in lines if ln]
+        if lines:
+            first, last = paras[0], paras[-1]
+            if any(t.kind == _X and t.code == 3 and t.units[1:3] == _MEMO_BEGIN[1:3] for t in first.toks):
+                raise HwpFormError("note: this paragraph already carries a memo")
+            n = self._memo_next
+            self._memo_next += 1
+            shape = first.toks[0].shape if first.toks else 0
+            first.toks.insert(0, _Tok(_X, _MEMO_BEGIN, shape, None, None))
+            end = _MEMO_END[:5] + (n,) + _MEMO_END[6:]
+            last.toks.insert(len(last.toks) - 1, _Tok(_X, end, last.toks[-1].shape, None, None))
+            first.front_ctrls = [_Rec(_CTRL_HEADER, first.level + 1, _memo_ctrl(n))]
+            self.memos.setdefault(first.sec, []).append((n, lines))
+            for q in (first, last):
+                self._touch(q)
+            marks.append("memo")
+        return marks
+
+    def _memo_records(self, s: int) -> list[_Rec]:
+        """MEMO_LIST groups for the memos added to section `s` (they trail the body, after any existing memos)."""
+
+        di = self.cont.docinfo
+        style = next((k for k, st in enumerate(di.styles) if st[0] == "메모"), 0)
+        _name, ps, cs = di.styles[style] if style < len(di.styles) else ("", 0, 0)
+        out: list[_Rec] = []
+        for n, lines in self.memos.get(s, []):
+            out.append(_Rec(_MEMO_LIST, 1, struct.pack("<I", n)))
+            out.append(_Rec(_LIST_HEADER, 1, struct.pack("<H", len(lines)) + bytes(14)))
+            for k, ln in enumerate(lines):
+                units = _str_to_units(ln) + (13,)
+                nch = len(units) | (_LAST_BIT if k == len(lines) - 1 else 0)
+                hdr = struct.pack("<IIHBBHHHIH", nch, 0, ps, style, 0, 1, 0, 0, 0, 0)
+                out.append(_Rec(_PARA_HEADER, 1, hdr))
+                out.append(_Rec(_PARA_TEXT, 2, struct.pack(f"<{len(units)}H", *units)))
+                out.append(_Rec(_PARA_CHAR_SHAPE, 2, struct.pack("<II", 0, cs)))
+        return out
+
     def _clone(
         self, src: _Para, text: str, level: int, plain: bool | str = False, ctx: _Para | None = None, shape: int | None = None
     ) -> _Para:
@@ -1588,7 +1714,17 @@ class _Editor:
             p = p.parent
         return obj
 
-    def op_set(self, ident: str, text: str, plain: bool | str = "auto") -> dict:
+    def op_set(self, ident: str, text: str, plain: bool | str = "auto", check: bool = False, note: str | None = None) -> dict:
+        applied, written = self._set(ident, text, plain)
+        return self._marked(applied, written, check, note)
+
+    def _marked(self, applied: dict, written: list[_Para], check: bool, note: str | None) -> dict:
+        marks = self._mark(written, check, note) if check or note else []
+        if marks:
+            applied["marks"] = marks
+        return applied
+
+    def _set(self, ident: str, text: str, plain: bool | str) -> tuple[dict, list[_Para]]:
         obj = self.resolve(ident)
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         lines = text.split("\n")
@@ -1603,7 +1739,7 @@ class _Editor:
                     raise HwpFormError(f"field {obj.name!r} is in a deleted paragraph")
             for f in fields:
                 st = self._set_tokens(f.para, text, f)
-            return self._styled(self._applied(ident, "set", lines, obj.para, obj.para.cell), st)
+            return self._styled(self._applied(ident, "set", lines, obj.para, obj.para.cell), st), [f.para for f in fields[:1]]
         if isinstance(obj, (_Cell, _Caption)):
             paras = [q for q in obj.lst.paras if not q.deleted]
             # The new text takes the style of the cell's first written paragraph, not of a blank spacer line above it
@@ -1620,18 +1756,20 @@ class _Editor:
                     self._set_tokens(q, "")
                 else:
                     self._delete(q)
-            if rest:
-                self._insert_after(first, [self._clone(first, ln, first.level, plain, first, st[0]) for ln in rest])
-            return self._styled(self._applied(ident, "set", lines, first, obj if isinstance(obj, _Cell) else None), st)
+            clones = [self._clone(first, ln, first.level, plain, first, st[0]) for ln in rest]
+            if clones:
+                self._insert_after(first, clones)
+            return self._styled(self._applied(ident, "set", lines, first, obj if isinstance(obj, _Cell) else None), st), [first, *clones]
         p: _Para = obj
         if p.deleted:
             raise HwpFormError(f"{ident} was deleted by an earlier edit")
         self._refuse_checks(ident, [p])
         head, rest = self._split_lines(p, lines)
         st = self._set_tokens(p, head, plain=plain)
-        if rest:
-            self._insert_after(p, [self._clone(p, ln, p.level, plain, p, st[0]) for ln in rest])
-        return self._styled(self._applied(ident, "set", lines, p, p.cell), st)
+        clones = [self._clone(p, ln, p.level, plain, p, st[0]) for ln in rest]
+        if clones:
+            self._insert_after(p, clones)
+        return self._styled(self._applied(ident, "set", lines, p, p.cell), st), [p, *clones]
 
     def _refuse_checks(self, ident: str, paras: list[_Para]) -> None:
         """`set` would leave form check buttons without their surrounding text: refuse (same rule as hwpx)."""
@@ -1659,7 +1797,9 @@ class _Editor:
             applied["notes"] = [note]
         return applied
 
-    def op_insert_after(self, ident: str, text: str, like: str | None, plain: bool | str = "auto") -> dict:
+    def op_insert_after(
+        self, ident: str, text: str, like: str | None, plain: bool | str = "auto", check: bool = False, note: str | None = None
+    ) -> dict:
         obj = self.resolve(ident)
         if isinstance(obj, (_Cell, _Caption)):
             obj = [q for q in obj.lst.paras if not q.deleted][-1]
@@ -1678,7 +1818,8 @@ class _Editor:
         lines = text.split("\n")
         clones = [self._clone(src, ln, obj.level, plain, obj) for ln in lines]
         self._insert_after(obj, clones)
-        return self._styled(self._applied(ident, "insert_after", lines, clones[0], obj.cell), clones[0].style_pick)
+        applied = self._styled(self._applied(ident, "insert_after", lines, clones[0], obj.cell), clones[0].style_pick)
+        return self._marked(applied, clones, check, note)
 
     def op_delete(self, ident: str) -> dict:
         obj = self.resolve(ident)
@@ -1857,6 +1998,8 @@ class _Editor:
             out.append(_Rec(_PARA_LINE_SEG, lvl, lineseg))
         if ranges:
             out.append(_Rec(_PARA_RANGE_TAG, lvl, b"".join(struct.pack("<III", *r) for r in ranges)))
+        # controls added in front of the paragraph's text (a memo field begin) precede its existing ones
+        out.extend(getattr(p, "front_ctrls", ()))
         return out
 
     def build_section(self, s: int) -> tuple[list[_Rec], set[int], int]:
@@ -1941,6 +2084,9 @@ class _Editor:
                 for _lvl, group in sorted(insert_after[j], key=lambda x: -x[0]):
                     out.extend(group)
                     emitted += len(group)
+        memos = self._memo_records(s)
+        out.extend(memos)
+        emitted += len(memos)
         touched |= gone
         return out, touched, emitted
 
@@ -2114,6 +2260,23 @@ def _pyhwp_read(path: str, nsections: int) -> tuple[list[str], int]:
     return texts, paras
 
 
+def _docinfo_with(recs: list[_Rec], shapes: list[bytes]) -> list[_Rec]:
+    """DocInfo records with `shapes` appended after the last CHAR_SHAPE and the char shape count in ID_MAPPINGS raised."""
+
+    last = max(j for j, r in enumerate(recs) if r.tag == _TAG_CHAR_SHAPE)
+    out = []
+    for j, r in enumerate(recs):
+        if r.tag == _TAG_ID_MAPPINGS:
+            d = bytearray(r.data)
+            # counts: binary data, 7 face-name languages, border fills, char shapes (index 9), ...
+            struct.pack_into("<i", d, 36, struct.unpack_from("<i", d, 36)[0] + len(shapes))
+            r = _Rec(r.tag, r.level, bytes(d))
+        out.append(r)
+        if j == last:
+            out.extend(_Rec(_TAG_CHAR_SHAPE, r.level, s) for s in shapes)
+    return out
+
+
 def _untouched_preserved(orig: list[_Rec], out: list[_Rec], touched: set[int], emitted: int) -> bool:
     """Original records outside `touched` appear in `out` in order and byte-identical, and nothing else was added.
 
@@ -2170,10 +2333,14 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
         try:
             op = e.get("op")
             if op == "set":
-                result["applied"].append(ed.op_set(str(e["id"]), str(e.get("text", "")), _plain_flag(e)))
+                result["applied"].append(
+                    ed.op_set(str(e["id"]), str(e.get("text", "")), _plain_flag(e), _as_bool(e.get("check", False)), e.get("note"))
+                )
             elif op == "insert_after":
                 result["applied"].append(
-                    ed.op_insert_after(str(e["id"]), str(e.get("text", "")), e.get("like"), _plain_flag(e))
+                    ed.op_insert_after(
+                        str(e["id"]), str(e.get("text", "")), e.get("like"), _plain_flag(e), _as_bool(e.get("check", False)), e.get("note")
+                    )
                 )
             elif op == "delete":
                 result["applied"].append(ed.op_delete(str(e["id"])))
@@ -2201,6 +2368,8 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
         built[s] = (touched, emitted)
         new_secs.append(new)
         replaced[cont.section_paths[s]] = cont.encode_stream(b"".join(r.encode() for r in new))
+    if ed.new_char_shapes:
+        replaced["DocInfo"] = cont.encode_stream(b"".join(r.encode() for r in _docinfo_with(cont.docinfo_recs, ed.new_char_shapes)))
     if cont.cf.has_stream("PrvText") and replaced:
         old = cont.cf.read("PrvText")
         replaced["PrvText"], how = _new_prvtext(old, _preview(cont.sections), _preview(new_secs))
@@ -2260,6 +2429,7 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
             sum(1 for recs in cont.sections for r in recs if r.tag == _PARA_HEADER)
             - sum(1 for s, j in gone if cont.sections[s][j].tag == _PARA_HEADER)
             + len([q for q in ed.new_paras if not q.deleted and (q.lst.lh is None or (q.sec, q.lst.lh) not in gone)])
+            + sum(len(lines) for memos in ed.memos.values() for _n, lines in memos)
         )
         try:
             texts, nparas = _pyhwp_read(tmp, len(cont.section_paths))
