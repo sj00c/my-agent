@@ -13,7 +13,7 @@ import { DELIVERABLE_DIR } from '../shared/cabinet.js';
 import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imageMimeType } from './files.js';
-import { isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks } from './mail-turn.js';
+import { isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks, opensFiles, savesReply, unopenedReceived, unopenedRefusal } from './mail-turn.js';
 import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
@@ -272,6 +272,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
       const scope: ToolContext = { sessionId, turnId, signal: controller.signal };
       const seen = new Set<string>();
       const activeCalls = new Map<string, AbortController>();
+      const opened: string[] = []; // inputs of this turn's reading calls (mail turns: every received file is opened before the reply)
       const run: BridgeRun = {
         capability,
         async handle(request) {
@@ -295,6 +296,10 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           if (isMailTurn(context, turnId) && mailTurnBlocks(tool)) return textResult(MAIL_TURN_REFUSAL, true);
           const input = request.input ?? {};
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
+          if (isMailTurn(context, turnId)) {
+            if (opensFiles(tool.name)) opened.push(JSON.stringify(input));
+            if (savesReply(tool.name)) { const missing = unopenedReceived(context, sessionId, turnId, opened); if (missing.length) return textResult(unopenedRefusal(missing), true); }
+          }
           const callAbort = new AbortController();
           const callScope = { ...scope, signal: AbortSignal.any([scope.signal, callAbort.signal]) };
           activeCalls.set(request.id, callAbort);

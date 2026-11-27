@@ -8,6 +8,7 @@ import { Store } from './store.js';
 import { createToolBridge } from './tool-bridge.js';
 import type { FeatureContext, LocalTool, SubmitOptions } from './feature-context.js';
 import { MAIL_TURN_REFUSAL, mailTurnFlags } from './mail-turn.js';
+import { taskRegistry } from './tasks.js';
 
 test('a turn started by a received message ends at a draft: it has no mail-sending tool, other tools stay', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-turn-'));
@@ -46,6 +47,46 @@ test('a turn started by a received message ends at a draft: it has no mail-sendi
     await handle('user-turn', { method: 'call', tool: 'dooray_mail_send', input: {} });
     assert.deepEqual(executed, ['dooray_mail_draft', 'dooray_mail_send']);
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('a mail turn saves its reply only after every received file of the request was opened', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-read-'));
+  const store = new Store(path.join(root, 'data'), { cabinetRoot: path.join(root, 'Documents') });
+  const executed: string[] = [];
+  const context: FeatureContext = {
+    app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
+    changed() {}, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : { source: 'user' }, isBusy: () => false, async submit() { throw new Error('unused'); },
+    async approve() { return true; }, async review(input) { return { approved: true, input: input.input }; },
+  };
+  for (const name of ['office_inspect', 'kordoc__parse_document', 'dooray_mail_draft']) context.tools.set(name, {
+    name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'read',
+    async execute() { executed.push(name); return { content: [{ type: 'text', text: 'ok' }] }; },
+  });
+  const bridge = createToolBridge(context);
+  const sessionId = store.create('claude').session.id;
+  try {
+    const registry = taskRegistry(store);
+    const task = registry.ensureTask(sessionId, { kind: 'mail', key: 'mail:1', title: 'RFP' });
+    registry.bindTurn('mail-turn', task.id);
+    for (const name of ['in/req/form.hwp', 'in/req/examples/a.hwp', 'in/req/examples/b.hwp', 'in/req/examples.zip']) {
+      await registry.fileReceived(sessionId, { task, name: path.basename(name), bytes: Buffer.from(name), source: 'test', tool: 'test', workspacePath: name, cabinet: false });
+    }
+    const run = bridge.openRun(sessionId, 'mail-turn', new AbortController().signal);
+    let id = 0;
+    const call = async (tool: string, input: Record<string, unknown> = {}) => await run.handle({ type: 'bridge-request', capability: run.capability, id: String(++id), method: 'call', tool, input }) as { isError?: boolean; content: { text: string }[] };
+    await call('office_inspect', { path: 'in/req/form.hwp' });
+    await call('workspace_shell', { command: 'ls in/req/examples/b.hwp' });
+    await call('kordoc__parse_document', { file_path: '/workspace/in/req/examples/a.hwp' });
+    const refused = await call('dooray_mail_draft', {});
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0]!.text, /in\/req\/examples\/b\.hwp/);
+    assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|examples\.zip/, 'opened files and the archive itself are not asked for; listing in the shell does not count');
+    await call('kordoc__parse_document', { file_path: '/workspace/in/req/examples/b.hwp' });
+    assert.notEqual((await call('dooray_mail_draft', {})).isError, true);
+    assert.deepEqual(executed.filter(name => name === 'dooray_mail_draft'), ['dooray_mail_draft']);
+    run.close();
+  } finally { await bridge.close(); store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test('a plugin tool that sends, replies or forwards counts as sending mail', () => {

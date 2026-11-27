@@ -184,7 +184,7 @@ function extractTar(stem: string, data: Buffer): ArchiveResult {
  * Malformed archives throw with the cause.
  */
 /** Names the user would call an archive. Documents that are zip containers (hwpx, docx, xlsx, pptx, odt, epub…) never are. */
-const isArchiveName = (name: string): boolean => /\.(zip|tar|tgz|tar\.gz)$/i.test(name);
+export const isArchiveName = (name: string): boolean => /\.(zip|tar|tgz|tar\.gz)$/i.test(name);
 
 export function extractArchive(name: string, bytes: Uint8Array): ArchiveResult | null {
   if (!isArchiveName(name)) return null;

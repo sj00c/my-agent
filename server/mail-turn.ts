@@ -1,4 +1,6 @@
 import type { FeatureContext, LocalTool } from './feature-context.js';
+import { isArchiveName } from './archive-extract.js';
+import { taskRegistry } from './tasks.js';
 
 /**
  * Work that starts from a received message (Dooray mail or messenger alert, Gmail, IMAP: `source: 'mail'`) ends at a reply
@@ -21,3 +23,23 @@ export const mailTurnBlocks = (tool: LocalTool): boolean => tool.sendsMail === t
 export function mailTurnFlags(name: string): Pick<LocalTool, 'sendsMail'> {
   return /send|reply|forward/i.test(name) ? { sendsMail: true } : {};
 }
+
+/** A call of one of these tools counts as opening the received files its input names (a failed open counts too: it is reported). */
+export const opensFiles = (name: string): boolean => name !== 'workspace_shell' && /^(office_inspect|office_fill|workspace_read)$|parse|read|extract|convert/i.test(name);
+export const savesReply = (name: string): boolean => name === 'dooray_mail_draft' || name === 'gmail_draft';
+
+/**
+ * Received files of the request this turn works on that no reading call named (`opened` holds the serialized inputs of the
+ * turn's reading calls). An archive counts by the files extracted from it. Models skip "the other examples" when one looks
+ * close enough; the reply is not saved until every received file was opened.
+ */
+export function unopenedReceived(context: FeatureContext, sessionId: string, turnId: string, opened: readonly string[]): string[] {
+  const registry = taskRegistry(context.store);
+  const task = registry.boundTask(sessionId, turnId);
+  const files = task ? registry.detail(task.id)?.files ?? [] : [];
+  return files.filter(file => file.role === 'received' && file.workspacePath && !isArchiveName(file.name) && !opened.some(input => input.includes(file.workspacePath!)))
+    .map(file => file.workspacePath!);
+}
+
+export const unopenedRefusal = (paths: string[]): string => `The reply draft was not saved: ${paths.length} received file(s) of this request were not opened yet: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ', …' : ''}. `
+  + 'Open each one (office_inspect for forms, kordoc parse_document or workspace_read for other documents), use what applies to the deliverable, then save the draft again. A file that fails to open counts as opened; say so in your report.';
