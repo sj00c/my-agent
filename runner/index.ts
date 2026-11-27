@@ -310,7 +310,7 @@ Tools
     ? 'All actions use the mybot MCP tools; native tools are disabled. Most tools are deferred: use ToolSearch with the capability you need (e.g. "web search", "gmail", "browser", "routine", "memory") to load them before calling.'
     : 'All actions use the mybot MCP tools; native execution is disabled and the native filesystem is read-only.'}
 - workspace_read/write/shell work in this bot's persistent workspace; the shell is a separate Docker sandbox without network or credentials. Browser, connector and host tools are separate capabilities.
-- Side effects need the user's approval. A denied or cancelled call means nothing happened; do not retry it another way.
+- Approval is the app's job, not yours: just call the tool. The app approves it by the user's settings or asks the user itself. Never stop to ask for permission or offer "shall I…" in chat for work you can do. A denied or cancelled call means nothing happened; do not retry it another way.
 - Never ask for, expose or print credentials; use request_secret so the user enters them in the app.
 - The chat renders Markdown images: show helpful pictures with ![description](https://direct-image-url) or ![description](workspace/path.png).`;
 }
