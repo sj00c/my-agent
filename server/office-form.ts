@@ -80,7 +80,7 @@ const inside = (id: string, within: string) => id === within || (id.startsWith(w
  * the slots from `offset` that fit, with nextOffset for the rest and the form's parts for reading the outline by part.
  */
 export function boundInspect(result: Record<string, unknown>, within?: string, offset = 0): Record<string, unknown> {
-  const pretty = (value: unknown) => JSON.stringify(value, null, 1).length;
+  const chars = (value: unknown) => JSON.stringify(value).length;
   const allSlots = Array.isArray(result.slots) ? result.slots as { id: string }[] : [];
   const lineId = (line: string) => /^\s*\[([^\]]+)\]/.exec(line)?.[1] ?? '';
   const slots = within ? allSlots.filter(slot => inside(slot.id, within)) : allSlots;
@@ -90,10 +90,10 @@ export function boundInspect(result: Record<string, unknown>, within?: string, o
   // on every call (each slot carries its own font).
   const { fonts: _fonts, fontCompat: _fontCompat, ...withoutFonts } = result;
   const whole = { ...(within || offset > 0 ? withoutFonts : result), ...(within ? { within } : {}), slots, outline: lines.join('\n') };
-  if (offset === 0 && pretty(whole) <= MAX_INSPECT_CHARS) return whole;
+  if (offset === 0 && chars(whole) <= MAX_INSPECT_CHARS) return whole;
   const { slots: _slots, outline: _outline, ...rest } = whole;
   const page: Record<string, unknown> = { ...rest, truncated: true };
-  let size = pretty(rest) + 600;
+  let size = chars(rest) + 600;
   if (offset === 0) {
     const shown: string[] = [];
     for (const line of lines) {
@@ -110,7 +110,7 @@ export function boundInspect(result: Record<string, unknown>, within?: string, o
       }
       page.outlineCut = `The outline stops before [${lineId(lines[shown.length]!)}]. Read the rest part by part with within (parts below).`;
       if (parts.size <= 80) page.parts = [...parts].map(([id, count]) => ({ within: id, slots: count }));
-      size += pretty(page.outlineCut) + pretty(page.parts ?? null);
+      size += chars(page.outlineCut) + chars(page.parts ?? null);
     }
   }
   // Paged slots leave out empty fields (null, false), which are most of a slot.
@@ -119,7 +119,7 @@ export function boundInspect(result: Record<string, unknown>, within?: string, o
   let next = Math.max(0, offset);
   for (; next < slots.length; next++) {
     const slot = lean(slots[next]!);
-    const cost = pretty(slot) + 2;
+    const cost = chars(slot) + 2;
     if (picked.length && size + cost > MAX_INSPECT_CHARS) break;
     size += cost;
     picked.push(slot);
@@ -199,7 +199,8 @@ const appliedSummary = (applied: unknown): unknown => Array.isArray(applied)
   ? applied.map(item => item && typeof item === 'object' ? Object.fromEntries(Object.entries(item).filter(([key]) => !['lines', 'box', 'lineSpacing', 'charStyleId'].includes(key))) : item)
   : applied;
 const text = (value: unknown): ToolResult['content'][number] => {
-  const body = JSON.stringify(value, null, 1);
+  // One line: the reader is a model, and indenting a slot list adds about a third to its size (fewer slots per page).
+  const body = JSON.stringify(value);
   return { type: 'text', text: body.length > MAX_OUTPUT_CHARS ? `${body.slice(0, MAX_OUTPUT_CHARS)}\n…(truncated; use office_inspect ids/outline)` : body };
 };
 

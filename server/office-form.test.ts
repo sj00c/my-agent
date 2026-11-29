@@ -486,7 +486,7 @@ test('a large form is read in pages that fit one result: every slot once, by par
   for (let t = 0; t < 12; t++) for (let r = 0; r < 40; r++) slots.push({ id: `t${t}.r${r}.c0`, kind: 'cell', text: `표 ${t} 행 ${r} 내용 `.repeat(6), label: null, placeholder: false, box: { widthMm: 40, heightMm: 8 } });
   const outline = slots.map(slot => `[${slot.id}] ${slot.text}`).join('\n');
   const result = { format: 'hwp', fonts: ['맑은 고딕'], fontCompat: [{ name: '맑은 고딕', windows: 'system', mac: 'office' }], slots, outline };
-  const size = (value: unknown) => JSON.stringify(value, null, 1).length;
+  const size = (value: unknown) => JSON.stringify(value).length;
   assert.ok(size(result) > MAX_INSPECT_CHARS * 5);
   const first = boundInspect(result) as { truncated: boolean; parts: { within: string; slots: number }[]; nextOffset: number; outline: string; outlineCut: string; fonts: unknown; fontCompat: unknown };
   assert.equal(first.truncated, true);

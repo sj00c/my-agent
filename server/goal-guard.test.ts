@@ -137,7 +137,9 @@ test('every judge prompt carries the proposed-values rule; red text and memos ar
   }
   assert.match(f.prompts[1]!, /request's own subject[\s\S]*never drift/);
   assert.doesNotMatch(f.prompts[2]!, /request's own subject/, 'only the plan stage carries the research rule');
-  assert.match(f.prompts[0]!, /"첨부:" header line names the files that came with the mail[\s\S]*neither is an addition or a misreading/, 'the auditor is told the attachments are part of the mail');
+  assert.match(f.prompts[0]!, /"첨부:" header line names the files that came with the mail\. The assistant has opened them and you cannot[\s\S]*is not a finding/, 'the auditor is told the attachments are part of the mail');
+  assert.match(f.prompts[0]!, /standard handling of a request is never a finding[\s\S]*for a forwarded mail the forwarder[\s\S]*a deadline in the mail has already passed/, 'and what the app does with every request');
+  assert.match(f.prompts[0]!, /^\{"missing":\[\.\.\.\],"added":\[\.\.\.\],"misread":\[\.\.\.\],"note":"short explanation","verdict":"faithful"\|"needs_fix"\}$/m, 'the verdict is asked for after the findings it rests on');
   for (const prompt of f.prompts.slice(1)) assert.match(prompt, /A checkpoint comes before the steps after it[\s\S]*the reply is not saved yet and the user has not been told yet/, 'later steps are not missing work at an earlier checkpoint');
 });
 
