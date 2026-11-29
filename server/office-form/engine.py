@@ -531,8 +531,12 @@ def main():
             scripts = content_check.formatinfo(out)["hasScripts"]
             result["hasScripts"] = True if scripts is None else scripts  # unscannable: assume a script
         if result.get("ok"):
-            result["fit"] = fit_report(result.get("applied") or [])
-            result["fontCompat"] = fonts.compat((module_for(path).inspect(path).get("fonts")) or [])
+            applied = result.get("applied") or []
+            result["fit"] = fit_report(applied)
+            # Only the fonts the written text uses, and only those with a problem: the form's other fonts are the
+            # sender's and were reported by inspect.
+            used = {(item.get("font") or {}).get("name") for item in applied}
+            result["fontCompat"] = [entry for entry in fonts.compat(used) if entry.get("warning")]
             if "--preview" in sys.argv:
                 result["preview"] = preview(out, sys.argv[sys.argv.index("--preview") + 1])
     elif command == "preview":

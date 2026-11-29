@@ -178,11 +178,20 @@ test('requests_search finds earlier requests of every bot by title, mail key or 
 
   const found = await search({ query: '과총 제안서' });
   assert.deepEqual(found.requests.map((item: { title: string; bot: string; status: string; replyDraft: string }) => [item.title, item.bot, item.status, item.replyDraft]), [['[과총] 정책 제안서 제출 요청', '메일 비서', 'delivered', 'https://dooray/draft/1']]);
-  assert.deepEqual(found.requests[0].files.map((file: { role: string; name: string }) => [file.role, file.name]), [['deliverable', '정책제안서_KIST.hwpx']]);
+  assert.deepEqual([found.requests[0].received, found.requests[0].deliverables, found.requests[0].thisRequest], [[], ['정책제안서_KIST.hwpx'], undefined]);
   assert.equal((await search({ query: 'mail:111' })).requests.length, 1);
   assert.equal((await search({ query: 'kist.hwpx' })).requests.length, 1, 'file names match, case-insensitive');
   assert.equal((await search({ query: '과총', status: 'in_progress' })).requests.length, 0);
   const recent = await search({ limit: 1 });
   assert.equal(recent.requests.length, 1);
   assert.equal(recent.hasMore, true);
+
+  // A request with a folder of examples lists names only, capped; the request this turn works on is marked.
+  const current = registry.ensureTask(other.id, { kind: 'mail', key: 'mail:222', title: 'RFP 초안 요청' });
+  registry.bindTurn('t', current.id);
+  for (let index = 0; index < 25; index++) await registry.fileReceived(other.id, { task: current, name: `예시 ${index}.hwp`, bytes: Buffer.from(`e${index}`), source: 'test', tool: 'test', workspacePath: `in/RFP 초안 요청/예시/예시 ${index}.hwp`, cabinet: false });
+  const own = (await search({ query: 'mail:222' })).requests[0];
+  assert.deepEqual([own.thisRequest, own.received.length, own.received[0], own.moreFiles, own.deliverables], [true, 20, '예시 0.hwp', 5, []]);
+  assert.doesNotMatch(JSON.stringify(own), /workspacePath|in\/RFP/, 'no workspace paths of another bot');
+  assert.equal((await search({ query: '예시 24.hwp' })).requests.length, 1, 'a name past the cap still matches');
 });

@@ -13,7 +13,7 @@ import { DELIVERABLE_DIR } from '../shared/cabinet.js';
 import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imageMimeType } from './files.js';
-import { isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks, opensFiles, savesReply, unopenedReceived, unopenedRefusal } from './mail-turn.js';
+import { inputStrings, isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks, savesReply, unopenedReceived, unopenedRefusal } from './mail-turn.js';
 import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
@@ -173,7 +173,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
     return { ...result, content: [{ type: 'text', text: note }, ...result.content] };
   };
   const owned: LocalTool[] = [
-    { name: 'workspace_read', description: `Read a file in this session workspace: UTF-8 text up to 256 KiB, or a PNG/JPEG/WebP/GIF image up to ${referenceLimits.imageBytes / 1024 / 1024} MiB returned as an image you can look at (screenshots, received pictures). No private SDK state or host files.`, risk: 'read', inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
+    { name: 'workspace_read', description: `Read a file in this session workspace: UTF-8 text up to 256 KiB, or a PNG/JPEG/WebP/GIF image up to ${referenceLimits.imageBytes / 1024 / 1024} MiB returned as an image you can look at (screenshots, received pictures). No private SDK state or host files.`, risk: 'read', opensFiles: true, inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       const target = await confinedPath(scope.sessionId, input.path, false);
       const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -297,7 +297,7 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           const input = request.input ?? {};
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
           if (isMailTurn(context, turnId)) {
-            if (opensFiles(tool.name)) opened.push(JSON.stringify(input));
+            if (tool.opensFiles) inputStrings(input, opened);
             if (savesReply(tool.name)) { const missing = unopenedReceived(context, sessionId, turnId, opened); if (missing.length) return textResult(unopenedRefusal(missing), true); }
           }
           const callAbort = new AbortController();

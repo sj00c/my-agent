@@ -8,6 +8,8 @@ import express from 'express';
 import { historyRoles, isHarnessHomeSource, historySourceLabels, historySources, isHistorySource, isImportedHistorySource, type FolderHistorySource, type HistoryMessage, type HistoryRole, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../shared/agent-history.js';
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { agentHomeTools } from './agent-home.js';
+import { isMailTurn } from './mail-turn.js';
+import { sourceCheckout } from './resources.js';
 
 /**
  * Read-only index of past agent work: sessions that local harnesses (Claude Code, Claude Desktop's Cowork, Codex, GJC, OMP)
@@ -40,7 +42,11 @@ export const defaultHistoryRoots = (): HistoryRoots => ({
   gjc: path.join(homedir(), '.gjc'),
   omp: path.join(homedir(), '.omp'),
 });
-export interface AgentHistoryOptions { roots?: HistoryRoots; now?: () => number }
+export interface AgentHistoryOptions {
+  roots?: HistoryRoots; now?: () => number;
+  /** The checkout this app is developed in (default: sourceCheckout()); null when there is none. See search(). */
+  appCheckout?: string | null;
+}
 export interface AgentHistoryService extends FeatureService {
   sync(force?: boolean): Promise<void>;
   sources(): HistorySourceStatus[];
@@ -263,6 +269,7 @@ function snippetOf(text: string, term: string): string {
 }
 
 export function installAgentHistory(context: FeatureContext, options: AgentHistoryOptions = {}): AgentHistoryService {
+  const appCheckout = (options.appCheckout === undefined ? sourceCheckout() : options.appCheckout) ?? undefined;
   const { app, store: { db } } = context;
   const roots = options.roots ?? defaultHistoryRoots();
   const now = options.now ?? Date.now;
@@ -494,12 +501,17 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
-  function search(query: string, source: HistorySource | undefined, limit: number, offset: number): { sessions: HistorySessionSummary[]; hasMore: boolean } {
+  /** `outside`: leave out sessions recorded in that folder or below it. */
+  function search(query: string, source: HistorySource | undefined, limit: number, offset: number, outside?: string): { sessions: HistorySessionSummary[]; hasMore: boolean } {
     const active = enabledSources().filter(item => !source || item === source);
     if (!active.length) return { sessions: [], hasMore: false };
     const terms = query.trim().split(/\s+/).filter(Boolean).slice(0, 6);
     const where = [`s.source IN (${active.map(() => '?').join(',')})`, 's.skip=0', 's.message_count>0'];
     const params: string[] = [...active];
+    if (outside) {
+      where.push("NOT (s.cwd = ? OR s.cwd LIKE ? ESCAPE '\\')");
+      params.push(outside, `${outside.replace(/[\\%_]/g, '\\$&')}${path.sep === '\\' ? '\\\\' : '/'}%`);
+    }
     for (const term of terms) {
       where.push(`(s.title LIKE ? ESCAPE '\\' OR s.first_prompt LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\'
         OR EXISTS (SELECT 1 FROM feature_history_messages m WHERE m.session_key=s.key AND m.text LIKE ? ESCAPE '\\'))`);
@@ -573,16 +585,18 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   const available = (): boolean => enabledSources().length > 0;
   const searchTool: LocalTool = {
     name: 'agent_history_search', risk: 'read', available,
-    description: 'Search the user\'s past agent work: Claude Code, Claude Desktop (Cowork tasks), claude.ai chats and projects (imported from its data export), Codex, GJC and OMP sessions (only sources the user turned on in Settings). Use it to learn how the user works and where past work stands, and when a request arrives, to find earlier work on the same matter: matches every word against titles, folders (cwd, e.g. a repo path), messages, tool steps and progress summaries; an empty query lists the most recent sessions. Returns session ids for agent_history_read.',
+    description: 'Search the user\'s past agent work: Claude Code, Claude Desktop (Cowork tasks), claude.ai chats and projects (imported from its data export), Codex, GJC and OMP sessions (only sources the user turned on in Settings). Use it to learn how the user works and where past work stands, and when a request arrives, to find earlier work on the same matter: matches every word against titles, folders (cwd, e.g. a repo path), messages, tool steps and progress summaries; an empty query lists the most recent sessions. In a turn started by a received message, sessions recorded in this app\'s own source folder (its development) are left out. Returns session ids for agent_history_read.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       query: { type: 'string', maxLength: 500 }, source: { enum: [...historySources] }, limit: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
     } },
-    async execute(input) {
+    async execute(input, call) {
       const query = typeof input.query === 'string' ? input.query.slice(0, 500) : '';
       const source = optionalSource(input.source);
       const limit = integer(input.limit, 10, 1, 50);
       await sync();
-      const found = search(query, source, limit, 0);
+      // A received request is never continued by the sessions in which this app itself was built and debugged, yet those
+      // quote the requests they were tested with and match their names first.
+      const found = search(query, source, limit, 0, isMailTurn(context, call.turnId) ? appCheckout : undefined);
       return result({ note, sessions: found.sessions, hasMore: found.hasMore });
     },
   };

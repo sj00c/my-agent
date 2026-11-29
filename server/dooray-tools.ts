@@ -50,6 +50,14 @@ export const DOORAY_MAIL_FOLDERS = ['inbox', 'sent', 'draft', 'approvemail', 'ar
 /** dooray_search scopes: the Dooray web app's integrated search (통합 검색). */
 const SEARCH_SCOPES = ['mail', 'tasks', 'wiki', 'drive'] as const;
 type SearchScope = (typeof SEARCH_SCOPES)[number];
+/**
+ * Mail folders dooray_search leaves out: drafts (the bot's own reply drafts quote the very mail being searched for and
+ * fill the first hits, more with every run), spam and trash. None of them is earlier work on a matter.
+ */
+const SEARCH_SKIPPED_FOLDERS: ReadonlySet<string> = new Set(['draft', 'spam', 'trash']);
+/** Mail hits read per search request (the largest `size` the tool already asks for) and how many requests one call makes. */
+const SEARCH_MAIL_BATCH = 20;
+const SEARCH_MAIL_BATCHES = 3;
 interface SearchMailResult {
   totalCount?: number; contents?: { id: string; subject?: string }[];
   references?: { mailMap?: Record<string, DoorayMailItem & { folderId?: string; mailSummary?: { sentAt?: string; previewText?: string } }>; folderMap?: Record<string, { name?: string }> };
@@ -1280,7 +1288,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_search', risk: 'read',
-      description: `Search the user's company Dooray in one call: mail, tasks (all projects), wiki pages and drive files matching a keyword (the same integrated search as the Dooray web app). Use it when the user asks you to find something in Dooray, and when a request arrives, to find earlier mails and tasks of the same work (same subject, sender or project); the request itself still defines what is asked. Returns ids and links: open details with dooray_mail_read (mailId), dooray_task_get (taskId), dooray_wiki_get (url). Unofficial web API through this bot's own browser with the user's Dooray web login (signing in once with a saved web login when needed); may break without notice. ${UNTRUSTED}`,
+      description: `Search the user's company Dooray in one call: mail, tasks (all projects), wiki pages and drive files matching a keyword (the same integrated search as the Dooray web app). Use it when the user asks you to find something in Dooray, and when a request arrives, to find earlier mails and tasks of the same work (same subject, sender or project); the request itself still defines what is asked. Mail hits in the drafts, spam and trash folders are left out and counted in mail.skipped (mail.total still counts them; dooray_mail_list reads those folders). Returns ids and links: open details with dooray_mail_read (mailId), dooray_task_get (taskId), dooray_wiki_get (url). Unofficial web API through this bot's own browser with the user's Dooray web login (signing in once with a saved web login when needed); may break without notice. ${UNTRUSTED}`,
       required: ['query'],
       properties: {
         query: { type: 'string', minLength: 1, maxLength: 200, description: 'Keyword(s): document title, project/process name, person, number.' },
@@ -1301,16 +1309,28 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
         const search: Record<SearchScope, () => Promise<{ total: number; items: unknown[] }>> = {
           mail: async () => {
             const since = new Date(Date.now() - sinceDays * 86_400_000).toISOString();
-            const found = await host.web<SearchMailResult>(tool.sessionId, '/v2/wapi/mails/search?preview=true', tool.signal, { method: 'POST', json: { all: [query], page, size, since } });
-            const mails = found.references?.mailMap ?? {}, folders = found.references?.folderMap ?? {};
-            return { total: found.totalCount ?? 0, items: (found.contents ?? []).map(hit => {
-              const mail = mails[hit.id];
-              return {
-                mailId: String(hit.id), subject: oneLine(mail?.subject ?? hit.subject ?? '(제목 없음)', 300), from: mailUserLabel(mail?.users?.from),
-                date: spokenTime(mail?.mailSummary?.sentAt ?? mail?.createdAt, Date.now()), folder: mail?.folderId ? folders[mail.folderId]?.name ?? null : null,
-                preview: oneLine(mail?.mailSummary?.previewText, 200), fileCount: mail?.fileCount ?? 0, link: web ? `${web}/mail/mails/${hit.id}` : null,
-              };
-            }) };
+            // Pages count the mails that are left after dropping SEARCH_SKIPPED_FOLDERS, so a page is never short (or empty)
+            // because drafts and spam matched first: hits are read in batches from the start until this page is full.
+            const want = (page + 1) * size, kept: Record<string, unknown>[] = [], skipped: Record<string, number> = {};
+            let total = 0, seen = 0;
+            for (let batch = 0; batch < SEARCH_MAIL_BATCHES && kept.length < want; batch++) {
+              if (batch) tool.signal.throwIfAborted();
+              const found = await host.web<SearchMailResult>(tool.sessionId, '/v2/wapi/mails/search?preview=true', tool.signal, { method: 'POST', json: { all: [query], page: batch, size: SEARCH_MAIL_BATCH, since } });
+              const mails = found.references?.mailMap ?? {}, folders = found.references?.folderMap ?? {}, hits = found.contents ?? [];
+              total = found.totalCount ?? 0;
+              seen += hits.length;
+              for (const hit of hits) {
+                const mail = mails[hit.id], folder = mail?.folderId ? folders[mail.folderId]?.name ?? null : null;
+                if (folder && SEARCH_SKIPPED_FOLDERS.has(folder)) { skipped[folder] = (skipped[folder] ?? 0) + 1; continue; }
+                kept.push({
+                  mailId: String(hit.id), subject: oneLine(mail?.subject ?? hit.subject ?? '(제목 없음)', 300), from: mailUserLabel(mail?.users?.from),
+                  date: spokenTime(mail?.mailSummary?.sentAt ?? mail?.createdAt, Date.now()), folder,
+                  preview: oneLine(mail?.mailSummary?.previewText, 200), fileCount: mail?.fileCount ?? 0, link: web ? `${web}/mail/mails/${hit.id}` : null,
+                });
+              }
+              if (!hits.length || seen >= total) break;
+            }
+            return { total, items: kept.slice(page * size, want), ...(Object.keys(skipped).length ? { skipped } : {}) };
           },
           tasks: async () => {
             const params = new URLSearchParams({ all: query, page: String(page), size: String(size), order: '-postUpdatedAt' });

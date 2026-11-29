@@ -3,7 +3,7 @@ import { CronExpressionParser } from 'cron-parser';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import type { EventProvider, ListenerGrant, ProviderEvent, Routine, RoutineEventFilter, RoutineRun, RoutineSchedule, Skill, SkillStep } from '../shared/automation.js';
 import { providerEvents } from '../shared/automation.js';
-import { BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
+import { BUILTIN_SKILL_EARLIER, BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
 import { QUIET_REPLY } from '../shared/types.js';
 import { z } from 'zod';
 
@@ -61,6 +61,8 @@ const parse = <T>(row: unknown, schema: z.ZodType<T>): T => {
   return schema.parse(JSON.parse(row.data));
 };
 const hash = (token: string) => createHash('sha256').update(token).digest();
+/** The text of a bundled skill as it is stored (saveSkill trims), so a stored copy can be told from an edited one. */
+const builtinHash = (skill: BuiltinSkill): string => createHash('sha256').update(JSON.stringify([skill.instructions.trim(), skill.requirements.trim(), skill.approvalBoundaries.trim()])).digest('hex');
 const previewNotice = 'Expansion preview only: no model, tool, external action or submission was executed. A real run still requires applicable action approvals.';
 const ownerPattern = /^[a-z]+:[A-Za-z0-9._:-]{1,190}$/;
 const ownerTag = (value: unknown): string => {
@@ -215,7 +217,7 @@ export function automationApi(context: FeatureContext): AutomationApi {
   if (!api) throw new Error('Automation service is not installed.');
   return api;
 }
-export function installAutomation(context: FeatureContext, options: { builtinSkills?: readonly BuiltinSkill[] } = {}): FeatureService & { api: AutomationApi } {
+export function installAutomation(context: FeatureContext, options: { builtinSkills?: readonly BuiltinSkill[]; builtinEarlier?: Readonly<Record<string, readonly string[]>> } = {}): FeatureService & { api: AutomationApi } {
   const { db } = context.store;
   db.exec(`CREATE TABLE IF NOT EXISTS automation_skills (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS automation_routines (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT, token_hash TEXT, data TEXT NOT NULL);
@@ -225,7 +227,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     CREATE INDEX IF NOT EXISTS automation_runs_turn ON automation_runs(turn_id);
     CREATE TABLE IF NOT EXISTS automation_event_deliveries (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, delivered_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
     CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);
-    CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY);`);
+    CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);`);
+  if (!(db.prepare('PRAGMA table_info(automation_builtin_skills)').all() as { name: string }[]).some(column => column.name === 'hash')) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN hash TEXT');
   // Submitted queued work is owned by the durable dispatcher. Never replay a running or unsubmitted action.
   db.prepare("UPDATE automation_runs SET status='interrupted',completed_at=?,error='Server restarted before dispatch or while running; not replayed.' WHERE status IN ('awaiting_approval','running')").run(now());
   let closed = false;
@@ -260,10 +263,22 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     context.changed('skills');
     return skill;
   };
-  // Bundled slash commands: seeded once by name, so the user's edits stay and a skill they delete stays deleted.
+  // Bundled slash commands follow the app while the user leaves them alone. `hash` is the shipped text a skill was last set
+  // to (NULL: seeded before texts were recorded, or the skill of that name is the user's own): an untouched copy gets the
+  // text of a newer app, an edited one stays as edited, and a deleted one stays deleted.
+  const earlier = options.builtinEarlier ?? (options.builtinSkills ? {} : BUILTIN_SKILL_EARLIER);
   for (const builtin of options.builtinSkills ?? BUILTIN_SKILLS) {
-    if (!db.prepare('INSERT OR IGNORE INTO automation_builtin_skills(name) VALUES(?)').run(builtin.name).changes) continue;
-    if (!db.prepare('SELECT 1 FROM automation_skills WHERE name=?').get(builtin.name)) saveSkill({ ...builtin });
+    const shipped = builtinHash(builtin);
+    const seeded = db.prepare('SELECT hash FROM automation_builtin_skills WHERE name=?').get(builtin.name) as { hash: string | null } | undefined;
+    const row = db.prepare('SELECT data FROM automation_skills WHERE name=?').get(builtin.name);
+    const skill = row ? parse(row, skillSchema) : undefined;
+    const track = (hash: string | null) => db.prepare('INSERT INTO automation_builtin_skills(name,hash) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET hash=excluded.hash').run(builtin.name, hash);
+    if (!skill) { if (!seeded) { saveSkill({ ...builtin }); track(shipped); } continue; }
+    if (skill.owner !== null || seeded?.hash === shipped) continue;
+    const current = builtinHash(skill);
+    if (current === shipped) track(shipped);
+    else if (seeded?.hash ? current === seeded.hash : earlier[builtin.name]?.includes(current)) { saveSkill({ ...builtin }, skill); track(shipped); }
+    else if (!seeded) track(null);
   }
   const storeRoutine = (routine: Routine) => {
     db.prepare('INSERT INTO automation_routines(id,session_id,enabled,next_run_at,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,enabled=excluded.enabled,next_run_at=excluded.next_run_at,data=excluded.data').run(routine.id, routine.sessionId, Number(routine.enabled), routine.nextRunAt, JSON.stringify(routine));

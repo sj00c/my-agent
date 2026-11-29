@@ -238,8 +238,12 @@ test('an HWP answer can be written in red and carry a Hancom memo with its basis
   const filled = json(await f.run('office_fill', { path: 'form.hwp', edits: [
     { op: 'set', id: name.id, text: '홍길동', check: true, note: '근거: 요청 메일(11/5)\n확인: 담당자 이름' },
     { op: 'replace', find: '기관명', replace: '한국과학기술연구원' },
-  ] })) as { applied: { marks?: string[] }[]; deliverable: { ref: string } };
+  ] })) as { applied: ({ marks?: string[] } & Record<string, unknown>)[]; fit: { id: string }[]; fontCompat?: { warning?: string }[]; deliverable: { ref: string } };
   assert.deepEqual(filled.applied[0]!.marks, ['red', 'memo']);
+  // The result says what each edit did, not what the bot sent or what fit already reports, and only fonts with a problem.
+  assert.deepEqual(filled.applied.map(item => [item.id, item.op, 'font' in item, 'lines' in item || 'box' in item || 'lineSpacing' in item]), [[name.id, 'set', true, false], [null, 'replace', true, false]]);
+  assert.deepEqual(filled.fit.map(item => item.id), [name.id], 'fit is still measured from the written lines');
+  assert.ok((filled.fontCompat ?? []).every(font => font.warning), 'fonts without a problem are not listed');
   const engine = path.join(import.meta.dirname, 'office-form');
   const read = (file: string) => JSON.parse(py(READ_MARKS, engine, file)) as { memos: [number, string[]][]; wrapped: string[]; red: boolean[][]; countsMatch: boolean };
   const first = read(f.filed(filled));

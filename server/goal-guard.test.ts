@@ -11,7 +11,7 @@ import { z } from 'zod';
 
 const MAIL = '제목: Physical AI 동향 검토 요청\n보낸 사람: 박팀장 <park@example.invalid>\n\n미국 Physical AI 정책 뉴스에 대한 우리 연구단 입장을 금요일까지 2쪽 보고서로 주세요.\n\n> 이전 메일: 지난주 회의에서 휴머노이드 분야는 제외하기로 했습니다.';
 const faithful = { verdict: 'faithful', missing: [], added: [], misread: [], note: '요청과 일치' };
-const onTrack = (statuses: ('met' | 'partial' | 'unmet' | 'elsewhere')[], verdict = 'on_track') => ({ verdict, criteria: statuses.map((status, index) => ({ criterion: `c${index + 1}`, status, note: '' })), drift: [], missing: [], next: '다음' });
+const onTrack = (statuses: ('met' | 'partial' | 'unmet')[], verdict = 'on_track') => ({ verdict, criteria: statuses.map((status, index) => ({ criterion: `c${index + 1}`, status, note: '' })), drift: [], missing: [], next: '다음' });
 
 async function fixture(t: TestContext, replies: unknown[], mailTurns?: Record<string, string>) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-goal-'));
@@ -79,28 +79,24 @@ test('after goal_set, research in that turn waits for an on-track plan check; ot
   assert.match(f.guard.planRequired(f.bot.id, 'turn-4')!, /goal_set/, 'a delivered mail is a request turn too');
 });
 
-test('reviewDeliverable is advice on the finished text: it never refuses, keeps proposed values, and says when it could not run', async t => {
-  const f = await fixture(t, [faithful, { ...onTrack(['met', 'unmet'], 'drifting'), drift: ['중국 동향'], proposed: ['KPI: 논문 10편'] }, null, { verdict: 'on_track', criteria: [], drift: [], missing: [], next: '' }]);
-  const signal = new AbortController().signal;
-  assert.deepEqual(await f.guard.reviewDeliverable(f.bot.id, '보고서', signal), { status: 'no_goal' });
-  assert.equal(f.prompts.length, 0, 'no goal, no judge call');
-  await f.call('goal_set', goal);
-  const review = await f.guard.reviewDeliverable(f.bot.id, '1. 미국 정책 요약\n□ 연구단 입장(안)\n○ KPI: 논문 10편', signal);
-  assert.equal(review.status, 'reviewed');
-  assert.ok(review.status === 'reviewed' && review.verdict === 'drifting' && review.proposed[0] === 'KPI: 논문 10편' && review.criteria[1]!.status === 'unmet');
-  assert.match(f.prompts.at(-1)!, /STAGE: file[\s\S]*WORK\n1\. 미국 정책 요약\n□ 연구단 입장\(안\)/, 'the review reads the document text');
-  assert.deepEqual(await f.guard.reviewDeliverable(f.bot.id, '보고서', signal), { status: 'unavailable' });
-  const missingProposed = await f.guard.reviewDeliverable(f.bot.id, '보고서', signal);
-  assert.ok(missingProposed.status === 'reviewed' && Array.isArray(missingProposed.proposed) && missingProposed.proposed.length === 0, 'proposed defaults to an empty list');
-});
-
-test('every judge prompt carries the proposed-values rule', async t => {
-  const f = await fixture(t, [faithful, ...['plan', 'evidence', 'draft', 'final'].map(() => onTrack(['met', 'met'])), onTrack(['met', 'met'])]);
+test('every judge prompt carries the proposed-values rule; red text and memos are the author\'s marks, and the plan stage does not call research on the request\'s own subject drift', async t => {
+  const f = await fixture(t, [faithful, ...['plan', 'evidence', 'draft', 'final'].map(() => onTrack(['met', 'met']))]);
   await f.call('goal_set', goal);
   for (const stage of ['plan', 'evidence', 'draft', 'final']) await f.call('goal_check', { stage, work: stage });
-  await f.guard.reviewDeliverable(f.bot.id, '문서', new AbortController().signal);
-  assert.equal(f.prompts.length, 6);
-  for (const prompt of f.prompts) assert.match(prompt, /targets\/KPIs[\s\S]*belongs in "proposed"[\s\S]*no basis[\s\S]*belongs in "confirm"[\s\S]*evident inconsistency in the form/);
+  assert.equal(f.prompts.length, 5);
+  for (const prompt of f.prompts) {
+    assert.match(prompt, /targets\/KPIs[\s\S]*belongs in "proposed"[\s\S]*no basis[\s\S]*belongs in "confirm"[\s\S]*Red text and margin memos[\s\S]*never count as notes put into the document[\s\S]*evident inconsistency in the form/);
+    assert.doesNotMatch(prompt, /확인 필요|elsewhere/, 'no placeholder wording or review-only status is left in the prompts');
+  }
+  assert.match(f.prompts[1]!, /request's own subject[\s\S]*never drift/);
+  assert.doesNotMatch(f.prompts[2]!, /request's own subject/, 'only the plan stage carries the research rule');
+});
+
+test('goal_check defaults the proposed and confirm lists a judge reply leaves out', async t => {
+  const f = await fixture(t, [faithful, { verdict: 'on_track', criteria: [], drift: [], missing: [], next: '' }]);
+  await f.call('goal_set', goal);
+  const checked = f.body(await f.call('goal_check', { stage: 'draft', work: '초안' }));
+  assert.deepEqual([checked.proposed, checked.confirm], [[], []]);
 });
 
 test('goal_set refusals are capped: after two, the next goal is accepted with the findings and every audit is recorded', async t => {
@@ -208,7 +204,7 @@ test('a judge that cannot be reached is not counted against the audit budget', a
   assert.equal(f.body(await f.call('goal_set', goal)).accepted, true, 'two real refusals, then accepted');
 });
 
-test('incident replay: a mail, two instructions, two refused goals, an accepted one and one finished document cost exactly 4 judge calls', async t => {
+test('incident replay: a mail, two instructions, two refused goals, an accepted one and one check of the finished document cost exactly 4 judge calls', async t => {
   const refusal = { verdict: 'needs_fix', missing: [], added: ['KPI·3년 계획'], misread: [], note: '' };
   const review = { ...onTrack(['met', 'met'], 'drifting'), drift: [], proposed: ['KPI 목표치', '3년 계획', '분류', 'TRL N/A'] };
   const f = await fixture(t, [refusal, refusal, refusal, review], { '4458867741083125436': 'turn-mail' });
@@ -217,8 +213,8 @@ test('incident replay: a mail, two instructions, two refused goals, an accepted 
   f.store.append(f.bot.id, 'turn-3', { type: 'user', text: '초안이라도 완벽한 형태로 완성시켜놔야지' });
   const rfp = { request: 'RFP 서식 초안 작성', deliverable: 'RFP 서식 HWP 1부', criteria: ['서식 항목 전부 작성'] };
   for (let attempt = 0; attempt < 3; attempt++) await f.call('goal_set', { ...rfp, mailId: '4458867741083125436' }, 'turn-3');
-  const result = await f.guard.reviewDeliverable(f.bot.id, '과제명: AI Co-Scientist ...', new AbortController().signal);
-  assert.ok(result.status === 'reviewed' && result.proposed.length === 4, 'planning values come back as proposed, for the user to confirm');
+  const result = f.body(await f.call('goal_check', { stage: 'final', work: '과제명: AI Co-Scientist ...' }, 'turn-3'));
+  assert.ok(result.verdict === 'drifting' && (result.proposed as string[]).length === 4, 'planning values come back as proposed, for the user to confirm');
   assert.equal(f.prompts.length, 4);
 });
 test('judge replies are parsed from the first JSON object, with or without a code fence', () => {

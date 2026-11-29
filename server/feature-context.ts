@@ -28,6 +28,8 @@ export interface LocalTool {
   sends?: string[];
   /** Sends mail to people (not a draft). Not part of a turn started by a received message, whose reply ends as a draft (mail-turn.ts). */
   sendsMail?: true;
+  /** Reads the workspace files its input names. In a turn started by a received message a call counts as opening those received files (mail-turn.ts). */
+  opensFiles?: true;
   /**
    * Validates and resolves the raw input before review. The approval card shows, and execute() receives, exactly the
    * returned input; `risk` overrides the declared risk for this call. execute() must still validate its input.

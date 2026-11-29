@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -348,20 +349,43 @@ test('the skill list transform lists only this bot’s enabled skills and steps 
   assert.equal(await transform(plain.id, 'hi'), 'hi');
 });
 
-test('bundled slash commands are seeded once: the user\'s edits stay and a deleted one stays deleted', async t => {
-  const builtinSkills = [{ name: 'mail', instructions: 'Bundled mail steps.', requirements: '', approvalBoundaries: '' }];
-  const { context, request } = await fixture(t, undefined, { automation: true, builtinSkills });
-  const skills = async () => (await (await request('/api/skills')).json()).skills as { id: string; name: string; instructions: string; sessionIds: string[] | null }[];
-  const [seeded] = await skills();
-  assert.equal(seeded?.name, 'mail');
-  assert.equal(seeded.sessionIds, null, 'every bot has it');
-  const reinstall = () => installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills: [...builtinSkills, { name: 'form', instructions: 'Bundled form steps.', requirements: '', approvalBoundaries: '' }] }).close();
-  assert.equal((await request(`/api/skills/${seeded.id}`, 'PATCH', { name: 'mail', instructions: 'My own mail steps.' })).status, 200);
-  await reinstall();
-  assert.deepEqual((await skills()).map(skill => [skill.name, skill.instructions]), [['form', 'Bundled form steps.'], ['mail', 'My own mail steps.']], 'a new bundled skill arrives; the edited one is kept');
-  assert.equal((await request(`/api/skills/${seeded.id}`, 'DELETE')).status, 200);
-  await reinstall();
-  assert.deepEqual((await skills()).map(skill => skill.name), ['form'], 'a deleted bundled skill is not seeded again');
+test('bundled slash commands follow the app: an untouched copy gets the new text, an edited one stays and a deleted one stays deleted', async t => {
+  const bundled = (name: string, instructions: string) => ({ name, instructions, requirements: '', approvalBoundaries: '' });
+  const { context, store, a, request } = await fixture(t, undefined, { automation: true, builtinSkills: [bundled('mail', 'Bundled mail steps.'), bundled('form', 'Bundled form steps.'), bundled('hwp', 'Bundled hwp steps.')] });
+  type Listed = { id: string; name: string; instructions: string; enabled: boolean; sessionIds: string[] | null };
+  const skills = async () => (await (await request('/api/skills')).json()).skills as Listed[];
+  const texts = async () => (await skills()).map(skill => [skill.name, skill.instructions]);
+  const id = async (name: string) => (await skills()).find(skill => skill.name === name)!.id;
+  assert.deepEqual((await skills()).map(skill => [skill.name, skill.sessionIds]), [['form', null], ['hwp', null], ['mail', null]], 'every bot has them');
+  const reinstall = (...builtinSkills: ReturnType<typeof bundled>[]) => installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills }).close();
+
+  assert.equal((await request(`/api/skills/${await id('mail')}`, 'PATCH', { name: 'mail', instructions: 'My own mail steps.' })).status, 200);
+  assert.equal((await request(`/api/skills/${await id('form')}`, 'PATCH', { name: 'form', enabled: false, sessionIds: [a.id] })).status, 200);
+  assert.equal((await request(`/api/skills/${await id('hwp')}`, 'DELETE')).status, 200);
+  await reinstall(bundled('mail', 'Newer mail steps.'), bundled('form', 'Newer form steps.'), bundled('hwp', 'Newer hwp steps.'), bundled('report', 'Bundled report steps.'));
+  assert.deepEqual(await texts(), [['form', 'Newer form steps.'], ['mail', 'My own mail steps.'], ['report', 'Bundled report steps.']], 'the untouched one is updated, the edited one kept, the deleted one stays deleted, a new one arrives');
+  const form = (await skills()).find(skill => skill.name === 'form')!;
+  assert.deepEqual([form.enabled, form.sessionIds], [false, [a.id]], 'an update changes the text only: where the skill is on stays the user\'s choice');
+
+  // Putting the shipped text back makes it follow the app again.
+  assert.equal((await request(`/api/skills/${await id('mail')}`, 'PATCH', { name: 'mail', instructions: 'Newer mail steps.' })).status, 200);
+  await reinstall(bundled('mail', 'Newer mail steps.'));
+  await reinstall(bundled('mail', 'Newest mail steps.'));
+  assert.equal((await texts()).find(([name]) => name === 'mail')![1], 'Newest mail steps.');
+
+  // A skill of that name the user already had is theirs, and so is a copy seeded before texts were tracked unless it equals the shipped one.
+  assert.equal((await request('/api/skills', 'POST', { name: 'verify', instructions: 'My verify steps.' })).status, 201);
+  await reinstall(bundled('verify', 'Bundled verify steps.'));
+  await reinstall(bundled('verify', 'Newer verify steps.'));
+  assert.equal((await texts()).find(([name]) => name === 'verify')![1], 'My verify steps.');
+  store.db.prepare("UPDATE automation_builtin_skills SET hash=NULL WHERE name IN ('form','report')").run();
+  await reinstall(bundled('form', 'Newest form steps.'), bundled('report', 'Bundled report steps.'));
+  await reinstall(bundled('form', 'Latest form steps.'), bundled('report', 'Newer report steps.'));
+  assert.deepEqual((await texts()).filter(([name]) => name === 'form' || name === 'report'), [['form', 'Newer form steps.'], ['report', 'Newer report steps.']]);
+  // …or one an earlier app shipped: such a copy was never edited.
+  const earlier = createHash('sha256').update(JSON.stringify(['Newer form steps.', '', ''])).digest('hex');
+  installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills: [bundled('form', 'Latest form steps.')], builtinEarlier: { form: [earlier] } }).close();
+  assert.equal((await texts()).find(([name]) => name === 'form')![1], 'Latest form steps.');
 });
 
 test('reset-context clears the SDK session, records a divider event and refuses while busy', async t => {

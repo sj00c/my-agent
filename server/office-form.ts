@@ -188,6 +188,13 @@ function runEngine(python: string, args: string[], input: string | null, signal:
   return promise;
 }
 
+/**
+ * What each edit did, without what the bot already has or gets elsewhere: the text it sent (`lines`) and the cell
+ * geometry and line spacing the engine reports for `fit`, whose result is returned on its own.
+ */
+const appliedSummary = (applied: unknown): unknown => Array.isArray(applied)
+  ? applied.map(item => item && typeof item === 'object' ? Object.fromEntries(Object.entries(item).filter(([key]) => !['lines', 'box', 'lineSpacing', 'charStyleId'].includes(key))) : item)
+  : applied;
 const text = (value: unknown): ToolResult['content'][number] => {
   const body = JSON.stringify(value, null, 1);
   return { type: 'text', text: body.length > MAX_OUTPUT_CHARS ? `${body.slice(0, MAX_OUTPUT_CHARS)}\n…(truncated; use office_inspect ids/outline)` : body };
@@ -222,7 +229,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
   const inspectTool: LocalTool = {
     name: 'office_inspect',
     title: '양식 구조 보기',
-    risk: 'read',
+    risk: 'read', opensFiles: true,
     description: 'Read a form someone sent (hwp, hwpx, pptx or xlsx: a workspace path such as a received attachment under in/…, or a `deliverable:<id>` ref) before filling it with office_fill. '
       + 'Returns every fillable slot with a stable id (body paragraphs pN, table cells tK.rR.cC and their paragraphs, 누름틀 fields f:name, check boxes x:name, pptx shapes s2.sp5…, xlsx cells Sheet!B4), its current text, the label next to it, the cell size, the font, and whether it looks like a placeholder (○○, 기관명, (예시) …); '
       + 'an outline in reading order — [hdr] header cells and [deco] decorative/spacer cells are not answer cells, (caption) is a table title (tK.caption), [box] marks text-box paragraphs (bN.pK), {pic×n}/{rect×n} mark objects, and the parenthesised label is the row label / column header path; and fontCompat: whether each font of the form exists on Windows (system / Microsoft Office / Hancom) and on a Mac. '
@@ -257,7 +264,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
   const fillTool: LocalTool = {
     name: 'office_fill',
     title: '양식 채우기',
-    risk: 'read',
+    risk: 'read', opensFiles: true,
     description: 'Fill a received form IN PLACE and file the result in the user\'s 서류함 결과물 folder of this request (the original is never changed; a same-named earlier result moves to its previous versions). Call office_inspect first and use its ids. '
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
@@ -266,7 +273,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
       + 'Only text changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
       + 'HWP marks (outside the body): check:true writes the text in red, for your own judgment the user must confirm; note:"근거: …" attaches a Hancom memo beside it with the source it rests on (and "확인: …" for red text). Never write [확인 필요] or source notes into the body itself. '
-      + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
+      + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat, only when a font of the text you wrote is missing on Windows or on this computer; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
       + 'Never sends anything; the user reviews the file. The result is returned as deliverable.ref (`deliverable:<id>`): pass that ref to a send tool as the attachment, or to office_inspect/office_fill to continue from the result; the user finds the file in 서류함.',
     inputSchema: {
       type: 'object', required: ['path', 'edits'], additionalProperties: false, properties: {
@@ -295,7 +302,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       const staged = await stage(call.sessionId, raw.path);
       if (staged.ext !== 'hwp' && edits.some(edit => 'check' in edit || 'note' in edit)) {
         await rm(staged.work, { recursive: true, force: true });
-        return bad(`check and note (red text, memos) are made for HWP forms only; this form is ${staged.ext}. Fill without them and list what to confirm and the basis in your report.`);
+        return bad(`check and note (red text, memos) are made for HWP forms only; this form is ${staged.ext}. Fill without them and list each spot written on your own judgment, with its basis and what to confirm, for your user (dooray_messenger_to_me when Dooray is connected, and your report).`);
       }
       try {
         const out = path.join(staged.work, `filled.${staged.ext}`);
@@ -312,8 +319,10 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         const fit = Array.isArray(result.fit) ? result.fit as { overflow?: string }[] : [];
         const overflow = fit.filter(item => item.overflow);
         const preview = typeof result.preview === 'object' && result.preview !== null ? result.preview as { note?: string } : undefined;
+        const fontCompat = Array.isArray(result.fontCompat) ? result.fontCompat : [];
         const summary = {
-          deliverable: { fileId: saved.id, ref: `${DELIVERABLE_REF}${saved.id}`, name: saved.name, folder }, applied: result.applied, verify: result.verify, fit, fontCompat: result.fontCompat,
+          deliverable: { fileId: saved.id, ref: `${DELIVERABLE_REF}${saved.id}`, name: saved.name, folder }, applied: appliedSummary(result.applied), verify: result.verify, fit,
+          ...(fontCompat.length ? { fontCompat } : {}),
           ...(typeof result.hasScripts === 'boolean' ? { hasScripts: result.hasScripts } : {}),
           ...(overflow.length ? { warning: `${overflow.length} slot(s) need more lines than their cell holds; shorten them (or confirm the layout change with the user) and fill again from the ORIGINAL form.` } : {}),
           ...(preview ? { preview: preview.note } : {}),

@@ -59,8 +59,11 @@ test('a mail turn saves its reply only after every received file of the request 
     changed() {}, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : { source: 'user' }, isBusy: () => false, async submit() { throw new Error('unused'); },
     async approve() { return true; }, async review(input) { return { approved: true, input: input.input }; },
   };
-  for (const name of ['office_inspect', 'kordoc__parse_document', 'dooray_mail_draft']) context.tools.set(name, {
-    name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'read',
+  // A plugin tool is registered under an opaque name (connectors.ts) and carries the flags of its own name.
+  const KORDOC = 'mcp_0123456789abcdef_fedcba9876543210';
+  const flags: Record<string, Partial<LocalTool>> = { office_inspect: { opensFiles: true }, [KORDOC]: mailTurnFlags('parse_document'), dooray_mail_draft: {} };
+  for (const [name, extra] of Object.entries(flags)) context.tools.set(name, {
+    name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'read', ...extra,
     async execute() { executed.push(name); return { content: [{ type: 'text', text: 'ok' }] }; },
   });
   const bridge = createToolBridge(context);
@@ -69,7 +72,7 @@ test('a mail turn saves its reply only after every received file of the request 
     const registry = taskRegistry(store);
     const task = registry.ensureTask(sessionId, { kind: 'mail', key: 'mail:1', title: 'RFP' });
     registry.bindTurn('mail-turn', task.id);
-    for (const name of ['in/req/form.hwp', 'in/req/examples/a.hwp', 'in/req/examples/b.hwp', 'in/req/examples.zip']) {
+    for (const name of ['in/req/form.hwp', 'in/req/examples/a.hwp', 'in/req/examples/b.hwp', 'in/req/examples/한글 예시.hwp', 'in/req/examples.zip']) {
       await registry.fileReceived(sessionId, { task, name: path.basename(name), bytes: Buffer.from(name), source: 'test', tool: 'test', workspacePath: name, cabinet: false });
     }
     const run = bridge.openRun(sessionId, 'mail-turn', new AbortController().signal);
@@ -77,19 +80,22 @@ test('a mail turn saves its reply only after every received file of the request 
     const call = async (tool: string, input: Record<string, unknown> = {}) => await run.handle({ type: 'bridge-request', capability: run.capability, id: String(++id), method: 'call', tool, input }) as { isError?: boolean; content: { text: string }[] };
     await call('office_inspect', { path: 'in/req/form.hwp' });
     await call('workspace_shell', { command: 'ls in/req/examples/b.hwp' });
-    await call('kordoc__parse_document', { file_path: '/workspace/in/req/examples/a.hwp' });
+    await call(KORDOC, { file_path: '/workspace/in/req/examples/a.hwp' });
+    await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwpx' });
+    await call(KORDOC, { file_paths: [{ path: '/workspace/in/req/examples/한글 예시.hwp'.normalize('NFD') }] });
     const refused = await call('dooray_mail_draft', {});
     assert.equal(refused.isError, true);
-    assert.match(refused.content[0]!.text, /in\/req\/examples\/b\.hwp/);
-    assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|examples\.zip/, 'opened files and the archive itself are not asked for; listing in the shell does not count');
-    await call('kordoc__parse_document', { file_path: '/workspace/in/req/examples/b.hwp' });
+    assert.match(refused.content[0]!.text, /^The reply draft was not saved: 1 received file\(s\)[^:]*: in\/req\/examples\/b\.hwp\. /, 'listing in the shell and opening a longer name that starts the same do not count');
+    assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|예시|examples\.zip/, 'opened files (under the mount, in a nested input, in NFD) and the archive itself are not asked for');
+    await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwp' });
     assert.notEqual((await call('dooray_mail_draft', {})).isError, true);
     assert.deepEqual(executed.filter(name => name === 'dooray_mail_draft'), ['dooray_mail_draft']);
     run.close();
   } finally { await bridge.close(); store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('a plugin tool that sends, replies or forwards counts as sending mail', () => {
+test('a plugin tool is flagged by its own name: sending mail, opening files', () => {
   for (const name of ['send_email', 'reply_to_thread', 'forwardMessage']) assert.deepEqual(mailTurnFlags(name), { sendsMail: true }, name);
-  for (const name of ['create_draft', 'browser_click', 'patch_document', 'search_threads']) assert.deepEqual(mailTurnFlags(name), {}, name);
+  for (const name of ['parse_document', 'parse_pages', 'read_document', 'extract_tables', 'convert_to_hwpx', 'readFile']) assert.deepEqual(mailTurnFlags(name), { opensFiles: true }, name);
+  for (const name of ['create_draft', 'browser_click', 'patch_document', 'search_threads', 'spreadsheet_list', 'list_threads']) assert.deepEqual(mailTurnFlags(name), {}, name);
 });

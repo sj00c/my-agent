@@ -18,18 +18,18 @@ const claudeUser = (text: string, at: string, extra: Record<string, unknown> = {
 const claudeAssistant = (text: string, at: string) => line({ type: 'assistant', sessionId: 'c-1', cwd: '/Users/kim/dev/shop', gitBranch: 'main', timestamp: at, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text }, { type: 'tool_use', id: 't', name: 'Bash', input: { command: 'npm  test', description: 'Run tests' } }] } });
 const codexItem = (kind: 'UserMessage' | 'AgentMessage', text: string, at: string) => line({ timestamp: at, type: 'event_msg', payload: { type: 'item_completed', item: { type: kind, id: at, content: [{ type: kind === 'UserMessage' ? 'text' : 'Text', text }] } } });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { appCheckout?: string } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-history-'));
   const claude = path.join(root, 'claude'), desktop = path.join(root, 'Claude'), codex = path.join(root, 'codex'), gjc = path.join(root, 'gjc'), omp = path.join(root, 'omp');
   const store = new Store(path.join(root, 'data'));
   const app = express(); app.use(express.json());
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
   };
-  const service = installAgentHistory(context, { roots: { claude, 'claude-desktop': desktop, codex, gjc, omp } });
+  const service = installAgentHistory(context, { roots: { claude, 'claude-desktop': desktop, codex, gjc, omp }, ...options });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -44,8 +44,8 @@ async function fixture(t: TestContext) {
     assert.equal(response.ok, true, `POST ${url} → ${response.status} ${await response.clone().text()}`);
     return await response.json();
   };
-  const tool = async (name: string, input: Record<string, unknown>) => {
-    const result = await context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId: 'turn', signal: new AbortController().signal });
+  const tool = async (name: string, input: Record<string, unknown>, turnId = 'turn') => {
+    const result = await context.tools.get(name)!.execute(input, { sessionId: 'bot', turnId, signal: new AbortController().signal });
     return JSON.parse((result.content[0] as { text: string }).text);
   };
   return { root, claude, desktop, codex, gjc, omp, context, json, raw, tool, service };
@@ -132,6 +132,19 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
   assert.deepEqual((await f.json<{ sessions: unknown[] }>('/api/history/sessions?q=%EB%B0%B0%EC%86%A1%EB%B9%84')).sessions, []);
   assert.equal(Number((f.context.store.db.prepare('SELECT COUNT(*) AS n FROM feature_history_messages').get() as { n: number }).n), 0);
   await assert.rejects(f.tool('agent_history_read', { id }), /찾을 수 없습니다/);
+});
+
+test('a turn started by a received message does not get the sessions in which this app was developed', async t => {
+  const f = await fixture(t, { appCheckout: '/Users/kim/dev/shop' });
+  for (const [id, cwd] of [['app', '/Users/kim/dev/shop'], ['sub', '/Users/kim/dev/shop/server'], ['sibling', '/Users/kim/dev/shop-admin'], ['work', '/Users/kim/docs']] as const) {
+    const project = path.join(f.claude, 'projects', id);
+    await mkdir(project, { recursive: true });
+    await writeFile(path.join(project, `${id}.jsonl`), claudeUser(`챌린지 RFP ${id}`, '2026-10-01T01:00:00Z', { sessionId: id, cwd }));
+  }
+  const cwds = async (turnId?: string) => (await f.tool('agent_history_search', { query: '챌린지' }, turnId)).sessions.map((session: HistorySessionSummary) => session.cwd).sort();
+  assert.deepEqual(await cwds('mail-turn'), ['/Users/kim/dev/shop-admin', '/Users/kim/docs'], 'the checkout and its subfolders are left out; a folder that only starts the same stays');
+  assert.equal((await cwds()).length, 4, 'the user\'s own turns search everything');
+  assert.equal((await f.json<{ sessions: unknown[] }>(`/api/history/sessions?q=${encodeURIComponent('챌린지')}`)).sessions.length, 4, 'and so does the history screen');
 });
 
 test('codex sessions use thread names, skip subagent threads, drop duplicate legacy events and page long reads', async t => {

@@ -417,7 +417,8 @@ test('messenger: baseline, own and bot messages skipped, one delivery per room; 
   assert.match(room!.text, /프로젝트 방/);
   assert.match(room!.text, /김동료 · [^\n]+\n배포 언제죠\?\n\n박팀장 · [^\n]+\n오늘 오후요/);
   assert.ok(!f.submissions.some(item => item.text.includes('봇 채널 글')));
-  assert.match(room!.options?.modelInstructions ?? '', /dooray_messenger_send with channelId "4100000000000000002"/);
+  assert.match(room!.options?.modelInstructions ?? '', /channelId "4100000000000000002"\)\. Messages to other people are not sent in this turn/, 'the turn is told what it can do: dooray_messenger_send is refused in a turn started by a received message');
+  assert.equal(room!.options?.source, 'mail');
 
   f.advance(3 * 60_000);
   assert.equal(await f.service.poll(), 0);
@@ -641,9 +642,13 @@ test('dooray_search: one call covers mail, tasks, wiki and drive; a failing scop
   const calls: { path: string; init?: DoorayWebInit }[] = [];
   const f = await fixture(t, { web: async <T>(_sessionId: string, path: string, _signal: AbortSignal, init?: DoorayWebInit): Promise<T> => {
     calls.push({ path, init });
-    if (path.startsWith('/v2/wapi/mails/search')) return { totalCount: 12, contents: [{ id: '5000000000000000009' }], references: {
-      mailMap: { '5000000000000000009': { id: '5000000000000000009', subject: '출장 결재 요청', folderId: '1', users: { from: { emailUser: { name: '김동료', emailAddress: 'kim@example.invalid' } } }, mailSummary: { previewText: '결재 부탁드립니다', sentAt: '2026-10-30T10:00:00+09:00' }, fileCount: 1 } },
-      folderMap: { '1': { name: 'inbox' } } } } as T;
+    if (path.startsWith('/v2/wapi/mails/search')) return { totalCount: 4, contents: [{ id: '5000000000000000011' }, { id: '5000000000000000010' }, { id: '5000000000000000009' }, { id: '5000000000000000008' }], references: {
+      mailMap: {
+        '5000000000000000011': { id: '5000000000000000011', subject: 'RE: 출장 결재 요청', folderId: '2' }, '5000000000000000010': { id: '5000000000000000010', subject: '출장 특가', folderId: '3' },
+        '5000000000000000009': { id: '5000000000000000009', subject: '출장 결재 요청', folderId: '1', users: { from: { emailUser: { name: '김동료', emailAddress: 'kim@example.invalid' } } }, mailSummary: { previewText: '결재 부탁드립니다', sentAt: '2026-10-30T10:00:00+09:00' }, fileCount: 1 },
+        '5000000000000000008': { id: '5000000000000000008', subject: 'RE: 출장 결재 요청', folderId: '2' },
+      },
+      folderMap: { '1': { name: 'inbox' }, '2': { name: 'draft' }, '3': { name: 'spam' } } } } as T;
     if (path.startsWith('/wapi/task/v1/projects/*/tasks')) return { result: [{ id: '4000000000000000007', projectId: '9', subject: '출장 정산', number: 12, workflowClass: 'working', users: { to: [{ member: { name: '석주' } }] } }], totalCount: 3, references: { projectMap: { '9': { code: '행정' } } } } as T;
     if (path === '/v2/wapi/pages/search') throw new FeatureError(502, '두레이 웹 요청이 실패했습니다.');
     return { totalCount: 1, contents: [{ id: '7', driveId: '8', name: '출장신청서.hwp', type: 'file', size: 2048 }], references: { driveMap: { '8': { name: '행정 서식' } } } } as T;
@@ -652,13 +657,16 @@ test('dooray_search: one call covers mail, tasks, wiki and drive; a failing scop
   await f.route({ deliverTasks: false, deliverMessenger: false, deliverMail: false });
   const found = JSON.parse((await f.call('dooray_search', { query: '출장', size: 3 })).text) as Record<string, { total?: number; items?: Record<string, unknown>[]; error?: string }>;
   assert.deepEqual(found.mail!.items!.map(item => [item.mailId, item.subject, item.from, item.folder, item.preview]), [['5000000000000000009', '출장 결재 요청', '김동료 <kim@example.invalid>', 'inbox', '결재 부탁드립니다']]);
-  assert.equal(found.mail!.total, 12);
+  assert.deepEqual([found.mail!.total, (found.mail as { skipped?: unknown }).skipped], [4, { draft: 2, spam: 1 }], 'reply drafts and spam do not take the place of earlier mails');
   assert.deepEqual([found.tasks!.total, found.tasks!.items![0]!.taskId, found.tasks!.items![0]!.project, found.tasks!.items![0]!.to], [3, '4000000000000000007', '행정', ['석주']], 'task totals come from the envelope');
   assert.match(found.wiki!.error!, /실패/);
   assert.deepEqual(found.drive!.items!.map(item => [item.name, item.drive, item.size]), [['출장신청서.hwp', '행정 서식', 2048]]);
   const mailCall = calls.find(call => call.path.startsWith('/v2/wapi/mails/search'))!;
   assert.equal(mailCall.init?.method, 'POST');
   assert.deepEqual((mailCall.init?.json as { all: string[]; size: number }).all, ['출장']);
+  assert.equal(calls.filter(call => call.path.startsWith('/v2/wapi/mails/search')).length, 1, 'no further request once every hit was read');
+  const second = JSON.parse((await f.call('dooray_search', { query: '출장', size: 3, page: 1, scopes: ['mail'] })).text) as { mail: { items: unknown[] } };
+  assert.deepEqual(second.mail.items, [], 'pages count the mails that are left');
   assert.equal(calls.find(call => call.path.startsWith('/wapi/task'))!.init?.envelope, true);
 
   calls.length = 0;
