@@ -77,7 +77,12 @@ const imageExtensions: Record<string, string> = { 'image/png': 'png', 'image/jpe
 const sendCheckLimit = 25 * 1024 * 1024, sendCheckFiles = 20;
 const withoutSources = ({ attachmentSources: _shown, ...input }: Record<string, unknown>) => input;
 
-export function createToolBridge(context: FeatureContext): ToolBridge {
+export interface ToolBridgeOptions {
+  /** Checked when a turn started by a received message saves its reply draft: a refusal text, or undefined to go on. */
+  replyPrecondition?: (call: ToolContext) => string | undefined;
+}
+
+export function createToolBridge(context: FeatureContext, options: ToolBridgeOptions = {}): ToolBridge {
   const groups = toolGroupSettings(context.store.db);
   const runs = new Map<BridgeRun, string>();
   let closed = false;
@@ -298,7 +303,12 @@ export function createToolBridge(context: FeatureContext): ToolBridge {
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
           if (isMailTurn(context, turnId)) {
             if (tool.opensFiles) inputStrings(input, opened);
-            if (savesReply(tool.name)) { const missing = unopenedReceived(context, sessionId, turnId, opened); if (missing.length) return textResult(unopenedRefusal(missing), true); }
+            if (savesReply(tool.name)) {
+              const missing = unopenedReceived(context, sessionId, turnId, opened);
+              if (missing.length) return textResult(unopenedRefusal(missing), true);
+              const refused = options.replyPrecondition?.(scope);
+              if (refused) return textResult(refused, true);
+            }
           }
           const callAbort = new AbortController();
           const callScope = { ...scope, signal: AbortSignal.any([scope.signal, callAbort.signal]) };

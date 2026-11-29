@@ -485,10 +485,10 @@ test('a large form is read in pages that fit one result: every slot once, by par
   const slots = [];
   for (let t = 0; t < 12; t++) for (let r = 0; r < 40; r++) slots.push({ id: `t${t}.r${r}.c0`, kind: 'cell', text: `표 ${t} 행 ${r} 내용 `.repeat(6), label: null, placeholder: false, box: { widthMm: 40, heightMm: 8 } });
   const outline = slots.map(slot => `[${slot.id}] ${slot.text}`).join('\n');
-  const result = { format: 'hwp', fonts: [], slots, outline };
+  const result = { format: 'hwp', fonts: ['맑은 고딕'], fontCompat: [{ name: '맑은 고딕', windows: 'system', mac: 'office' }], slots, outline };
   const size = (value: unknown) => JSON.stringify(value, null, 1).length;
   assert.ok(size(result) > MAX_INSPECT_CHARS * 5);
-  const first = boundInspect(result) as { truncated: boolean; parts: { within: string; slots: number }[]; nextOffset: number; outline: string; outlineCut: string };
+  const first = boundInspect(result) as { truncated: boolean; parts: { within: string; slots: number }[]; nextOffset: number; outline: string; outlineCut: string; fonts: unknown; fontCompat: unknown };
   assert.equal(first.truncated, true);
   assert.deepEqual(first.parts.map(part => [part.within, part.slots]), Array.from({ length: 12 }, (_, t) => [`t${t}`, 40]), 't1 holds no t10 slots');
   assert.match(first.outlineCut, /stops before \[t\d+\.r\d+\.c0\]/);
@@ -503,10 +503,13 @@ test('a large form is read in pages that fit one result: every slot once, by par
     if (page.nextOffset === undefined) break;
     page = boundInspect(result, undefined, page.nextOffset as number);
     assert.equal(page.outline, undefined, 'the outline comes with the first page only');
+    assert.deepEqual([page.fonts, page.fontCompat], [undefined, undefined], 'and so do the form-wide font lists');
   }
   assert.deepEqual(seen, slots.map(slot => slot.id));
   const part = boundInspect(result, 't1') as { within: string; slots: { id: string }[]; truncated?: boolean; outline: string };
   assert.equal(part.truncated, undefined);
+  assert.deepEqual([first.fonts, first.fontCompat], [result.fonts, result.fontCompat]);
+  assert.equal('fonts' in part || 'fontCompat' in part, false, 'a part does not repeat the font lists of the whole form');
   assert.equal(part.slots.length, 40);
   assert.ok(part.slots.every(slot => slot.id.startsWith('t1.')));
   assert.equal(part.outline.split('\n').length, 40);

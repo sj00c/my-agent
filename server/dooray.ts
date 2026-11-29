@@ -113,7 +113,7 @@ export interface DoorayOptions {
 }
 export interface DoorayService extends FeatureService {
   poll(): Promise<number>;
-  /** One mail as plain text: headers plus the body with its quoted thread history (what the request asks). */
+  /** One mail as plain text: headers (with the names of its attachments) plus the body with its quoted thread history (what the request asks). */
   readMail(sessionId: string, mailId: string, signal: AbortSignal): Promise<string>;
   /** The turn this bot was handed the alert for a mail in, while the delivery record is kept. */
   /** mailId → the turn of this session that delivered its alert (only turns the session still has). */
@@ -910,11 +910,13 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       const mail: DoorayMailDetail = found.content && typeof found.content === 'object' ? found.content : found;
       const content = mail.body?.content ?? '';
       const body = /html/i.test(mail.body?.mimeType ?? '') || /<\/?[a-z][\s\S]*>/i.test(content) ? htmlToText(content) : content;
+      // Names only: the goal auditor has no other way to know that a form or examples came with the mail.
+      const files = (mail.fileList ?? []).map(file => oneLine(file.name, 300)).filter(Boolean).slice(0, 50);
       return [
         `제목: ${oneLine(mail.subject || '(제목 없음)', 500)}`, `보낸 사람: ${mailUserLabel(mail.users?.from)}`,
         `받는 사람: ${(mail.users?.to ?? []).map(mailUserLabel).filter(Boolean).slice(0, 30).join(', ')}`,
         ...((mail.users?.cc ?? []).length ? [`참조: ${(mail.users?.cc ?? []).map(mailUserLabel).filter(Boolean).slice(0, 30).join(', ')}`] : []),
-        `날짜: ${mail.mail?.sentAt ?? mail.createdAt ?? ''}`, '', clean(body, MAIL_SOURCE_MAX),
+        `날짜: ${mail.mail?.sentAt ?? mail.createdAt ?? ''}`, ...(files.length ? [`첨부: ${files.join(', ')}`] : []), '', clean(body, MAIL_SOURCE_MAX),
       ].join('\n');
     },
     async close() {

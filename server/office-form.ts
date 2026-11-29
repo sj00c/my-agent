@@ -86,7 +86,10 @@ export function boundInspect(result: Record<string, unknown>, within?: string, o
   const slots = within ? allSlots.filter(slot => inside(slot.id, within)) : allSlots;
   if (within && !slots.length) throw new FeatureError(400, `within ${JSON.stringify(within)}에 해당하는 칸이 없습니다. outline의 [id]를 쓰세요.`);
   const lines = (typeof result.outline === 'string' ? result.outline.split('\n') : []).filter(line => !within || inside(lineId(line), within));
-  const whole = { ...result, ...(within ? { within } : {}), slots, outline: lines.join('\n') };
+  // The form-wide font lists come with the whole form or its first page only: a part or a later page would repeat them
+  // on every call (each slot carries its own font).
+  const { fonts: _fonts, fontCompat: _fontCompat, ...withoutFonts } = result;
+  const whole = { ...(within || offset > 0 ? withoutFonts : result), ...(within ? { within } : {}), slots, outline: lines.join('\n') };
   if (offset === 0 && pretty(whole) <= MAX_INSPECT_CHARS) return whole;
   const { slots: _slots, outline: _outline, ...rest } = whole;
   const page: Record<string, unknown> = { ...rest, truncated: true };
@@ -232,7 +235,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     risk: 'read', opensFiles: true,
     description: 'Read a form someone sent (hwp, hwpx, pptx or xlsx: a workspace path such as a received attachment under in/…, or a `deliverable:<id>` ref) before filling it with office_fill. '
       + 'Returns every fillable slot with a stable id (body paragraphs pN, table cells tK.rR.cC and their paragraphs, 누름틀 fields f:name, check boxes x:name, pptx shapes s2.sp5…, xlsx cells Sheet!B4), its current text, the label next to it, the cell size, the font, and whether it looks like a placeholder (○○, 기관명, (예시) …); '
-      + 'an outline in reading order — [hdr] header cells and [deco] decorative/spacer cells are not answer cells, (caption) is a table title (tK.caption), [box] marks text-box paragraphs (bN.pK), {pic×n}/{rect×n} mark objects, and the parenthesised label is the row label / column header path; and fontCompat: whether each font of the form exists on Windows (system / Microsoft Office / Hancom) and on a Mac. '
+      + 'an outline in reading order — [hdr] header cells and [deco] decorative/spacer cells are not answer cells, (caption) is a table title (tK.caption), [box] marks text-box paragraphs (bN.pK), {pic×n}/{rect×n} mark objects, and the parenthesised label is the row label / column header path; and fontCompat: whether each font of the form exists on Windows (system / Microsoft Office / Hancom) and on a Mac (with the whole form or its first page, not repeated for a part or a later page). '
       + 'Read the guidance text in the form (※ 작성 요령, (예시) …) — it is part of the request — and the /form skill (skills_use "form") for how forms are built and filled. preview:true also renders the first page(s) with the real app (Hancom / PowerPoint / Excel) so you can see the layout.',
     inputSchema: {
       type: 'object', required: ['path'], additionalProperties: false, properties: {

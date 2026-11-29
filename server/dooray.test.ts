@@ -589,6 +589,8 @@ test('mail alerts: Dooray! News notices become one turn per mail, baseline first
   assert.match(read.body, /안녕하세요\n자료 첨부합니다/);
   assert.deepEqual(read.attachments, [{ name: 'a.pdf', size: 10 }, { name: '../양식.hwp', size: 4 }], 'download URLs never reach the bot');
   assert.deepEqual(downloads, [], 'nothing is downloaded unless asked');
+  // The goal auditor's copy of the mail names its attachments (it cannot see the files).
+  assert.match(await f.service.readMail(f.bot.id, '5000000000000000001', new AbortController().signal), /^제목: 회의 자료\n보낸 사람: 김동료 <kim@example\.invalid>\n받는 사람: [^\n]*\n날짜: [^\n]*\n첨부: a\.pdf, \.\.\/양식\.hwp\n\n안녕하세요\n자료 첨부합니다/);
 
   const saved = await f.call('dooray_mail_read', { mailId: '5000000000000000001', saveAttachments: true });
   assert.ok(!saved.text.includes('token='), 'download URLs never reach the bot');

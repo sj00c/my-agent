@@ -66,7 +66,9 @@ test('a mail turn saves its reply only after every received file of the request 
     name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'read', ...extra,
     async execute() { executed.push(name); return { content: [{ type: 'text', text: 'ok' }] }; },
   });
-  const bridge = createToolBridge(context);
+  let unchecked: string | undefined;
+  const preconditions: string[] = [];
+  const bridge = createToolBridge(context, { replyPrecondition: call => { preconditions.push(call.turnId); return unchecked; } });
   const sessionId = store.create('claude').session.id;
   try {
     const registry = taskRegistry(store);
@@ -87,10 +89,24 @@ test('a mail turn saves its reply only after every received file of the request 
     assert.equal(refused.isError, true);
     assert.match(refused.content[0]!.text, /^The reply draft was not saved: 1 received file\(s\)[^:]*: in\/req\/examples\/b\.hwp\. /, 'listing in the shell and opening a longer name that starts the same do not count');
     assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|예시|examples\.zip/, 'opened files (under the mount, in a nested input, in NFD) and the archive itself are not asked for');
+    assert.deepEqual(preconditions, [], 'unopened files are reported first');
     await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwp' });
+    // The reply also waits for what the app wires in (index.ts: the final goal check of a turn that set a goal).
+    unchecked = 'The reply draft was not saved: final check first.';
+    const held = await call('dooray_mail_draft', {});
+    assert.deepEqual([held.isError, held.content[0]!.text], [true, unchecked]);
+    assert.deepEqual(executed.filter(name => name === 'dooray_mail_draft'), [], 'nothing was saved');
+    unchecked = undefined;
     assert.notEqual((await call('dooray_mail_draft', {})).isError, true);
     assert.deepEqual(executed.filter(name => name === 'dooray_mail_draft'), ['dooray_mail_draft']);
+    assert.deepEqual(preconditions, ['mail-turn', 'mail-turn']);
     run.close();
+    // The user's own turn saves a draft without either condition.
+    const own = bridge.openRun(sessionId, 'user-turn', new AbortController().signal);
+    unchecked = 'unused';
+    assert.notEqual((await own.handle({ type: 'bridge-request', capability: own.capability, id: 'own-1', method: 'call', tool: 'dooray_mail_draft', input: {} }) as { isError?: boolean }).isError, true);
+    assert.equal(preconditions.length, 2);
+    own.close();
   } finally { await bridge.close(); store.close(); await rm(root, { recursive: true, force: true }); }
 });
 

@@ -61,6 +61,53 @@ test('goal_check judges work against the latest goal; off-track work is an error
   const off = await f.call('goal_check', { stage: 'draft', work: '중국 로봇 산업 분석' });
   assert.equal(off.isError, true);
   assert.deepEqual([f.body(off).drift, f.body(off).next], [['중국 로봇 산업 분석'], '미국 정책으로 돌아가기']);
+  assert.match(String(f.body(off).instruction), /벗어난 내용이 있습니다\. drift만 버리고/);
+});
+
+test('a check that found pieces missing but nothing off-goal does not tell the bot it drifted', async t => {
+  const f = await fixture(t, [faithful, { ...onTrack(['met', 'partial'], 'drifting'), missing: ['연구단 입장(안)'] }, onTrack(['met', 'met'])]);
+  await f.call('goal_set', goal);
+  const short = f.body(await f.call('goal_check', { stage: 'draft', work: '미국 정책 요약' }));
+  assert.match(String(short.instruction), /^벗어난 내용은 없습니다\. missing 가운데 이 단계에서 채울 것을 채우고/);
+  assert.equal(f.body(await f.call('goal_check', { stage: 'final', work: '요약과 입장' })).instruction, undefined, 'on track: nothing to act on');
+});
+
+test('a turn that set a goal saves its reply only after a final check ran in that turn, whatever its verdict', async t => {
+  const drifting = onTrack(['met', 'partial'], 'drifting');
+  const f = await fixture(t, [faithful, onTrack(['met', 'met']), drifting, faithful, drifting, drifting]);
+  assert.equal(f.guard.finalRequired(f.bot.id, 'turn-1'), undefined, 'no goal: a plain reply (참석 여부, 확인) is not held');
+  const mail = { ...goal, mailId: '5000000000000000001' };
+  await f.call('goal_set', mail);
+  await f.call('goal_check', { stage: 'draft', work: '초안' });
+  assert.match(f.guard.finalRequired(f.bot.id, 'turn-1')!, /^The reply draft was not saved: [\s\S]*goal_check with stage "final"/, 'a draft check is not the final one');
+  assert.equal(f.guard.finalRequired(f.bot.id, 'turn-2'), undefined, 'another turn is not held by this goal');
+  await f.call('goal_check', { stage: 'final', work: '완성본과 회신 문안' });
+  assert.equal(f.guard.finalRequired(f.bot.id, 'turn-1'), undefined, 'the check ran; acting on a drifting verdict is the bot\'s work');
+
+  // The same mail again in a later turn: the earlier turn's final check judged other work.
+  await f.call('goal_set', mail, 'turn-2');
+  assert.ok(f.guard.finalRequired(f.bot.id, 'turn-2'));
+  await f.call('goal_check', { stage: 'final', work: '다시 만든 완성본' }, 'turn-2');
+  assert.equal(f.guard.finalRequired(f.bot.id, 'turn-2'), undefined);
+
+  // A goal set again in the same turn keeps the check already made in it.
+  const g = await fixture(t, [faithful, drifting, faithful]);
+  await g.call('goal_set', mail);
+  await g.call('goal_check', { stage: 'final', work: '완성본' });
+  await g.call('goal_set', mail);
+  assert.equal(g.guard.finalRequired(g.bot.id, 'turn-1'), undefined);
+});
+
+test('the final stage with its judge budget spent in earlier turns does not hold the reply', async t => {
+  const drifting = onTrack(['met', 'partial'], 'drifting');
+  const f = await fixture(t, [faithful, drifting, drifting, faithful]);
+  f.store.append(f.bot.id, 'turn-2', { type: 'user', text: '진행해' });
+  const mail = { ...goal, mailId: '5000000000000000001' };
+  await f.call('goal_set', mail);
+  for (const work of ['완성본 1', '완성본 2']) await f.call('goal_check', { stage: 'final', work });
+  await f.call('goal_set', mail, 'turn-2');
+  assert.equal(f.body(await f.call('goal_check', { stage: 'final', work: '완성본 3' }, 'turn-2')).exhausted, true);
+  assert.equal(f.guard.finalRequired(f.bot.id, 'turn-2'), undefined, 'no further judge call can be made for this stage');
 });
 
 test('after goal_set, research in that turn waits for an on-track plan check; other turns are not gated', async t => {
@@ -90,6 +137,8 @@ test('every judge prompt carries the proposed-values rule; red text and memos ar
   }
   assert.match(f.prompts[1]!, /request's own subject[\s\S]*never drift/);
   assert.doesNotMatch(f.prompts[2]!, /request's own subject/, 'only the plan stage carries the research rule');
+  assert.match(f.prompts[0]!, /"첨부:" header line names the files that came with the mail[\s\S]*neither is an addition or a misreading/, 'the auditor is told the attachments are part of the mail');
+  for (const prompt of f.prompts.slice(1)) assert.match(prompt, /A checkpoint comes before the steps after it[\s\S]*the reply is not saved yet and the user has not been told yet/, 'later steps are not missing work at an earlier checkpoint');
 });
 
 test('goal_check defaults the proposed and confirm lists a judge reply leaves out', async t => {

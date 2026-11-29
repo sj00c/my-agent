@@ -366,7 +366,8 @@ app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => 
 }));
 
 const approvals = installApprovals(context, { review: createActionReviewer(context, auth) });
-const bridge = createToolBridge(context);
+// A received-message turn that set a goal saves its reply only after the final goal check (goals is installed below).
+const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
 const connectors = installConnectors(context);
 const dooray = installDooray(context, { mailBot: true });
 const cabinet = installCabinet(context);
