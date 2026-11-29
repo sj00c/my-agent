@@ -206,7 +206,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
       try { const stat = await file.stat(); if (!stat.isFile() || stat.nlink !== 1) throw new FeatureError(403, 'Refusing nonregular or multiply-linked workspace file.'); scope.signal.throwIfAborted(); await file.truncate(); await file.writeFile(input.content); } finally { await file.close(); }
       return textResult(`Wrote ${String(input.path)}.`);
     } },
-    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (${DELIVERABLE_DIR} folder of this request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
+    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (${DELIVERABLE_DIR} folder of this request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', writesDeliverable: true, inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       if (typeof input.path !== 'string' || !input.path.trim()) throw new FeatureError(400, 'path is required.');
       if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) throw new FeatureError(400, 'name must be a non-empty string.');
@@ -277,7 +277,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
       const scope: ToolContext = { sessionId, turnId, signal: controller.signal };
       const seen = new Set<string>();
       const activeCalls = new Map<string, AbortController>();
-      const opened: string[] = []; // inputs of this turn's reading calls (mail turns: every received file is opened before the reply)
+      const opened: string[] = []; // inputs of this turn's reading calls (mail turns: every received file is opened before the deliverable is written)
       const run: BridgeRun = {
         capability,
         async handle(request) {
@@ -303,10 +303,11 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
           if (!input || typeof input !== 'object' || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input)) > 65536) throw new FeatureError(400, 'Invalid tool input.');
           if (isMailTurn(context, turnId)) {
             if (tool.opensFiles) inputStrings(input, opened);
-            if (savesReply(tool.name)) {
+            const reply = savesReply(tool.name);
+            if (reply || tool.writesDeliverable) {
               const missing = unopenedReceived(context, sessionId, turnId, opened);
-              if (missing.length) return textResult(unopenedRefusal(missing), true);
-              const refused = options.replyPrecondition?.(scope);
+              if (missing.length) return textResult(unopenedRefusal(missing, reply ? 'reply' : 'deliverable'), true);
+              const refused = reply ? options.replyPrecondition?.(scope) : undefined;
               if (refused) return textResult(refused, true);
             }
           }

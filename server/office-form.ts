@@ -268,7 +268,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
   const fillTool: LocalTool = {
     name: 'office_fill',
     title: '양식 채우기',
-    risk: 'read', opensFiles: true,
+    risk: 'read', opensFiles: true, writesDeliverable: true,
     description: 'Fill a received form IN PLACE and file the result in the user\'s 서류함 결과물 folder of this request (the original is never changed; a same-named earlier result moves to its previous versions). Call office_inspect first and use its ids. '
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '

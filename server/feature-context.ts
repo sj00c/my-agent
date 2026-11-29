@@ -30,6 +30,8 @@ export interface LocalTool {
   sendsMail?: true;
   /** Reads the workspace files its input names. In a turn started by a received message a call counts as opening those received files (mail-turn.ts). */
   opensFiles?: true;
+  /** Writes the result file of a request. In a turn started by a received message it waits until every received file was opened (mail-turn.ts). */
+  writesDeliverable?: true;
   /**
    * Validates and resolves the raw input before review. The approval card shows, and execute() receives, exactly the
    * returned input; `risk` overrides the declared risk for this call. execute() must still validate its input.

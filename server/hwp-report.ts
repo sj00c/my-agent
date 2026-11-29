@@ -377,7 +377,7 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
   const tool: LocalTool = {
     name: 'hwp_report',
     title: '한글(HWP) 보고서 작성',
-    risk: 'read',
+    risk: 'read', writesDeliverable: true,
     available: () => python.current() !== undefined,
     description: 'Write a Korean report document (한글 HWPX and HWP files) into the user\'s 서류함 — use it when the user wants a report/검토 보고서/동향 보고 as a 한글 file. '
       + 'Research first (deep_search for policy/strategy and latest news, web_search for the rest; then read the actual pages), and cite ONLY pages you actually opened: every reference URL is fetched and checked before writing; references that do not exist, cannot be reached or whose title does not match the page make the call fail with the list to fix or drop (allowUnverified:true writes them tagged [미확인] instead — avoid). '

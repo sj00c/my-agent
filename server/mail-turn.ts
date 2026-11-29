@@ -45,8 +45,9 @@ export function inputStrings(value: unknown, found: string[] = []): string[] {
  * Received files of the request this turn works on that no reading call named (`opened` holds the strings of the inputs of
  * the turn's calls to tools that open files: a failed open counts too, it is reported). A file is named by its workspace
  * path, alone or under a mount (`in/req/a.hwp`, `/workspace/in/req/a.hwp`), never by a longer name that only starts the
- * same. An archive counts by the files extracted from it. Models skip "the other examples" when one looks close enough; the
- * reply is not saved until every received file was opened.
+ * same. An archive counts by the files extracted from it. Models skip "the other examples" when one looks close enough, so
+ * the deliverable is not written (`writesDeliverable`) until every received file was opened: held only at the reply, the
+ * skipped files get opened after the work is done and change nothing in it. The reply waits for the same.
  */
 export function unopenedReceived(context: FeatureContext, sessionId: string, turnId: string, opened: readonly string[]): string[] {
   const registry = taskRegistry(context.store);
@@ -59,5 +60,5 @@ export function unopenedReceived(context: FeatureContext, sessionId: string, tur
   });
 }
 
-export const unopenedRefusal = (paths: string[]): string => `The reply draft was not saved: ${paths.length} received file(s) of this request were not opened yet: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ', …' : ''}. `
-  + 'Open each one (office_inspect for forms, kordoc parse_document or workspace_read for other documents), use what applies to the deliverable, then save the draft again. A file that fails to open counts as opened; say so in your report.';
+export const unopenedRefusal = (paths: string[], held: 'reply' | 'deliverable'): string => `${held === 'reply' ? 'The reply draft was not saved' : 'Nothing was written'}: ${paths.length} received file(s) of this request were not opened yet: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ', …' : ''}. `
+  + `Open each one (office_inspect for forms, kordoc parse_document or workspace_read for other documents), use what applies to the deliverable, then ${held === 'reply' ? 'save the draft' : 'write it'} again. A file that fails to open counts as opened; say so in your report.`;

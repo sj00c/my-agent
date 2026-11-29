@@ -49,7 +49,7 @@ test('a turn started by a received message ends at a draft: it has no mail-sendi
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('a mail turn saves its reply only after every received file of the request was opened', async () => {
+test('a mail turn writes its result and saves its reply only after every received file of the request was opened', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-read-'));
   const store = new Store(path.join(root, 'data'), { cabinetRoot: path.join(root, 'Documents') });
   const executed: string[] = [];
@@ -61,7 +61,7 @@ test('a mail turn saves its reply only after every received file of the request 
   };
   // A plugin tool is registered under an opaque name (connectors.ts) and carries the flags of its own name.
   const KORDOC = 'mcp_0123456789abcdef_fedcba9876543210';
-  const flags: Record<string, Partial<LocalTool>> = { office_inspect: { opensFiles: true }, [KORDOC]: mailTurnFlags('parse_document'), dooray_mail_draft: {} };
+  const flags: Record<string, Partial<LocalTool>> = { office_inspect: { opensFiles: true }, office_fill: { opensFiles: true, writesDeliverable: true }, [KORDOC]: mailTurnFlags('parse_document'), dooray_mail_draft: {} };
   for (const [name, extra] of Object.entries(flags)) context.tools.set(name, {
     name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'read', ...extra,
     async execute() { executed.push(name); return { content: [{ type: 'text', text: 'ok' }] }; },
@@ -85,12 +85,19 @@ test('a mail turn saves its reply only after every received file of the request 
     await call(KORDOC, { file_path: '/workspace/in/req/examples/a.hwp' });
     await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwpx' });
     await call(KORDOC, { file_paths: [{ path: '/workspace/in/req/examples/한글 예시.hwp'.normalize('NFD') }] });
+    // The result is not written either: examples opened only after the work was done would change nothing in it.
+    const unwritten = await call('office_fill', { path: 'in/req/form.hwp', edits: [] });
+    assert.deepEqual([unwritten.isError, executed.includes('office_fill')], [true, false]);
+    assert.match(unwritten.content[0]!.text, /^Nothing was written: 1 received file\(s\)[^:]*: in\/req\/examples\/b\.hwp\. .*then write it again/);
     const refused = await call('dooray_mail_draft', {});
     assert.equal(refused.isError, true);
     assert.match(refused.content[0]!.text, /^The reply draft was not saved: 1 received file\(s\)[^:]*: in\/req\/examples\/b\.hwp\. /, 'listing in the shell and opening a longer name that starts the same do not count');
     assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|예시|examples\.zip/, 'opened files (under the mount, in a nested input, in NFD) and the archive itself are not asked for');
     assert.deepEqual(preconditions, [], 'unopened files are reported first');
     await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwp' });
+    unchecked = 'The reply draft was not saved: final check first.';
+    assert.notEqual((await call('office_fill', { path: 'in/req/form.hwp', edits: [] })).isError, true, 'written once all are open; the final check is asked of the reply only');
+    assert.deepEqual(preconditions, []);
     // The reply also waits for what the app wires in (index.ts: the final goal check of a turn that set a goal).
     unchecked = 'The reply draft was not saved: final check first.';
     const held = await call('dooray_mail_draft', {});
@@ -105,6 +112,7 @@ test('a mail turn saves its reply only after every received file of the request 
     const own = bridge.openRun(sessionId, 'user-turn', new AbortController().signal);
     unchecked = 'unused';
     assert.notEqual((await own.handle({ type: 'bridge-request', capability: own.capability, id: 'own-1', method: 'call', tool: 'dooray_mail_draft', input: {} }) as { isError?: boolean }).isError, true);
+    assert.notEqual((await own.handle({ type: 'bridge-request', capability: own.capability, id: 'own-2', method: 'call', tool: 'office_fill', input: {} }) as { isError?: boolean }).isError, true);
     assert.equal(preconditions.length, 2);
     own.close();
   } finally { await bridge.close(); store.close(); await rm(root, { recursive: true, force: true }); }
