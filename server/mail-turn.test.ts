@@ -69,6 +69,8 @@ test('a mail turn writes its result and saves its reply only after every receive
   let unchecked: string | undefined;
   const preconditions: string[] = [];
   const bridge = createToolBridge(context, { replyPrecondition: call => { preconditions.push(call.turnId); return unchecked; } });
+  // The bridge's own shell tool with its flags, without its Docker sandbox: only what the call counts as is tested.
+  context.tools.set('workspace_shell', { ...context.tools.get('workspace_shell')!, async execute() { executed.push('workspace_shell'); return { content: [{ type: 'text', text: 'ok' }] }; } });
   const sessionId = store.create('claude').session.id;
   try {
     const registry = taskRegistry(store);
@@ -82,6 +84,7 @@ test('a mail turn writes its result and saves its reply only after every receive
     const call = async (tool: string, input: Record<string, unknown> = {}) => await run.handle({ type: 'bridge-request', capability: run.capability, id: String(++id), method: 'call', tool, input }) as { isError?: boolean; content: { text: string }[] };
     await call('office_inspect', { path: 'in/req/form.hwp' });
     await call('workspace_shell', { command: 'ls in/req/examples/b.hwp' });
+    assert.deepEqual(executed, ['office_inspect', 'workspace_shell'], 'the shell command ran');
     await call(KORDOC, { file_path: '/workspace/in/req/examples/a.hwp' });
     await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwpx' });
     await call(KORDOC, { file_paths: [{ path: '/workspace/in/req/examples/한글 예시.hwp'.normalize('NFD') }] });
