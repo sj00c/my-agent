@@ -117,7 +117,12 @@ Routines run on cron, interval, one-off, webhook or GitHub events, and keep a ru
 
 These steps are for macOS. For Windows, see [Installation](#windows).
 
-**Requires:** Git, Node.js 22.18 or later, Docker Desktop (running)
+**Requires:**
+
+- Git and the Xcode Command Line Tools (`xcode-select --install`)
+- Node.js 22.18 or later
+- Docker Desktop (running)
+- Python 3.10 or later from [python.org](https://www.python.org/downloads/): used by the Hangul, PowerPoint and Excel document features. Install its packages from Settings › 준비 상태 (Readiness) in the app. They cannot be installed into the macOS system Python (3.9) or a Homebrew Python.
 
 ```sh
 git clone https://github.com/sj00c/my-agent.git
