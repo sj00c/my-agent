@@ -214,7 +214,8 @@ npm run desktop:package:win:full
 CI를 통과한 새 커밋이 있으면 머리글에 업데이트 아이콘이 뜹니다. 누르면 받아서 빌드하고, **다시 시작해 업데이트**로 적용합니다.
 
 Windows는 이 PC에서 패키징한 앱만 앱 안에서 업데이트할 수 있습니다. 앱이 자기 체크아웃 위치(`source.json`)를 기억하기 때문입니다.
-- 업데이트는 새 폴더로 통째로 바꿉니다. 바꾸다 실패하면 이전 앱을 되살리고 이유를 `%APPDATA%\My-bot\data\desktop\update.log`에 남깁니다.
+- 업데이트는 새 폴더로 통째로 바꿉니다. 바꾸다 실패하면 이전 앱을 다시 켜고 이유를 창으로 알려 줍니다(기록: `%APPDATA%\My-bot\data\desktop\update.log`).
+- 폴더를 바꾸는 일은 PowerShell 도우미가 합니다. PowerShell 스크립트 실행이 막힌 PC에서는 앱을 끄지 않고 그대로 둔 채 이유를 알려 줍니다.
 - 봇 이미지(Dockerfile)가 바뀐 업데이트 뒤에는 `npm run desktop:package:win:full`을 직접 한 번 실행해야 합니다.
 
 ## 데이터 위치

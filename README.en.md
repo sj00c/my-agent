@@ -215,7 +215,8 @@ A source checkout follows its own branch.
 When a new commit has passed CI, an update icon appears in the header. Click it to pull and build, then choose **Restart to update** to apply it.
 
 On Windows, only an app packaged on the same PC can update in the app, because it remembers where its checkout is (`source.json`).
-- The update replaces the app folder as a whole. If the swap fails, the previous app is restored, and the reason is written to `%APPDATA%\My-bot\data\desktop\update.log`.
+- The update replaces the app folder as a whole. If the swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
+- A PowerShell helper swaps the folders. On a PC that blocks PowerShell scripts the app stays open as it is and reports why.
 - After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` once yourself.
 
 ## Where data lives

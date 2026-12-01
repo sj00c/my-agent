@@ -1,7 +1,11 @@
 // Restart-to-update for the self-contained Windows folder app. Windows keeps a running program's folder locked, so the
 // rebuilt folder can only replace it after My-bot exits: a detached PowerShell helper waits for the process, swaps
 // the folders (keeping the old one until the new one is in place), carries the loaded bot images over and starts the
-// new My-bot.exe. Any failure puts the old folder back and starts it, so the PC is never left without the app.
+// new My-bot.exe. Any failure starts the old app again with UPDATE_FAILED_FLAG, so the PC is never left without the
+// app and the user is told why nothing changed.
+
+/** Passed to the app the helper starts when the update was not installed: the app shows the reason from the log. */
+export const UPDATE_FAILED_FLAG = '--update-failed';
 
 /** The helper. Parameters arrive as separate process arguments, so paths need no quoting inside the script. */
 export const WINDOWS_SWAP_SCRIPT = String.raw`param(
@@ -9,10 +13,15 @@ export const WINDOWS_SWAP_SCRIPT = String.raw`param(
   [Parameter(Mandatory)][string]$Install,
   [Parameter(Mandatory)][string]$Staged,
   [Parameter(Mandatory)][string]$Staging,
-  [Parameter(Mandatory)][string]$Log
+  [Parameter(Mandatory)][string]$Log,
+  [Parameter(Mandatory)][string]$Ready,
+  [int]$WaitSeconds = 120
 )
 $ErrorActionPreference = 'Stop'
-function Note([string]$text) { Add-Content -LiteralPath $Log -Value ("{0:u} {1}" -f (Get-Date), $text) }
+# My-bot quits only after this file appears: a PC that does not run the helper keeps the app it has.
+Set-Content -LiteralPath $Ready -Value $PID
+# UTF-8, which the app reads back (Korean folder names and Windows messages). A log that cannot be written must not stop the swap.
+function Note([string]$text) { try { Add-Content -LiteralPath $Log -Encoding UTF8 -Value ("{0:u} {1}" -f (Get-Date), $text) } catch {} }
 function Retry([scriptblock]$action, [string]$what) {
   for ($i = 1; $i -le 60; $i++) {
     try { & $action; return } catch { if ($i -eq 60) { throw "$what failed: $($_.Exception.Message)" }; Start-Sleep -Milliseconds 500 }
@@ -20,13 +29,17 @@ function Retry([scriptblock]$action, [string]$what) {
 }
 $exe = Join-Path $Install 'My-bot.exe'
 $backup = "$Install.previous"
-try { Wait-Process -Id $WaitPid -Timeout 120 -ErrorAction SilentlyContinue } catch {}
-Note "My-bot ($WaitPid) exited; installing $Staged into $Install"
+# Starts the app that is still in place and has it tell the user the update did not happen.
+function Fail([string]$text, [string]$app = $exe) { Note $text; Start-Process -FilePath $app -ArgumentList '${UPDATE_FAILED_FLAG}'; exit 1 }
+try { Wait-Process -Id $WaitPid -Timeout $WaitSeconds -ErrorAction SilentlyContinue } catch {}
+Note "Installing $Staged into $Install after My-bot ($WaitPid)"
+# Its folder cannot be moved while it runs; the running app shows this when the second start reaches it.
+if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Fail "My-bot did not quit within $WaitSeconds seconds, so nothing was changed." }
 try {
   if (Test-Path -LiteralPath $backup) { Retry { Remove-Item -LiteralPath $backup -Recurse -Force } 'Removing the previous backup' }
   # Helper processes and antivirus scans can hold the folder for a moment after My-bot exits.
   Retry { Rename-Item -LiteralPath $Install -NewName (Split-Path -Leaf $backup) } 'Moving the running app aside'
-} catch { Note $_.Exception.Message; Start-Process -FilePath $exe; exit 1 }
+} catch { Fail $_.Exception.Message }
 try {
   if ([IO.Path]::GetPathRoot($Staged) -eq [IO.Path]::GetPathRoot($Install)) { Retry { Move-Item -LiteralPath $Staged -Destination $Install } 'Moving the new app in' }
   else { Copy-Item -LiteralPath $Staged -Destination $Install -Recurse }
@@ -36,22 +49,37 @@ try {
   $newImages = Join-Path $Install 'resources\app\images'
   if ((Test-Path -LiteralPath $oldImages) -and -not (Test-Path -LiteralPath $newImages)) { Move-Item -LiteralPath $oldImages -Destination $newImages }
 } catch {
-  Note "Update failed, restoring the previous app: $($_.Exception.Message)"
-  if (Test-Path -LiteralPath $Install) { Remove-Item -LiteralPath $Install -Recurse -Force -ErrorAction SilentlyContinue }
-  Rename-Item -LiteralPath $backup -NewName (Split-Path -Leaf $Install)
-  Start-Process -FilePath $exe
-  exit 1
+  $reason = "Update failed, restoring the previous app: $($_.Exception.Message)"
+  try {
+    if (Test-Path -LiteralPath $Install) { Remove-Item -LiteralPath $Install -Recurse -Force }
+    Rename-Item -LiteralPath $backup -NewName (Split-Path -Leaf $Install)
+  } catch { Fail "$reason The previous app could not be moved back ($($_.Exception.Message)); it runs from $backup." (Join-Path $backup 'My-bot.exe') }
+  Fail $reason
 }
-Start-Process -FilePath $exe -WorkingDirectory $Install
+# Not started in $Install: a process holds its working directory open, and so does every helper the app starts from
+# it, which is what kept the next update from moving this folder aside.
+Start-Process -FilePath $exe
 Note 'Updated and restarted.'
 Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $Staging -Recurse -Force -ErrorAction SilentlyContinue
+try {
+  # The staged build's node_modules is a junction to the checkout's: the link itself is removed, never what it points to.
+  $link = Get-Item -LiteralPath (Join-Path $Staging 'node_modules') -Force -ErrorAction SilentlyContinue
+  if ($link -and ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $link.Delete() }
+  Remove-Item -LiteralPath $Staging -Recurse -Force
+} catch { Note "Left the staged build $Staging in place: $($_.Exception.Message)" }
 `;
 
-export interface WindowsSwap { waitPid: number; install: string; staged: string; staging: string; log: string; script: string }
+export interface WindowsSwap { waitPid: number; install: string; staged: string; staging: string; log: string; ready: string; script: string }
 
 /** powershell.exe arguments that run the helper script file with these values. */
 export function windowsSwapArguments(swap: WindowsSwap): string[] {
   return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', swap.script,
-    '-WaitPid', String(swap.waitPid), '-Install', swap.install, '-Staged', swap.staged, '-Staging', swap.staging, '-Log', swap.log];
+    '-WaitPid', String(swap.waitPid), '-Install', swap.install, '-Staged', swap.staged, '-Staging', swap.staging, '-Log', swap.log, '-Ready', swap.ready];
+}
+
+/** What the helper noted in its last run (update.log), without the timestamps: the reason an update was not installed. */
+export function lastSwapNotes(log: string): string {
+  const lines = log.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
+  const start = lines.findLastIndex(line => / Installing .* after My-bot \(\d+\)$/.test(line));
+  return lines.slice(start + 1).map(line => line.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ /, '')).join('\n');
 }

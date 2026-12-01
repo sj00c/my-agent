@@ -16,7 +16,7 @@ import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type 
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
-import { WINDOWS_SWAP_SCRIPT, windowsSwapArguments } from './windows-update.js';
+import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapArguments } from './windows-update.js';
 
 const root = path.resolve(__dirname, '../..');
 // A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
@@ -39,6 +39,8 @@ const panelOrigin = 'http://localhost:4318';
 const originOf = (panel: boolean) => panel ? panelOrigin : origin;
 const stateDirectory = path.join(dataRoot, 'desktop');
 const stateFile = path.join(stateDirectory, 'state.json');
+// What the Windows update helper did (desktop/windows-update.ts).
+const updateLog = path.join(stateDirectory, 'update.log');
 // Launch-time settings must be known before `ready`, when the server is not reachable yet.
 const launchFile = path.join(stateDirectory, 'launch.json');
 const preloadPath = path.join(__dirname, 'preload.cjs');
@@ -389,10 +391,24 @@ async function restartForUpdate(): Promise<void> {
       await installStagedModules(staging, sourceDirectory, moved);
       await mkdir(stateDirectory, { recursive: true });
       const script = path.join(stateDirectory, 'update-helper.ps1');
+      const ready = path.join(stateDirectory, 'update-helper.ready');
       await writeFile(script, WINDOWS_SWAP_SCRIPT);
+      await rm(ready, { force: true });
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const helper = spawn(powershell, windowsSwapArguments({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: path.join(stateDirectory, 'update.log'), script }), { detached: true, stdio: 'ignore', windowsHide: true });
-      await new Promise<void>((resolve, reject) => { helper.once('spawn', resolve); helper.once('error', reject); });
+      // Its own working directory: an app opened from Explorer runs in its own folder, and a helper that inherited that
+      // folder would hold it open, so the folder could never be moved aside.
+      const helper = spawn(powershell, windowsSwapArguments({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: updateLog, ready, script }), { cwd: stateDirectory, detached: true, stdio: 'ignore', windowsHide: true });
+      // Quit only once the helper runs. Where PowerShell scripts are blocked (policy, security software) it stops at
+      // once; quitting anyway would leave the PC with no app and nothing to start it again.
+      const ko = preferences.locale === 'ko';
+      let failure: Error | undefined;
+      helper.once('error', error => { failure = error; });
+      helper.once('exit', code => { failure = new Error(ko ? `업데이트 도우미(PowerShell)가 실행되지 않아 앱을 그대로 두었습니다(종료 코드 ${code}). 이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인하세요.` : `The update helper (PowerShell) did not run, so the app was left as it is (exit code ${code}). Check whether this PC blocks PowerShell scripts.`); });
+      for (let waited = 0; !failure && !await access(ready).then(() => true, () => false); waited += 200) {
+        if (waited >= 30_000) failure = new Error(ko ? '업데이트 도우미(PowerShell)가 30초 안에 시작되지 않아 앱을 그대로 두었습니다.' : 'The update helper (PowerShell) did not start within 30 seconds, so the app was left as it is.');
+        else await delay(200);
+      }
+      if (failure) { helper.kill(); throw failure; }
       helper.unref();
       app.quit();
       return;
@@ -419,6 +435,14 @@ async function restartForUpdate(): Promise<void> {
     if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
     throw error;
   }
+}
+
+/** The helper could not install the update and started this app instead: say so, with the reason it logged. */
+async function reportFailedUpdate(): Promise<void> {
+  const notes = lastSwapNotes(await readFile(updateLog, 'utf8').catch(() => ''));
+  const ko = preferences.locale === 'ko';
+  dialog.showErrorBox(ko ? '업데이트를 설치하지 못했습니다' : 'The update was not installed',
+    `${ko ? '이전 버전을 그대로 다시 켰습니다. Restart to update를 다시 누르면 재시도합니다.' : 'The previous version was started again. Press Restart to update to retry.'}\n\n${notes}\n\n${updateLog}`);
 }
 
 function scheduleTray(): void {
@@ -765,6 +789,9 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
     if (url !== allowedURL) event.preventDefault();
   });
   window.webContents.on('will-attach-webview', event => { event.preventDefault(); });
+  // A preview with unsaved edits asks to keep its page (beforeunload), which cancels the quit after the server and tray
+  // are already gone: a window with nothing behind it, and on an update restart an app that never comes back.
+  window.webContents.on('will-prevent-unload', event => { if (quitting) event.preventDefault(); });
   window.webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return;
     const ko = preferences.locale === 'ko';
@@ -1302,6 +1329,8 @@ if (!app.requestSingleInstanceLock()) {
     const links = argv.filter(argument => argument.toLowerCase().startsWith(`${deepLinkScheme}:`));
     for (const link of links) queueDeepLink(link);
     if (initialized && !quitting && !links.length) showMain();
+    // The helper gave up while this app was already open again.
+    if (initialized && !quitting && argv.includes(UPDATE_FAILED_FLAG)) void reportFailedUpdate();
   });
   app.on('activate', () => {
     // Focusing the floating chat also activates the app; only explicit handoff opens its main window.
@@ -1362,6 +1391,7 @@ if (!app.requestSingleInstanceLock()) {
     screen.on('display-added', displayChanged);
     screen.on('display-removed', displayChanged);
     screen.on('display-metrics-changed', displayChanged);
+    if (process.argv.includes(UPDATE_FAILED_FLAG)) await reportFailedUpdate();
   }).catch(error => {
     if (quitting) return;
     const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}. Data folder: ${dataRoot}.`;
