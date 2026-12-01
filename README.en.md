@@ -104,6 +104,10 @@ Routines run on cron, interval, one-off, webhook or GitHub events, and keep a ru
   - Indexed: Claude Code, Codex, GJC, OMP and Claude Desktop (Cowork).
   - claude.ai history comes in from its official data export.
 - Bots can read instructions, skills and memories in `~/.claude`, `~/.codex`, `~/.gjc` and `~/.omp`, read-only. Credentials and caches are excluded.
+- The `…` menu of a message shows its date and time. On an error message the same menu reports it as an issue in this app's GitHub repository.
+  - The text to send (error text, time, names of the tools that ran before it, app version) is shown first and posted only after you confirm. The conversation and files are not included.
+  - If an open issue for the same error exists, the report is added to it as a comment instead of opening a new one.
+  - Needs the GitHub CLI (`gh auth login`) or git's GitHub login.
 
 ### Desktop
 

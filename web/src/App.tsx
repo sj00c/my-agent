@@ -24,7 +24,7 @@ import { CommandPalette } from './FeatureShell';
 import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
 import PluginsDialog, { usePluginCount, type PluginsPage } from './PluginsDialog';
 import SettingsDialog, { settingsPages, type SettingsPage } from './SettingsDialog';
-import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, MessageActions, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
+import { AttachmentChips, ComposerPickers, FailedSendCards, ErrorActions, FormatToolbar, InlineApprovals, MessageActions, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorsPanel';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
 import { useReactionPrefs } from './EmojiReactions';
@@ -32,6 +32,7 @@ import MessageAttachments from './MessageAttachments';
 import { messagePreviewText, splitAttachments, withAttachments } from '../../shared/attachments';
 import MessageMarkdown from './MessageMarkdown';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
+import IssueDialog, { useIssueReports } from './IssueDialog';
 import { Onboarding, onboardingPending } from './Onboarding';
 import { TemplateImportConfirm } from './TemplateGallery';
 import { NativeAppsIndicator } from './NativeAppsPanel';
@@ -191,6 +192,7 @@ export default function App() {
   const [resending, setResending] = useState('');
   const [threads, setThreads] = useState<ThreadBranch[]>([]);
   const [threadTarget, setThreadTarget] = useState<ThreadTarget | null>(null);
+  const [issueTarget, setIssueTarget] = useState<{ sessionId: string; eventId: number } | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [featureRevision, setFeatureRevision] = useState(0);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -266,6 +268,7 @@ export default function App() {
   }, [refreshSessions]);
   const { state, loading, error: sessionError, connection, acceptTurn, reload } = useSession(selectedId, onSessionActivity);
   const conversationFeatures = useConversationFeatures(selectedId, state.messages.length);
+  const issueReports = useIssueReports(selectedId, featureRevision);
   useEffect(() => { try { localStorage.setItem('my-bot:drafts', JSON.stringify(drafts)); } catch { /* Keep in-memory drafts if storage is unavailable. */ } }, [drafts]);
   useEffect(() => { try { localStorage.setItem(failedSendsKey, JSON.stringify(failedSends)); } catch { /* Keep in-memory failed sends if storage is unavailable. */ } }, [failedSends]);
   useEffect(() => {
@@ -998,9 +1001,10 @@ export default function App() {
                           {sent.text.trim() && <div className="message-content message-text">{sent.text}</div>}
                         </>
                         : <div className="message-content message-text">{entry.value.text}</div>;
-                      if (!selectedId || entry.value.role === 'error') return content;
+                      if (!selectedId) return content;
+                      if (entry.value.role === 'error') return <ErrorActions text={entry.value.text} at={entry.value.at} bubble={content} issue={issueReports.reports.find(item => item.eventId === entry.value.order)} locale={locale} onReport={() => setIssueTarget({ sessionId: selectedId, eventId: entry.value.order })} t={t} />;
                       const shown = entry.value.role === 'user' ? messagePreviewText(entry.value.text) : entry.value.text;
-                      return <MessageActions sessionId={selectedId} eventId={entry.value.order} text={shown} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} prefs={reactionPrefs} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} onChange={conversationFeatures.refresh} t={t} />;
+                      return <MessageActions sessionId={selectedId} eventId={entry.value.order} text={shown} at={entry.value.at} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} prefs={reactionPrefs} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} onChange={conversationFeatures.refresh} t={t} />;
                     })()}
                   </div>
                 </article>;
@@ -1063,6 +1067,7 @@ export default function App() {
     <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => setSetupOpen(true)} onClose={() => setSettings(null)} t={t} />
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => setSetupOpen(true)} onGuide={() => setOnboardingOpen(true)} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
+    {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
     {setupOpen && <SetupDialog health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />

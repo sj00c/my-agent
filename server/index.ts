@@ -33,6 +33,7 @@ import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from '
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
+import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
 import { installOnePassword } from './onepassword.js';
@@ -389,7 +390,7 @@ const services: FeatureService[] = [
   connectors, installProduct(context), installAutomation(context),
   // These depend on the automation service registered just above.
   installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installPlugins(context, connectors),
-  installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
+  installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),

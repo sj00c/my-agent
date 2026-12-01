@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ciState, devChannel, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
+import { ciState, devChannel, githubApi, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
+
+test('run hands its input to the command on stdin, and a command that cannot start still rejects', async () => {
+  assert.equal(await run(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], process.cwd(), '{"title":"한글 제목"}'), '{"title":"한글 제목"}');
+  await assert.rejects(run('my-bot-no-such-command', [], process.cwd(), 'unused'), /ENOENT/);
+});
+
+test('githubApi repeats a POST through git\'s credential only when the GitHub CLI certainly sent nothing', async () => {
+  const sent: string[] = [];
+  const http: typeof fetch = async (input, init) => { sent.push(`${init?.method} ${String(input)} ${String(init?.body)}`); return Response.json({ number: 3 }, { status: 201 }); };
+  const failing = (message: string): Run => async () => { throw new Error(message); };
+  const post = (message: string) => githubApi<{ number: number }>('.', 'repos/o/r/issues', { run: failing(message), githubToken: async () => 'synthetic-git-credential', http }, { title: 't' });
+  for (const unsure of ['Command failed: gh api --method POST repos/o/r/issues --input -', 'gh: Server Error (HTTP 502)']) await assert.rejects(post(unsure), new RegExp(unsure.slice(0, 14).replace(/[()]/g, '.')));
+  assert.deepEqual(sent, []);
+  for (const refused of ['spawn gh ENOENT', 'To get started with GitHub CLI, please run:  gh auth login', 'gh: Not Found (HTTP 404)']) assert.deepEqual(await post(refused), { number: 3 });
+  assert.deepEqual(sent, Array<string>(3).fill('POST https://api.github.com/repos/o/r/issues {"title":"t"}'));
+});
 
 const git = (cwd: string, ...args: string[]) => run('git', args, cwd).then(out => out.trim());
 

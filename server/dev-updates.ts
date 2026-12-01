@@ -10,13 +10,17 @@ export const UPDATE_BRANCHES = ['main', 'dev'] as const;
 const REMOTE = 'origin';
 const MAX_INCOMING = 20;
 
-export type Run = (command: string, args: string[], cwd: string) => Promise<string>;
+/** `input` is written to the command's stdin. */
+export type Run = (command: string, args: string[], cwd: string, input?: string) => Promise<string>;
 
-export const run: Run = (command, args, cwd) => new Promise((resolve, reject) => {
-  execFile(command, args, { cwd, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
+export const run: Run = (command, args, cwd, input) => new Promise((resolve, reject) => {
+  const child = execFile(command, args, { cwd, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
     if (error) reject(new Error(String(stderr || error.message).trim().split('\n').slice(-2).join(' ').slice(0, 300) || error.message));
     else resolve(String(stdout));
   });
+  // A command that could not start reports through the callback above; its closed stdin must not throw on top of that.
+  child.stdin?.on('error', () => {});
+  if (input !== undefined) child.stdin?.end(input);
 });
 
 /**
@@ -56,26 +60,45 @@ const commit = (line: string): DevCommit => {
   return { sha, date, subject: subject.join('\x1f') };
 };
 
-export interface DevChannelOptions {
+export interface GithubOptions {
   run?: Run;
-  /** `false` reuses the last fetched origin branch. */
-  fetch?: boolean;
   /** Token for GitHub's REST API when the GitHub CLI is unavailable (default: git's own credential). */
   githubToken?: (root: string) => Promise<string | null>;
   /** Test seam for the REST fallback. */
   http?: typeof fetch;
 }
+export interface DevChannelOptions extends GithubOptions {
+  /** `false` reuses the last fetched origin branch. */
+  fetch?: boolean;
+}
 
-/** Check runs of one commit: the GitHub CLI when installed and signed in, else the REST API with git's credential. */
-async function checkRuns(slug: string, sha: string, root: string, exec: Run, options: DevChannelOptions): Promise<CheckRun[]> {
-  const path = `repos/${slug}/commits/${sha}/check-runs?per_page=100`;
+/** CLI failures after which nothing reached GitHub or GitHub refused the call: not installed, not signed in, or a 4xx answer. */
+const NOT_SENT = /ENOENT|not recognized|gh auth login|\(HTTP 4\d\d\)/i;
+
+/**
+ * One GitHub REST call from the checkout `root`: the GitHub CLI when installed and signed in, else the REST API with
+ * git's credential. A `body` makes it a POST of that JSON; without one it is a GET. A POST is sent through the second
+ * login only when the first one certainly created nothing; after a timeout or a server error it fails instead of posting twice.
+ */
+export async function githubApi<T>(root: string, path: string, options: GithubOptions = {}, body?: unknown): Promise<T> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
   let cliError: unknown;
-  try { return (JSON.parse(await exec('gh', ['api', path], root)) as { check_runs?: CheckRun[] }).check_runs ?? []; } catch (error) { cliError = error; }
+  try { return JSON.parse(await (options.run ?? run)('gh', payload === undefined ? ['api', path] : ['api', '--method', 'POST', path, '--input', '-'], root, payload)) as T; } catch (error) { cliError = error; }
+  if (payload !== undefined && !NOT_SENT.test(cliError instanceof Error ? cliError.message : String(cliError))) throw cliError;
   const token = await (options.githubToken ?? gitCredentialToken)(root).catch(() => null);
   if (!token) throw cliError instanceof Error ? cliError : new Error(String(cliError));
-  const response = await (options.http ?? fetch)(`https://api.github.com/${path}`, { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot' }, redirect: 'error', signal: AbortSignal.timeout(20_000) });
-  if (!response.ok) throw new Error(`GitHub API ${response.status} (check-runs)`);
-  return ((await response.json()) as { check_runs?: CheckRun[] }).check_runs ?? [];
+  const response = await (options.http ?? fetch)(`https://api.github.com/${path}`, {
+    ...(payload === undefined ? {} : { method: 'POST', body: payload }),
+    headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot', ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    redirect: 'error', signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`GitHub API ${response.status} (${path.split('?')[0]!.split('/').at(-1)})`);
+  return await response.json() as T;
+}
+
+/** Check runs of one commit. */
+async function checkRuns(slug: string, sha: string, root: string, options: DevChannelOptions): Promise<CheckRun[]> {
+  return (await githubApi<{ check_runs?: CheckRun[] }>(root, `repos/${slug}/commits/${sha}/check-runs?per_page=100`, options)).check_runs ?? [];
 }
 
 /** null when the folder is not a git checkout. */
@@ -108,7 +131,7 @@ export async function devChannel(root: string, options: DevChannelOptions = {}):
     if (!slug) ci = 'unknown';
     else {
       try {
-        ({ ci, url: ciUrl } = ciState(await checkRuns(slug, targetSha, root, exec, options)));
+        ({ ci, url: ciUrl } = ciState(await checkRuns(slug, targetSha, root, options)));
       } catch (error) { ci = 'unknown'; errors.push(`GitHub CI: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }

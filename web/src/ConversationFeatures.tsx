@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessageAnnotation, ProductBot } from '../../shared/product';
 import type { Skill } from '../../shared/automation';
 import type { ThreadBranch } from '../../shared/threads';
+import type { IssueReport } from '../../shared/issues';
 import type { FormatKind } from './composer-format';
 import { EmojiPicker, ReactionBar, reactionLimits, type ReactionPrefsApi } from './EmojiReactions';
 import { Icon, type IconName } from './Icon';
@@ -48,22 +49,14 @@ export function InlineApprovals({ sessionId, requests, botName, autoReview, onCh
 /**
  * Grok Bot's message hover tray: two 24px icon buttons (add reaction, more) beside the bubble,
  * vertically centred on it — never over neighbouring messages. Reply, thread and copy live in "more".
- * Chosen reactions, thread links and reply references stay visible under the bubble.
+ * Chosen reactions, thread links and reply references stay visible under the bubble. "More" opens with the message's date and time.
  */
-export function MessageActions({ sessionId, eventId, text, side, bubble, annotation, threads, threadable, prefs, locale, onReply, onThread, onOpenThread, onChange, t }: { sessionId: string; eventId: number; text: string; side: 'start' | 'end'; bubble: ReactNode; annotation?: MessageAnnotation; threads: ThreadBranch[]; threadable: boolean; prefs: ReactionPrefsApi; locale: Locale; onReply: () => void; onThread: () => void; onOpenThread: (thread: ThreadBranch) => void; onChange: () => void; t: Translate }) {
+export function MessageActions({ sessionId, eventId, text, at, side, bubble, annotation, threads, threadable, prefs, locale, onReply, onThread, onOpenThread, onChange, t }: { sessionId: string; eventId: number; text: string; at: string; side: 'start' | 'end'; bubble: ReactNode; annotation?: MessageAnnotation; threads: ThreadBranch[]; threadable: boolean; prefs: ReactionPrefsApi; locale: Locale; onReply: () => void; onThread: () => void; onOpenThread: (thread: ThreadBranch) => void; onChange: () => void; t: Translate }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [open, setOpen] = useState<'react' | 'more' | null>(null);
+  const { open, setOpen, tray, flip } = useTray<'react' | 'more'>();
   const [copied, setCopied] = useState(false);
-  const tray = useRef<HTMLDivElement>(null);
   const reactions = annotation?.reactions ?? [];
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !tray.current?.contains(event.target)) setOpen(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(null); };
-    window.addEventListener('pointerdown', outside); window.addEventListener('keydown', escape);
-    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); };
-  }, [open]);
   async function react(reaction: string) {
     setBusy(true); setError('');
     try { await api(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations/${eventId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reaction }) }); onChange(); }
@@ -76,11 +69,12 @@ export function MessageActions({ sessionId, eventId, text, side, bubble, annotat
   return <>
     <div className="message-bubble">
       {bubble}
-      <div ref={tray} className={`message-tools ${side}${open ? ' open' : ''}`} role="toolbar" aria-label={t('메시지 도구', 'Message tools')}>
+      <div ref={tray} className={`message-tools ${side}${open ? ' open' : ''}${flip ? ' flip' : ''}`} role="toolbar" aria-label={t('메시지 도구', 'Message tools')}>
         <button type="button" disabled={busy || reactions.length >= reactionLimits.perMessage} aria-expanded={open === 'react'} aria-label={t('반응 추가', 'Add reaction')} title={t('반응 추가', 'Add reaction')} onClick={() => setOpen(value => value === 'react' ? null : 'react')}><Icon name="smiley-happy" size={16} /></button>
         <button type="button" aria-haspopup="menu" aria-expanded={open === 'more'} aria-label={t('메시지 작업 더 보기', 'More message actions')} title={copied ? t('복사됨', 'Copied') : t('더 보기', 'More')} onClick={() => setOpen(value => value === 'more' ? null : 'more')}><Icon name={copied ? 'check' : 'dots-3-horizontal'} size={16} /></button>
         {open === 'react' && <EmojiPicker locale={locale} reactions={reactions} prefs={prefs} onPick={pick} onClose={() => setOpen(null)} t={t} />}
         {open === 'more' && <div className="message-more-menu" role="menu" aria-label={t('메시지 작업', 'Message actions')}>
+          <MessageTime at={at} locale={locale} />
           {item('arrow-bend-up-left', t('답장', 'Reply'), onReply)}
           {threadable && item('chat-bubbles', t('스레드 만들기', 'Create thread'), onThread)}
           {item('copy', t('복사', 'Copy'), copy)}
@@ -90,6 +84,61 @@ export function MessageActions({ sessionId, eventId, text, side, bubble, annotat
     {reactions.length > 0 && <div className="message-reactions"><ReactionBar reactions={reactions} busy={busy} locale={locale} prefs={prefs} onToggle={reaction => void react(reaction)} t={t} /></div>}
     {threads.length > 0 && <div className="message-threads" aria-label={t('이 메시지의 스레드', 'Threads on this message')}>{threads.map((thread, index) => <button type="button" key={thread.id} onClick={() => onOpenThread(thread)}><Icon name="chat-bubbles" size={12} />{t(`스레드 ${index + 1}`, `Thread ${index + 1}`)}<small>{new Date(thread.createdAt).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></button>)}</div>}
     {annotation?.replyTo && <a className="reply-link" href={`#message-${annotation.replyTo}`}><Icon name="arrow-bend-up-left" size={12} />{t('답장 대상', 'Reply to')} #{annotation.replyTo}</a>}
+    {error && <p role="alert" className="feature-error">{error}</p>}
+  </>;
+}
+
+/**
+ * Open state of a message's hover tray: an outside press or Escape closes it. `flip` is true when the popup, opened
+ * rightwards from the tray, would run past the chat's right edge (a wide answer in a narrow window); it then opens leftwards.
+ */
+function useTray<T extends string>() {
+  const [open, setOpen] = useState<T | null>(null);
+  const [flip, setFlip] = useState(false);
+  const tray = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const popup = open ? tray.current?.querySelector<HTMLElement>('.message-more-menu, .emoji-picker') : null;
+    const edge = tray.current?.closest('.chat-scroll')?.getBoundingClientRect().right ?? window.innerWidth;
+    setFlip(Boolean(popup && tray.current!.getBoundingClientRect().left + popup.offsetWidth > edge));
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !tray.current?.contains(event.target)) setOpen(null); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(null); };
+    window.addEventListener('pointerdown', outside); window.addEventListener('keydown', escape);
+    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); };
+  }, [open]);
+  return { open, setOpen, tray, flip };
+}
+
+/** First line of a message's "more" menu: when it was sent, to the minute. */
+function MessageTime({ at, locale }: { at: string; locale: Locale }) {
+  return <p className="message-more-time" role="none"><Icon name="clock" size={14} /><time dateTime={at}>{new Date(at).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })}</time></p>;
+}
+
+/** The hover tray of an error message: its time, sending it to GitHub as an issue (or opening the issue it became), and copy. */
+export function ErrorActions({ text, at, bubble, issue, locale, onReport, t }: { text: string; at: string; bubble: ReactNode; issue?: IssueReport; locale: Locale; onReport: () => void; t: Translate }) {
+  const { open, setOpen, tray, flip } = useTray<'more'>();
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+  const copy = () => { void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(cause => setError(errorMessage(cause))); };
+  const item = (icon: IconName, label: string, run: () => void) => <button type="button" role="menuitem" onClick={() => { setOpen(null); run(); }}><Icon name={icon} size={16} /><span>{label}</span></button>;
+  const issueLabel = issue && t(`이슈 #${issue.number}`, `Issue #${issue.number}`);
+  return <>
+    <div className="message-bubble">
+      {bubble}
+      <div ref={tray} className={`message-tools end${open ? ' open' : ''}${flip ? ' flip' : ''}`} role="toolbar" aria-label={t('메시지 도구', 'Message tools')}>
+        <button type="button" aria-haspopup="menu" aria-expanded={open === 'more'} aria-label={t('메시지 작업 더 보기', 'More message actions')} title={copied ? t('복사됨', 'Copied') : t('더 보기', 'More')} onClick={() => setOpen(value => value ? null : 'more')}><Icon name={copied ? 'check' : 'dots-3-horizontal'} size={16} /></button>
+        {open === 'more' && <div className="message-more-menu" role="menu" aria-label={t('메시지 작업', 'Message actions')}>
+          <MessageTime at={at} locale={locale} />
+          {issue
+            ? item('link-external', t(`${issueLabel} 열기`, `Open ${issueLabel}`), () => { window.open(issue.url, '_blank', 'noopener,noreferrer'); })
+            : item('bug', t('GitHub 이슈로 등록', 'Report as GitHub issue'), onReport)}
+          {item('copy', t('복사', 'Copy'), copy)}
+        </div>}
+      </div>
+    </div>
+    {issue && <a className="reply-link" href={issue.url} target="_blank" rel="noopener noreferrer"><Icon name="bug" size={12} />{issue.duplicate ? t(`${issueLabel}에 댓글로 등록됨`, `Added to ${issueLabel} as a comment`) : t(`${issueLabel}로 등록됨`, `Reported as ${issueLabel}`)}</a>}
     {error && <p role="alert" className="feature-error">{error}</p>}
   </>;
 }

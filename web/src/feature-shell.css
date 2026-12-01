@@ -29,11 +29,12 @@
 .message-tools > button:active:not(:disabled) { background: var(--sand-pressed); }
 .message-tools > button:disabled { opacity: .4; cursor: default; }
 .message-tools .emoji-picker { top: calc(100% + 6px); left: 0; right: auto; }
-.message-tools.start .emoji-picker, .message-tools.start .message-more-menu { left: auto; right: 0; }
+.message-tools:is(.start, .flip) .emoji-picker, .message-tools:is(.start, .flip) .message-more-menu { left: auto; right: 0; }
 .message-more-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; display: flex; flex-direction: column; min-width: 200px; padding: 4px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-popover); }
 .message-more-menu button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--sand-radius-base); background: transparent; color: var(--sand-text-primary); font-size: 13px; text-align: left; cursor: pointer; }
 .message-more-menu button:hover, .message-more-menu button:focus-visible { background: var(--sand-hover); }
 .message-more-menu button .ci, .message-more-menu button svg { color: var(--sand-icon-secondary); }
+.message-more-time { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; padding: 6px 10px 8px; border-bottom: 1px solid var(--sand-border-quaternary); color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .message-reactions { margin-top: 4px; }
 .message-reactions .reaction-quick, .message-reactions .reaction-picker-anchor { display: none; }
 .reaction-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
@@ -65,6 +66,11 @@
 .reply-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--sand-text-tertiary); font-size: 12px; text-decoration: none; }
 .reply-link:hover { color: var(--sand-text-secondary); }
 .feature-error { color: var(--sand-danger-text); font-size: 12px; padding: 4px 0; overflow-wrap: anywhere; }
+/* styles.css comes later in the cascade; the doubled class outweighs its `.modal` width. */
+.modal.issue-modal { width: min(640px, calc(100% - 32px)); }
+.issue-modal .modal-description { margin-bottom: 0; overflow-wrap: anywhere; }
+.issue-modal textarea.text-input { display: block; min-height: 260px; resize: vertical; font-family: var(--sand-font-mono); font-size: 12px; line-height: 18px; }
+.issue-loading { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--sand-text-secondary); font-size: 13px; }
 
 /* Composer accessories */
 .composer-reference, .queue-status > div { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); color: var(--sand-text-secondary); font-size: 12px; line-height: 16px; }
