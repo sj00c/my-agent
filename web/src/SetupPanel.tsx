@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { blockingItems, fixAllSteps, type SetupId, type SetupItem, type SetupJob, type SetupStatus } from '../../shared/setup';
+import { fixAllSteps, type SetupId, type SetupItem, type SetupJob, type SetupStatus } from '../../shared/setup';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
 import type { Translate } from './shell-locale';
@@ -9,7 +9,7 @@ import './setup-panel.css';
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 /** The readiness checklist, refreshed on `setup` feature events and every few seconds while a fix is running. */
-function useSetupStatus(fresh: boolean) {
+export function useSetupStatus(fresh: boolean) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
@@ -139,37 +139,10 @@ function SetupJobView({ job, onCancel, cancelling, t }: { job: SetupJob; onCance
 }
 
 /**
- * First-run banner: shown while a required item is missing (until dismissed for this set of items) and opens
- * Settings → 준비 상태. `onSettled` runs when a fix finishes so the caller can refresh its own health state.
- */
-export function SetupReadinessBanner({ hidden, onOpen, onAccounts, onSettled, t }: { hidden: boolean; onOpen: () => void; onAccounts: () => void; onSettled: () => void; t: Translate }) {
-  const { status, running, load } = useSetupStatus(false);
-  const [dismissed, setDismissed] = useState(() => sessionStorage.getItem('my-bot:setup-banner') ?? '');
-  const finished = status?.jobs.filter(job => job.finishedAt).map(job => `${job.id}@${job.finishedAt}`).join(',') ?? '';
-  const settledRef = useRef(onSettled);
-  settledRef.current = onSettled;
-  const seen = useRef('');
-  useEffect(() => {
-    if (finished && seen.current && finished !== seen.current) settledRef.current();
-    seen.current = finished;
-  }, [finished]);
-  const blocking = status ? blockingItems(status.items) : [];
-  const key = blocking.map(entry => entry.id).join(',');
-  if (hidden || !((blocking.length && dismissed !== key) || status?.run?.state === 'running')) return null;
-  return <div className="setup-banner" role="status">
-    <Icon name="warning" size={14} />
-    <p>{blocking.length ? t(`이 PC에서 봇을 쓰려면 준비가 필요합니다: ${blocking.map(entry => entry.label).join(', ')}`, `This PC needs setup before bots can run: ${blocking.map(entry => entry.label).join(', ')}`) : t('이 PC를 준비하고 있습니다.', 'Setting up this PC.')}</p>
-    <button type="button" onClick={onOpen}>{t('자세히', 'Details')} <Icon name="arrow-right" size={12} /></button>
-    <button type="button" aria-label={t('배너 닫기', 'Dismiss')} title={t('배너 닫기', 'Dismiss')} onClick={() => { sessionStorage.setItem('my-bot:setup-banner', key); setDismissed(key); }}><Icon name="close" size={12} /></button>
-    <FixAll status={status} running={running} onChanged={() => load(false)} onAccounts={onAccounts} compact t={t} />
-  </div>;
-}
-
-/**
  * "한 번에 준비": one confirmation listing every step that will run (and what Windows may ask), then the overall run
- * state; per-step progress shows on each item.
+ * state; per-step progress shows on each item. `compact` is the setup notice, which words the leftover cases itself.
  */
-function FixAll({ status, running, onChanged, onAccounts, compact = false, t }: { status: SetupStatus | null; running: boolean; onChanged: () => Promise<void>; onAccounts: () => void; compact?: boolean; t: Translate }) {
+export function FixAll({ status, running, onChanged, onAccounts, compact = false, t }: { status: SetupStatus | null; running: boolean; onChanged: () => Promise<void>; onAccounts: () => void; compact?: boolean; t: Translate }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

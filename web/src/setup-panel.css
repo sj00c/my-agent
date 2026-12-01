@@ -29,6 +29,37 @@
 .setup-run span { flex: 1 1 220px; }
 .setup-run[data-state='done'] span { color: var(--sand-success-text); }
 .setup-run[data-state='failed'] span, .setup-run[data-state='restart'] span { color: var(--sand-warning-text); }
-.setup-banner .setup-fix-all { flex-basis: 100%; }
-.setup-banner .setup-fix-all .gk-row { gap: 12px; }
-.setup-banner .setup-run span { color: inherit; }
+
+/* Setup notice: the pill in the chat header and the card that drops under it. */
+.setup-notice { display: flex; align-items: center; margin-right: 4px; }
+.setup-notice-button[data-tone='warn'] { --update-tint: var(--sand-warning); --update-ink: var(--sand-warning-text); }
+.setup-notice-button[data-tone='danger'] { --update-tint: var(--sand-danger); --update-ink: var(--sand-danger-text); }
+.setup-notice-button[data-tone='ok'] { --update-tint: var(--sand-success); --update-ink: var(--sand-success-text); }
+.setup-notice-card {
+  position: absolute; z-index: 20; top: 60px; right: 12px; display: grid; gap: 10px; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 76px); overflow-y: auto;
+  padding: 14px; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-popover); outline: none;
+  -webkit-app-region: no-drag; animation: setup-notice-in 180ms ease-out;
+}
+@keyframes setup-notice-in { from { opacity: 0; transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .setup-notice-card { animation: none; } }
+.setup-notice-head { display: flex; align-items: flex-start; gap: 10px; }
+.setup-notice-head h3 { flex: 1; min-width: 0; margin: 4px 0 0; }
+.setup-notice-head .gk-icon-button { width: 28px; min-width: 28px; height: 28px; min-height: 28px; margin: -2px -4px 0 0; }
+.setup-notice-icon { display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--sand-accent-soft); color: var(--sand-accent-text); }
+.setup-notice-card[data-tone='warn'] .setup-notice-icon { background: var(--sand-warning-soft); color: var(--sand-warning-text); }
+.setup-notice-card[data-tone='danger'] .setup-notice-icon { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.setup-notice-card[data-tone='ok'] .setup-notice-icon { background: var(--sand-success-soft); color: var(--sand-success-text); }
+.setup-notice-card .setup-notice-text { margin: 0; overflow-wrap: anywhere; }
+.setup-notice-steps { display: grid; gap: 0; margin: 0; padding: 4px 10px; list-style: none; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
+.setup-notice-steps li { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 0; color: var(--sand-icon-tertiary); }
+.setup-notice-steps li + li { border-top: 1px solid var(--sand-border-tertiary); }
+.setup-notice-steps span:not(.ci) { flex: 1; min-width: 0; color: var(--sand-text-primary); }
+.setup-notice-steps li[data-state='ok'] { color: var(--sand-success); }
+.setup-notice-steps li[data-state='ok'] span:not(.ci) { color: var(--sand-text-secondary); }
+.setup-notice-steps li[data-state='working'] { color: var(--sand-accent-text); }
+.setup-notice-steps li[data-state='todo'] small { color: var(--sand-warning-text); }
+.setup-notice-actions:empty { display: none; }
+.setup-notice-actions .gk-ghost { margin-left: auto; color: var(--sand-text-secondary); }
+.gk .setup-notice-provider { flex: 1 1 140px; min-height: 40px; padding: 0 12px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); box-shadow: inset 0 0 0 1px var(--sand-border-secondary); }
+.gk .setup-notice-provider:hover:not(:disabled) { background: var(--sand-fill-secondary); }
+.setup-fix-all.compact .setup-confirm { font-size: 12.5px; }

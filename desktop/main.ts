@@ -13,6 +13,8 @@ import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey }
 import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
+import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
+import type { OAuthStatus } from '../shared/types.js';
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
@@ -302,6 +304,32 @@ async function notifyUpdate(): Promise<void> {
   showNotification(preferences.locale === 'ko' ? '업데이트가 있어요. Restart to update를 누르세요.' : 'Update available. Press Restart to update.', () => { mainWindow?.show(); mainWindow?.focus(); });
 }
 
+/** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
+const awayFromMain = () => !mainWindow?.isFocused() && preferences.notifications.enabled && Notification.isSupported();
+
+let notifiedSetup = '';
+/** One notification per finished setup run (`setup-run` feature event): it can take half an hour, or end in "restart this PC". */
+async function notifySetup(): Promise<void> {
+  const response = await fetch(`${origin}/api/setup/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+  if (!response.ok) return;
+  const notice = setupNotification(await response.json() as SetupStatus);
+  if (!notice || notice.key === notifiedSetup) return;
+  notifiedSetup = notice.key;
+  if (awayFromMain()) showNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => dispatchCommand('setup'));
+}
+
+const logins = new Map<string, OAuthStatus>();
+/** A Claude/Codex sign-in ends in the browser, so say so when it connects or fails (`auth` feature event). */
+async function notifyLogin(): Promise<void> {
+  const response = await fetch(`${origin}/api/auth`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) return;
+  for (const status of (await response.json() as { providers: OAuthStatus[] }).providers) {
+    const notice = loginNotification(logins.get(status.provider), status);
+    logins.set(status.provider, status);
+    if (notice && awayFromMain()) showNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => showMain());
+  }
+}
+
 async function consumeActivity(): Promise<void> {
   while (!activityController.signal.aborted) {
     try {
@@ -330,6 +358,8 @@ async function consumeActivity(): Promise<void> {
               if (type === 'feature') {
                 if (payload.topic === 'preferences') await refreshPreferences();
                 if (payload.topic === 'local-update') await notifyUpdate().catch(() => undefined);
+                if (payload.topic === 'setup-run') await notifySetup().catch(() => undefined);
+                if (payload.topic === 'auth') await notifyLogin().catch(() => undefined);
                 scheduleTray();
               } else if (typeof payload.sessionId === 'string' && payload.event) {
                 const event = payload.event;

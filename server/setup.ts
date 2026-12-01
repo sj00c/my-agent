@@ -473,6 +473,8 @@ export interface SetupController {
   settled(id: SetupId): Promise<SetupJob | undefined>;
   /** Resolves when the latest run (if any) has finished. */
   runSettled(): Promise<SetupRun | undefined>;
+  /** Something outside the checklist changed an item (a Claude/Codex sign-in): drop the cached check and tell clients. */
+  refresh(): void;
   close(): void;
 }
 
@@ -495,7 +497,8 @@ function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { mes
   return { message: parts.join(' '), needsLogin };
 }
 
-export function createSetup(deps: SetupDeps, notify: () => void): SetupController {
+/** `notify`: the checklist, a job or a run changed. `runEnded`: a run reached its final state (not while it works). */
+export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () => void = () => undefined): SetupController {
   type JobEntry = { job: SetupJob; controller: AbortController; done: Promise<SetupJob> };
   const jobs = new Map<SetupId, JobEntry>();
   let run: { state: SetupRun; controller: AbortController; done: Promise<SetupRun> } | undefined;
@@ -594,6 +597,7 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
       catch (error) { result = { state: 'failed', message: `${automatic ? '자동 준비' : '한 번에 준비'}가 실패했습니다: ${(error as Error).message}` }; }
       Object.assign(state, result, { current: undefined, finishedAt: new Date().toISOString() });
       notify();
+      runEnded();
       return cloneRun(state);
     })();
     run = { state, controller, done };
@@ -642,6 +646,11 @@ export function createSetup(deps: SetupDeps, notify: () => void): SetupControlle
     },
     async settled(id) { return jobs.get(id)?.done; },
     async runSettled() { return run?.done; },
+    refresh() {
+      if (closed) return;
+      cache = undefined;
+      notifySoon();
+    },
     close() {
       closed = true;
       clearTimeout(timer);
@@ -785,8 +794,12 @@ function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
   return { id, path: body.path };
 }
 
-export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService {
-  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'));
+/**
+ * Feature topics: `setup` for every checklist, job and run change (several a second while a step logs), `setup-run` once
+ * when a run ends, which is what the desktop app turns into a native notification.
+ */
+export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService & Pick<SetupController, 'refresh'> {
+  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'));
   if (options.autoPrepare) setup.autoPrepare().catch(error => console.warn(`Automatic setup did not start: ${(error as Error).message}`));
   context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
   context.app.post('/api/setup/fix', route(async (req, res) => {
@@ -807,5 +820,5 @@ export function installSetup(context: FeatureContext, options: SetupOptions): Fe
     if (!run) throw new FeatureError(409, '진행 중인 한 번에 준비가 없습니다.');
     res.json({ run });
   }));
-  return { close: () => setup.close() };
+  return { close: () => setup.close(), refresh: () => setup.refresh() };
 }

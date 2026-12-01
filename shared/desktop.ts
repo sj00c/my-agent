@@ -21,8 +21,8 @@ export interface DesktopState {
   unread: number;
 }
 
-/** 'quick-chat' opens the quick bar (or the main composer when nothing is mounted); 'companion' opens the panel's chat window. */
-export type DesktopCommand = 'new-session' | 'preferences' | 'search' | 'quick-chat' | 'companion';
+/** 'quick-chat' opens the quick bar (or the main composer when nothing is mounted); 'companion' opens the panel's chat window; 'setup' opens the setup notice in the main window. */
+export type DesktopCommand = 'new-session' | 'preferences' | 'search' | 'quick-chat' | 'companion' | 'setup';
 export type NotificationPermission = 'granted' | 'denied' | 'not-determined' | 'provisional' | 'unsupported' | 'unknown';
 export type ScreenPermission = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unsupported' | 'unknown';
 export type SystemSettingsPane = 'notifications' | 'screen-recording';

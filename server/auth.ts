@@ -250,6 +250,8 @@ interface Attempt {
   processes: Map<number, number>;
   deadline?: NodeJS.Timeout;
   tracker?: NodeJS.Timeout;
+  /** What `announce` last reported. */
+  shown?: string;
 }
 
 export interface AuthPlatform {
@@ -258,6 +260,11 @@ export interface AuthPlatform {
   credentials?: () => CredentialStore;
   /** `Store.instanceKey`: names the Claude login item, so moving the data folder keeps the login. */
   instanceKey: string;
+  /**
+   * A sign-in moved on: `progress` while an attempt runs (started, browser page ready, code wanted), `settled` once it
+   * ended or the provider was disconnected, which is when `configured` can have changed.
+   */
+  onChange?: (provider: Provider, change: 'progress' | 'settled') => void;
 }
 
 /** Keychain / Credential Manager service holding the Claude login of the data folder identified by `instanceKey`. */
@@ -273,6 +280,7 @@ export class AuthManager {
   private closed = false;
   private readonly platform: NodeJS.Platform;
   private readonly credentials: () => CredentialStore;
+  private readonly onChange: NonNullable<AuthPlatform['onChange']>;
 
   constructor(root: string, private readonly running: (provider: Provider) => boolean, private readonly states: (provider: Provider) => string[], options: AuthPlatform) {
     this.directory = path.join(root, 'auth');
@@ -281,6 +289,15 @@ export class AuthManager {
     this.service = claudeOAuthService(options.instanceKey);
     this.platform = options.platform ?? process.platform;
     this.credentials = options.credentials ?? windowsCredentialStore;
+    this.onChange = options.onChange ?? (() => undefined);
+  }
+
+  /** Reports an attempt once per visible change; the CLI output handler runs for every chunk. */
+  private announce(attempt: Attempt): void {
+    const shown = [attempt.state, attempt.requiresCode, attempt.authorizationUrl ?? '', attempt.message, attempt.finished].join('\n');
+    if (shown === attempt.shown) return;
+    attempt.shown = shown;
+    this.onChange(attempt.provider, attempt.finished ? 'settled' : 'progress');
   }
 
   private marker(provider: Provider): string { return path.join(this.directory, `${provider}.disconnected`); }
@@ -415,6 +432,7 @@ export class AuthManager {
     this.attempts.set(provider, attempt);
     attempt.deadline = setTimeout(() => { void this.stopAttempt(attempt, 'expired'); }, LOGIN_TIMEOUT);
     attempt.deadline.unref();
+    this.announce(attempt);
     void this.runAttempt(attempt);
     return this.status(provider);
   }
@@ -435,6 +453,7 @@ export class AuthManager {
     attempt.message = '공식 CLI가 브라우저 인증 코드를 확인하는 중입니다.';
     attempt.inputOffset = attempt.transcript.length;
     input.write(`${code}\r`);
+    this.announce(attempt);
     return this.status(provider);
   }
 
@@ -497,6 +516,7 @@ export class AuthManager {
     attempt.message = reason === 'expired' ? '로그인 제한 시간(10분)이 지났습니다. 다시 로그인하세요.' : reason === 'overflow' ? '공식 CLI의 로그인 출력이 안전한 처리 한도를 초과했습니다. 다시 시도하세요.' : '로그인을 취소했습니다. 기존 연결은 유지됩니다.';
     attempt.requiresCode = false;
     delete attempt.authorizationUrl;
+    this.announce(attempt);
     attempt.stop = (async () => { await this.killTree(attempt); await attempt.done; })();
     return attempt.stop;
   }
@@ -519,6 +539,7 @@ export class AuthManager {
         if (url) { attempt.authorizationUrl = url; attempt.state = 'waiting'; attempt.message = '공식 브라우저에서 구독 계정으로 로그인하고 승인을 완료하세요.'; }
         const clean = stripVTControlCharacters(pendingOutput);
         if (attempt.provider === 'claude' && /(?:paste|enter)[^\r\n]{0,60}code/i.test(clean)) attempt.requiresCode = true;
+        this.announce(attempt);
       };
       let code: number | null;
       if (this.platform === 'win32') {
@@ -644,6 +665,7 @@ export class AuthManager {
       await rm(attempt.directory, { recursive: true, force: true }).catch(() => {});
       attempt.finished = true;
       attempt.finish();
+      this.announce(attempt);
     }
   }
 
@@ -692,7 +714,11 @@ export class AuthManager {
       }
       this.attempts.delete(provider);
       return this.status(provider);
-    } finally { this.disconnecting.delete(provider); }
+    } finally {
+      this.disconnecting.delete(provider);
+      // Also after a failure: the marker is written first, so the provider reads as disconnected either way.
+      this.onChange(provider, 'settled');
+    }
   }
 
   async close(): Promise<void> {

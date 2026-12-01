@@ -99,7 +99,12 @@ const listeners = new Map<string, Set<Response>>();
 const auth = new AuthManager(root,
   provider => store.list().some(session => session.provider === provider && dispatcher.isBusy(session.id)),
   provider => store.list().filter(session => session.provider === provider).map(session => store.state(session.id)),
-  { instanceKey: store.instanceKey });
+  {
+    instanceKey: store.instanceKey,
+    // `auth`: the sign-in screens and the setup notice follow a login without polling; the checklist's accounts item is
+    // re-checked only when a login ended, since each check also probes Docker and Python.
+    onChange: (_provider, change) => { changed('auth'); if (change === 'settled') setup.refresh(); },
+  });
 let ready = false;
 let closing = false;
 
@@ -387,6 +392,8 @@ const goals = installGoalGuard(context, {
   readGmail: (messageId, signal) => google.readMail(messageId, signal),
   gmailTurns: sessionId => google.mailTurns(sessionId),
 });
+const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
+  cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
   bridge,
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
@@ -397,9 +404,7 @@ const services: FeatureService[] = [
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
   installNaverBooking(context), installDaangn(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
-  installOfficeForm(context), cabinet, installAgentHistory(context),
-  installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
-    cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) }),
+  installOfficeForm(context), cabinet, installAgentHistory(context), setup,
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
 app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -175,4 +175,70 @@ test('a fresh PC logs in with the CLIs the agent SDKs ship when neither claude n
   }
   assert.equal(bundledAgentCli('codex', 'aix' as NodeJS.Platform, 'ppc64'), undefined, 'an unsupported platform has none');
   assert.equal(bundledAgentCli('gemini', process.platform, process.arch), undefined);
+});
+
+test('a sign-in reports each visible step once and settles when it connects, fails or is disconnected', { skip: process.platform === 'win32' }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-auth-events-'));
+  const bin = path.join(root, 'bin');
+  const gate = path.join(root, 'approved');
+  const saved = { path: process.env.PATH, host: process.env.AGENT_DESK_CODEX_AUTH_FILE };
+  const restore = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+  await mkdir(bin);
+  // Stands in for the official CLI: prints the sign-in page, waits for the browser approval, then stores the login.
+  await writeFile(path.join(bin, 'codex'), `#!/bin/sh
+printf 'Starting local login server\\n'
+printf 'Open https://auth.openai.com/oauth/authorize?client_id=public-client&response_type=code&state=public-state&code_challenge=public-challenge\\n'
+while [ ! -e '${gate}' ]; do sleep 0.05; done
+[ "$(cat '${gate}')" = ok ] || exit 1
+printf '%s' '${document}' > "$CODEX_HOME/auth.json"
+`);
+  await chmod(path.join(bin, 'codex'), 0o755);
+  process.env.PATH = `${bin}:/usr/bin:/bin`;
+  process.env.AGENT_DESK_CODEX_AUTH_FILE = 'none';
+  const events: string[] = [];
+  const manager = new AuthManager(path.join(root, 'app'), () => false, () => [], { instanceKey: root, onChange: (provider, change) => { events.push(`${provider}:${change}`); } });
+  t.after(async () => {
+    await manager.close();
+    restore('PATH', saved.path); restore('AGENT_DESK_CODEX_AUTH_FILE', saved.host);
+    await rm(root, { recursive: true, force: true });
+  });
+  const until = async (done: () => Promise<boolean> | boolean) => {
+    for (let attempt = 0; attempt < 200; attempt++) { if (await done()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+    assert.fail(`timed out; events: ${events.join(', ')}`);
+  };
+
+  assert.equal((await manager.start('codex')).state, 'starting');
+  assert.deepEqual(events, ['codex:progress'], 'the start is announced before the CLI says anything');
+  await until(async () => (await manager.status('codex')).state === 'waiting');
+  const waiting = await manager.status('codex');
+  assert.match(waiting.authorizationUrl ?? '', /^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
+  assert.deepEqual(events, ['codex:progress', 'codex:progress'], 'the sign-in page is one change, however many chunks the CLI printed');
+
+  await writeFile(gate, 'ok');
+  await until(() => events.includes('codex:settled'));
+  assert.deepEqual(events, ['codex:progress', 'codex:progress', 'codex:settled']);
+  const connected = await manager.status('codex');
+  assert.equal(connected.state, 'connected');
+  assert.equal(connected.configured, true, 'settled is sent after the login is stored');
+  assert.equal((await manager.readiness()).find(entry => entry.id === 'codex')?.configured, true);
+
+  events.length = 0;
+  assert.equal((await manager.disconnect('codex')).configured, false);
+  assert.deepEqual(events, ['codex:settled']);
+
+  events.length = 0;
+  await rm(gate);
+  const second = await manager.start('codex');
+  await until(async () => (await manager.status('codex')).state === 'waiting');
+  await manager.cancel('codex', second.attemptId!);
+  assert.equal((await manager.status('codex')).state, 'cancelled');
+  assert.deepEqual(events, ['codex:progress', 'codex:progress', 'codex:progress', 'codex:settled'], 'started, page ready, cancelled, then finished');
+
+  events.length = 0;
+  await writeFile(gate, 'denied');
+  await manager.start('codex');
+  await until(() => events.includes('codex:settled'));
+  const failed = await manager.status('codex');
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.configured, false);
 });

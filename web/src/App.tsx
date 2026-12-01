@@ -1,13 +1,13 @@
 import { openActivity } from './activity';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import type { Health, Session, SessionDetail, SessionStatus, WorkspaceFile } from '../../shared/types';
+import type { Health, Provider, Session, SessionDetail, SessionStatus, WorkspaceFile } from '../../shared/types';
 import type { DesktopState } from '../../shared/desktop';
 import type { Skill } from '../../shared/automation';
 import type { ThreadBranch } from '../../shared/threads';
 import NewSessionDialog from './NewSessionDialog';
 import SetupDialog from './SetupDialog';
-import { SetupReadinessBanner } from './SetupPanel';
+import { SetupNotice } from './SetupNotice';
 import InlineTool, { ToolGroup, hiddenTool } from './InlineTool';
 import ModelPicker from './ModelPicker';
 import { MyBotIcon } from './Icons';
@@ -171,6 +171,11 @@ export default function App() {
   const [healthError, setHealthError] = useState('');
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  /** The account the sign-in dialog was opened for, so it starts on that row. */
+  const [setupProvider, setSetupProvider] = useState<Provider | null>(null);
+  /** Incremented to open the setup notice card (composer blocker, desktop notification click). */
+  const [setupSignal, setSetupSignal] = useState(0);
+  const openAccounts = useCallback((provider?: Provider) => { setSetupProvider(provider ?? null); setSetupOpen(true); }, []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
   const [desktopBusy, setDesktopBusy] = useState(false);
@@ -324,6 +329,7 @@ export default function App() {
       if (value === 'new-session') setNewTaskOpen(true);
       if (value === 'preferences') setSettings({ page: 'general' });
       if (value === 'search') setPaletteOpen(true);
+      if (value === 'setup') setSetupSignal(signal => signal + 1);
       if (value === 'quick-chat') {
         setPlugins(null); setSettings(null); setPaletteOpen(false); setSetupOpen(false); setNewTaskOpen(false);
         window.requestAnimationFrame(() => textArea.current?.focus());
@@ -353,8 +359,8 @@ export default function App() {
   const readiness = health?.providers.find(item => item.id === session?.provider);
   const environmentReady = Boolean(health?.docker.available && health.docker.imageReady);
   const authMissing = Boolean(session && readiness && !readiness.configured);
-  // Docker/image problems are the readiness banner's ("한 번에 준비"); this banner covers server errors and the selected bot's sign-in.
-  const needsSetup = Boolean(healthError || (health && environmentReady && authMissing));
+  // The setup notice walks the PC setup and the first sign-in; this covers a ready PC whose selected bot uses the other, signed-out account.
+  const botLogin = !healthError && health && environmentReady && authMissing && session ? session.provider : null;
   const sendBlocker = healthError ? `${t('서버 상태 확인 실패', 'Server status unavailable')}: ${healthError}` : !health ? t('실행 환경 확인 중입니다.', 'Checking environment.') : !health.docker.available || !health.docker.imageReady ? health.docker.detail : session && !readiness?.configured ? readiness?.detail || t('선택한 에이전트의 인증이 필요합니다.', 'Authenticate the selected agent.') : '';
 
   useEffect(() => {
@@ -928,6 +934,7 @@ export default function App() {
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
         {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
         <div className="chat-header-actions">
+          <SetupNotice serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
           <UpdateIndicator />
           {desktopBridge && selectedId && <button className="sand-icon-button" aria-label={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} title={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} aria-pressed={desktopState?.sessionId === selectedId} disabled={desktopBusy} onClick={() => void toggleDesktopMount()}><Icon name="app-window" size={16} /></button>}
           {/* The open detail pane carries its own header actions (settings, close), as in Grok Bot. */}
@@ -936,8 +943,6 @@ export default function App() {
         </div>
       </header>
       <div className="chat-banners">
-        {needsSetup && <div className="setup-banner"><Icon name="warning" size={14} /><p>{healthError ? t('서버 상태를 확인하지 못했습니다.', 'Could not check server status.') : `${providerName}: ${t('인증 설정이 필요합니다.', 'Authentication is required.')}`}</p><button onClick={() => setSetupOpen(true)}>{t('설정', 'Setup')} <Icon name="arrow-right" size={12} /></button></div>}
-        <SetupReadinessBanner hidden={needsSetup} onOpen={() => setSettings({ page: 'setup' })} onAccounts={() => setSetupOpen(true)} onSettled={() => void refreshHealth()} t={t} />
         {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결을 복구하고 있습니다.', 'Restoring live connection.')}</div>}
         <NativeAppsIndicator t={t} />
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화입니다. 원본 대화의 파일과 외부 작업은 복제되지 않았습니다.', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
@@ -1029,7 +1034,7 @@ export default function App() {
           {voiceOpen && selectedId && <section className="composer-voice"><button className="sand-icon-button" onClick={() => setVoiceOpen(false)} aria-label={t('음성 패널 닫기', 'Close voice panel')}><Icon name="close" size={14} /></button><VoicePanel key={selectedId} sessionId={selectedId} onDictation={text => setDrafts(current => ({ ...current, [selectedId]: [current[selectedId], text].filter(Boolean).join(' ') }))} /></section>}
           {operationError && <div className="notice danger composer-notice" role="alert"><Icon name="error" size={14} /><p>{operationError}</p><button className="sand-icon-button" aria-label={t('오류 메시지 닫기', 'Dismiss error')} onClick={() => setOperationError('')}><Icon name="close" size={14} /></button></div>}
           {uploadNotice && <div className="upload-notice" role="status"><Icon name="check" size={14} /><span>{uploadNotice}</span><button className="sand-icon-button" aria-label={t('알림 닫기', 'Dismiss notice')} onClick={() => setUploadNotice('')}><Icon name="close" size={14} /></button></div>}
-          {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => setSetupOpen(true)}><Icon name="warning" size={14} />{t('실행 환경 설정 필요', 'Environment setup needed')}</button>}
+          {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => botLogin ? openAccounts(botLogin) : setSetupSignal(signal => signal + 1)}><Icon name={botLogin ? 'key' : 'warning'} size={14} />{botLogin ? t(`${botLogin === 'claude' ? 'Claude' : 'Codex'} 로그인 필요`, `Sign in to ${botLogin === 'claude' ? 'Claude' : 'Codex'}`) : healthError ? t('서버 상태 확인 필요', 'Server check needed') : t('실행 환경 준비 필요', 'Environment setup needed')}</button>}
           <form className={`composer${running ? ' is-running' : ''}${formatBar ? ' has-format' : ''}`} onSubmit={event => void sendMessage(event)}>
             <label className="sr-only" htmlFor="composer">{t('에이전트에게 보낼 메시지', 'Message to agent')}</label>
             {selectedId && <ComposerPickers sessionId={selectedId} bots={rosterBots} draft={draft} revision={featureRevision} open={picker} onOpenChange={setPicker} onDraft={setDraft} onRecipient={setRecipient} onSkills={setSkills} t={t} />}
@@ -1064,15 +1069,15 @@ export default function App() {
     </aside>}
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
     <PluginsDialog open={Boolean(plugins)} initialPage={plugins?.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />
-    <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => setSetupOpen(true)} onClose={() => setSettings(null)} t={t} />
-    {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => setSetupOpen(true)} onGuide={() => setOnboardingOpen(true)} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
+    <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => openAccounts()} onClose={() => setSettings(null)} t={t} />
+    {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onGuide={() => setOnboardingOpen(true)} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
-    {setupOpen && <SetupDialog health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
+    {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />
     <WebAuthnConsent />
     <VoiceAutoReader sessionId={selectedId} />
-    {onboardingOpen && <Onboarding onClose={() => { setOnboardingOpen(false); setFeatureRevision(value => value + 1); }} onPrompt={text => { setDraft(text); window.requestAnimationFrame(() => textArea.current?.focus()); }} onOpenPage={openTarget} onAccounts={() => setSetupOpen(true)} t={t} />}
+    {onboardingOpen && <Onboarding onClose={() => { setOnboardingOpen(false); setFeatureRevision(value => value + 1); }} onPrompt={text => { setDraft(text); window.requestAnimationFrame(() => textArea.current?.focus()); }} onOpenPage={openTarget} onAccounts={() => openAccounts()} t={t} />}
   </div>;
 }

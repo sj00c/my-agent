@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { ProviderReadiness } from '../shared/types.js';
-import { blockingItems, type SetupId, type SetupItem } from '../shared/setup.js';
+import type { OAuthStatus, ProviderReadiness } from '../shared/types.js';
+import { blockingItems, loginNotification, setupNotification, setupStage, type SetupId, type SetupItem, type SetupRun, type SetupStatus } from '../shared/setup.js';
 import type { FeatureContext } from './feature-context.js';
 import {
   createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, installSetup, parseRegValues, pickSecurityModule,
@@ -54,9 +54,10 @@ function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extr
     ...extra,
   };
   const notified: number[] = [];
-  const setup = createSetup(deps, () => { notified.push(Date.now()); });
+  const ended: number[] = [];
+  const setup = createSetup(deps, () => { notified.push(Date.now()); }, () => { ended.push(Date.now()); });
   const of = (command: string) => calls.filter(call => call.command === command).map(call => call.args);
-  return { deps, setup, calls, of, launched, files, notified };
+  return { deps, setup, calls, of, launched, files, notified, ended };
 }
 
 const byId = (items: SetupItem[], id: SetupId) => {
@@ -627,4 +628,73 @@ test('the run summary mentions the Hancom security module as optional', async ()
   assert.equal(run?.state, 'done');
   assert.equal(run?.needsLogin, false);
   assert.match(run?.message ?? '', /선택: 한글 보안 모듈/);
+});
+
+test('setup notice stage: the PC comes first, then the sign-in, and a fix in progress or its ending outranks both', () => {
+  const entry = (id: SetupId, state: SetupItem['state'], optional?: true): SetupItem => ({ id, label: id, state, detail: '', ...optional ? { optional } : {} });
+  const run = (state: SetupRun['state'], ran: SetupId[] = ['docker']): SetupRun => ({ state, ran, message: 'm', startedAt: '2026-01-01T00:00:00.000Z', ...state === 'running' ? {} : { finishedAt: '2026-01-01T00:05:00.000Z' } });
+  const status = (items: SetupItem[], extra: Partial<SetupStatus> = {}): SetupStatus => ({ items, jobs: [], checkedAt: '', ...extra });
+  const fresh = [entry('docker', 'missing'), entry('images', 'missing'), entry('accounts', 'action')];
+  const prepared = [entry('docker', 'ok'), entry('images', 'ok'), entry('accounts', 'action')];
+  const ready = [entry('docker', 'ok'), entry('images', 'ok'), entry('accounts', 'ok'), entry('hancom', 'missing', true)];
+
+  assert.equal(setupStage(status(fresh)), 'environment');
+  assert.equal(setupStage(status(prepared)), 'accounts', 'sign-in is offered only once the PC is ready');
+  assert.equal(setupStage(status(ready)), 'ready', 'a missing optional item does not raise the notice');
+  assert.equal(setupStage(status(fresh, { run: run('running') })), 'working');
+  assert.equal(setupStage(status(ready, { jobs: [{ id: 'hancom', state: 'running', log: [], message: '', startedAt: '' }] })), 'working');
+  assert.equal(setupStage(status(fresh, { run: run('restart') })), 'restart');
+  assert.equal(setupStage(status(fresh, { run: run('failed') })), 'failed');
+  assert.equal(setupStage(status(fresh, { jobs: [{ id: 'docker', state: 'failed', log: [], message: 'x', startedAt: '' }] })), 'failed');
+  assert.equal(setupStage(status(prepared, { jobs: [{ id: 'docker', state: 'failed', log: [], message: 'x', startedAt: '' }] })), 'accounts', 'a failure of an item that is ok now is history');
+  assert.equal(setupStage(status(prepared, { run: run('failed') })), 'accounts');
+
+  assert.equal(setupNotification(status(fresh)), undefined);
+  assert.equal(setupNotification(status(fresh, { run: run('running') })), undefined);
+  assert.equal(setupNotification(status(fresh, { run: run('cancelled') })), undefined, 'the user stopped it');
+  assert.equal(setupNotification(status(ready, { run: run('done', []) })), undefined, 'a run with nothing to do is silent');
+  assert.match(setupNotification(status(ready, { run: run('done') }))!.ko, /봇을 쓸 수 있습니다/);
+  assert.match(setupNotification(status(prepared, { run: run('done') }))!.ko, /로그인하면/);
+  assert.match(setupNotification(status(fresh, { run: run('done') }))!.ko, /남았습니다: docker, images$/);
+  assert.match(setupNotification(status(fresh, { run: run('restart') }))!.ko, /다시 시작/);
+  assert.match(setupNotification(status(fresh, { run: run('failed') }))!.ko, /문제가 생겼습니다\. m$/);
+  assert.notEqual(setupNotification(status(ready, { run: run('done') }))!.key, setupNotification(status(ready, { run: { ...run('done'), startedAt: '2026-01-02T00:00:00.000Z' } }))!.key, 'each run is announced once');
+});
+
+test('sign-in notification: only the attempt that was pending and has now connected or failed', () => {
+  const login = (state: OAuthStatus['state'], attemptId?: string): OAuthStatus => ({ provider: 'codex', state, configured: state === 'connected', canLogin: true, message: '사유', requiresCode: false, ...attemptId ? { attemptId } : {} });
+  assert.match(loginNotification(login('waiting', 'a'), login('connected', 'a'))!.ko, /^Codex 로그인을 마쳤습니다/);
+  assert.match(loginNotification(login('starting', 'a'), login('failed', 'a'))!.ko, /^Codex 로그인에 실패했습니다\. 사유$/);
+  assert.equal(loginNotification(login('waiting', 'a'), login('cancelled', 'a')), undefined, 'the user cancelled it');
+  assert.equal(loginNotification(login('waiting', 'a'), login('waiting', 'a')), undefined);
+  assert.equal(loginNotification(undefined, login('connected', 'a')), undefined, 'already connected when the app started');
+  assert.equal(loginNotification(login('connected', 'a'), login('connected', 'a')), undefined);
+  assert.equal(loginNotification(login('waiting', 'a'), login('connected', 'b')), undefined, 'a different attempt');
+  assert.match(loginNotification({ ...login('waiting', 'a'), provider: 'claude' }, { ...login('connected', 'a'), provider: 'claude' })!.en, /^Claude is connected/);
+});
+
+test('a run announces its ending once, and a sign-in drops the cached checklist', async () => {
+  let configured = false;
+  const { setup, deps, ended, notified } = windowsPc({ docker: 'stopped', images: false });
+  deps.accounts = async () => signedIn(configured);
+  assert.equal(setupStage(await setup.status(true)), 'environment');
+  await setup.fixAll();
+  assert.equal(ended.length, 0, 'not while it works');
+  const run = await setup.runSettled();
+  assert.equal(run?.state, 'done');
+  assert.equal(ended.length, 1);
+  const status = await setup.status();
+  assert.equal(setupStage(status), 'accounts');
+  assert.match(setupNotification(status)!.ko, /로그인하면/);
+
+  configured = true;
+  assert.equal(byId((await setup.status()).items, 'accounts').state, 'action', 'still the cached check');
+  const before = notified.length;
+  setup.refresh();
+  assert.equal(byId((await setup.status()).items, 'accounts').state, 'ok');
+  assert.equal(setupStage(await setup.status()), 'ready');
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.equal(notified.length, before + 1, 'clients are told to reload');
+  assert.equal(ended.length, 1);
+  setup.close();
 });
