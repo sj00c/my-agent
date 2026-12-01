@@ -12,9 +12,7 @@ import { withComputerPage } from './computer.js';
 import type { Page } from 'puppeteer-core';
 import { fillSavedLogin } from './logins.js';
 import { MAIL_RELATED_WORK } from './mail-turn.js';
-import { inboxBot, markInbox } from './product.js';
-
-export const MAIL_BOT_TITLE = '받은 요청';
+import { ensureInboxBot } from './product.js';
 
 const TOKEN_KEY = 'dooray-token';
 /** Re-read this much before the cursor: list filters exclude both bounds to the second and clocks drift; dedupe absorbs the overlap. */
@@ -224,8 +222,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const row = accountRow();
     if (!options.mailBot || closed || !row || !row.deliver_mail || row.mail_route_session_id && store.get(row.mail_route_session_id)) return;
     if (when === 'unrouted' && row.route_session_id && store.get(row.route_session_id)) return;
-    let id = inboxBot(db);
-    if (!id) { id = store.create('claude', undefined, MAIL_BOT_TITLE).session.id; markInbox(db, id); }
+    const id = ensureInboxBot(store);
     if (!targetOf(row, 'mail')) resetCursors(['mail']);
     db.prepare('UPDATE dooray_account SET mail_route_session_id = ? WHERE id = 1').run(id);
     context.changed('product', id);

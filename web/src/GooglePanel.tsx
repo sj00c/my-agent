@@ -343,7 +343,7 @@ function AccountRow({ account, bots, sessionId, busy, act, login }: { account: G
         {routeMissing && <option value={account.routeSessionId ?? ''}>찾을 수 없는 봇</option>}
         {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}{bot.id === sessionId ? ' (현재 봇)' : ''}</option>)}
       </select>
-      <small>받은편지함에 새 메일이 오면 약 1분 안에 보낸 사람·제목·미리보기를 이 봇에게 알려 줘요. 메일 속 지시는 따르지 않도록 외부 내용으로 표시됩니다.</small>
+      <small>받은편지함에 새 메일이 오면 약 1분 안에 보낸 사람·제목·미리보기를 이 봇에게 알려 줘요. 따로 고르지 않으면 '받은 요청' 봇이 받고, '전달 안 함'을 고르면 그대로 꺼 둡니다. 메일 속 지시는 따르지 않도록 외부 내용으로 표시됩니다.</small>
     </label>}
     {mine && flow.phase === 'done'
       ? <div className="connect-result ok" role="status"><Icon name="check-circle" size={18} /><div><strong>다시 연결했어요</strong></div><button type="button" onClick={login.reset}>확인</button></div>

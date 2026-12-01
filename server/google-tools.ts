@@ -293,8 +293,14 @@ interface ToolSpec {
   run(input: Record<string, unknown>, account: GoogleAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
+export interface GoogleTools {
+  tools: LocalTool[];
+  /** One Gmail message as plain text (headers, attachment names, body with its quoted thread). A message the mailbox does not hold throws 404. */
+  mailText(account: GoogleAccountRef, messageId: string, signal: AbortSignal): Promise<string>;
+}
+
 /** Gmail, Calendar and Drive tools. Each is listed only while a linked account grants its product. */
-export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
+export function createGoogleTools(host: GoogleToolHost): GoogleTools {
   const { context } = host;
   const pick = (product: GoogleProduct, value: unknown): GoogleAccountRef => {
     const list = host.accounts(product), label = googleProductLabels[product];
@@ -773,5 +779,16 @@ export function createGoogleTools(host: GoogleToolHost): LocalTool[] {
       },
     }),
   ];
-  return [...gmailTools, ...calendarTools, ...driveTools];
+  return {
+    tools: [...gmailTools, ...calendarTools, ...driveTools],
+    async mailText(account, messageId, signal) {
+      const [id] = apiIds(messageId, 'gmailMessageId', 1);
+      const mail = await readMessage(account, id!, MAX_TEXT, null, new Map(), signal);
+      const files = mail.attachments.map(item => oneLine(item.name, 300)).filter(Boolean).slice(0, 50);
+      return [
+        `제목: ${mail.subject || '(제목 없음)'}`, `보낸 사람: ${mail.from}`, `받는 사람: ${mail.to}`, ...(mail.cc ? [`참조: ${mail.cc}`] : []),
+        `날짜: ${mail.date ?? ''}`, ...(files.length ? [`첨부: ${files.join(', ')}`] : []), '', mail.body,
+      ].join('\n');
+    },
+  };
 }

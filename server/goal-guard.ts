@@ -19,6 +19,9 @@ export interface GoalGuardOptions {
   readMail?: (sessionId: string, mailId: string, signal: AbortSignal) => Promise<string>;
   /** mailId → the turn that delivered its Dooray mail alert to this bot, for alerts whose record and turn are kept. */
   mailTurns?: (sessionId: string) => Map<string, string>;
+  /** The same two for Gmail, by Gmail message ID; absent when Google is not available. */
+  readGmail?: (messageId: string, signal: AbortSignal) => Promise<string>;
+  gmailTurns?: (sessionId: string) => Map<string, string>;
 }
 export interface GoalGuardService extends FeatureService {
   /**
@@ -73,7 +76,7 @@ const goalSchema = z.object({
   id: z.string(), sessionId: z.string(), turnId: z.string(), createdAt: z.number(),
   /** The goal lineage the judge budget counts against. */
   key: z.string(),
-  source: z.object({ kind: z.enum(['mail', 'message']), mailId: z.string().optional(), text: z.string() }),
+  source: z.object({ kind: z.enum(['mail', 'gmail', 'message']), mailId: z.string().optional(), text: z.string() }),
   request: z.string(), deliverable: z.string(), criteria: z.array(z.string()), outOfScope: z.array(z.string()), constraints: z.array(z.string()),
   audit: auditSchema,
   /** Set when the goal was accepted after the audit refusal cap: the last audit's findings, to keep in mind. */
@@ -185,14 +188,15 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
     event.type === 'user' && (event.source === undefined || event.source === 'user' || event.source === 'voice');
 
   /**
-   * The user's own messages about a mail request: from the turn after its alert up to the next Dooray mail alert turn,
+   * The user's own messages about a mail request: from the turn after its alert up to the next mail alert turn (Dooray or Gmail),
    * plus this turn's messages in any case, newest kept within INSTRUCTIONS_MAX. Without a delivery record, this turn only.
    */
-  const instructions = (sessionId: string, turnId: string, mailId: string): string => {
+  const instructions = (sessionId: string, turnId: string, kind: 'mail' | 'gmail', mailId: string): string => {
     const events = context.store.events(sessionId);
-    const deliveries = options.mailTurns?.(sessionId) ?? new Map<string, string>();
-    const delivered = deliveries.get(mailId);
-    const alerts = new Set(deliveries.values());
+    const none = new Map<string, string>();
+    const dooray = options.mailTurns?.(sessionId) ?? none, gmail = options.gmailTurns?.(sessionId) ?? none;
+    const delivered = (kind === 'gmail' ? gmail : dooray).get(mailId);
+    const alerts = new Set([...dooray.values(), ...gmail.values()]);
     const start = delivered ? events.findIndex(event => event.turnId === delivered) : -1;
     const messages: string[] = [];
     if (start >= 0 && delivered !== turnId) {
@@ -221,7 +225,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
     const registry = taskRegistry(context.store);
     const bound = chosen ? undefined : registry.taskFor(goal.sessionId, goal.turnId);
     const task = chosen ?? registry.taskByKey(goal.sessionId, goal.key) ?? (bound!.kind === 'chat' ? undefined : bound)
-      ?? registry.ensureTask(goal.sessionId, { kind: goal.source.kind === 'mail' ? 'mail' : 'message', key: goal.key, title: title || goal.request.replace(/\s+/g, ' ').slice(0, 40) });
+      ?? registry.ensureTask(goal.sessionId, { kind: goal.source.kind, key: goal.key, title: title || goal.request.replace(/\s+/g, ' ').slice(0, 40) });
     registry.bindTurn(goal.turnId, task.id);
     try {
       await registry.refileTurn(goal.sessionId, goal.turnId, task);
@@ -239,11 +243,12 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
   const goalSet: LocalTool = {
     name: 'goal_set', title: '목표 설정', risk: 'read',
     description: 'Fix the goal of a request BEFORE doing the work (research, report, reply). Restate exactly what the requester asks: request (their core ask, in their terms), deliverable, acceptance criteria (concrete, checkable against the finished deliverable), outOfScope and constraints (deadline, format, length, audience). '
-      + 'Pass mailId when the request came by Dooray mail: the mail itself, with its quoted thread history, plus what the user said about it since it arrived, defines what is asked; related earlier work (requests_search, agent_history_search, dooray_search) may supply facts and status but adds no asks. Without mailId, the user message of this turn is the source. '
+      + 'Pass mailId when the request came by Dooray mail, gmailMessageId when it came by Gmail: the mail itself, with its quoted thread history, plus what the user said about it since it arrived, defines what is asked; related earlier work (requests_search, agent_history_search, dooray_search) may supply facts and status but adds no asks. Without either, the user message of this turn is the source. '
       + 'An independent auditor compares your goal with the source and refuses it when anything is missing, added or misread; fix and call again (after two refusals the next goal is accepted with the auditor\'s findings attached). The accepted goal replaces any earlier one for this bot. Then call goal_check at each checkpoint. No verdict stops a document from being saved; in a turn started by a received message the reply draft is saved only after a "final" goal_check has run.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['request', 'deliverable', 'criteria'], properties: {
         mailId: { type: 'string', description: 'Dooray mail ID of the request (from the mail alert or dooray_mail_list).' },
+        gmailMessageId: { type: 'string', description: 'Gmail message ID of the request (from the Gmail alert or gmail_search). Not together with mailId.' },
         request: { type: 'string', maxLength: 2000, description: 'The core ask in the requester\'s own terms.' },
         deliverable: { type: 'string', maxLength: 1000, description: 'What will be handed over (e.g. "HWP 보고서 2쪽: 동향 요약 + 우리 연구단 입장(안)").' },
         criteria: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string', maxLength: 500 }, description: 'Acceptance criteria, each checkable.' },
@@ -261,23 +266,27 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       const deadline = deadlineText ? new Date(deadlineText) : undefined;
       if (deadline && Number.isNaN(deadline.getTime())) throw new FeatureError(400, 'deadline은 ISO 날짜/시각으로 쓰세요 (예: 2026-11-12T18:00:00+09:00).');
       const mailId = text(input.mailId, 'mailId', 2000, false).replace(/^.*\/mail\/mails\/(\d+).*$/, '$1');
+      const gmailId = text(input.gmailMessageId, 'gmailMessageId', 200, false).trim();
+      if (mailId && gmailId) throw new FeatureError(400, 'mailId(두레이)와 gmailMessageId(Gmail) 중 요청이 온 쪽 하나만 넣으세요.');
       const chosen = taskRegistry(context.store).ownedTask(call.sessionId, input.task);
       const goal: Goal = {
-        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : `turn:${call.turnId}`,
+        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : gmailId ? `gmail:${gmailId}` : `turn:${call.turnId}`,
         source: { kind: 'message', text: '' },
         request: text(input.request, 'request', 2000), deliverable: text(input.deliverable, 'deliverable', 1000),
         criteria: texts(input.criteria, 'criteria', 10, 1), outOfScope: texts(input.outOfScope, 'outOfScope', 10), constraints: texts(input.constraints, 'constraints', 10),
         audit: { verdict: 'needs_fix', missing: [], added: [], misread: [], note: '' },
       };
-      if (mailId) {
-        if (!options.readMail) throw new FeatureError(409, '두레이가 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
-        const mail = (await options.readMail(call.sessionId, mailId, call.signal)).slice(0, SOURCE_MAX);
-        const said = instructions(call.sessionId, call.turnId, mailId);
-        goal.source = { kind: 'mail', mailId, text: said.trim() ? `${mail}\n\n${INSTRUCTIONS_LABEL}\n${said}` : mail };
+      if (mailId || gmailId) {
+        const kind = mailId ? 'mail' : 'gmail', id = mailId || gmailId;
+        if (mailId && !options.readMail) throw new FeatureError(409, '두레이가 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
+        if (gmailId && !options.readGmail) throw new FeatureError(409, 'Gmail이 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
+        const mail = (mailId ? await options.readMail!(call.sessionId, mailId, call.signal) : await options.readGmail!(gmailId, call.signal)).slice(0, SOURCE_MAX);
+        const said = instructions(call.sessionId, call.turnId, kind, id);
+        goal.source = { kind, mailId: id, text: said.trim() ? `${mail}\n\n${INSTRUCTIONS_LABEL}\n${said}` : mail };
       } else {
         // The request itself: this turn's message (not a mail alert), whole.
         const message = context.store.events(call.sessionId).flatMap(event => event.type === 'user' && event.turnId === call.turnId && event.source !== 'mail' ? [event.text] : []).join('\n\n');
-        if (!message.trim()) throw new FeatureError(400, '이 턴의 요청 메시지를 찾지 못했습니다. 메일 요청이면 mailId를 넣으세요.');
+        if (!message.trim()) throw new FeatureError(400, '이 턴의 요청 메시지를 찾지 못했습니다. 메일 요청이면 mailId(두레이)나 gmailMessageId(Gmail)를 넣으세요.');
         goal.source = { kind: 'message', text: message.slice(0, SOURCE_MAX) };
       }
       const refusals = Number((db.prepare("SELECT COUNT(*) AS count FROM task_goal_audits WHERE session_id=? AND goal_key=? AND json_extract(data,'$.verdict')='needs_fix'").get(goal.sessionId, goal.key) as { count: number }).count);
@@ -293,7 +302,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       const filed = await fileRequest(goal, title, deadline, chosen);
       return result({
         ...(filed ? { folder: filed } : {}),
-        accepted: true, goal: summary(goal), source: goal.source.kind === 'mail' ? `mail ${goal.source.mailId}` : 'this turn\'s message', note: audit.note,
+        accepted: true, goal: summary(goal), source: goal.source.kind === 'message' ? 'this turn\'s message' : `${goal.source.kind} ${goal.source.mailId}`, note: audit.note,
         ...(goal.auditFindings ? { auditFindings: { missing: audit.missing, added: audit.added, misread: audit.misread }, auditNote: '감사 거절이 두 번을 넘어 이 목표로 진행합니다. 위 지적은 작업과 보고에서 직접 따져 보세요.' } : {}),
         next: 'Work only toward these criteria. Call goal_check with stage "plan" before searching, "evidence" after gathering sources, "draft" before writing the deliverable, and "final" on the finished deliverable and the reply text before the reply is saved.',
       });
@@ -350,7 +359,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
         // Request-driven turns (/report, /research, /mail, or a delivered mail) must fix the goal before researching.
         const request = context.store.events(sessionId).find(event => event.type === 'user' && event.turnId === turnId);
         const needsGoal = request?.type === 'user' && (request.source === 'mail' || GOAL_COMMANDS.test(request.text.trimStart()));
-        return needsGoal ? 'This is a request turn: fix the goal first with goal_set (mailId for a Dooray mail request), then goal_check with stage "plan", and only then search along that plan.' : undefined;
+        return needsGoal ? 'This is a request turn: fix the goal first with goal_set (mailId for a Dooray mail request, gmailMessageId for a Gmail one), then goal_check with stage "plan", and only then search along that plan.' : undefined;
       }
       const plans = stageChecks(goal, 'plan');
       // Bounded like goal_check itself: an on-track plan, or a plan stage whose judge budget ran out, lifts the gate.

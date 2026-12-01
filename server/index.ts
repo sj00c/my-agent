@@ -371,6 +371,7 @@ const approvals = installApprovals(context, { review: createActionReviewer(conte
 const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
 const connectors = installConnectors(context);
 const dooray = installDooray(context, { mailBot: true });
+const google = installGoogle(context, { mailBot: true });
 const cabinet = installCabinet(context);
 // Goal checks run as independent, tool-less calls on the bot's own provider and model.
 const goals = installGoalGuard(context, {
@@ -383,6 +384,8 @@ const goals = installGoalGuard(context, {
   },
   readMail: (sessionId, mailId, signal) => dooray.readMail(sessionId, mailId, signal),
   mailTurns: sessionId => dooray.mailTurns(sessionId),
+  readGmail: (messageId, signal) => google.readMail(messageId, signal),
+  gmailTurns: sessionId => google.mailTurns(sessionId),
 });
 const services: FeatureService[] = [
   bridge,
@@ -392,7 +395,7 @@ const services: FeatureService[] = [
   installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installPlugins(context, connectors),
   installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context),
   installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
-  installNaverBooking(context), installDaangn(context), installGoogle(context), dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  installNaverBooking(context), installDaangn(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context),
   installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,

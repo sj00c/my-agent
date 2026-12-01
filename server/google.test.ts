@@ -11,7 +11,8 @@ import express from 'express';
 import { simpleParser } from 'mailparser';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOptions } from './feature-context.js';
-import { installGoogle, type GoogleEndpoints } from './google.js';
+import { installGoogle, type GoogleEndpoints, type GoogleOptions, type GoogleService } from './google.js';
+import { MAIL_BOT_TITLE } from './product.js';
 import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
@@ -169,15 +170,18 @@ class FakeGoogle {
   }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-google-'));
-  const store = new Store(root), app = express(), vault = new MemoryVault(), google = new FakeGoogle();
+  const store = new Store(root), vault = new MemoryVault(), google = new FakeGoogle();
+  // A restart gets fresh routes, so the listener forwards to whichever app the current service registered on.
+  const fresh = () => express().use(express.json());
+  const errors = (target: express.Express) => target.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
+  let app = fresh();
   await google.listen();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
   const changes: string[] = [];
   let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ approved: true, input: value });
   let clock = Date.now();
-  app.use(express.json());
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: () => undefined,
@@ -186,10 +190,11 @@ async function fixture(t: TestContext) {
     async approve() { return false; }, async review(input) { return decision(input.input); },
   };
   const bot = store.create('claude', undefined, 'Synthetic Google bot').session;
-  const service = installGoogle(context, { vault, endpoints: google.endpoints, autoPoll: false, now: () => clock });
+  const install = () => installGoogle(context, { vault, endpoints: google.endpoints, autoPoll: false, now: () => clock, ...extra });
+  let service: GoogleService = install();
   const bridge = createToolBridge(context);
-  app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
-  const listener = app.listen(0, '127.0.0.1');
+  errors(app);
+  const listener = express().use((req, res, next) => app(req, res, next)).listen(0, '127.0.0.1');
   await once(listener, 'listening');
   t.after(async () => {
     const closed = Promise.withResolvers<void>();
@@ -242,7 +247,16 @@ async function fixture(t: TestContext) {
     return { refreshToken: value.refreshToken, accessToken: value.accessToken };
   };
   return {
-    store, bot, context, google, vault, service, submissions, changes, request, configure, startLogin, loginState, login, status, call, listTools, storedToken,
+    store, bot, context, google, vault, submissions, changes, request, configure, startLogin, loginState, login, status, call, listTools, storedToken,
+    get service() { return service; },
+    /** Simulates an app restart: a fresh service over the same database and Keychain. */
+    async restart() {
+      await service.close();
+      app = context.app = fresh();
+      service = install();
+      errors(app);
+      await new Promise(resolve => setImmediate(resolve));
+    },
     advance(ms: number) { clock += ms; },
     review(next: typeof decision) { decision = next; },
   };
@@ -451,6 +465,56 @@ test('new-mail routing baselines the inbox and hands each new message to the bot
   f.google.addMessage('After bot deletion');
   assert.equal(await f.service.poll(accountId), 0);
   assert.equal(f.submissions.length, 2);
+});
+
+test('new Gmail goes to the request bot by default; a bot the user chose and "전달 안 함" both stay', async t => {
+  const f = await fixture(t, { mailBot: true });
+  // The roster's table (installed by the product feature in the app).
+  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)');
+  const requestBots = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
+  const route = async () => (await f.status()).accounts[0]!.routeSessionId;
+  await f.configure();
+  f.google.addMessage('Arrived before connecting');
+  const { accountId } = await f.login();
+  const [bot] = requestBots();
+  assert.ok(bot, 'connecting Gmail makes the request bot');
+  assert.equal(await route(), bot.id);
+  assert.deepEqual({ ...f.store.db.prepare('SELECT hidden, inbox FROM product_profiles WHERE session_id = ?').get(bot.id) }, { hidden: 0, inbox: 1 });
+  assert.equal(await f.service.poll(accountId), 0, 'the first check only marks where the mailbox is: older mail is not replayed');
+  f.google.addMessage('First request');
+  assert.equal(await f.service.poll(accountId), 1);
+  assert.equal(f.submissions[0]!.sessionId, bot.id);
+  assert.match(f.submissions[0]!.options?.modelInstructions ?? '', /goal_set \(gmailMessageId "m2"\)[\s\S]*gmail_draft \(replyToMessageId "m2"/, 'the alert names the Gmail goal and reply tools');
+
+  // "전달 안 함" is a choice: logging in again or a restart never routes the account by default again.
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
+  await f.login();
+  await f.restart();
+  assert.equal(await route(), null);
+  // A bot the user chose stays over a restart.
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
+  await f.restart();
+  assert.equal(await route(), f.bot.id);
+  // When that bot is deleted the mail falls back to the request bot, which is never made twice.
+  for (const hook of f.context.beforeDeleteSession) await hook(f.bot.id);
+  assert.equal(await route(), null);
+  await f.restart();
+  assert.equal(await route(), bot.id);
+  assert.equal(requestBots().length, 1);
+  assert.deepEqual([...f.service.mailTurns(bot.id)], [], 'only a turn this bot actually has counts');
+  f.store.append(bot.id, 'turn-1', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
+  assert.deepEqual([...f.service.mailTurns(bot.id)], [['m2', 'turn-1']]);
+  assert.match(await f.service.readMail('m2', new AbortController().signal), /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
+  await assert.rejects(f.service.readMail('m999', new AbortController().signal), /Gmail 메일을 찾을 수 없습니다/);
+});
+
+test('without the request-bot default a connected account stays unrouted', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  await f.login();
+  await f.restart();
+  assert.equal((await f.status()).accounts[0]!.routeSessionId, null);
+  assert.equal(f.store.list().length, 1);
 });
 
 test('removing an account revokes the grant and clears its vault entry', async t => {

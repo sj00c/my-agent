@@ -38,16 +38,24 @@ const isAvatarShape = (value: unknown): value is AvatarShape | '' => value === '
 const isAvatarColor = (value: unknown): value is AvatarColor | '' => value === '' || avatarColors.includes(value as AvatarColor);
 const toolText = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 
+export const MAIL_BOT_TITLE = '받은 요청';
+
 /** The bot that holds mail requests (one at most), when it still exists. */
-export function inboxBot(db: FeatureContext['store']['db']): string | undefined {
+function inboxBot(db: FeatureContext['store']['db']): string | undefined {
   const row = db.prepare('SELECT p.session_id AS id FROM product_profiles p JOIN sessions s ON s.id = p.session_id WHERE p.inbox = 1 LIMIT 1').get();
   return row ? String(row.id) : undefined;
 }
 /** Makes a bot the one fixed mail-request bot at the top of the roster. */
-export function markInbox(db: FeatureContext['store']['db'], sessionId: string): void {
+function markInbox(db: FeatureContext['store']['db'], sessionId: string): void {
   db.prepare('UPDATE product_profiles SET inbox = 0 WHERE inbox = 1').run();
   db.prepare('INSERT OR IGNORE INTO product_profiles(session_id) VALUES (?)').run(sessionId);
   db.prepare('UPDATE product_profiles SET inbox = 1, hidden = 0 WHERE session_id = ?').run(sessionId);
+}
+/** The mail-request bot that new mail (Dooray, Gmail) goes to by default, made the first time it is needed. */
+export function ensureInboxBot(store: FeatureContext['store']): string {
+  let id = inboxBot(store.db);
+  if (!id) { id = store.create('claude', undefined, MAIL_BOT_TITLE).session.id; markInbox(store.db, id); }
+  return id;
 }
 
 export function installProduct(context: FeatureContext): FeatureService {
