@@ -14,7 +14,8 @@ const MAX_INCOMING = 20;
 export type Run = (command: string, args: string[], cwd: string, input?: string) => Promise<string>;
 
 export const run: Run = (command, args, cwd, input) => new Promise((resolve, reject) => {
-  const child = execFile(command, args, { cwd, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
+  // windowsHide: the server has no console on Windows, so each git/gh call would otherwise open a console window.
+  const child = execFile(command, args, { cwd, windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout, stderr) => {
     if (error) reject(new Error(String(stderr || error.message).trim().split('\n').slice(-2).join(' ').slice(0, 300) || error.message));
     else resolve(String(stdout));
   });
@@ -72,6 +73,13 @@ export interface DevChannelOptions extends GithubOptions {
   fetch?: boolean;
 }
 
+/** `fetch failed` alone says nothing: its cause (certificate, reset, DNS) tells a blocked network from a bad login. */
+function requestFailure(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error && error.cause instanceof Error ? (error.cause as NodeJS.ErrnoException).code ?? error.cause.message : undefined;
+  return new Error(cause ? `${message} (${cause})` : message);
+}
+
 /** CLI failures after which nothing reached GitHub or GitHub refused the call: not installed, not signed in, or a 4xx answer. */
 const NOT_SENT = /ENOENT|not recognized|gh auth login|\(HTTP 4\d\d\)/i;
 
@@ -91,7 +99,7 @@ export async function githubApi<T>(root: string, path: string, options: GithubOp
     ...(payload === undefined ? {} : { method: 'POST', body: payload }),
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot', ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }) },
     redirect: 'error', signal: AbortSignal.timeout(20_000),
-  });
+  }).catch((error: unknown) => { throw requestFailure(error); });
   if (!response.ok) throw new Error(`GitHub API ${response.status} (${path.split('?')[0]!.split('/').at(-1)})`);
   return await response.json() as T;
 }

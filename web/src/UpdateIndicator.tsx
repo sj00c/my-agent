@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { upstreamUpdate, type LocalUpdateStatus } from '../../shared/preferences';
+import { updateHeldBack, upstreamUpdate, type LocalUpdateStatus } from '../../shared/preferences';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
 import { api, errorMessage } from './use-session';
 
-/** Whether the header shows the button: a checked new upstream commit, or an update that is being installed or failed and can be retried. */
+/** Whether the header shows the button: a checked new upstream commit, one this PC cannot take yet (the button says why), or an update that is being installed or failed and can be retried. */
 export function updateShown(status: LocalUpdateStatus | null): boolean {
   if (!status) return false;
   if (status.state === 'ready' || status.state === 'building' || status.state === 'failed') return true;
-  return upstreamUpdate(status);
+  return upstreamUpdate(status) || updateHeldBack(status) !== undefined;
 }
 
 /**
@@ -68,10 +68,12 @@ export function UpdateIndicator() {
 
   if (!updateShown(status)) return null;
   const working = updating || status!.state === 'building';
-  const problem = working ? '' : error || (status!.state === 'failed' ? status!.message : '');
+  // Pressing a held-back update checks again: it installs once the reason is gone, and shows the reason otherwise.
+  const held = working ? undefined : updateHeldBack(status);
+  const problem = working ? '' : error || (status!.state === 'failed' ? status!.message : '') || held || '';
   const title = waiting ? '봇 작업이 끝나면 이어서 진행해요.' : working ? '업데이트 중이에요. 끝나면 자동으로 재시작해요.' : problem || '받기·빌드·재시작을 한 번에 합니다. 대화와 설정은 그대로입니다.';
   return <button type="button" className={`update-button${problem ? ' failed' : ''}`} disabled={working} title={title}
     onClick={() => { setError(''); setUpdating(true); }}>
-    <Icon name={working ? 'loading' : 'arrow-up'} size={12} />{working ? 'Updating…' : 'Restart to update'}
+    <Icon name={working ? 'loading' : held ? 'warning' : 'arrow-up'} size={12} />{working ? 'Updating…' : held ? 'Update blocked' : 'Restart to update'}
   </button>;
 }

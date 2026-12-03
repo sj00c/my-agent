@@ -216,7 +216,7 @@ A source checkout follows its own branch.
 | `main` | `origin/main` | Release channel |
 | `dev` | `origin/dev` | Development |
 
-When a new commit has passed CI, an update icon appears in the header. Click it to pull and build, then choose **Restart to update** to apply it.
+When a new commit has passed CI, an update icon appears in the header. Click it to pull and build, then choose **Restart to update** to apply it. When a new commit exists but this PC cannot take it, the same spot shows **Update blocked**; hover it for the reason.
 
 On Windows, only an app packaged on the same PC can update in the app, because it remembers where its checkout is (`source.json`).
 - The update replaces the app folder as a whole. If the swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).

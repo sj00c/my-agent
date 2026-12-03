@@ -229,7 +229,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
       git = await devChannel(root, options.run ? { run: options.run } : {});
       if (git?.blocked) throw new FeatureError(409, git.blocked);
       if (git?.following && git.behind > 0 && git.remote) {
-        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}). 통과한 커밋만 받습니다.`);
+        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}${git.error ? `: ${git.error}` : ''}). 통과한 커밋만 받습니다.`);
         try { await pullChannel(root, git.remote, options.run); }
         catch (error) { throw new FeatureError(409, `원격 ${git.branch}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
         git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });

@@ -87,3 +87,14 @@ export function upstreamUpdate(status: LocalUpdateStatus | null | undefined): bo
   const git = status?.git;
   return status?.state === 'available' && !!git?.following && git.behind > 0 && !git.blocked && git.ci === 'success' && !!git.target;
 }
+/**
+ * Why a new commit on the followed origin branch stays uninstalled until something on this PC changes: local edits or
+ * commits in the way, or a CI result that could not be read (no GitHub login, a blocked network). Undefined when there
+ * is nothing new, when it can be installed, and while CI runs or failed, which resolves upstream.
+ */
+export function updateHeldBack(status: LocalUpdateStatus | null | undefined): string | undefined {
+  const git = status?.git;
+  if (status?.state !== 'available' || !git?.following || !git.behind || git.ci === 'pending' || git.ci === 'failure' || git.ci === 'none') return undefined;
+  if (git.blocked) return git.blocked;
+  return git.ci === 'unknown' ? `새 버전이 있지만 GitHub에서 CI 결과를 확인하지 못해 받지 않았습니다.${git.error ? ` (${git.error})` : ''}` : undefined;
+}

@@ -753,6 +753,9 @@ async function ensureServer(): Promise<void> {
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
   for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
   if (legacyDataRoot) environment.MYBOT_LEGACY_DATA_DIR = legacyDataRoot;
+  // The OS certificate store, which git and the packaging step already use: on a network that inspects TLS the server's
+  // own HTTPS (the GitHub CI lookup of an update, connectors) fails without it while the browser and git work.
+  environment.NODE_USE_SYSTEM_CA ??= '1';
   let node: string;
   let cwd = root;
   if (standalone) {
