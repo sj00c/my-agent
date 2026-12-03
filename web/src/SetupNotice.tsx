@@ -125,7 +125,7 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
     : view === 'restart' ? t('재시작한 뒤 My-bot을 열면 남은 준비를 자동으로 이어서 진행합니다.', 'After restarting, open My-bot and it continues the remaining setup by itself.')
     : view === 'failed' ? t('아래 내용을 확인한 뒤 다시 시도하세요.', 'Check the message below, then try again.')
     : view === 'environment' ? (steps.length
-      ? t('버튼 한 번으로 순서대로 준비합니다. 설치나 변경은 확인을 받은 뒤에만 진행합니다.', 'One click prepares everything in order. Nothing is installed or changed before you confirm.')
+      ? t('버튼 한 번으로 아래 항목을 순서대로 준비합니다.', 'One click prepares the items below in order.')
       : t('남은 항목은 직접 설치해야 합니다. 자세히에서 항목별 안내를 확인하세요.', 'The remaining items need a manual install. Open Details for guidance on each item.'))
     : view === 'accounts' ? t('이 PC 준비는 끝났습니다. Claude 또는 Codex 중 하나에만 로그인하면 바로 시작할 수 있습니다.', 'This PC is ready. Sign in to either Claude or Codex to start.')
     : view === 'bot-login' ? t(`이 봇은 ${providerLabel(botLogin!)} 계정으로 실행됩니다. 로그인하면 바로 요청할 수 있습니다.`, `This bot runs on your ${providerLabel(botLogin!)} account. Sign in and it can take requests.`)

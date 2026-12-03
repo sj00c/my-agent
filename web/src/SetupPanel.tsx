@@ -139,47 +139,40 @@ function SetupJobView({ job, onCancel, cancelling, t }: { job: SetupJob; onCance
 }
 
 /**
- * "한 번에 준비": one confirmation listing every step that will run (and what Windows may ask), then the overall run
- * state; per-step progress shows on each item. `compact` is the setup notice, which words the leftover cases itself.
+ * "한 번에 준비": one button that runs every step in order, with no second question. What the run will ask of the user
+ * (the Windows administrator prompt, one restart, disk and time) is written under the button before the click; the
+ * run's own state replaces it afterwards, and per-step progress shows on each item. `compact` is the setup notice,
+ * which words the leftover cases itself.
  */
 export function FixAll({ status, running, onChanged, onAccounts, compact = false, t }: { status: SetupStatus | null; running: boolean; onChanged: () => Promise<void>; onAccounts: () => void; compact?: boolean; t: Translate }) {
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const steps = status ? fixAllSteps(status.items) : [];
   const run = status?.run;
   const post = async (route: string) => {
-    setBusy(true); setError(''); setConfirming(false);
+    setBusy(true); setError('');
     try { await api(route, { method: 'POST' }); await onChanged(); }
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  const windowsPrompt = steps.some(step => step.id === 'wsl' || step.id === 'docker');
+  // After an install the steps stay "not ok" until Windows restarts: running them again would only reinstall.
+  const offer = Boolean(status) && !running && run?.state !== 'restart' && steps.length > 0;
+  const installs = steps.some(step => (step.id === 'wsl' || step.id === 'docker') && step.fix?.kind === 'consent');
+  const images = steps.some(step => step.id === 'images');
   return <div className={`setup-fix-all${compact ? ' compact' : ''}`}>
-    <div className="gk-row">
-      <button type="button" className="gk-primary" disabled={!status || running || busy || !steps.length} onClick={() => setConfirming(true)}>
-        <Icon name={run?.state === 'running' ? 'loading' : 'wrench'} size={14} />{t('한 번에 준비', 'Set up everything')}
-      </button>
-      {run?.state === 'running' && <button type="button" onClick={() => void post('/api/setup/fix-all/cancel')} disabled={busy}>{t('모두 중지', 'Stop all')}</button>}
-      {!compact && status && !running && !steps.length && <small>{t('자동으로 준비할 항목이 없습니다. 남은 항목은 각 안내를 따라 주세요.', 'Nothing left to set up automatically. Follow the guidance on any remaining item.')}</small>}
-    </div>
-    {confirming && <div className="setup-confirm" role="alertdialog" aria-label={t('한 번에 준비', 'Set up everything')}>
-      <p>{t('다음 순서로 진행합니다:', 'These steps run in order:')}</p>
-      <ol>{steps.map(step => <li key={step.id}>{step.label} — {step.fix?.label}</li>)}</ol>
-      <ul>
-        {windowsPrompt && <li>{t('Windows 관리자 확인 창이 뜰 수 있습니다. 내용을 확인하고 "예"를 누르세요.', 'Windows may ask for administrator permission; review it and choose Yes.')}</li>}
-        {windowsPrompt && <li>{t('재부팅이 필요한 설치는 모두 마친 뒤 한 번만 멈춥니다. 재부팅 후 My-bot을 열면 남은 준비를 자동으로 이어서 진행합니다.', 'Installs that need a restart all run first, then the run stops once; after restarting, open My-bot and it continues by itself.')}</li>}
-        {steps.some(step => step.id === 'images') && <li>{t('봇 이미지는 디스크를 약 4GB 쓰고 몇 분에서 30분까지 걸릴 수 있습니다.', 'Bot images use about 4 GB of disk and take minutes to half an hour.')}</li>}
-        <li>{t('로그인과 한글 보안 모듈(선택)은 계정·라이선스 때문에 따로 진행합니다.', 'Sign-in and the optional Hancom security module stay separate (account and licence).')}</li>
-      </ul>
-      <div className="gk-row">
-        <button type="button" className="gk-primary" onClick={() => void post('/api/setup/fix-all')}>{t('계속', 'Continue')}</button>
-        <button type="button" onClick={() => setConfirming(false)}>{t('취소', 'Cancel')}</button>
-      </div>
-    </div>}
+    {offer && <button type="button" className="gk-primary" disabled={busy} onClick={() => void post('/api/setup/fix-all')}>
+      <Icon name={busy ? 'loading' : 'wrench'} size={14} />{run?.state === 'failed' || run?.state === 'cancelled' ? t('다시 시도', 'Try again') : t('한 번에 준비', 'Set up everything')}
+    </button>}
+    {offer && (installs || images) && <ul className="setup-fix-all-notes">
+      {installs && <li>{t('Windows 관리자 확인 창이 뜨면 "예"를 누르세요.', 'When Windows asks for administrator permission, choose Yes.')}</li>}
+      {installs && <li>{t('설치가 끝나면 PC를 한 번 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'After the installs, restart this PC once. Open My-bot again and it continues by itself.')}</li>}
+      {images && <li>{t('봇 이미지는 디스크를 약 4GB 쓰고 몇 분에서 30분까지 걸립니다.', 'Bot images use about 4 GB of disk and take minutes to half an hour.')}</li>}
+    </ul>}
+    {!compact && status && !running && !steps.length && <small>{t('자동으로 준비할 항목이 없습니다. 남은 항목은 각 안내를 따라 주세요.', 'Nothing left to set up automatically. Follow the guidance on any remaining item.')}</small>}
     {run && <div className="setup-run" data-state={run.state} role={run.state === 'failed' ? 'alert' : 'status'}>
       {run.state === 'running' && <Icon name="loading" size={14} />}
       <span>{run.message}</span>
+      {run.state === 'running' && <button type="button" onClick={() => void post('/api/setup/fix-all/cancel')} disabled={busy}>{t('중지', 'Stop')}</button>}
       {run.state !== 'running' && run.needsLogin && <button type="button" onClick={onAccounts}>{t('로그인 화면 열기', 'Open sign-in')}</button>}
     </div>}
     {error && <p className="setup-panel-error" role="alert">{error}</p>}
