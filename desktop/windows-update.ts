@@ -39,6 +39,18 @@ try { Wait-Process -Id $WaitPid -Timeout $WaitSeconds -ErrorAction SilentlyConti
 Note "Installing $Staged into $Install after My-bot ($WaitPid)"
 # Its folder cannot be moved while it runs; the running app shows this when the second start reaches it.
 if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Fail "My-bot did not quit within $WaitSeconds seconds, so nothing was changed." }
+# Anything else started from the folder holds it open: Electron's crash reporter and helpers can outlive My-bot, and so
+# can a server or a second copy that lost track of it. They get a moment to exit, then are stopped; the app is being replaced.
+$inside = [IO.Path]::Combine($Install, '')
+if (-not $inside.EndsWith([IO.Path]::DirectorySeparatorChar)) { $inside += [IO.Path]::DirectorySeparatorChar }
+function Holders { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }
+for ($i = 0; $i -lt 20 -and (Holders).Count; $i++) { Start-Sleep -Milliseconds 500 }
+$left = Holders
+if ($left.Count) {
+  Note "Stopping processes still running from the app folder: $(($left | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', ')"
+  $left | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+}
 try {
   if (Test-Path -LiteralPath $backup) { Retry { Remove-Item -LiteralPath $backup -Recurse -Force } 'Removing the previous backup' }
   # Helper processes and antivirus scans can hold the folder for a moment after My-bot exits.

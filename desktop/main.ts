@@ -19,6 +19,7 @@ import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sou
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
+import { stampBuild, updateNotInstalled } from './update-record.js';
 
 const root = path.resolve(__dirname, '../..');
 // A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
@@ -43,6 +44,10 @@ const stateDirectory = path.join(dataRoot, 'desktop');
 const stateFile = path.join(stateDirectory, 'state.json');
 // What the Windows update helper did (desktop/windows-update.ts).
 const updateLog = path.join(stateDirectory, 'update.log');
+// The build an update restart is meant to start (desktop/update-record.ts).
+const updateRecord = path.join(stateDirectory, 'update-install.json');
+// The build this process runs, read before an update can replace dist/ underneath it.
+const runningBuild = readFile(path.join(root, 'dist', 'local-build.json'), 'utf8').then(stampBuild, () => undefined);
 // Launch-time settings must be known before `ready`, when the server is not reachable yet.
 const launchFile = path.join(stateDirectory, 'launch.json');
 const preloadPath = path.join(__dirname, 'preload.cjs');
@@ -441,6 +446,7 @@ async function restartForUpdate(): Promise<void> {
         await persistState();
         await stopOwnedServer();
         await installStagedModules(staging, sourceDirectory, moved);
+        await recordUpdate(path.join(stagedApp, 'resources', 'app', 'dist', 'local-build.json'));
       } catch (error) { helper.kill(); throw error; }
       helper.unref();
       app.quit();
@@ -459,11 +465,13 @@ async function restartForUpdate(): Promise<void> {
       moved.push({ from: path.join(staging, 'dist', name), to: installed });
     }
     await installStagedModules(staging, root, moved);
+    await recordUpdate(path.join(root, 'dist', 'local-build.json'));
     app.relaunch();
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     app.quit();
   } catch (error) {
     for (const item of moved.reverse()) await rename(item.to, item.from).catch(() => undefined);
+    await rm(updateRecord, { force: true }).catch(() => undefined);
     updateRestarting = false;
     if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
     // The window's requests failed while the server was down; the reason itself would otherwise only be a button tooltip.
@@ -474,8 +482,23 @@ async function restartForUpdate(): Promise<void> {
   }
 }
 
+/** Records that the next start should run the build stamped at `stamp`. */
+async function recordUpdate(stamp: string): Promise<void> {
+  const to = stampBuild(await readFile(stamp, 'utf8'));
+  const from = await runningBuild;
+  if (from && to) await writeFile(updateRecord, JSON.stringify({ from, to }));
+}
+
+/** An update restart that brought back the build it was meant to replace: say so, with what the helper logged. */
+async function checkUpdateRecord(): Promise<void> {
+  const record = await readFile(updateRecord, 'utf8').catch(() => '');
+  if (updateNotInstalled(record, await runningBuild)) await reportFailedUpdate();
+  else await rm(updateRecord, { force: true }).catch(() => undefined);
+}
+
 /** The helper could not install the update and started this app instead: say so, with the reason it logged. */
 async function reportFailedUpdate(): Promise<void> {
+  await rm(updateRecord, { force: true }).catch(() => undefined);
   const notes = lastSwapNotes(await readFile(updateLog, 'utf8').catch(() => ''));
   const ko = preferences.locale === 'ko';
   dialog.showErrorBox(ko ? '업데이트를 설치하지 못했습니다' : 'The update was not installed',
@@ -1432,6 +1455,7 @@ if (!app.requestSingleInstanceLock()) {
     screen.on('display-removed', displayChanged);
     screen.on('display-metrics-changed', displayChanged);
     if (process.argv.includes(UPDATE_FAILED_FLAG)) await reportFailedUpdate();
+    else await checkUpdateRecord();
   }).catch(error => {
     if (quitting) return;
     const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}. Data folder: ${dataRoot}.`;

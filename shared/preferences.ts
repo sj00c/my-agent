@@ -101,5 +101,17 @@ export function updateHeldBack(status: LocalUpdateStatus | null | undefined): st
   const git = status?.git;
   if (status?.state !== 'available' || !git?.following || !git.behind || git.ci === 'pending' || git.ci === 'failure' || git.ci === 'none') return undefined;
   if (git.blocked) return git.blocked;
-  return git.ci === 'unknown' ? `새 버전이 있지만 GitHub에서 CI 결과를 확인하지 못해 받지 않았습니다.${git.error ? ` (${git.error})` : ''}` : undefined;
+  if (git.ci !== 'unknown') return undefined;
+  const hint = git.error ? githubFailureHint(git.error) : undefined;
+  return `새 버전이 있지만 GitHub에서 CI 결과를 확인하지 못해 받지 않았습니다.${hint ? ` ${hint}` : ''}${git.error ? ` (${git.error})` : ''}`;
+}
+
+/** What to do about a failed GitHub call, from its error text; undefined when the text names no known cause. */
+export function githubFailureHint(error: string): string | undefined {
+  if (/CERT|SELF_SIGNED|UNABLE_TO_(GET|VERIFY)/.test(error)) return '회사망의 인증서 검사 때문에 GitHub에 연결하지 못했습니다. 인증서를 Windows 인증서 저장소에 설치하세요.';
+  if (/ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT|TimeoutError|timed out|Could not resolve host/i.test(error)) return 'GitHub에 연결하지 못했습니다. 인터넷 연결을 확인하세요. 연결되면 다시 확인합니다.';
+  if (/GitHub API 401|HTTP 401/.test(error)) return '이 PC의 GitHub 로그인이 만료됐습니다. 저장소 폴더에서 git fetch를 실행해 다시 로그인하세요.';
+  if (/GitHub API 40[34]|HTTP 40[34]/.test(error)) return '이 PC의 GitHub 계정이 비공개 저장소에 접근하지 못합니다. 저장소 권한이 있는 계정으로 로그인하세요.';
+  if (/not recognized|ENOENT|gh auth login/i.test(error)) return '이 PC에 GitHub 로그인이 없습니다. 저장소 폴더에서 git fetch를 한 번 실행해 로그인하세요.';
+  return undefined;
 }

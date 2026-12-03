@@ -28,7 +28,11 @@ test('only a CI-passed new upstream commit counts as an update', () => {
 test('a new commit this PC cannot take is held back with its reason; CI still running or failed is not', () => {
   assert.equal(updateHeldBack(status()), undefined, 'installable');
   assert.equal(updateHeldBack(status({ git: git({ blocked: '커밋하지 않은 변경' }) })), '커밋하지 않은 변경');
-  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: 'GitHub CI: fetch failed (SELF_SIGNED_CERT_IN_CHAIN)' }) })) ?? '', /CI 결과를 확인하지 못해.*SELF_SIGNED_CERT_IN_CHAIN/);
+  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: 'GitHub CI: fetch failed (SELF_SIGNED_CERT_IN_CHAIN)' }) })) ?? '', /CI 결과를 확인하지 못해.*인증서.*SELF_SIGNED_CERT_IN_CHAIN/);
+  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: 'GitHub CI: GitHub API 404 (check-runs)' }) })) ?? '', /비공개 저장소에 접근하지 못합니다/);
+  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: "GitHub CI: 'gh' is not recognized as an internal or external command" }) })) ?? '', /GitHub 로그인이 없습니다/);
+  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: 'GitHub CI: fetch failed (ENOTFOUND)' }) })) ?? '', /인터넷 연결/);
+  assert.match(updateHeldBack(status({ git: git({ ci: 'unknown', error: 'GitHub CI: something new' }) })) ?? '', /받지 않았습니다\. \(GitHub CI: something new\)$/);
   assert.equal(updateHeldBack(status({ git: git({ ci: 'pending', blocked: 'CI가 아직 돌고 있습니다.' }) })), undefined);
   assert.equal(updateHeldBack(status({ git: git({ ci: 'failure', blocked: 'CI 실패' }) })), undefined);
   assert.equal(updateHeldBack(status({ git: git({ behind: 0, ci: 'unknown' }) })), undefined, 'nothing new');
