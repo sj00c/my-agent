@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapArguments } from '../desktop/windows-update.js';
+import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from '../desktop/windows-update.js';
 
 // The helper is Windows PowerShell on the PC; PowerShell 7 (pwsh) runs the same script on a Mac or Linux.
 const powershell = ['powershell', 'pwsh'].find(command => { try { execFileSync(command, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' }); return true; } catch { return false; } });
@@ -37,11 +37,10 @@ async function swap(t: test.TestContext, stagedHasExe: boolean, running = false)
   const log = path.join(base, 'update.log');
   const ready = path.join(base, 'update-helper.ready');
   let exitCode = 0;
-  let args = windowsSwapArguments({ waitPid: running ? process.pid : 2 ** 22 + 7, install, staged, staging, log, ready, script });
+  const launch = windowsSwapLaunch({ waitPid: running ? process.pid : 2 ** 22 + 7, install, staged, staging, log, ready, script, ...(running ? { waitSeconds: 1 } : {}) });
   // -WindowStyle exists on Windows only.
-  if (running) args.push('-WaitSeconds', '1');
-  if (process.platform !== 'win32') args = args.filter((arg, index) => arg !== '-WindowStyle' && args[index - 1] !== '-WindowStyle');
-  try { execFileSync(powershell!, args, { stdio: 'pipe', timeout: 60_000 }); }
+  const args = process.platform === 'win32' ? launch.args : launch.args.filter((arg, index) => arg !== '-WindowStyle' && launch.args[index - 1] !== '-WindowStyle');
+  try { execFileSync(powershell!, args, { stdio: 'pipe', timeout: 60_000, env: { ...process.env, ...launch.env } }); }
   catch (error) { exitCode = (error as { status?: number }).status ?? -1; }
   await new Promise(resolve => setTimeout(resolve, 500));
   const exists = (file: string) => access(file).then(() => true, () => false);

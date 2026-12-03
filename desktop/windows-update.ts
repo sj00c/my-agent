@@ -7,7 +7,11 @@
 /** Passed to the app the helper starts when the update was not installed: the app shows the reason from the log. */
 export const UPDATE_FAILED_FLAG = '--update-failed';
 
-/** The helper. Parameters arrive as separate process arguments, so paths need no quoting inside the script. */
+/**
+ * The helper. It runs as a command, not as a script file: an execution policy set by Group Policy (common on company PCs)
+ * overrides `-ExecutionPolicy Bypass` and refuses an unsigned .ps1, but does not apply to commands. Parameters arrive
+ * through environment variables, so paths need no quoting.
+ */
 export const WINDOWS_SWAP_SCRIPT = String.raw`param(
   [Parameter(Mandatory)][int]$WaitPid,
   [Parameter(Mandatory)][string]$Install,
@@ -69,12 +73,18 @@ try {
 } catch { Note "Left the staged build $Staging in place: $($_.Exception.Message)" }
 `;
 
-export interface WindowsSwap { waitPid: number; install: string; staged: string; staging: string; log: string; ready: string; script: string }
+export interface WindowsSwap { waitPid: number; install: string; staged: string; staging: string; log: string; ready: string; script: string; waitSeconds?: number }
 
-/** powershell.exe arguments that run the helper script file with these values. */
-export function windowsSwapArguments(swap: WindowsSwap): string[] {
-  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', swap.script,
-    '-WaitPid', String(swap.waitPid), '-Install', swap.install, '-Staged', swap.staged, '-Staging', swap.staging, '-Log', swap.log, '-Ready', swap.ready];
+const SWAP_PARAMETERS = { WaitPid: 'MYBOT_UPDATE_PID', Install: 'MYBOT_UPDATE_INSTALL', Staged: 'MYBOT_UPDATE_STAGED', Staging: 'MYBOT_UPDATE_STAGING', Log: 'MYBOT_UPDATE_LOG', Ready: 'MYBOT_UPDATE_READY', WaitSeconds: 'MYBOT_UPDATE_WAIT' } as const;
+
+/** powershell.exe arguments and environment that run the helper script (the file at `script`) with these values. */
+export function windowsSwapLaunch(swap: WindowsSwap): { args: string[]; env: Record<string, string> } {
+  const values = { WaitPid: String(swap.waitPid), Install: swap.install, Staged: swap.staged, Staging: swap.staging, Log: swap.log, Ready: swap.ready, WaitSeconds: String(swap.waitSeconds ?? 120) };
+  const command = `& ([scriptblock]::Create([IO.File]::ReadAllText($env:MYBOT_UPDATE_SCRIPT)))${Object.entries(SWAP_PARAMETERS).map(([name, variable]) => ` -${name} $env:${variable}`).join('')}`;
+  return {
+    args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command],
+    env: { MYBOT_UPDATE_SCRIPT: swap.script, ...Object.fromEntries(Object.entries(SWAP_PARAMETERS).map(([name, variable]) => [variable, values[name as keyof typeof values]])) },
+  };
 }
 
 /** What the helper noted in its last run (update.log), without the timestamps: the reason an update was not installed. */

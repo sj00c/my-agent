@@ -46,8 +46,13 @@ export function githubSlug(url: string): string | null {
 }
 
 interface CheckRun { status?: string; conclusion?: string | null; html_url?: string; name?: string }
-/** One state for all check runs on a commit: any failure fails, anything unfinished is pending, no runs is `none`. */
-export function ciState(runs: CheckRun[]): { ci: DevCiState; url?: string } {
+/**
+ * One state for all check runs on a commit: any failure fails, anything unfinished is pending, no runs is `none`.
+ * Cancelled runs say nothing about the commit: CI cancels a branch's older run when a newer push arrives, and the same
+ * commit pushed to dev and then main carries both runs.
+ */
+export function ciState(all: CheckRun[]): { ci: DevCiState; url?: string } {
+  const runs = all.filter(item => item.conclusion !== 'cancelled');
   if (!runs.length) return { ci: 'none' };
   const failed = runs.find(item => item.status === 'completed' && !['success', 'skipped', 'neutral'].includes(item.conclusion ?? ''));
   if (failed) return { ci: 'failure', ...(failed.html_url ? { url: failed.html_url } : {}) };

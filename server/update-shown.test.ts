@@ -10,8 +10,13 @@ const status = (over: Partial<LocalUpdateStatus> = {}): LocalUpdateStatus => ({ 
 
 test('only a CI-passed new upstream commit counts as an update', () => {
   assert.equal(upstreamUpdate(status()), true);
-  // A local build older than the checkout (own edits, version bump) is not an upstream update.
-  assert.equal(upstreamUpdate(status({ git: git({ behind: 0, target: { sha: 'a', subject: 'x', date: '' } }) })), false);
+  // The pushed commit is already checked out (committed here, or pulled by hand) but the running build predates it.
+  const landed = { behind: 0, remote: 'a', target: { sha: 'a', subject: 'x', date: '' } };
+  assert.equal(upstreamUpdate(status({ git: git(landed) })), true);
+  // A local build older than the checkout's own edits or unpushed commits is not an upstream update.
+  assert.equal(upstreamUpdate(status({ git: git({ ...landed, dirty: true }) })), false);
+  assert.equal(upstreamUpdate(status({ git: git({ ...landed, ahead: 1, remote: 'b' }) })), false);
+  assert.equal(upstreamUpdate(status({ git: git({ ...landed, ci: 'none' }) })), false);
   assert.equal(upstreamUpdate(status({ git: undefined })), false);
   assert.equal(upstreamUpdate(status({ git: git({ following: false }) })), false);
   assert.equal(upstreamUpdate(status({ git: git({ ci: 'pending' }) })), false);

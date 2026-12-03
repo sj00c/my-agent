@@ -82,10 +82,15 @@ export interface LocalUpdateStatus {
   checkedAt?: string; message: string; restartRequired: boolean;
   git?: DevChannel;
 }
-/** A new commit on the followed origin branch whose CI passed and that this checkout can fast-forward to. A stale local build alone is not one. */
+/**
+ * A CI-passed commit of the followed origin branch that the running app does not run yet: one this checkout can
+ * fast-forward to, or the one it already sits on cleanly when the commit landed here first (committed in this checkout,
+ * or pulled by hand) and the running build predates it. Local edits or unpushed commits alone are not an update.
+ */
 export function upstreamUpdate(status: LocalUpdateStatus | null | undefined): boolean {
   const git = status?.git;
-  return status?.state === 'available' && !!git?.following && git.behind > 0 && !git.blocked && git.ci === 'success' && !!git.target;
+  if (status?.state !== 'available' || !git?.following || git.blocked || git.ci !== 'success' || !git.target) return false;
+  return git.behind > 0 || (!git.dirty && git.ahead === 0 && git.head === git.remote);
 }
 /**
  * Why a new commit on the followed origin branch stays uninstalled until something on this PC changes: local edits or

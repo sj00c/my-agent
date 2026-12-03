@@ -66,7 +66,9 @@ test('github slug and CI state', () => {
   assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }]).ci, 'success');
   assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]).ci, 'pending');
   assert.equal(ciState([{ status: 'in_progress' }, { status: 'completed', conclusion: 'failure', html_url: 'u' }]).ci, 'failure');
-  assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }]).ci, 'failure');
+  // A dev run cancelled by a newer push does not fail the same commit's passing main run.
+  assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }, { status: 'completed', conclusion: 'success' }]).ci, 'success');
+  assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }]).ci, 'none');
 });
 
 test('a pushed dev commit is offered only after its CI passes, then fast-forwarded', async t => {

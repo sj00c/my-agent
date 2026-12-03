@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme,
 import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Point, Rectangle, ShortcutDetails } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { access, lstat, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
+import { access, appendFile, lstat, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
 import { constants, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +18,7 @@ import type { OAuthStatus } from '../shared/types.js';
 import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
-import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapArguments } from './windows-update.js';
+import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
 
 const root = path.resolve(__dirname, '../..');
 // A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
@@ -416,9 +416,6 @@ async function restartForUpdate(): Promise<void> {
       if (process.platform !== 'win32') throw new Error('A packaged app updates itself on Windows only.');
       const stagedApp = path.join(staging, 'dist', 'native', `My-bot-win32-${process.arch}`);
       for (const file of ['My-bot.exe', path.join('resources', 'app', 'dist', 'server.js'), path.join('resources', 'app', 'dist', 'local-build.json')]) await access(path.join(stagedApp, file));
-      await persistState();
-      await stopOwnedServer();
-      await installStagedModules(staging, sourceDirectory, moved);
       await mkdir(stateDirectory, { recursive: true });
       const script = path.join(stateDirectory, 'update-helper.ps1');
       const ready = path.join(stateDirectory, 'update-helper.ready');
@@ -427,9 +424,10 @@ async function restartForUpdate(): Promise<void> {
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       // Its own working directory: an app opened from Explorer runs in its own folder, and a helper that inherited that
       // folder would hold it open, so the folder could never be moved aside.
-      const helper = spawn(powershell, windowsSwapArguments({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: updateLog, ready, script }), { cwd: stateDirectory, detached: true, stdio: 'ignore', windowsHide: true });
-      // Quit only once the helper runs. Where PowerShell scripts are blocked (policy, security software) it stops at
-      // once; quitting anyway would leave the PC with no app and nothing to start it again.
+      const launch = windowsSwapLaunch({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: updateLog, ready, script });
+      const helper = spawn(powershell, launch.args, { cwd: stateDirectory, env: { ...process.env, ...launch.env }, detached: true, stdio: 'ignore', windowsHide: true });
+      // The server stops only once the helper runs (it then waits for this process to exit). Where PowerShell is blocked
+      // (security software) it stops at once; stopping or quitting anyway would leave the PC with no working app.
       const ko = preferences.locale === 'ko';
       let failure: Error | undefined;
       helper.once('error', error => { failure = error; });
@@ -439,6 +437,11 @@ async function restartForUpdate(): Promise<void> {
         else await delay(200);
       }
       if (failure) { helper.kill(); throw failure; }
+      try {
+        await persistState();
+        await stopOwnedServer();
+        await installStagedModules(staging, sourceDirectory, moved);
+      } catch (error) { helper.kill(); throw error; }
       helper.unref();
       app.quit();
       return;
@@ -463,6 +466,10 @@ async function restartForUpdate(): Promise<void> {
     for (const item of moved.reverse()) await rename(item.to, item.from).catch(() => undefined);
     updateRestarting = false;
     if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
+    // The window's requests failed while the server was down; the reason itself would otherwise only be a button tooltip.
+    const reason = error instanceof Error ? error.message : String(error);
+    await appendFile(updateLog, `${new Date().toISOString()} Restart to update failed before the swap: ${reason}\n`).catch(() => undefined);
+    dialog.showErrorBox(preferences.locale === 'ko' ? '업데이트를 시작하지 못했습니다' : 'The update did not start', `${reason}\n\n${updateLog}`);
     throw error;
   }
 }

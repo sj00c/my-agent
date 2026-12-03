@@ -220,7 +220,7 @@ When a new commit has passed CI, an update icon appears in the header. Click it 
 
 On Windows, only an app packaged on the same PC can update in the app, because it remembers where its checkout is (`source.json`).
 - The update replaces the app folder as a whole. If the swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
-- A PowerShell helper swaps the folders. On a PC that blocks PowerShell scripts the app stays open as it is and reports why.
+- A PowerShell helper swaps the folders. It runs as a command, not a script file, so a Group Policy execution policy does not block it. If it cannot start, the app and its server stay as they are, and the reason is shown in a dialog and written to `update.log`.
 - After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` once yourself.
 
 ## Where data lives
