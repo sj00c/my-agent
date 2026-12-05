@@ -128,7 +128,10 @@ These steps are for macOS. For Windows, see [Installation](#windows).
 - Docker Desktop (running)
 - Python 3.10 or later from [python.org](https://www.python.org/downloads/): used by the Hangul, PowerPoint and Excel document features. Install its packages from Settings › 준비 상태 (Readiness) in the app. They cannot be installed into the macOS system Python (3.9) or a Homebrew Python.
 
+The repository is private. Send your GitHub username to the maintainer, accept the invitation (https://github.com/sj00c/my-agent/invitations), then sign in once with the GitHub CLI. `gh auth login` also sets up git's login, and the app's update check uses it too.
+
 ```sh
+brew install gh && gh auth login   # GitHub.com → HTTPS → sign in with a browser
 git clone https://github.com/sj00c/my-agent.git
 cd my-agent
 npm ci
@@ -177,10 +180,18 @@ winget install -e --id Docker.DockerDesktop @w
 
 Restart Windows, then start Docker Desktop once and accept its terms.
 
-**2. Build and run** (in a new PowerShell)
+**2. Get the repository** (private)
+
+1. Create a GitHub account if you have none, and send your username to the maintainer for an invitation.
+2. Choose **Accept invitation** in the invitation mail or at https://github.com/sj00c/my-agent/invitations.
+3. The `git clone` below opens a GitHub sign-in window once. The login is saved in Windows Credential Manager, and the app's update check uses it too (no GitHub CLI needed).
+
+Replace `<username>` in the URL with your GitHub username. Updates then use this account even if the PC keeps several GitHub logins.
+
+**3. Build and run** (in a new PowerShell)
 
 ```powershell
-git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
+git clone -b main https://<username>@github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
 
 # Pin the build Python by path (Windows' `python` Store alias can shadow a fresh install)
@@ -206,6 +217,8 @@ On first start, the app starts Docker Desktop and loads the bot images.
 | Image builds fail on a network that blocks `deb.debian.org` | Set a mirror, e.g. `AGENT_DESK_APT_MIRROR=ftp.kr.debian.org` |
 | Docker Desktop asks for a WSL update | Run `wsl --update`, then restart Docker Desktop |
 | A copied folder (no `.git`) cannot update | Clone again |
+| `git clone` says `Repository not found` | Check that you accepted the invitation and signed in with the invited account |
+| **Update blocked**: cannot access the private repository | As above. If another account is signed in, remove `git:https://github.com` in Windows Credential Manager and run `git fetch` in the repository folder to sign in again |
 
 ## Updates
 

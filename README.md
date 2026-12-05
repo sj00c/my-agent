@@ -127,7 +127,10 @@ macOS 기준입니다. Windows는 [설치](#windows)를 보세요.
 - 실행 중인 Docker Desktop
 - [python.org](https://www.python.org/downloads/)의 Python 3.10 이상: 한글·PowerPoint·Excel 문서 기능에 씁니다. 패키지는 앱의 설정 › 준비 상태에서 설치합니다. macOS 기본 Python(3.9)과 Homebrew Python에는 설치되지 않습니다.
 
+저장소는 비공개입니다. 관리자에게 GitHub 아이디를 알려 초대를 받고 수락한 뒤(https://github.com/sj00c/my-agent/invitations), GitHub CLI로 한 번 로그인합니다. `gh auth login`은 git 로그인까지 설정하고, 앱의 업데이트 확인도 이 로그인을 씁니다.
+
 ```sh
+brew install gh && gh auth login   # GitHub.com → HTTPS → 브라우저 로그인
 git clone https://github.com/sj00c/my-agent.git
 cd my-agent
 npm ci
@@ -176,10 +179,18 @@ winget install -e --id Docker.DockerDesktop @w
 
 Windows를 다시 시작하고, Docker Desktop을 한 번 켜서 약관에 동의합니다.
 
-**2. 빌드와 실행** (새 PowerShell에서)
+**2. 저장소 받기** (비공개 저장소)
+
+1. GitHub 계정이 없으면 만들고, 관리자에게 아이디를 알려 초대를 받습니다.
+2. 초대 메일이나 https://github.com/sj00c/my-agent/invitations 에서 **Accept invitation**을 누릅니다.
+3. 아래 `git clone`을 실행하면 GitHub 로그인 창이 한 번 뜹니다. 로그인하면 Windows 자격 증명에 저장되고, 앱의 업데이트 확인도 이 로그인을 씁니다(GitHub CLI 불필요).
+
+주소의 `<아이디>`는 본인 GitHub 아이디로 바꿉니다. 이 PC에 GitHub 계정이 여러 개 저장돼 있어도 업데이트가 이 계정을 쓰게 됩니다.
+
+**3. 빌드와 실행** (새 PowerShell에서)
 
 ```powershell
-git clone -b main https://github.com/sj00c/my-agent.git $HOME\my-agent
+git clone -b main https://<아이디>@github.com/sj00c/my-agent.git $HOME\my-agent
 cd $HOME\my-agent
 
 # 빌드용 Python을 경로로 고정 (Windows의 `python` 스토어 별칭이 새로 깐 Python을 가릴 수 있음)
@@ -205,6 +216,8 @@ npm run desktop:package:win:full
 | `deb.debian.org`가 막힌 네트워크에서 이미지 빌드 실패 | `AGENT_DESK_APT_MIRROR=ftp.kr.debian.org`처럼 미러를 지정 |
 | Docker Desktop이 WSL 업데이트를 요구 | `wsl --update` 후 Docker Desktop 재시작 |
 | `.git`이 없는 폴더(복사본)라 업데이트 불가 | 새로 클론 |
+| `git clone`이 `Repository not found` | 초대를 수락했는지, 초대받은 계정으로 로그인했는지 확인 |
+| **Update blocked**: 비공개 저장소에 접근하지 못함 | 위와 같음. 다른 계정으로 로그인돼 있으면 Windows 자격 증명 관리자에서 `git:https://github.com`을 지우고 저장소 폴더에서 `git fetch`로 다시 로그인 |
 
 ## 업데이트
 

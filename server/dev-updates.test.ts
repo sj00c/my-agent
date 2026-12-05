@@ -3,11 +3,26 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ciState, devChannel, githubApi, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
+import { ciState, devChannel, gitCredentialToken, githubApi, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
 
 test('run hands its input to the command on stdin, and a command that cannot start still rejects', async () => {
   assert.equal(await run(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], process.cwd(), '{"title":"한글 제목"}'), '{"title":"한글 제목"}');
   await assert.rejects(run('my-bot-no-such-command', [], process.cwd(), 'unused'), /ENOENT/);
+});
+
+test('the CI check reads the GitHub login of the account named in the origin URL, as git fetch does', { skip: process.platform === 'win32' && 'uses a shell-script credential helper' }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'my-bot-credential-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await run('git', ['init', '--quiet'], dir);
+  // A credential helper that answers with the account it was asked for (the PC keeps several GitHub logins).
+  const helper = path.join(dir, 'helper.sh');
+  await writeFile(helper, '#!/bin/sh\nuser=$(grep \'^username=\' | cut -d= -f2)\necho "username=${user:-default}"\necho "password=token-of-${user:-default}"\n', { mode: 0o755 });
+  await run('git', ['config', 'credential.helper', ''], dir);
+  await run('git', ['config', '--add', 'credential.helper', helper], dir);
+  await run('git', ['remote', 'add', 'origin', 'https://invitee@github.com/sj00c/my-agent.git'], dir);
+  assert.equal(await gitCredentialToken(dir), 'token-of-invitee');
+  await run('git', ['remote', 'set-url', 'origin', 'git@github.com:sj00c/my-agent.git'], dir);
+  assert.equal(await gitCredentialToken(dir), 'token-of-default');
 });
 
 test('githubApi repeats a POST through git\'s credential only when the GitHub CLI certainly sent nothing', async () => {

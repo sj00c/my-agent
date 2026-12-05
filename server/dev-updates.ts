@@ -26,16 +26,20 @@ export const run: Run = (command, args, cwd, input) => new Promise((resolve, rej
 
 /**
  * The github.com token git itself uses for this checkout (Git Credential Manager on Windows, the macOS keychain helper),
- * read without prompting; null when git has none. Lets the CI check work on PCs without the GitHub CLI.
+ * read without prompting; null when git has none. Lets the CI check work on PCs without the GitHub CLI. Asked for the
+ * origin URL itself, so an account named in it (`https://<user>@github.com/...`, the one `git fetch` uses) is the one
+ * read when the PC keeps several GitHub logins.
  */
-export function gitCredentialToken(cwd: string): Promise<string | null> {
+export async function gitCredentialToken(cwd: string): Promise<string | null> {
+  const origin = await run('git', ['remote', 'get-url', REMOTE], cwd).then(url => url.trim(), () => '');
+  const request = /^https:\/\/[^/]*github\.com\//i.test(origin) ? `url=${origin}\n\n` : 'protocol=https\nhost=github.com\n\n';
   return new Promise(resolve => {
     const child = spawn('git', ['credential', 'fill'], { cwd, windowsHide: true, timeout: 15_000, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' } });
     let output = '';
     child.stdout.on('data', chunk => { output += String(chunk); });
     child.on('error', () => resolve(null));
     child.on('close', code => resolve(code === 0 ? /^password=(\S+)$/m.exec(output)?.[1] ?? null : null));
-    child.stdin.end('protocol=https\nhost=github.com\n\n');
+    child.stdin.end(request);
   });
 }
 
