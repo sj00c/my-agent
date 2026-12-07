@@ -19,9 +19,10 @@ const wanted = {
   registry: { pattern: /^\/dist\/renderer\/assets\/index\.eager-platform-[\w-]+\.js$/ },
 };
 
+/** `reason` is printed only for an extraction that went wrong; no Grok Bot app (every Windows PC) is the normal case. */
 function fallback(reason) {
   rmSync(output, { recursive: true, force: true });
-  console.warn(`[grok-assets] ${reason} — using system fonts (-apple-system) and Lucide icons.`);
+  if (reason) console.warn(`[grok-assets] ${reason} — using system fonts (-apple-system) and Lucide icons.`);
 }
 
 /** Chromium pickle: u32 pickle size (=4), u32 header pickle size, then u32 payload size, u32 string length, JSON. */
@@ -105,7 +106,7 @@ function decodeRegistry(source) {
 }
 
 function extract() {
-  if (!existsSync(asarPath)) { fallback(`Grok Bot not found at ${asarPath}`); return; }
+  if (!existsSync(asarPath)) { fallback(); return; }
   const { size, mtimeMs } = statSync(asarPath);
   const stampFile = path.join(output, 'stamp.json');
   const script = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex');

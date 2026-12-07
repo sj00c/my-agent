@@ -12,50 +12,21 @@
 
 ## 설치 (Windows)
 
-모두 **PowerShell**에서 실행합니다(cmd 아님, 관리자 아님).
-
-**1. 필요한 프로그램 설치**
+**PowerShell**(cmd 아님, 관리자 아님)에 아래를 붙여 넣습니다. `<아이디>`는 본인 GitHub 아이디입니다.
 
 ```powershell
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
-
-# winget이 없을 때만 (`winget --version`이 실패하면)
-Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
-Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
-Repair-WinGetPackageManager -Latest -Force
-
-$w = '--accept-package-agreements', '--accept-source-agreements'
-winget install -e --id Git.Git @w
-winget install -e --id OpenJS.NodeJS.LTS @w
-winget install -e --id Python.Python.3.12 @w
-wsl --install --no-distribution
-winget install -e --id Docker.DockerDesktop @w
-```
-
-**2. Windows를 다시 시작**하고, Docker Desktop을 한 번 켜서 약관에 동의합니다.
-
-**3. 받고 빌드하기** (새 PowerShell에서, `<아이디>`는 본인 GitHub 아이디)
-
-```powershell
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null; Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser; Repair-WinGetPackageManager -Latest -Force }
+winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 git clone -b main https://<아이디>@github.com/sj00c/my-agent.git $HOME\my-agent
-cd $HOME\my-agent
-
-$env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
-[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $env:MYBOT_BUILD_PYTHON, 'User')
-
-npm ci
-npm run desktop:package:win:full
+& $HOME\my-agent\scripts\install-windows.ps1
 ```
 
-`git clone` 때 GitHub 로그인 창이 한 번 뜹니다. 빌드는 봇 이미지까지 만들어 수십 분 걸립니다.
-
-**4. 실행:** 빌드가 `My-bot for Windows (x64): …`로 끝나면 실행하고, Claude 또는 ChatGPT 계정으로 로그인합니다.
-
-```powershell
-.\dist\native\My-bot-win32-x64\My-bot.exe
-```
-
-이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
+- `git clone` 때 GitHub 로그인 창이 한 번 뜹니다.
+- 설치 스크립트가 Node.js·Python을 설치하고 앱을 빌드한 뒤 실행합니다(몇 분).
+- 앱이 뜨면 준비 카드의 **한 번에 준비**를 누릅니다. WSL·Docker Desktop·봇 이미지를 설치합니다(관리자 확인 한 번, 재시작 한 번, 이미지 10~30분). 재시작 뒤 My-bot을 열면 남은 준비를 이어서 합니다.
+- Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다. 이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
 
 ## 설치 (macOS)
 

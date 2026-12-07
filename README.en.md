@@ -12,50 +12,21 @@ Bots take the requests that arrive as Dooray mail and tasks and turn them into r
 
 ## Install (Windows)
 
-Run everything in **PowerShell** (not cmd, not as administrator).
-
-**1. Install the required programs**
+Paste this into **PowerShell** (not cmd, not as administrator). `<username>` is your GitHub username.
 
 ```powershell
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
-
-# Only if `winget --version` fails
-Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
-Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
-Repair-WinGetPackageManager -Latest -Force
-
-$w = '--accept-package-agreements', '--accept-source-agreements'
-winget install -e --id Git.Git @w
-winget install -e --id OpenJS.NodeJS.LTS @w
-winget install -e --id Python.Python.3.12 @w
-wsl --install --no-distribution
-winget install -e --id Docker.DockerDesktop @w
-```
-
-**2. Restart Windows**, then start Docker Desktop once and accept its terms.
-
-**3. Get and build** (in a new PowerShell; `<username>` is your GitHub username)
-
-```powershell
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null; Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser; Repair-WinGetPackageManager -Latest -Force }
+winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 git clone -b main https://<username>@github.com/sj00c/my-agent.git $HOME\my-agent
-cd $HOME\my-agent
-
-$env:MYBOT_BUILD_PYTHON = py -3.12 -c "import sys; print(sys.executable)"
-[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $env:MYBOT_BUILD_PYTHON, 'User')
-
-npm ci
-npm run desktop:package:win:full
+& $HOME\my-agent\scripts\install-windows.ps1
 ```
 
-`git clone` opens a GitHub sign-in window once. The build also makes the bot images and takes tens of minutes.
-
-**4. Run:** when the build ends with `My-bot for Windows (x64): …`, start the app and sign in with a Claude or ChatGPT account.
-
-```powershell
-.\dist\native\My-bot-win32-x64\My-bot.exe
-```
-
-New versions then arrive through the update button in the app header.
+- `git clone` opens a GitHub sign-in window once.
+- The install script installs Node.js and Python, builds the app and starts it (a few minutes).
+- When the app opens, press **한 번에 준비** (Set up everything) on the setup card. It installs WSL, Docker Desktop and the bot images (one administrator prompt, one restart, 10 to 30 minutes for the images). After the restart, open My-bot and it continues the remaining setup.
+- Sign in with a Claude or ChatGPT account and you are done. New versions then arrive through the update button in the app header.
 
 ## Install (macOS)
 
