@@ -30,8 +30,9 @@ import './theme.css';
 import './styles.css';
 import './desktop-panel.css';
 
-// XVF / XVF Mono / cursor-icons @font-face rules, generated from the local Grok Bot app when available.
-import.meta.glob('./generated/grok/fonts.css', { eager: true });
+// Bundled UI fonts (SIL OFL): Pretendard for Korean and Latin text, JetBrains Mono for code. Subsets load per character range.
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+import '@fontsource-variable/jetbrains-mono';
 
 const desktopPanel = new URLSearchParams(window.location.search).get('desktop') === 'panel';
 

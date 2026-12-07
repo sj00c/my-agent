@@ -11,7 +11,7 @@
 .command-results button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: var(--sand-radius-lg); color: var(--sand-text-primary); font-size: 14px; line-height: 20px; text-align: left; }
 .command-results button .ci, .command-results button .ci-svg { color: var(--sand-icon-secondary); }
 .command-results button:hover, .command-results button:focus-visible { background: var(--sand-bg-elevated-hover); outline: none; }
-.command-results button > span:not(.ci) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-results button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .command-results button > small, .command-results kbd { flex-shrink: 0; color: var(--sand-text-tertiary); font-size: 12px; }
 .command-results .command-result-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 18px; }
 .command-result-text small { display: block; color: var(--sand-text-tertiary); font-size: 11px; line-height: 16px; }
@@ -33,7 +33,7 @@
 .message-more-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; display: flex; flex-direction: column; min-width: 200px; padding: 4px; border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-popover); }
 .message-more-menu button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--sand-radius-base); background: transparent; color: var(--sand-text-primary); font-size: 13px; text-align: left; cursor: pointer; }
 .message-more-menu button:hover, .message-more-menu button:focus-visible { background: var(--sand-hover); }
-.message-more-menu button .ci, .message-more-menu button svg { color: var(--sand-icon-secondary); }
+.message-more-menu button svg { color: var(--sand-icon-secondary); }
 .message-more-time { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; padding: 6px 10px 8px; border-bottom: 1px solid var(--sand-border-quaternary); color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .message-reactions { margin-top: 4px; }
 .message-reactions .reaction-quick, .message-reactions .reaction-picker-anchor { display: none; }
@@ -81,7 +81,7 @@
 .composer-voice > .sand-icon-button { float: right; }
 .composer-picker-menu { position: absolute; z-index: 20; bottom: calc(100% + 10px); left: 0; display: flex; flex-direction: column; width: min(320px, 80vw); max-height: 280px; overflow: auto; padding: 6px; border-radius: var(--sand-radius-xl); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-popover); }
 .composer-picker-menu header { display: flex; align-items: center; gap: 6px; padding: 2px 2px 4px 8px; color: var(--sand-text-tertiary); font-size: 12px; }
-.composer-picker-menu header > span:not(.ci) { flex: 1; }
+.composer-picker-menu header > span { flex: 1; }
 .composer-picker-menu header .sand-icon-button { width: 26px; height: 26px; }
 .composer-picker-menu > button { display: block; width: 100%; padding: 6px 8px; border-radius: var(--sand-radius-base); color: var(--sand-text-primary); font-size: 13px; line-height: 18px; text-align: left; }
 .composer-picker-menu > button:hover, .composer-picker-menu > button:focus-visible { background: var(--sand-bg-elevated-hover); outline: none; }

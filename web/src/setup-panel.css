@@ -54,9 +54,9 @@
 .setup-notice-steps { display: grid; gap: 0; margin: 0; padding: 4px 10px; list-style: none; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); }
 .setup-notice-steps li { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 0; color: var(--sand-icon-tertiary); }
 .setup-notice-steps li + li { border-top: 1px solid var(--sand-border-tertiary); }
-.setup-notice-steps span:not(.ci) { flex: 1; min-width: 0; color: var(--sand-text-primary); }
+.setup-notice-steps span { flex: 1; min-width: 0; color: var(--sand-text-primary); }
 .setup-notice-steps li[data-state='ok'] { color: var(--sand-success); }
-.setup-notice-steps li[data-state='ok'] span:not(.ci) { color: var(--sand-text-secondary); }
+.setup-notice-steps li[data-state='ok'] span { color: var(--sand-text-secondary); }
 .setup-notice-steps li[data-state='working'] { color: var(--sand-accent-text); }
 .setup-notice-steps li[data-state='todo'] small { color: var(--sand-warning-text); }
 .setup-notice-actions:empty { display: none; }

@@ -1,12 +1,11 @@
 /*
  * Sand design tokens, matching Grok Bot's shipped renderer (resolved light/dark semantic values).
  * `data-theme` on <html> holds the user preference: light | dark | system (system follows the OS).
- * XVF fonts are only available when scripts/extract-grok-assets.mjs found the local Grok Bot app;
- * its generated fonts.css overrides --sand-font-sans/--sand-font-mono. Otherwise system fonts are used.
+ * Fonts are bundled (web/src/main.tsx), so every PC renders the same type.
  */
 :root {
-  --sand-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --sand-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  --sand-font-sans: 'Pretendard Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif;
+  --sand-font-mono: 'JetBrains Mono Variable', 'Pretendard Variable', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
   --sand-font-weight-regular: 400;
   --sand-font-weight-medium: 500;
   --sand-font-weight-semibold: 600;
@@ -251,7 +250,7 @@
 }
 code, pre, kbd, samp, .mono { font-family: var(--sand-font-mono); }
 
-/* XVF type ramp */
+/* Type ramp */
 .sand-h1 { font-size: 26px; line-height: 32px; letter-spacing: -0.015em; font-weight: var(--sand-font-weight-medium); }
 .sand-h2 { font-size: 22px; line-height: 28px; letter-spacing: -0.012em; font-weight: var(--sand-font-weight-semibold); }
 .sand-h3 { font-size: 17px; line-height: 24px; letter-spacing: -0.008em; font-weight: var(--sand-font-weight-semibold); }
@@ -282,6 +281,4 @@ code, pre, kbd, samp, .mono { font-family: var(--sand-font-mono); }
 .sand-button[data-variant='danger'] { background: var(--sand-danger); color: #fff; }
 .sand-button[data-variant='danger']:hover:not(:disabled) { background: var(--sand-danger-hover); }
 
-/* Icon font glyph (cursor-icons, 16-unit grid) */
-.ci { display: inline-block; flex-shrink: 0; width: 1em; height: 1em; font-family: cursor-icons; font-style: normal; font-weight: normal; line-height: 1; text-align: center; speak: never; user-select: none; -webkit-font-smoothing: antialiased; }
 .ci-svg { flex-shrink: 0; }

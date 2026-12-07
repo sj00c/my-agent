@@ -7,5 +7,3 @@ dist/
 __pycache__/
 *.pyc
 .DS_Store
-# Grok Bot fonts/icon registry extracted locally by scripts/extract-grok-assets.mjs — never commit
-web/src/generated/

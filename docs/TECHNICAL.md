@@ -78,7 +78,7 @@ Windows에서 비밀 값(비밀 저장소·카드·웹 로그인·메일·연결
 
 화면은 Grok Bot 데스크톱 구성을 따릅니다. 왼쪽 사이드바(기본 280px, 가장자리를 끌어 240–400px 조절)는 상단에 접기·검색·새 봇 버튼, 가운데에 봇 목록(아바타·이름·최근 메시지·시간·읽지 않음 점, 섹션·고정·숨긴 봇 접기), 하단에 플러그인과 설정 메뉴를 둡니다. `⌘B` 또는 접기 버튼으로 아바타만 보이는 88px 레일로 바꾸며, 창이 좁아 본문이 424px보다 작아지면 자동으로 레일이 됩니다. 너비와 접힘 상태는 저장됩니다. 컴퓨터·루틴·스킬·메모리·참고 자료·파일·봇 설정은 오른쪽 봇 정보 패널, 연결·플러그인·템플릿·메일은 플러그인 창, 승인·보관함·이 Mac 앱·음성·알림·로컬 명령은 설정 창에 있고 `⌘K` 검색에서도 모두 열 수 있습니다. 입력창의 `+` 메뉴에서 파일 첨부, 서식 도구, @봇 전달, /스킬, 음성을 엽니다. 밝기 모드는 시스템/밝게/어둡게를 따릅니다. 새 대화의 제안 버튼은 초안만 채우며 자동 전송하지 않습니다.
 
-글꼴(XVF, XVF Mono)과 아이콘 글꼴(cursor-icons)은 저장소에 포함하지 않습니다. `npm run assets:grok`(dev·build 전에 자동 실행)이 설치된 `/Applications/Grok Bot.app`의 `app.asar`를 데이터로만 읽어 `web/src/generated/grok/`(gitignore)에 글꼴과 아이콘 이름→코드포인트 표를 만듭니다(다른 경로는 `GROK_BOT_ASAR`). 앱이 없으면 시스템 글꼴과 Lucide 아이콘으로 동작합니다. 앱·Dock·바탕화면 아이콘 원본은 `web/public/my-bot.svg`·`web/public/my-bot.png`(S 머리카락·J 입꼬리 초록 캐릭터), 메뉴 막대 아이콘은 같은 캐릭터의 흑백 템플릿 `web/public/my-bot-trayTemplate.png`(@2x 포함), 화면 아이콘은 `web/src/Icon.tsx`, 디자인 토큰은 `web/src/theme.css`에 있습니다.
+글꼴은 앱에 들어 있어 모든 PC에서 같게 보입니다: 본문은 Pretendard(한글·영문), 코드는 JetBrains Mono(둘 다 SIL OFL, npm 패키지 `pretendard`·`@fontsource-variable/jetbrains-mono`, `web/src/main.tsx`에서 불러옴; Pretendard는 글자 범위별 조각만 받음). 화면 아이콘은 Lucide(ISC)입니다. 앱·Dock·바탕화면 아이콘 원본은 `web/public/my-bot.svg`·`web/public/my-bot.png`(S 머리카락·J 입꼬리 초록 캐릭터), 메뉴 막대 아이콘은 같은 캐릭터의 흑백 템플릿 `web/public/my-bot-trayTemplate.png`(@2x 포함), 화면 아이콘은 `web/src/Icon.tsx`, 디자인 토큰은 `web/src/theme.css`에 있습니다.
 
 - **새 대화**에서 Claude 또는 Codex를 선택합니다. 기존 대화의 제공자는 유지하며, **대화 상단의 모델 메뉴**에서 다음 메시지에 사용할 모델을 변경합니다. 실행 준비·실행 중에는 변경할 수 없습니다.
 - 모델을 변경해도 초안, 대화 기록, SDK 세션과 파일은 유지됩니다. 선택 변경은 저장되고 다른 열린 창에도 동기화됩니다.
