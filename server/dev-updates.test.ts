@@ -43,18 +43,18 @@ async function repos(t: test.TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'dev-updates-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const origin = path.join(base, 'origin.git'), developer = path.join(base, 'developer'), app = path.join(base, 'app');
-  await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
+  await run('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin], base);
   await run('git', ['clone', '--quiet', origin, developer], base);
   for (const dir of [developer]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
   await writeFile(path.join(developer, 'a.txt'), '1\n');
   await git(developer, 'add', '.'); await git(developer, 'commit', '--quiet', '-m', 'first');
-  await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
-  await run('git', ['clone', '--quiet', '--branch', 'dev', origin, app], base);
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
+  await run('git', ['clone', '--quiet', '--branch', 'main', origin, app], base);
   await git(app, 'config', 'user.email', 't@example.com'); await git(app, 'config', 'user.name', 'T');
   const push = async (file: string, content: string, message: string) => {
     await writeFile(path.join(developer, file), content);
     await git(developer, 'add', '.'); await git(developer, 'commit', '--quiet', '-m', message);
-    await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
+    await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
     return git(developer, 'rev-parse', 'HEAD');
   };
   return { app, developer, push };
@@ -86,7 +86,7 @@ test('github slug and CI state', () => {
   assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }]).ci, 'none');
 });
 
-test('a pushed dev commit is offered only after its CI passes, then fast-forwarded', async t => {
+test('a commit pushed to main is offered only after its CI passes, then fast-forwarded', async t => {
   const { app, push } = await repos(t);
   const ci = new Map<string, { status: string; conclusion?: string }[]>();
   const exec = fakeRun(ci);
@@ -160,22 +160,19 @@ test('uncommitted edits, diverged history and other branches block or narrow the
   assert.equal(channel.blocked, undefined);
 });
 
-test('a main checkout follows origin/main: dev pushes are not offered until they are merged to main', async t => {
-  const { app, developer, push } = await repos(t);
+test('only main is released: a dev checkout follows nothing, so dev pushes are never offered as updates', async t => {
+  const { app, developer } = await repos(t);
   const ci = new Map<string, { status: string; conclusion?: string }[]>();
   const exec = fakeRun(ci);
-  await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
-  await git(app, 'fetch', '--quiet', 'origin', 'main:main');
-  await git(app, 'switch', '--quiet', 'main');
-  const pushed = await push('a.txt', '2\n', 'dev only');
-  ci.set(pushed, [{ status: 'completed', conclusion: 'success' }]);
-  let channel = (await devChannel(app, { run: exec }))!;
-  assert.deepEqual([channel.following, channel.branch, channel.behind], [true, 'main', 0]);
-  await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
-  channel = (await devChannel(app, { run: exec }))!;
-  assert.deepEqual([channel.behind, channel.target?.sha, channel.ci], [1, pushed, 'success']);
-  await pullChannel(app, channel.remote!, exec);
-  assert.equal(await git(app, 'rev-parse', 'HEAD'), pushed);
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
+  await git(app, 'fetch', '--quiet', 'origin', 'dev:dev');
+  await git(app, 'switch', '--quiet', 'dev');
+  await writeFile(path.join(developer, 'a.txt'), '2\n');
+  await git(developer, 'commit', '--quiet', '-am', 'dev only');
+  await git(developer, 'push', '--quiet', 'origin', 'HEAD:dev');
+  ci.set(await git(developer, 'rev-parse', 'HEAD'), [{ status: 'completed', conclusion: 'success' }]);
+  const channel = (await devChannel(app, { run: exec }))!;
+  assert.deepEqual([channel.following, channel.branch, channel.behind], [false, 'dev', 0]);
 });
 
 test('a folder that is not a git checkout has no dev channel', async t => {

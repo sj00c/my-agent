@@ -5,8 +5,11 @@
 import { execFile, spawn } from 'node:child_process';
 import type { DevChannel, DevCiState, DevCommit } from '../shared/preferences.js';
 
-/** Branches whose checkout follows the same branch on origin; `main` is the release channel. */
-export const UPDATE_BRANCHES = ['main', 'dev'] as const;
+/**
+ * Branches whose checkout follows the same branch on origin: only `main`, the release channel. A `dev` checkout is a
+ * developer's; pushes to dev are not releases, so it is never offered them (only a rebuild of its own source).
+ */
+export const UPDATE_BRANCHES = ['main'] as const;
 const REMOTE = 'origin';
 const MAX_INCOMING = 20;
 

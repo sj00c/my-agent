@@ -73,21 +73,21 @@ test('conflicting shortcuts, unknown tones and invalid timezones are rejected wi
   assert.equal(readPreferences(context).hardwareAcceleration, false);
 });
 
-test('a pushed dev commit shows as an update, and is not pulled while its CI failed or a bot is busy', async t => {
+test('a commit pushed to main shows as an update, and is not pulled while its CI failed or a bot is busy', async t => {
   const base = await mkdtemp(path.join(tmpdir(), 'my-bot-dev-channel-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const git = (cwd: string, ...args: string[]) => run('git', args, cwd).then(out => out.trim());
   const origin = path.join(base, 'origin.git'), checkout = path.join(base, 'app'), developer = path.join(base, 'developer');
-  await run('git', ['init', '--quiet', '--bare', '--initial-branch=dev', origin], base);
+  await run('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin], base);
   await run('git', ['clone', '--quiet', origin, checkout], base);
   for (const entry of SOURCE_DIRECTORIES) { await mkdir(path.join(checkout, entry)); await writeFile(path.join(checkout, entry, 'x.ts'), entry); }
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   for (const dir of [checkout]) { await git(dir, 'config', 'user.email', 't@example.com'); await git(dir, 'config', 'user.name', 'T'); }
-  await git(checkout, 'switch', '--quiet', '-c', 'dev');
-  await git(checkout, 'add', '.'); await git(checkout, 'commit', '--quiet', '-m', 'first'); await git(checkout, 'push', '--quiet', 'origin', 'dev');
-  await run('git', ['clone', '--quiet', '--branch', 'dev', origin, developer], base);
+  await git(checkout, 'switch', '--quiet', '-C', 'main');
+  await git(checkout, 'add', '.'); await git(checkout, 'commit', '--quiet', '-m', 'first'); await git(checkout, 'push', '--quiet', 'origin', 'main');
+  await run('git', ['clone', '--quiet', '--branch', 'main', origin, developer], base);
   await git(developer, 'config', 'user.email', 't@example.com'); await git(developer, 'config', 'user.name', 'T');
-  await writeFile(path.join(developer, 'server', 'x.ts'), 'changed'); await git(developer, 'commit', '--quiet', '-am', '새 기능'); await git(developer, 'push', '--quiet', 'origin', 'dev');
+  await writeFile(path.join(developer, 'server', 'x.ts'), 'changed'); await git(developer, 'commit', '--quiet', '-am', '새 기능'); await git(developer, 'push', '--quiet', 'origin', 'main');
   const pushed = await git(developer, 'rev-parse', 'HEAD');
   const head = await git(checkout, 'rev-parse', 'HEAD');
   let conclusion = 'failure';

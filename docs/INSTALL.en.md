@@ -107,12 +107,7 @@ On first start, the app starts Docker Desktop and loads the bot images.
 
 ## Updates
 
-A source checkout follows its own branch.
-
-| Checkout | Follows | Used for |
-|---|---|---|
-| `main` | `origin/main` | Release channel |
-| `dev` | `origin/dev` | Development |
+Only a `main` checkout follows `origin/main`, the release channel. A `dev` or other branch checkout is for development: it pulls nothing and only offers to rebuild its own source. Pushing to dev shows no update; a release is what is merged to main.
 
 When a new commit has passed CI, an update icon appears in the header. Click it to pull and build, then choose **Restart to update** to apply it. When a new commit exists but this PC cannot take it, the same spot shows **Update blocked**; hover it for the reason.
 
