@@ -12,32 +12,21 @@
 
 ## 설치 (Windows)
 
-**PowerShell**(cmd 아님, 관리자 아님)에 아래를 붙여 넣습니다. `<아이디>`는 본인 GitHub 아이디입니다.
+1. GitHub에 로그인한 브라우저에서 [install-my-bot.cmd](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot.cmd)를 받아 더블클릭합니다. 보안 경고가 뜨면 **실행**(또는 **추가 정보 → 실행**)을 누릅니다.
+2. GitHub 아이디를 물으면 입력하고, 뜨는 GitHub 로그인 창에서 로그인합니다. 그다음은 알아서 Git·Node.js·Python을 설치하고 앱을 빌드해 실행합니다(몇 분).
+3. 앱이 뜨면 준비 카드의 **한 번에 준비**를 누릅니다. WSL·Docker Desktop·봇 이미지를 설치합니다(관리자 확인 한 번, 재시작 한 번, 이미지 10~30분). 재시작 뒤 My-bot을 열면 남은 준비를 이어서 합니다.
+4. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다. 이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
 
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
-if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null; Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser; Repair-WinGetPackageManager -Latest -Force }
-winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
-$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-git clone -b main https://<아이디>@github.com/sj00c/my-agent.git $HOME\my-agent
-& $HOME\my-agent\scripts\install-windows.ps1
-```
-
-- `git clone` 때 GitHub 로그인 창이 한 번 뜹니다.
-- 설치 스크립트가 Node.js·Python을 설치하고 앱을 빌드한 뒤 실행합니다(몇 분).
-- 앱이 뜨면 준비 카드의 **한 번에 준비**를 누릅니다. WSL·Docker Desktop·봇 이미지를 설치합니다(관리자 확인 한 번, 재시작 한 번, 이미지 10~30분). 재시작 뒤 My-bot을 열면 남은 준비를 이어서 합니다.
-- Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다. 이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
+중간에 멈추면 원인을 고친 뒤 같은 파일을 다시 더블클릭합니다. 끝난 단계는 건너뜁니다.
 
 ## 설치 (macOS)
 
-Xcode 명령줄 도구(`xcode-select --install`), [Homebrew](https://brew.sh), [Node.js](https://nodejs.org) 22.18 이상, [Docker Desktop](https://www.docker.com/products/docker-desktop/), [python.org](https://www.python.org/downloads/)의 Python 3.10 이상을 설치한 뒤:
+1. GitHub에 로그인한 브라우저에서 [install-my-bot-mac.sh](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot-mac.sh)를 받습니다.
+2. 터미널에서 실행합니다.
 
-```sh
-brew install gh && gh auth login   # GitHub.com → HTTPS → 브라우저 로그인
-git clone https://github.com/sj00c/my-agent.git
-cd my-agent
-npm ci
-npm run runner:build
-npm run computer:build
-npm run desktop
-```
+   ```sh
+   bash ~/Downloads/install-my-bot-mac.sh
+   ```
+
+3. Mac 암호를 물으면 입력하고, GitHub 로그인은 브라우저에서 합니다. Homebrew·Node.js·Docker Desktop·Python·봇 이미지를 설치하고 앱을 빌드해 실행합니다(처음엔 20~40분). Docker Desktop이 약관을 물으면 동의합니다.
+4. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다.
