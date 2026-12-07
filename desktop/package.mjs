@@ -219,7 +219,8 @@ if (launch) {
  */
 async function packageWindows(arch) {
   if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Windows architecture: ${arch}`);
-  assertNotRunning(path.join(root, 'dist/native', `My-bot-win32-${arch}`));
+  const outFolder = path.join(root, 'dist/native', `My-bot-win32-${arch}`);
+  assertNotRunning(outFolder);
   const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-win-'));
   try {
@@ -258,6 +259,12 @@ async function packageWindows(arch) {
     } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
     const icon = await windowsIcon(staging);
+    // Removed here rather than by the packager's overwrite: antivirus scans and exiting helpers hold files for a moment
+    // (EPERM/EBUSY), and rm retries those. What still fails names the file before anything new is written.
+    assertNotRunning(outFolder);
+    await rm(outFolder, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(error => {
+      throw new Error(`The previous app folder could not be removed (${error.code ?? error.message}: ${error.path ?? outFolder}). Close every window or program using it (an Explorer window or terminal inside it counts), then build again.`);
+    });
     const [output] = await packager({
       dir: appDirectory,
       name: 'My-bot',
