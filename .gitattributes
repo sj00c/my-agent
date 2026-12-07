@@ -2,5 +2,5 @@
 # `#!/bin/sh` into `#!/bin/sh\r`, which the container cannot exec).
 *.sh text eol=lf
 Dockerfile text eol=lf
-# cmd needs CRLF line endings in a batch file.
-*.cmd text eol=crlf
+# cmd needs CRLF line endings, also when the file is downloaded straight from GitHub: stored as-is.
+*.cmd -text
