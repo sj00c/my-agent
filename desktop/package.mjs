@@ -219,6 +219,7 @@ if (launch) {
  */
 async function packageWindows(arch) {
   if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Windows architecture: ${arch}`);
+  assertNotRunning(path.join(root, 'dist/native', `My-bot-win32-${arch}`));
   const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-win-'));
   try {
@@ -287,6 +288,20 @@ async function packageWindows(arch) {
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+}
+
+/**
+ * The packager deletes the previous output folder file by file. Windows refuses for files a running program holds (My-bot,
+ * its tray, server or crash reporter), which leaves a half-deleted app that no longer starts ("Invalid file descriptor
+ * to ICU data"). So a build stops before touching anything while a process runs from that folder.
+ */
+function assertNotRunning(folder) {
+  if (process.platform !== 'win32') return;
+  const script = '$inside = $env:MYBOT_PACKAGE_OUT.TrimEnd("\\") + "\\"; Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }';
+  let running = '';
+  try { running = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env: { ...process.env, MYBOT_PACKAGE_OUT: folder }, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+  catch { return; } // Without PowerShell the packager reports a locked file itself.
+  if (running) throw new Error(`My-bot is still running from ${folder}: ${running.split(/\r?\n/).join(', ')}.\nQuit My-bot from the tray icon, or stop every process from that folder in PowerShell, then build again:\n  Get-Process | Where-Object { $_.Path -like '${folder}\\*' } | Stop-Process -Force`);
 }
 
 /** Downloads cached across builds, outside the repository: the app cache folder of server/files.ts appCacheDir(), /build. */
