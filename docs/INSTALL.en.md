@@ -2,6 +2,8 @@
 
 [README](../README.en.md) · [한국어](INSTALL.md) · [Technical notes (Korean)](TECHNICAL.md)
 
+Usually the [one-line install in the README](../README.en.md#install) is all you need. This document covers doing its steps by hand, and the development commands.
+
 ## Getting started
 
 These steps are for macOS. For Windows, see [Installation](#windows).

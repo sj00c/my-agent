@@ -2,6 +2,8 @@
 
 [README](../README.md) · [English](INSTALL.en.md) · [기술 문서](TECHNICAL.md)
 
+보통은 [README의 한 줄 설치](../README.md#설치)를 쓰면 됩니다. 이 문서는 그 설치가 하는 일을 손으로 하는 방법과 개발용 명령을 적습니다.
+
 ## 시작하기
 
 macOS 기준입니다. Windows는 [설치](#windows)를 보세요.
