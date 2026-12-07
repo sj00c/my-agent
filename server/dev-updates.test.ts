@@ -199,7 +199,14 @@ test('without the GitHub CLI the CI result comes from the REST API with git\'s o
   assert.equal(channel.error, undefined);
   assert.deepEqual(requests, [{ url: `https://api.github.com/repos/sj00c/my-agent/commits/${head}/check-runs?per_page=100`, authorization: 'Bearer synthetic-git-credential' }]);
 
+  // No login at all: a public repository's CI result is read anonymously.
+  requests.length = 0;
   const signedOut = (await devChannel(app, { run: noCli, githubToken: async () => null, http }))!;
-  assert.equal(signedOut.ci, 'unknown');
-  assert.match(signedOut.error ?? '', /GitHub CI: 'gh' is not recognized/);
+  assert.equal(signedOut.ci, 'success');
+  assert.deepEqual(requests.map(item => item.authorization), [null]);
+
+  // A private repository answers 404 without a login: the check fails visibly instead of passing.
+  const hidden = (await devChannel(app, { run: noCli, githubToken: async () => null, http: async () => new Response('{}', { status: 404 }) }))!;
+  assert.equal(hidden.ci, 'unknown');
+  assert.match(hidden.error ?? '', /GitHub API 404/);
 });

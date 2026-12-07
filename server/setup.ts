@@ -62,7 +62,9 @@ export const HWP_PROGID = 'HWPFrame.HwpObject';
 export const HWP_MODULES_KEY = 'HKCU\\Software\\HNC\\HwpAutomation\\Modules';
 /** The value name in Hancom's own registry sample; engine.py's pick_security_module prefers it. */
 export const SECURITY_MODULE_NAME = 'FilePathCheckerModuleExample';
-export const WINGET_DOCKER_ARGS = ['install', '-e', '--id', 'Docker.DockerDesktop', '--accept-package-agreements', '--accept-source-agreements'] as const;
+// `--source winget`: without it winget also searches the Microsoft Store source, which fails on many company networks
+// (certificate pinning, blocked store) and aborts the install even though the package is in the winget source.
+export const WINGET_DOCKER_ARGS = ['install', '-e', '--id', 'Docker.DockerDesktop', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'] as const;
 /** Anthropic's official WinGet package (per-user, no administrator rights): https://code.claude.com/docs/en/install */
 /** winget results that leave the package installed: done, no applicable upgrade, already installed, reboot to finish. */
 const WINGET_INSTALLED = new Set([0, 0x8A15002B, 0x8A150061, 0x8A150109]);

@@ -111,7 +111,7 @@ test('Docker Desktop install runs the exact winget command and accepts reboot-re
   assert.equal(job?.state, 'done');
   assert.match(job?.message ?? '', /다시 시작/);
   assert.deepEqual(of('winget').at(-1), [...WINGET_DOCKER_ARGS]);
-  assert.deepEqual(WINGET_DOCKER_ARGS, ['install', '-e', '--id', 'Docker.DockerDesktop', '--accept-package-agreements', '--accept-source-agreements']);
+  assert.deepEqual(WINGET_DOCKER_ARGS, ['install', '-e', '--id', 'Docker.DockerDesktop', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements']);
 });
 
 test('a failed winget install reports the code; a cancelled one notes the installer may continue', async () => {

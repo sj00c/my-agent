@@ -10,7 +10,6 @@
   "scripts": {
     "dev": "tsx server/index.ts",
     "build": "tsc --noEmit && vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js && npm run desktop:build && tsx scripts/stamp-build.ts",
-    "installers:publish": "gh gist edit 835f6ad6891b44e76bac91e0c668a41d -f install-my-bot.ps1 scripts/install-my-bot.ps1 && gh gist edit 835f6ad6891b44e76bac91e0c668a41d -f install-my-bot-mac.sh scripts/install-my-bot-mac.sh",
     "start": "cross-env NODE_ENV=production node dist/server.js",
     "desktop:build": "esbuild desktop/main.ts desktop/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist/desktop --out-extension:.js=.cjs",
     "desktop:package": "npm run build && node --use-system-ca desktop/package.mjs",

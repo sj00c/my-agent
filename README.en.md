@@ -12,25 +12,25 @@ Bots take the requests that arrive as Dooray mail and tasks and turn them into r
 
 ## Install
 
-Paste one line and it installs everything it needs, then starts the app. You need a GitHub account invited to this repository.
+Paste one line and it installs everything it needs, then starts the app.
 
 **Windows** — PowerShell (not as administrator)
 
 ```powershell
-irm https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot.ps1 | iex
+irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
 ```
 
 **macOS** — Terminal
 
 ```sh
-bash -c "$(curl -fsSL https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot-mac.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
 ```
 
 ### What you do during install
 
 | | Windows | macOS |
 |---|---|---|
-| 1 | Enter your GitHub username and sign in in the GitHub window | Enter your Mac password and sign in to GitHub in the browser |
+| 1 | Choose **Yes** when an administrator prompt appears | Enter your Mac password |
 | 2 | When the app opens, press **한 번에 준비** (Set up everything) on the setup card → approve the administrator prompt → restart Windows → open My-bot again | Accept Docker Desktop's terms if it asks |
 | 3 | Sign in with a Claude or ChatGPT account | Sign in with a Claude or ChatGPT account |
 | Time | A few minutes for the app, 10 to 30 minutes for the bot images | 20 to 40 minutes the first time |

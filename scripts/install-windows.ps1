@@ -23,7 +23,8 @@ if (-not (Have winget)) {
   Refresh-Path
 }
 
-$agree = '--accept-package-agreements', '--accept-source-agreements'
+# `--source winget`: the Microsoft Store source (msstore) fails on many company networks and would abort the install.
+$agree = '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'
 # package.json needs Node.js 22.18 or later; an older one already on the PC is upgraded, not skipped.
 function NodeOk { if (-not (Have node)) { return $false }; try { [version]((& node -v).TrimStart('v')) -ge [version]'22.18' } catch { $false } }
 if (-not (NodeOk)) {

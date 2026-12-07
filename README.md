@@ -12,25 +12,25 @@
 
 ## 설치
 
-아래 한 줄을 붙여 넣으면 필요한 프로그램부터 앱 실행까지 알아서 합니다. 이 저장소에 초대된 GitHub 계정이 필요합니다.
+아래 한 줄을 붙여 넣으면 필요한 프로그램부터 앱 실행까지 알아서 합니다.
 
 **Windows** — PowerShell(관리자 아님)
 
 ```powershell
-irm https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot.ps1 | iex
+irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
 ```
 
 **macOS** — 터미널
 
 ```sh
-bash -c "$(curl -fsSL https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot-mac.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
 ```
 
 ### 설치 중에 할 일
 
 | | Windows | macOS |
 |---|---|---|
-| 1 | GitHub 아이디 입력, GitHub 로그인 창에서 로그인 | Mac 암호 입력, 브라우저에서 GitHub 로그인 |
+| 1 | 관리자 확인 창이 뜨면 **예** | Mac 암호 입력 |
 | 2 | 앱이 뜨면 준비 카드의 **한 번에 준비** → 관리자 확인 → Windows 재시작 → My-bot 다시 열기 | Docker Desktop이 약관을 물으면 동의 |
 | 3 | Claude 또는 ChatGPT 계정으로 로그인 | Claude 또는 ChatGPT 계정으로 로그인 |
 | 걸리는 시간 | 앱 빌드 몇 분, 봇 이미지 10~30분 | 처음 20~40분 |

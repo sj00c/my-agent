@@ -97,7 +97,8 @@ const NOT_SENT = /ENOENT|not recognized|gh auth login|\(HTTP 4\d\d\)/i;
 
 /**
  * One GitHub REST call from the checkout `root`: the GitHub CLI when installed and signed in, else the REST API with
- * git's credential. A `body` makes it a POST of that JSON; without one it is a GET. A POST is sent through the second
+ * git's credential, else (a GET only) the REST API without a login, which reads a public repository (60 calls an hour
+ * per address; the update check makes 12). A `body` makes it a POST of that JSON; without one it is a GET. A POST is sent through the second
  * login only when the first one certainly created nothing; after a timeout or a server error it fails instead of posting twice.
  */
 export async function githubApi<T>(root: string, path: string, options: GithubOptions = {}, body?: unknown): Promise<T> {
@@ -106,10 +107,10 @@ export async function githubApi<T>(root: string, path: string, options: GithubOp
   try { return JSON.parse(await (options.run ?? run)('gh', payload === undefined ? ['api', path] : ['api', '--method', 'POST', path, '--input', '-'], root, payload)) as T; } catch (error) { cliError = error; }
   if (payload !== undefined && !NOT_SENT.test(cliError instanceof Error ? cliError.message : String(cliError))) throw cliError;
   const token = await (options.githubToken ?? gitCredentialToken)(root).catch(() => null);
-  if (!token) throw cliError instanceof Error ? cliError : new Error(String(cliError));
+  if (!token && payload !== undefined) throw cliError instanceof Error ? cliError : new Error(String(cliError));
   const response = await (options.http ?? fetch)(`https://api.github.com/${path}`, {
     ...(payload === undefined ? {} : { method: 'POST', body: payload }),
-    headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot', ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'My-bot', ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }) },
     redirect: 'error', signal: AbortSignal.timeout(20_000),
   }).catch((error: unknown) => { throw requestFailure(error); });
   if (!response.ok) throw new Error(`GitHub API ${response.status} (${path.split('?')[0]!.split('/').at(-1)})`);

@@ -1,7 +1,8 @@
 #!/bin/bash
-# My-bot one-step install for macOS: Homebrew, Node.js, GitHub CLI, Docker Desktop, python.org Python 3.12, the private
-# repository (GitHub sign-in once), the bot images, then the app. Run: bash -c "$(curl -fsSL <public URL of this file>)"
-# (not `curl | bash`: the prompts need the terminal as stdin). Published as a public gist: npm run installers:publish.
+# My-bot one-step install for macOS: Homebrew, Node.js, Docker Desktop, python.org Python 3.12, the repository, the
+# bot images, then the app. Run:
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
+# (not `curl | bash`: the prompts need the terminal as stdin).
 # Running it again skips what is installed, updates the checkout and rebuilds.
 set -euo pipefail
 step() { printf '\n\033[36m== %s\033[0m\n' "$1"; }
@@ -13,9 +14,8 @@ if ! command -v brew >/dev/null; then
 fi
 eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv)"
 
-step 'Node.js and GitHub CLI'
+step 'Node.js'
 brew list node >/dev/null 2>&1 || brew install node
-brew list gh >/dev/null 2>&1 || brew install gh
 
 if [ ! -d /Applications/Docker.app ]; then
   step 'Docker Desktop'
@@ -29,10 +29,6 @@ if [ ! -x /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 ]; then
   sudo installer -pkg /tmp/python-3.12.pkg -target /
   rm -f /tmp/python-3.12.pkg
 fi
-
-step 'GitHub sign-in (the invited account)'
-gh auth status >/dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web
-gh auth setup-git
 
 repo="$HOME/my-agent"
 if [ -d "$repo/.git" ]; then

@@ -1,7 +1,7 @@
-# My-bot one-step install for Windows, run as: irm <public URL of this file> | iex
-# Installs Git (winget), the private repository (GitHub sign-in once), then
+# My-bot one-step install for Windows, run as:
+#   irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
+# Installs Git (winget), the repository, then
 # scripts\install-windows.ps1 (Node.js, Python, build, start). Running it again updates the checkout and rebuilds.
-# Published as a public gist (the repository is private): npm run installers:publish.
 # A script block, so nothing it sets stays in the PowerShell session that ran it.
 & {
   $ErrorActionPreference = 'Stop'
@@ -17,7 +17,7 @@
     }
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
       Write-Host '== Git' -ForegroundColor Cyan
-      winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
+      winget install -e --id Git.Git --source winget --accept-package-agreements --accept-source-agreements
       if ($LASTEXITCODE -ne 0) { throw "Installing Git failed (exit code $LASTEXITCODE)." }
       Refresh-Path
     }
@@ -27,11 +27,9 @@
       git -C $repo pull --ff-only
       if ($LASTEXITCODE -ne 0) { throw 'git pull failed.' }
     } else {
-      $user = (Read-Host 'GitHub username (the invited account)').Trim()
-      if (-not $user) { throw 'A GitHub username is required.' }
-      Write-Host '== Downloading My-bot (a GitHub sign-in window opens once)' -ForegroundColor Cyan
-      git clone -b main "https://$user@github.com/sj00c/my-agent.git" $repo
-      if ($LASTEXITCODE -ne 0) { throw 'git clone failed. Check that you accepted the invitation and signed in with the invited account.' }
+      Write-Host '== Downloading My-bot' -ForegroundColor Cyan
+      git clone -b main https://github.com/sj00c/my-agent.git $repo
+      if ($LASTEXITCODE -ne 0) { throw 'git clone failed. Check the internet connection.' }
     }
     & (Join-Path $repo 'scripts\install-windows.ps1')
   } catch {

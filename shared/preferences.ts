@@ -111,7 +111,8 @@ export function githubFailureHint(error: string): string | undefined {
   if (/CERT|SELF_SIGNED|UNABLE_TO_(GET|VERIFY)/.test(error)) return '회사망의 인증서 검사 때문에 GitHub에 연결하지 못했습니다. 인증서를 Windows 인증서 저장소에 설치하세요.';
   if (/ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT|TimeoutError|timed out|Could not resolve host/i.test(error)) return 'GitHub에 연결하지 못했습니다. 인터넷 연결을 확인하세요. 연결되면 다시 확인합니다.';
   if (/GitHub API 401|HTTP 401/.test(error)) return '이 PC의 GitHub 로그인이 만료됐습니다. 저장소 폴더에서 git fetch를 실행해 다시 로그인하세요.';
-  if (/GitHub API 40[34]|HTTP 40[34]/.test(error)) return '이 PC의 GitHub 계정이 비공개 저장소에 접근하지 못합니다. 저장소 권한이 있는 계정으로 로그인하세요.';
+  if (/GitHub API 403|HTTP 403/.test(error)) return 'GitHub 조회 한도를 넘었습니다(로그인 없이 시간당 60번). 잠시 뒤 다시 확인합니다.';
+  if (/GitHub API 404|HTTP 404/.test(error)) return 'GitHub에서 저장소를 찾지 못했습니다. 저장소가 비공개로 바뀌었거나 주소가 바뀌었는지 확인하세요.';
   if (/not recognized|ENOENT|gh auth login/i.test(error)) return '이 PC에 GitHub 로그인이 없습니다. 저장소 폴더에서 git fetch를 한 번 실행해 로그인하세요.';
   return undefined;
 }
