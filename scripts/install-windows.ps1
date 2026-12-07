@@ -61,14 +61,22 @@ foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetF
   $link.TargetPath = $exe; $link.WorkingDirectory = Split-Path $exe; $link.Save()
 }
 
-# WSL and Docker Desktop. Installed here, in this visible window, rather than from the app: their installers need an
-# administrator, and a failure has to be readable. One elevated process does both, so there is one prompt.
+# WSL 2 (WSL and Virtual Machine Platform features, the WSL package) and Docker Desktop. Installed here, in this visible
+# window, rather than from the app: they need an administrator, and a failure has to be readable. One elevated process
+# does all of it, so there is one prompt.
 $env:WSL_UTF8 = '1'
 $wslReady = $false
 if (Have wsl) { try { $status = (& wsl.exe --status 2>&1 | Out-String); $wslReady = ($LASTEXITCODE -eq 0) -and ($status -notmatch 'not installed') } catch { $wslReady = $false } }
 $dockerReady = Test-Path (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe')
 $restart = $false
 if (-not $wslReady -or -not $dockerReady) {
+  # WSL 2 runs a virtual machine: the CPU's virtualization (Intel VT-x / AMD SVM) must be on in the BIOS/UEFI. When a
+  # hypervisor already runs, Windows reports the firmware flag as off, so that case counts as on.
+  $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+  $hypervisor = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+  if (-not $hypervisor -and -not $cpu.VirtualizationFirmwareEnabled) {
+    throw 'CPU virtualization is turned off in the BIOS/UEFI, and WSL 2 and Docker need it. Restart into the BIOS/UEFI setup (usually F2 or Del at power-on), turn on Intel VT-x / Intel Virtualization Technology or AMD SVM, save, then run this again.'
+  }
   $dockerSetup = Join-Path $env:TEMP 'DockerDesktopInstaller.exe'
   if (-not $dockerReady) {
     Step 'Downloading Docker Desktop (about 600 MB)'
@@ -84,16 +92,19 @@ if (-not $wslReady -or -not $dockerReady) {
 `$ErrorActionPreference = 'Continue'
 Start-Transcript -Path '$log' -Force | Out-Null
 `$code = 0
-if (-not `$$wslReady) {
-  wsl.exe --install --no-distribution
-  if (`$LASTEXITCODE -ne 0) {
-    # Older Windows: wsl.exe has no --install options; turn the two features on directly.
-    dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
-    `$a = `$LASTEXITCODE
-    dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
-    if (@(0, 3010) -notcontains `$a -or @(0, 3010) -notcontains `$LASTEXITCODE) { Write-Host 'Turning on WSL failed.'; `$code = 1 }
-  }
+# Docker Desktop's WSL 2 backend needs both Windows features: WSL and Virtual Machine Platform. Turned on explicitly
+# (idempotent; 3010 = on after the restart) rather than trusting `wsl --install` to do it on every Windows version.
+foreach (`$feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
+  dism.exe /online /enable-feature /featurename:`$feature /all /norestart
+  if (@(0, 3010) -notcontains `$LASTEXITCODE) { Write-Host "Turning on `$feature failed (dism exit code `$LASTEXITCODE)."; `$code = 1 }
 }
+# The WSL package and its Linux kernel, from GitHub rather than the Microsoft Store (blocked on many company networks).
+wsl.exe --update --web-download
+if (`$LASTEXITCODE -ne 0) { wsl.exe --update }
+if (`$LASTEXITCODE -ne 0) { wsl.exe --install --no-distribution --web-download }
+# Not fatal: some Windows versions only take it after the restart, and My-bot's setup card then offers the WSL update.
+if (`$LASTEXITCODE -ne 0) { Write-Host "The WSL package was not installed yet (exit code `$LASTEXITCODE); My-bot offers it again after the restart." }
+wsl.exe --set-default-version 2 2>&1 | Out-Null
 if (-not `$$dockerReady) {
   `$p = Start-Process -FilePath '$dockerSetup' -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -Wait -PassThru
   if (@(0, 3010) -notcontains `$p.ExitCode) { Write-Host "Docker Desktop installer failed (exit code `$(`$p.ExitCode))."; `$code = 2 }
