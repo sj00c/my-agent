@@ -31,9 +31,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scri
 | | Windows | macOS |
 |---|---|---|
 | 1 | Choose **Yes** when an administrator prompt appears | Enter your Mac password |
-| 2 | When the app opens, press **한 번에 준비** (Set up everything) on the setup card → approve the administrator prompt → restart Windows → open My-bot again | Accept Docker Desktop's terms if it asks |
+| 2 | When WSL and Docker Desktop are installed, restart Windows → open **My-bot** from the Desktop → press **한 번에 준비** (Set up everything) on the setup card for the bot images | Accept Docker Desktop's terms if it asks |
 | 3 | Sign in with a Claude or ChatGPT account | Sign in with a Claude or ChatGPT account |
-| Time | A few minutes for the app, 10 to 30 minutes for the bot images | 20 to 40 minutes the first time |
+| Time | 10 to 20 minutes for the script (including the 600 MB Docker download), 10 to 30 minutes for the bot images | 20 to 40 minutes the first time |
 
 ### After install
 

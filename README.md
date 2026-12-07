@@ -31,9 +31,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scri
 | | Windows | macOS |
 |---|---|---|
 | 1 | 관리자 확인 창이 뜨면 **예** | Mac 암호 입력 |
-| 2 | 앱이 뜨면 준비 카드의 **한 번에 준비** → 관리자 확인 → Windows 재시작 → My-bot 다시 열기 | Docker Desktop이 약관을 물으면 동의 |
+| 2 | WSL·Docker Desktop 설치가 끝나면 Windows 재시작 → 바탕화면의 **My-bot** 열기 → 준비 카드의 **한 번에 준비**(봇 이미지) | Docker Desktop이 약관을 물으면 동의 |
 | 3 | Claude 또는 ChatGPT 계정으로 로그인 | Claude 또는 ChatGPT 계정으로 로그인 |
-| 걸리는 시간 | 앱 빌드 몇 분, 봇 이미지 10~30분 | 처음 20~40분 |
+| 걸리는 시간 | 설치 스크립트 10~20분(Docker 600MB 포함), 봇 이미지 10~30분 | 처음 20~40분 |
 
 ### 설치한 뒤
 
