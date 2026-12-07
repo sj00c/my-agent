@@ -24,10 +24,14 @@ if (-not (Have winget)) {
 }
 
 $agree = '--accept-package-agreements', '--accept-source-agreements'
-if (-not (Have node)) {
+# package.json needs Node.js 22.18 or later; an older one already on the PC is upgraded, not skipped.
+function NodeOk { if (-not (Have node)) { return $false }; try { [version]((& node -v).TrimStart('v')) -ge [version]'22.18' } catch { $false } }
+if (-not (NodeOk)) {
   Step 'Node.js LTS'
-  winget install -e --id OpenJS.NodeJS.LTS @agree; Run 'Installing Node.js'
+  winget install -e --id OpenJS.NodeJS.LTS @agree
+  if ($LASTEXITCODE -ne 0 -and (Have node)) { winget upgrade -e --id OpenJS.NodeJS.LTS @agree }
   Refresh-Path
+  if (-not (NodeOk)) { throw 'Node.js 22.18 or later is required. Uninstall the old Node.js in Settings > Apps, then run this again.' }
 }
 # The build bundles a Python for the app and needs CPython 3.12 to fetch its packages.
 $python = $null
