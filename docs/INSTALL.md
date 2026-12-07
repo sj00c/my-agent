@@ -42,7 +42,7 @@ npm run desktop
 
 ### Windows
 
-**PowerShell**에서 실행합니다(cmd 아님). 빌드 전에 My-bot을 트레이까지 완전히 종료하세요. 켜져 있으면 `dist`의 파일이 잠깁니다.
+**PowerShell**에서 실행합니다(cmd 아님). 빌드는 앱 폴더(`dist\native\My-bot-win32-x64`)에서 실행 중인 My-bot을 먼저 종료한 뒤 폴더를 바꿉니다. 새 앱은 빌드가 `My-bot for Windows (x64): …`로 끝난 뒤에 실행하세요.
 
 **1. 빌드 도구와 Docker**
 

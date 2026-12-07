@@ -42,7 +42,7 @@ Same as [Getting started](#getting-started). `npm run desktop` builds the code, 
 
 ### Windows
 
-Run these in **PowerShell**, not cmd. Before building, quit My-bot completely, including the tray icon; a running app locks the files in `dist`.
+Run these in **PowerShell**, not cmd. The build first stops any My-bot running from the app folder (`dist\native\My-bot-win32-x64`), then replaces the folder. Start the new app only after the build ends with `My-bot for Windows (x64): …`.
 
 **1. Build tools and Docker**
 

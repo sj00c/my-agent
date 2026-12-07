@@ -220,7 +220,7 @@ if (launch) {
 async function packageWindows(arch) {
   if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Windows architecture: ${arch}`);
   const outFolder = path.join(root, 'dist/native', `My-bot-win32-${arch}`);
-  assertNotRunning(outFolder);
+  stopRunning(outFolder);
   const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-win-'));
   try {
@@ -261,7 +261,7 @@ async function packageWindows(arch) {
     const icon = await windowsIcon(staging);
     // Removed here rather than by the packager's overwrite: antivirus scans and exiting helpers hold files for a moment
     // (EPERM/EBUSY), and rm retries those. What still fails names the file before anything new is written.
-    assertNotRunning(outFolder);
+    stopRunning(outFolder);
     await rm(outFolder, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(error => {
       throw new Error(`The previous app folder could not be removed (${error.code ?? error.message}: ${error.path ?? outFolder}). Close every window or program using it (an Explorer window or terminal inside it counts), then build again.`);
     });
@@ -300,15 +300,24 @@ async function packageWindows(arch) {
 /**
  * The packager deletes the previous output folder file by file. Windows refuses for files a running program holds (My-bot,
  * its tray, server or crash reporter), which leaves a half-deleted app that no longer starts ("Invalid file descriptor
- * to ICU data"). So a build stops before touching anything while a process runs from that folder.
+ * to ICU data"). The build replaces that app, so whatever still runs from the folder (the app, its tray and server, or
+ * a copy that failed to start and hangs) is stopped first; a build stops before touching anything if one survives.
  */
-function assertNotRunning(folder) {
+function stopRunning(folder) {
   if (process.platform !== 'win32') return;
-  const script = '$inside = $env:MYBOT_PACKAGE_OUT.TrimEnd("\\") + "\\"; Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }';
-  let running = '';
-  try { running = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env: { ...process.env, MYBOT_PACKAGE_OUT: folder }, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
-  catch { return; } // Without PowerShell the packager reports a locked file itself.
-  if (running) throw new Error(`My-bot is still running from ${folder}: ${running.split(/\r?\n/).join(', ')}.\nQuit My-bot from the tray icon, or stop every process from that folder in PowerShell, then build again:\n  Get-Process | Where-Object { $_.Path -like '${folder}\\*' } | Stop-Process -Force`);
+  const script = [
+    '$inside = $env:MYBOT_PACKAGE_OUT.TrimEnd("\\") + "\\"',
+    'function Holders { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }',
+    '$found = Holders',
+    'if ($found.Count) { $found | ForEach-Object { "stopped $($_.ProcessName) ($($_.Id))" }; $found | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }',
+    'Holders | ForEach-Object { "left $($_.ProcessName) ($($_.Id))" }',
+  ].join('\n');
+  let lines;
+  try { lines = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env: { ...process.env, MYBOT_PACKAGE_OUT: folder }, stdio: ['ignore', 'pipe', 'ignore'] }).split(/\r?\n/).filter(Boolean); }
+  catch { return; } // Without PowerShell the removal below reports a locked file itself.
+  const listed = kind => lines.filter(line => line.startsWith(`${kind} `)).map(line => line.slice(kind.length + 1)).join(', ');
+  if (listed('stopped')) console.log(`Stopped My-bot running from ${folder}: ${listed('stopped')}`);
+  if (listed('left')) throw new Error(`My-bot keeps running from ${folder}: ${listed('left')}. A copy started as administrator can only be stopped from an administrator PowerShell (or restart Windows); then build again.`);
 }
 
 /** Downloads cached across builds, outside the repository: the app cache folder of server/files.ts appCacheDir(), /build. */
