@@ -12,21 +12,25 @@ Bots take the requests that arrive as Dooray mail and tasks and turn them into r
 
 ## Install (Windows)
 
-1. In a browser signed in to GitHub, download [install-my-bot.cmd](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot.cmd) and double-click it. If a security warning appears, choose **Run** (or **More info → Run anyway**).
-2. Enter your GitHub username when asked, and sign in in the GitHub window that opens. It then installs Git, Node.js and Python, builds the app and starts it (a few minutes).
-3. When the app opens, press **한 번에 준비** (Set up everything) on the setup card. It installs WSL, Docker Desktop and the bot images (one administrator prompt, one restart, 10 to 30 minutes for the images). After the restart, open My-bot and it continues the remaining setup.
-4. Sign in with a Claude or ChatGPT account and you are done. New versions then arrive through the update button in the app header.
+Paste into PowerShell:
 
-If it stops, fix the cause and double-click the same file again; finished steps are skipped.
+```powershell
+irm https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot.ps1 | iex
+```
+
+1. Enter your GitHub username when asked, and sign in in the GitHub window that opens. It then installs Git, Node.js and Python, builds the app and starts it (a few minutes).
+2. When the app opens, press **한 번에 준비** (Set up everything) on the setup card. It installs WSL, Docker Desktop and the bot images (one administrator prompt, one restart, 10 to 30 minutes for the images). After the restart, open My-bot and it continues the remaining setup.
+3. Sign in with a Claude or ChatGPT account and you are done. New versions then arrive through the update button in the app header.
+
+If it stops, fix the cause and run the same command again; finished steps are skipped.
 
 ## Install (macOS)
 
-1. In a browser signed in to GitHub, download [install-my-bot-mac.sh](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot-mac.sh).
-2. Run it in Terminal:
+Paste into Terminal:
 
-   ```sh
-   bash ~/Downloads/install-my-bot-mac.sh
-   ```
+```sh
+bash -c "$(curl -fsSL https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot-mac.sh)"
+```
 
-3. Enter your Mac password when asked, and sign in to GitHub in the browser. It installs Homebrew, Node.js, Docker Desktop, Python and the bot images, then builds and starts the app (20 to 40 minutes the first time). Accept Docker Desktop's terms if it asks.
-4. Sign in with a Claude or ChatGPT account and you are done.
+1. Enter your Mac password when asked, and sign in to GitHub in the browser. It installs Homebrew, Node.js, Docker Desktop, Python and the bot images, then builds and starts the app (20 to 40 minutes the first time). Accept Docker Desktop's terms if it asks.
+2. Sign in with a Claude or ChatGPT account and you are done.

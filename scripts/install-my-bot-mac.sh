@@ -1,6 +1,7 @@
 #!/bin/bash
 # My-bot one-step install for macOS: Homebrew, Node.js, GitHub CLI, Docker Desktop, python.org Python 3.12, the private
-# repository (GitHub sign-in once), the bot images, then the app. Run: bash ~/Downloads/install-my-bot-mac.sh
+# repository (GitHub sign-in once), the bot images, then the app. Run: bash -c "$(curl -fsSL <public URL of this file>)"
+# (not `curl | bash`: the prompts need the terminal as stdin). Published as a public gist: npm run installers:publish.
 # Running it again skips what is installed, updates the checkout and rebuilds.
 set -euo pipefail
 step() { printf '\n\033[36m== %s\033[0m\n' "$1"; }

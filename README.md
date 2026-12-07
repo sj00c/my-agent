@@ -12,21 +12,25 @@
 
 ## 설치 (Windows)
 
-1. GitHub에 로그인한 브라우저에서 [install-my-bot.cmd](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot.cmd)를 받아 더블클릭합니다. 보안 경고가 뜨면 **실행**(또는 **추가 정보 → 실행**)을 누릅니다.
-2. GitHub 아이디를 물으면 입력하고, 뜨는 GitHub 로그인 창에서 로그인합니다. 그다음은 알아서 Git·Node.js·Python을 설치하고 앱을 빌드해 실행합니다(몇 분).
-3. 앱이 뜨면 준비 카드의 **한 번에 준비**를 누릅니다. WSL·Docker Desktop·봇 이미지를 설치합니다(관리자 확인 한 번, 재시작 한 번, 이미지 10~30분). 재시작 뒤 My-bot을 열면 남은 준비를 이어서 합니다.
-4. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다. 이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
+PowerShell에 붙여 넣습니다.
 
-중간에 멈추면 원인을 고친 뒤 같은 파일을 다시 더블클릭합니다. 끝난 단계는 건너뜁니다.
+```powershell
+irm https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot.ps1 | iex
+```
+
+1. GitHub 아이디를 물으면 입력하고, 뜨는 GitHub 로그인 창에서 로그인합니다. 그다음은 알아서 Git·Node.js·Python을 설치하고 앱을 빌드해 실행합니다(몇 분).
+2. 앱이 뜨면 준비 카드의 **한 번에 준비**를 누릅니다. WSL·Docker Desktop·봇 이미지를 설치합니다(관리자 확인 한 번, 재시작 한 번, 이미지 10~30분). 재시작 뒤 My-bot을 열면 남은 준비를 이어서 합니다.
+3. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다. 이후 새 버전은 앱 머리글의 업데이트 버튼으로 받습니다.
+
+중간에 멈추면 원인을 고친 뒤 같은 명령을 다시 실행합니다. 끝난 단계는 건너뜁니다.
 
 ## 설치 (macOS)
 
-1. GitHub에 로그인한 브라우저에서 [install-my-bot-mac.sh](https://github.com/sj00c/my-agent/raw/main/scripts/install-my-bot-mac.sh)를 받습니다.
-2. 터미널에서 실행합니다.
+터미널에 붙여 넣습니다.
 
-   ```sh
-   bash ~/Downloads/install-my-bot-mac.sh
-   ```
+```sh
+bash -c "$(curl -fsSL https://gist.githubusercontent.com/sj00c/835f6ad6891b44e76bac91e0c668a41d/raw/install-my-bot-mac.sh)"
+```
 
-3. Mac 암호를 물으면 입력하고, GitHub 로그인은 브라우저에서 합니다. Homebrew·Node.js·Docker Desktop·Python·봇 이미지를 설치하고 앱을 빌드해 실행합니다(처음엔 20~40분). Docker Desktop이 약관을 물으면 동의합니다.
-4. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다.
+1. Mac 암호를 물으면 입력하고, GitHub 로그인은 브라우저에서 합니다. Homebrew·Node.js·Docker Desktop·Python·봇 이미지를 설치하고 앱을 빌드해 실행합니다(처음엔 20~40분). Docker Desktop이 약관을 물으면 동의합니다.
+2. Claude 또는 ChatGPT 계정으로 로그인하면 끝입니다.
