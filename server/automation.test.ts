@@ -225,7 +225,9 @@ test('a manual run of a paused cron routine deferred while offline says to run i
   await f.call('POST', `/api/routines/${routine.id}/run`, {});
   await f.until(() => f.runs(routine.id)[0]?.status === 'deferred', 'deferred');
   assert.match(f.runs(routine.id)[0]!.error!, /지금 실행으로 다시/);
-  // Saving a paused routine again does not cancel its manual run that is waiting for the network.
+});
+
+test('saving an already paused routine again does not cancel its manual run that is waiting for the network', async t => {
   const f2 = await fixture(t, { waitMs: 60_000, online: async () => false });
   const paused = await f2.routine();
   await f2.call('PATCH', `/api/routines/${paused.id}`, { enabled: false });
@@ -235,6 +237,34 @@ test('a manual run of a paused cron routine deferred while offline says to run i
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(f2.runs(paused.id)[0]!.status, 'waiting_network');
   await f2.call('DELETE', `/api/routines/${paused.id}`);
+});
+
+test('a scheduled run whose routine was paused while its turn ran is not sent again after an offline failure', async t => {
+  const f = await fixture(t, { waitMs: 1000, online: async () => true });
+  const routine = await f.routine();
+  const overdue = { ...routine, nextRunAt: new Date(Date.now() - 1000).toISOString() };
+  f.store.db.prepare('UPDATE automation_routines SET next_run_at=?, data=? WHERE id=?').run(overdue.nextRunAt, JSON.stringify(overdue), routine.id);
+  await f.until(() => f.submissions.length === 1, 'scheduled turn');
+  await f.call('PATCH', `/api/routines/${routine.id}`, { enabled: false });
+  f.emit('turn-1', { type: 'status', status: 'failed', message: SDK_OFFLINE });
+  assert.equal(f.runs(routine.id)[0]!.status, 'cancelled');
+  assert.match(f.runs(routine.id)[0]!.error!, /일시 중지돼/);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.submissions.length, 1);
+});
+
+test('a pause that lands while the network check is in flight cancels a manual retry', async t => {
+  let release: ((online: boolean) => void) | undefined, probes = 0;
+  const f = await fixture(t, { waitMs: 1000, online: () => { probes++; if (probes === 1) return Promise.resolve(true); return new Promise<boolean>(resolve => { release = resolve; }); } });
+  const routine = await f.routine();
+  await f.call('POST', `/api/routines/${routine.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'first turn');
+  f.emit('turn-1', { type: 'status', status: 'failed', message: SDK_OFFLINE });
+  await f.until(() => release !== undefined, 'retry probe in flight');
+  await f.call('PATCH', `/api/routines/${routine.id}`, { enabled: false });
+  release!(true);
+  await f.until(() => f.runs(routine.id)[0]!.status === 'cancelled', 'cancelled');
+  assert.equal(f.submissions.length, 1);
 });
 
 test('pausing the routine or deleting the bot during the retry pause stops the retry cleanly', async t => {
