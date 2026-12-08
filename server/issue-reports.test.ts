@@ -191,7 +191,9 @@ test('nothing is posted or recorded when the request, the repository or GitHub i
     if (command === 'git') return args[0] === 'remote' ? 'https://github.com/sj00c/my-agent\n' : 'abc1234\n';
     throw new Error('gh: To get started with GitHub CLI, please run: gh auth login');
   };
-  const offline = await fixture(t, { github: { run: signedOut, githubToken: async () => null } });
+  // The anonymous REST fallback reads the public issue list; the real API would make this depend on the network and rate limits.
+  const anonymous: typeof fetch = async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const offline = await fixture(t, { github: { run: signedOut, githubToken: async () => null, http: anonymous } });
   const failed = await offline.request('/api/issues', 'POST', { sessionId: offline.session.id, eventId: offline.error.id, title: 't', body: 'b' });
   assert.equal(failed.status, 502);
   assert.match((await failed.json() as { error: string }).error, /GitHub 요청에 실패했습니다: gh: To get started.*gh auth login/);
