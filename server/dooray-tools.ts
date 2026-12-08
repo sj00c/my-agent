@@ -1101,14 +1101,20 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
         const wanted = list(input.files, 'files', MAX_SAVED_ATTACHMENTS) ?? [];
         if (!wanted.length) throw new FeatureError(400, 'files에 받을 드라이브 파일 ID나 링크를 넣으세요.');
         const found: Awaited<ReturnType<typeof driveFile>>[] = [];
+        const saved: { id: string; name: string; size: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[] = [];
         for (const raw of wanted) {
-          const file = await driveFile(raw.trim(), tool.signal, 'files');
-          if (!found.some(known => known.id === file.id)) found.push(file);
+          try {
+            const file = await driveFile(raw.trim(), tool.signal, 'files');
+            if (!found.some(known => known.id === file.id)) found.push(file);
+          } catch (error) {
+            // One wrong or inaccessible ID does not cost the others; a rejected token stops the whole call.
+            if (tool.signal.aborted || !(error instanceof FeatureError) || error.status === 401) throw error;
+            saved.push({ id: raw.trim().slice(0, 200), name: '', size: 0, skipped: error.message });
+          }
         }
         requireSession(context, tool.sessionId);
         const registry = taskRegistry(context.store);
         const task = registry.taskFor(tool.sessionId, tool.turnId);
-        const saved: { id: string; name: string; size: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[] = [];
         for (const file of found) {
           const entry: (typeof saved)[number] = { id: file.id, name: file.name, size: file.size };
           if (file.size > MAX_ATTACHMENT_BYTES) { saved.push({ ...entry, skipped: `크기 제한(${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB) 초과` }); continue; }

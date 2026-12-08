@@ -835,10 +835,13 @@ test('drive files are downloaded through the file host into the request, with di
   const outgoing = await taskRegistry(f.store).resolveOutgoing(f.bot.id, out.files[0]!.path!, 1_000_000);
   assert.equal(outgoing.source, '받은 원본(두레이 드라이브 9000000000000000777)', 'a downloaded file is a received original');
 
-  const folder = await f.call('dooray_drive_download', { files: ['9100000000000000001'] });
-  assert.equal(folder.isError, true);
-  assert.match(folder.text, /파일이 아닙니다: 자문의견서.*dooray_drive_files/, 'a folder ID is refused with a pointer to the listing tool');
-  assert.equal((await f.call('dooray_drive_download', { files: ['../x'] })).isError, true);
+  const mixed = await f.call('dooray_drive_download', { files: ['9100000000000000001', '../x', '9100000000000000099', '9100000000000000002'] });
+  assert.equal(mixed.isError, false, mixed.text);
+  const mixedOut = JSON.parse(mixed.text) as { files: { id: string; path?: string; skipped?: string }[] };
+  assert.match(mixedOut.files[0]!.skipped!, /파일이 아닙니다: 자문의견서.*dooray_drive_files/, 'a folder ID is refused with a pointer to the listing tool');
+  assert.match(mixedOut.files[1]!.skipped!, /파일 ID나 파일 링크/, 'not an ID');
+  assert.match(mixedOut.files[2]!.skipped!, /찾을 수 없습니다/, 'an unknown ID');
+  assert.ok(mixedOut.files[3]!.path, 'one bad ID does not cost the others');
 
   f.dooray.driveItems['9100000000000000005'] = { id: '9100000000000000005', driveId: '9000000000000000777', name: '큰파일.zip', type: 'file', size: 30 * 1024 * 1024 };
   const big = JSON.parse((await f.call('dooray_drive_download', { files: ['9100000000000000005'] })).text) as { files: { path?: string; skipped?: string }[] };
