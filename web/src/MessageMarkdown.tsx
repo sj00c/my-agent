@@ -101,6 +101,13 @@ export interface MessageMarkdownProps {
 
 function RemoteImage({ src, alt, t }: { src: string; alt?: string; t: Translate }) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  // The address can carry data the bot was tricked into leaking, so nothing is requested until the user clicks.
+  if (!loaded) {
+    let host = src;
+    try { host = new URL(src).host; } catch { /* shown as written */ }
+    return <button type="button" className="remote-image-load" title={alt || undefined} onClick={() => setLoaded(true)}>{t(`이미지 불러오기 · ${host}`, `Load image · ${host}`)}</button>;
+  }
   if (failed) return <a href={src} target="_blank" rel="noopener noreferrer">{alt || t('외부 이미지 열기', 'Open external image')}</a>;
   return <a className="remote-image" href={src} target="_blank" rel="noopener noreferrer" title={alt || src}>
     <img src={`/api/image-proxy?url=${encodeURIComponent(src)}`} alt={alt || ''} loading="lazy" onError={() => setFailed(true)} />
@@ -123,7 +130,7 @@ export default memo(function MessageMarkdown({ text, sessionId, onArtifact, stre
         const image = <img src={artifactContentUrl(sessionId, local)} alt={alt || local} loading="lazy" />;
         return onArtifact ? <button type="button" className="artifact-image" onClick={() => onArtifact(local)}>{image}</button> : image;
       }
-      // Remote images load only through the local proxy: no third-party cookies/referrer, raster images only.
+      // Remote images load only after a click, through the local proxy: no third-party cookies/referrer, raster images only.
       return typeof src === 'string' && /^https?:\/\//i.test(src) ? <RemoteImage src={src} alt={alt} t={t} /> : <span>{alt}</span>;
     },
     pre: ({ node, children }) => {

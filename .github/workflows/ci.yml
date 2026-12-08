@@ -9,6 +9,10 @@ on:
     branches: [dev, main]
   workflow_dispatch:
 
+# Read-only token: dependency code runs in npm ci/test, and the updater trusts green check runs on main.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -22,6 +26,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24

@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { guardedLookup, isPublicAddress, USER_AGENT } from './chat-images.js';
-import { FeatureError, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
+import { FeatureError, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
+import type { EventPayload } from '../shared/types.js';
 import { cleanExternal } from './web-search/utils.js';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -824,16 +825,19 @@ async function webFetch(input: Record<string, unknown>, options: SourceCheckOpti
   ].join('\n'));
 }
 
-async function verifySources(input: Record<string, unknown>, options: SourceCheckOptions): Promise<ToolResult> {
-  const raw = input.sources;
+function sourcesInput(raw: unknown): SourceInput[] {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_SOURCES) throw new FeatureError(400, `sources must be an array of 1–${MAX_SOURCES} items.`);
-  const sources: SourceInput[] = raw.map((item, index) => {
+  return raw.map((item, index) => {
     if (!item || typeof item !== 'object') throw new FeatureError(400, `sources[${index}] must be an object.`);
     const record = item as Record<string, unknown>;
     const quote = optionalText(record.quote, `sources[${index}].quote`, MAX_QUOTE);
     const title = optionalText(record.title, `sources[${index}].title`, MAX_TITLE);
     return { url: urlInput(record.url, `sources[${index}].url`), ...(quote ? { quote } : {}), ...(title ? { title } : {}) };
   });
+}
+
+async function verifySources(input: Record<string, unknown>, options: SourceCheckOptions): Promise<ToolResult> {
+  const sources = sourcesInput(input.sources);
   // The same URL cited for several quotes is fetched once.
   const pages = new Map<string, Promise<Outcome>>();
   const results = await mapLimit(sources, CONCURRENCY, async source => {
@@ -853,12 +857,42 @@ async function verifySources(input: Record<string, unknown>, options: SourceChec
   ].join('\n'));
 }
 
+// A fetched URL is data the model sends out: a prompt-injected turn could put stolen text in it. So a call needs approval
+// unless every URL already appeared this turn where the model cannot have forged it: the user's own message or a search result.
+const SEARCH_TOOL = /(?:^|__|\/)(?:web_search|deep_search)$/;
+const TRUSTED_MESSAGE_SOURCES = new Set<string | undefined>([undefined, 'user', 'voice', 'routine']);
+
+function normalizedUrl(value: string): string | undefined {
+  try { const url = new URL(value); url.hash = ''; return url.href; } catch { return undefined; }
+}
+function addUrls(into: Set<string>, text: string): void {
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"'`)\]}]+/gi)) {
+    const url = normalizedUrl(match[0].replace(/[.,;:!?]+$/, ''));
+    if (url) into.add(url);
+  }
+}
+/** URLs in this turn's user message (typed by the user, not a received mail or another bot) and in its search tool results. */
+function trustedUrls(context: FeatureContext, call: ToolContext): Set<string> {
+  const urls = new Set<string>();
+  const rows = context.store.db.prepare('SELECT payload FROM events WHERE session_id=? AND turn_id=? ORDER BY id').all(call.sessionId, call.turnId) as unknown as { payload: string }[];
+  for (const row of rows) {
+    const event = JSON.parse(row.payload) as EventPayload;
+    if (event.type === 'user' && TRUSTED_MESSAGE_SOURCES.has(event.source)) addUrls(urls, event.text);
+    else if (event.type === 'tool' && event.status === 'completed' && event.output && SEARCH_TOOL.test(event.name)) addUrls(urls, event.output);
+  }
+  return urls;
+}
+function callRisk(context: FeatureContext, call: ToolContext, urls: string[]): 'read' | 'external' {
+  const trusted = trustedUrls(context, call);
+  return urls.every(url => { const normalized = normalizedUrl(url); return normalized !== undefined && trusted.has(normalized); }) ? 'read' : 'external';
+}
+
 export function installSourceCheck(context: FeatureContext, options: Pick<SourceCheckOptions, 'allowAddress'> = {}): FeatureService {
   const tools: LocalTool[] = [
     {
       name: 'web_fetch',
       title: 'Read web page',
-      risk: 'read',
+      risk: 'external',
       description: 'Read the text of a public web page or PDF (e.g. one found with web_search) so you can quote and cite it accurately. '
         + 'Returns the final URL after redirects, HTTP status, title, site name, publication date, source tier (정부·공공기관, 학술·연구, 주요 언론, 블로그… ) and a slice of the readable text; page through long documents with offset. '
         + 'Public internet addresses only; no logins or cookies — for logged-in, interactive or JavaScript-only pages use browser_navigate + browser_read. '
@@ -870,12 +904,13 @@ export function installSourceCheck(context: FeatureContext, options: Pick<Source
           maxChars: { type: 'integer', minimum: 200, maximum: 20_000, description: 'Characters to return (default 8000, max 20000).' },
         },
       },
+      prepare: (input, call) => ({ input, risk: callRisk(context, call, [urlInput(input.url, 'url')]) }),
       execute: (input, call) => webFetch(input, { ...options, signal: call.signal }),
     },
     {
       name: 'verify_sources',
       title: 'Verify sources',
-      risk: 'read',
+      risk: 'external',
       description: 'Check that references really exist before you cite them: fetches each URL and reports a verdict — verified (page reachable and, when given, the quote is on the page and the title matches), '
         + 'quote_not_found, title_mismatch, not_found (404/410 or a "page not found" page), blocked (403/429/paywall/JavaScript-only: exists but unreadable) or unreachable — plus the final URL, real page title, site, publication date, source tier and an evidence excerpt around the quote. '
         + 'Run this on EVERY reference before putting it in an answer or report, passing the exact quote you attribute to it. Cite ONLY "verified" sources; a "blocked" source may be cited only after confirming the quote with browser_navigate + browser_read; '
@@ -893,6 +928,7 @@ export function installSourceCheck(context: FeatureContext, options: Pick<Source
           },
         },
       },
+      prepare: (input, call) => ({ input, risk: callRisk(context, call, sourcesInput(input.sources).map(source => source.url)) }),
       execute: (input, call) => verifySources(input, { ...options, signal: call.signal }),
     },
   ];

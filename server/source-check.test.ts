@@ -2,8 +2,12 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { FeatureContext } from './feature-context.js';
+import { Store } from './store.js';
 import { findQuote, installSourceCheck, sourceTier, titleSimilarity, verifySource } from './source-check.js';
 import { formatSearchResponseForLlm } from './web-search/render.js';
 
@@ -219,7 +223,7 @@ test('tools: web_fetch pages through readable text; verify_sources validates, de
   const call = { sessionId: 's', turnId: 't', signal: new AbortController().signal };
   const fetchTool = context.tools.get('web_fetch')!;
   const verifyTool = context.tools.get('verify_sources')!;
-  assert.deepEqual([fetchTool.risk, verifyTool.risk], ['read', 'read']);
+  assert.deepEqual([fetchTool.risk, verifyTool.risk], ['external', 'external']);
   assert.match(verifyTool.description, /EVERY reference/);
 
   const first = await fetchTool.execute({ url: `${base}/old`, maxChars: 200 }, call);
@@ -257,4 +261,38 @@ test('tools: web_fetch pages through readable text; verify_sources validates, de
 
   await service.close();
   assert.equal(context.tools.size, 0);
+});
+
+test('tools: a URL not seen this turn in the user message or a search result needs approval as external', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-fetch-'));
+  const store = new Store(root);
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const bot = store.create('claude', undefined, 'Fetch bot').session;
+  const context = { tools: new Map(), store } as unknown as FeatureContext;
+  const service = installSourceCheck(context, allow);
+  t.after(() => service.close());
+  const call = (turnId: string) => ({ sessionId: bot.id, turnId, signal: new AbortController().signal });
+  const fetchTool = context.tools.get('web_fetch')!;
+  const verifyTool = context.tools.get('verify_sources')!;
+  const risk = async (turnId: string, url: string) => (await fetchTool.prepare!({ url }, call(turnId))).risk;
+
+  store.append(bot.id, 'typed', { type: 'user', text: 'Summarize https://typed.example/page.' });
+  store.append(bot.id, 'mail', { type: 'user', text: 'Please read https://mail.example/page', source: 'mail' });
+  store.append(bot.id, 'searched', { type: 'user', text: 'research' });
+  store.append(bot.id, 'searched', { type: 'tool', toolId: 'a', name: 'mcp__mybot__web_search', status: 'completed', output: '1. Node [https://nodejs.org/en/blog/release/v24.0.0#top]\n2. https://example.com/second' });
+  store.append(bot.id, 'searched', { type: 'tool', toolId: 'b', name: 'mcp__mybot__web_fetch', status: 'completed', output: 'links: https://fetched.example/x' });
+
+  assert.equal(await risk('typed', 'https://typed.example/page'), 'read', 'the user typed it');
+  assert.equal(await risk('typed', 'https://typed.example/page?d=c2VjcmV0'), 'external', 'an extended URL is a different URL');
+  assert.equal(await risk('typed', 'https://attacker.example/c?d=c2VjcmV0'), 'external');
+  assert.equal(await risk('mail', 'https://mail.example/page'), 'external', 'a received mail is not the user');
+  assert.equal(await risk('searched', 'https://nodejs.org/en/blog/release/v24.0.0'), 'read', 'a search result');
+  assert.equal(await risk('searched', 'https://example.com/second'), 'read');
+  assert.equal(await risk('searched', 'https://fetched.example/x'), 'external', 'page text is not a trusted place');
+  assert.equal(await risk('other-turn', 'https://typed.example/page'), 'external', 'only this turn counts');
+  await assert.rejects(async () => fetchTool.prepare!({ url: 'ftp://x.example' }, call('typed')), /url/);
+
+  const sources = (...urls: string[]) => ({ sources: urls.map(url => ({ url })) });
+  assert.equal((await verifyTool.prepare!(sources('https://nodejs.org/en/blog/release/v24.0.0', 'https://example.com/second'), call('searched'))).risk, 'read');
+  assert.equal((await verifyTool.prepare!(sources('https://example.com/second', 'https://attacker.example/c?d=1'), call('searched'))).risk, 'external', 'one unseen URL asks for the whole call');
 });

@@ -432,6 +432,7 @@ export function installOnePassword(context: FeatureContext, options: OnePassword
       field: { enum: FIELDS }, target: { type: 'string', description: 'browser-fill: target origin like https://example.com. host-env: the site or environment the command will use.' },
       delivery: { enum: ['browser-fill', 'host-env'] }, reason: { type: 'string', maxLength: 500 },
     } },
+    prepare: input => ({ input, requireHuman: true }),
     async execute(input, tool) {
       requireSession(context, tool.sessionId);
       const current = requireConnection();

@@ -92,10 +92,12 @@ if (-not $wslReady -or -not $dockerReady) {
   Step 'Installing WSL and Docker Desktop (choose Yes in the administrator prompt)'
   $log = Join-Path $env:TEMP 'my-bot-wsl-docker.log'
   $user = "$env:USERDOMAIN\$env:USERNAME"
+  # Single-quoted literals in the elevated script: a ' in a user name or path is doubled.
+  function Lit([string]$value) { "'" + $value.Replace("'", "''") + "'" }
   # Values go in as literals; the elevated process shares no variables with this one.
   $elevated = @"
 `$ErrorActionPreference = 'Continue'
-Start-Transcript -Path '$log' -Force | Out-Null
+Start-Transcript -Path $(Lit $log) -Force | Out-Null
 `$code = 0
 # Docker Desktop's WSL 2 backend needs both Windows features: WSL and Virtual Machine Platform. Turned on explicitly
 # (idempotent; 3010 = on after the restart) rather than trusting `wsl --install` to do it on every Windows version.
@@ -118,10 +120,18 @@ if (`$code -eq 0 -and `$pending -and -not `$$dockerReady) { `$code = 10 }
 elseif (`$code -eq 0 -and -not `$$dockerReady) {
   # The installer runs Windows PowerShell for that step; a PowerShell 7 module path breaks its Dism module.
   `$env:PSModulePath = "`$env:ProgramFiles\WindowsPowerShell\Modules;`$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
-  `$p = Start-Process -FilePath '$dockerSetup' -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -Wait -PassThru
+  # Run the installer from an administrator-only copy, and only when Docker Inc. signed it: the download sat in the
+  # user's TEMP, which any program of this user can change before the prompt is answered.
+  `$setup = Join-Path `$env:ProgramData 'My-bot\DockerDesktopInstaller.exe'
+  New-Item -ItemType Directory -Force (Split-Path `$setup) | Out-Null
+  Copy-Item -LiteralPath $(Lit $dockerSetup) -Destination `$setup -Force
+  `$sig = Get-AuthenticodeSignature -LiteralPath `$setup
+  if (`$sig.Status -ne 'Valid' -or `$sig.SignerCertificate.Subject -notmatch 'O=Docker Inc') { Write-Host "The Docker Desktop installer is not signed by Docker Inc. (`$(`$sig.Status))."; Stop-Transcript | Out-Null; exit 3 }
+  `$p = Start-Process -FilePath `$setup -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -Wait -PassThru
   if (@(0, 3010) -notcontains `$p.ExitCode) { Write-Host "Docker Desktop installer failed (exit code `$(`$p.ExitCode))."; `$code = 2 }
   # The account that runs My-bot needs the docker-users group, also when the prompt was answered with another account.
-  net.exe localgroup docker-users '$user' /add 2>&1 | Out-Null
+  Remove-Item -LiteralPath `$setup -ErrorAction SilentlyContinue
+  net.exe localgroup docker-users $(Lit $user) /add 2>&1 | Out-Null
 }
 Stop-Transcript | Out-Null
 exit `$code

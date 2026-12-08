@@ -7,9 +7,11 @@ import { constants, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { randomBytes } from 'node:crypto';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
 import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
+import { API_COOKIE, PROOF_PATH, equalSecret, proofFor } from '../server/api-secret.js';
 import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
@@ -35,11 +37,11 @@ const sourceDirectory = standalone ? readSourceCheckout() : root;
 const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
 const origin = 'http://127.0.0.1:4318';
 /**
- * The desktop panel loads the same server under its other loopback name: Chromium keeps page zoom per host, so ⌘/Ctrl +/−
- * in the main window does not also enlarge the fixed-size panel. The server accepts both hosts as same-origin.
+ * The quick panel loads the same origin in its own session partition: Chromium keeps page zoom per host and session, so
+ * ⌘/Ctrl +/− in the main window does not also enlarge the fixed-size panel. Both windows must use the exact host the
+ * server binds (127.0.0.1): a listener another user runs on [::1] or under the name `localhost` could otherwise interpose.
  */
-const panelOrigin = 'http://localhost:4318';
-const originOf = (panel: boolean) => panel ? panelOrigin : origin;
+const panelPartition = 'persist:panel';
 const stateDirectory = path.join(dataRoot, 'desktop');
 const stateFile = path.join(stateDirectory, 'state.json');
 // What the Windows update helper did (desktop/windows-update.ts).
@@ -61,6 +63,8 @@ let mainWindow: BrowserWindow | null = null;
 let panelWindow: BrowserWindow | null = null;
 let ownedServer: ChildProcess | null = null;
 let serverFailure = '';
+/** The server's access key, set once proveServer has verified the server on port 4318 holds it. */
+let apiSecret: string | undefined;
 let serverOutput = '';
 let quitting = false;
 let initialized = false;
@@ -211,7 +215,7 @@ function applyStandby(): void {
 }
 
 async function refreshPreferences(): Promise<void> {
-  const response = await fetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/preferences`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   if (!response.ok) throw new Error('Could not load desktop preferences.');
   preferences = { ...defaultPreferences, ...await response.json() as Preferences };
   nativeTheme.themeSource = preferences.theme;
@@ -286,7 +290,7 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
   await persistState();
   if (mainWindow?.isFocused() || panelWindow?.isFocused() || !preferences.notifications.enabled || !preferences.notifications[kind] || !Notification.isSupported()) return;
   const query = kind === 'completed' && turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
-  const response = await fetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}${query}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}${query}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   const setting = response.ok ? await response.json() as { enabled?: boolean; mail?: { title: string; deadline: string | null } | null } : undefined;
   if (!setting?.enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
   const ko = preferences.locale === 'ko';
@@ -300,7 +304,7 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
 let notifiedUpdate = '';
 /** One notification per pushed dev commit whose CI passed and that this checkout can fast-forward to. */
 async function notifyUpdate(): Promise<void> {
-  const response = await fetch(`${origin}/api/preferences/update/status`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/preferences/update/status`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) return;
   const status = await response.json() as LocalUpdateStatus;
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
@@ -315,7 +319,7 @@ const awayFromMain = () => !mainWindow?.isFocused() && preferences.notifications
 let notifiedSetup = '';
 /** One notification per finished setup run (`setup-run` feature event): it can take half an hour, or end in "restart this PC". */
 async function notifySetup(): Promise<void> {
-  const response = await fetch(`${origin}/api/setup/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/setup/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   if (!response.ok) return;
   const notice = setupNotification(await response.json() as SetupStatus);
   if (!notice || notice.key === notifiedSetup) return;
@@ -326,7 +330,7 @@ async function notifySetup(): Promise<void> {
 const logins = new Map<string, OAuthStatus>();
 /** A Claude/Codex sign-in ends in the browser, so say so when it connects or fails (`auth` feature event). */
 async function notifyLogin(): Promise<void> {
-  const response = await fetch(`${origin}/api/auth`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/auth`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) return;
   for (const status of (await response.json() as { providers: OAuthStatus[] }).providers) {
     const notice = loginNotification(logins.get(status.provider), status);
@@ -338,7 +342,7 @@ async function notifyLogin(): Promise<void> {
 async function consumeActivity(): Promise<void> {
   while (!activityController.signal.aborted) {
     try {
-      const response = await fetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
+      const response = await serverFetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
       if (!response.ok || !response.body) throw new Error('Activity stream unavailable.');
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -410,7 +414,7 @@ async function restartForUpdate(): Promise<void> {
   const moved: { from: string; to: string }[] = [];
   let staging: string | undefined;
   try {
-    const response = await fetch(`${origin}/api/preferences/update/restart-lock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: '{}', signal: AbortSignal.timeout(10000), redirect: 'error' });
+    const response = await serverFetch(`${origin}/api/preferences/update/restart-lock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: '{}', signal: AbortSignal.timeout(10000), redirect: 'error' });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Cannot restart while tasks are active.');
     staging = await realpath(body.stagedDirectory);
@@ -516,8 +520,8 @@ async function refreshTray(): Promise<void> {
   let bots: TrayBot[] = [];
   try {
     // Bot profiles carry pinned/hidden flags; fall back to plain sessions when the product service is absent.
-    const response = await fetch(`${origin}/api/product/bots`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
-    const fallback = response.ok ? null : await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const response = await serverFetch(`${origin}/api/product/bots`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const fallback = response.ok ? null : await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
     const body: unknown = await (fallback || response).json();
     const list: unknown = body && typeof body === 'object' ? ('bots' in body ? body.bots : 'sessions' in body ? body.sessions : null) : null;
     if (Array.isArray(list)) {
@@ -540,7 +544,7 @@ async function refreshTray(): Promise<void> {
 
 async function relaunch(): Promise<void> {
   if (updateRestarting) throw new Error('An update restart is already in progress.');
-  const response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   const body: unknown = response.ok ? await response.json() : null;
   const sessions: unknown = body && typeof body === 'object' && 'sessions' in body ? body.sessions : null;
   if (!Array.isArray(sessions)) throw new Error('Could not confirm that no task is running.');
@@ -609,6 +613,12 @@ async function drainDeepLinks(): Promise<void> {
   } finally { drainingLinks = false; }
 }
 
+/** An absolute path on this computer: no `\\host\share`, `//host`, `\\?\UNC` form, and on Windows only a drive-letter root. */
+function isLocalPath(file: string): boolean {
+  if (/^[\\/]{2}/.test(file)) return false;
+  return process.platform !== 'win32' || /^[a-zA-Z]:[\\/]/.test(file);
+}
+
 /** Opens a mybot:// link. Links only navigate or stage content for explicit confirmation; they never send or execute anything. */
 async function openDeepLink(value: string): Promise<void> {
   const ko = preferences.locale === 'ko';
@@ -625,8 +635,11 @@ async function openDeepLink(value: string): Promise<void> {
   if (url.hostname === 'template-import' && (url.pathname === '' || url.pathname === '/')) {
     const file = url.searchParams.get('file');
     if (!file || [...url.searchParams.keys()].some(key => key !== 'file') || !path.isAbsolute(file)) throw new Error(ko ? '템플릿 링크에는 절대 경로 file 매개변수 하나만 필요합니다.' : 'A template link needs exactly one absolute file parameter.');
+    // Checked before any filesystem call: touching a UNC path makes Windows authenticate to that host (NTLM).
+    if (!isLocalPath(file)) throw new Error(ko ? '네트워크 경로의 템플릿은 가져올 수 없습니다. 이 컴퓨터의 로컬 드라이브에 있는 파일을 사용하세요.' : 'Templates on network paths cannot be imported. Use a file on a local drive of this computer.');
+    if (path.extname(file).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
     const resolved = await realpath(file);
-    if (path.extname(resolved).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
+    if (!isLocalPath(resolved) || path.extname(resolved).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
     const handle = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW);
     let bytes: Buffer;
     try {
@@ -636,7 +649,7 @@ async function openDeepLink(value: string): Promise<void> {
     } finally { await handle.close(); }
     if (bytes.length > templateLimit) throw new Error(ko ? '템플릿은 64 MiB 이하여야 합니다.' : 'Templates must be at most 64 MiB.');
     // Staged only: the main window's import confirmation decides whether anything is added or created.
-    const response = await fetch(`${origin}/api/product/templates/staged`, {
+    const response = await serverFetch(`${origin}/api/product/templates/staged`, {
       method: 'POST', body: new Uint8Array(bytes), signal: AbortSignal.timeout(30000), redirect: 'error',
       headers: { 'Content-Type': 'application/octet-stream', Origin: origin, 'X-Template-Name': encodeURIComponent(path.basename(resolved)) },
     });
@@ -675,7 +688,7 @@ function persistState(): Promise<void> {
 
 async function validateSession(value: unknown): Promise<string> {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new Error('Invalid session ID.');
-  const response = await fetch(`${origin}/api/sessions/${encodeURIComponent(value)}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  const response = await serverFetch(`${origin}/api/sessions/${encodeURIComponent(value)}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) throw new Error('This session no longer exists. Open My-bot and choose another bot.');
   const body = await response.json();
   if (body?.session?.id !== value || !['claude', 'codex'].includes(body.session.provider) || !Array.isArray(body.events)) {
@@ -691,9 +704,48 @@ async function validateSession(value: unknown): Promise<string> {
  */
 const SERVER_REPLY_MS = 15_000;
 
+/**
+ * The access key lives in `<data folder>/api-secret` (0600), written by the server. Before any cookie is sent, whatever
+ * answers on the port must prove it holds that key (HMAC of a fresh nonce), so a server another user started on the
+ * port is never trusted or handed the key. False while nothing is listening yet; throws for anything that answers
+ * without the proof.
+ */
+async function proveServer(): Promise<boolean> {
+  const secret = (await readFile(path.join(dataRoot, 'api-secret'), 'utf8').catch(() => '')).trim();
+  const nonce = randomBytes(16).toString('hex');
+  let response: Response;
+  try {
+    response = await fetch(`${origin}${PROOF_PATH}?nonce=${nonce}`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
+    if ((error as Error).name === 'TimeoutError') return false;
+    throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+  }
+  const body = response.ok ? await response.json().catch(() => null) as { proof?: unknown } | null : null;
+  if (!/^[0-9a-f]{64}$/.test(secret) || typeof body?.proof !== 'string' || !equalSecret(proofFor(secret, nonce), body.proof)) {
+    throw new Error(`Port 4318 is used by a server that does not hold this app's access key (an older My-bot server, one started by another user, or another program). Stop it and open My-bot again. Data folder: ${dataRoot}.`);
+  }
+  if (apiSecret !== secret) {
+    apiSecret = secret;
+    for (const target of [session.defaultSession, session.fromPartition(panelPartition)]) {
+      await target.cookies.set({ url: origin, name: API_COOKIE, value: secret, httpOnly: true, sameSite: 'strict' });
+    }
+  }
+  return true;
+}
+
+/** Fetches this app's server with the access key; only called once proveServer has confirmed the server holds it. */
+function serverFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  if (!apiSecret) throw new Error('The My-bot server has not been verified yet.');
+  const headers = new Headers(init.headers);
+  headers.set('Cookie', `${API_COOKIE}=${apiSecret}`);
+  return fetch(url, { ...init, headers });
+}
+
 /** `GET /api/storage/status` as a My-bot server answers it (it carries `dataRoot`); undefined for anything else. */
 async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) | undefined> {
-  const response = await fetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' }).catch(() => undefined);
+  const response = await serverFetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' }).catch(() => undefined);
   const body = response?.ok ? await response.json().catch(() => null) as (StartupStatus & { dataRoot?: unknown }) | null : null;
   return body && typeof body.dataRoot === 'string' ? body as StartupStatus & { dataRoot: string } : undefined;
 }
@@ -703,9 +755,10 @@ async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) |
  * but still serves /api/storage/status: that is "not ready yet" and carries its progress, never an occupied port.
  */
 async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }> {
+  if (!await proveServer()) return { ready: false };
   let response: Response;
   try {
-    response = await fetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+    response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
     const cause = error instanceof Error ? error.cause : undefined;
     if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return { ready: false };
@@ -720,7 +773,7 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
   if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
   let healthResponse: Response;
   try {
-    healthResponse = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+    healthResponse = await serverFetch(`${origin}/api/health`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
     // /api/sessions already answered as My-bot; while Docker Desktop starts, health can take longer (measured 10–15 s).
     if ((error as Error).name === 'TimeoutError') return { ready: true };
@@ -780,7 +833,7 @@ async function ensureServer(): Promise<void> {
   if (await serverReady()) { await assertSameDataRoot(); return; }
   await access(path.join(root, 'dist', 'server.js'));
   await prepareCabinet();
-  const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
+  const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', MYBOT_DESKTOP: '1', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
   for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
   if (legacyDataRoot) environment.MYBOT_LEGACY_DATA_DIR = legacyDataRoot;
   // The OS certificate store, which git and the packaging step already use: on a network that inspects TLS the server's
@@ -831,7 +884,7 @@ async function ensureServer(): Promise<void> {
 }
 
 function secureWindow(window: BrowserWindow, panel: boolean): void {
-  const allowedURL = new URL(panel ? '/?desktop=panel' : '/', originOf(panel)).href;
+  const allowedURL = new URL(panel ? '/?desktop=panel' : '/', origin).href;
   window.webContents.setWindowOpenHandler(({ url }) => {
     void openExternal(url);
     return { action: 'deny' };
@@ -844,7 +897,7 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
     // Subframes may only load sandboxed artifact previews served (with their own CSP) by this server.
     try {
       const url = new URL(event.url);
-      if (url.origin === originOf(panel) && /^\/api\/artifacts\/[^/]+\/(content|visual)$/.test(url.pathname)) return;
+      if (url.origin === origin && /^\/api\/artifacts\/[^/]+\/(content|visual)$/.test(url.pathname)) return;
     } catch { /* Unparseable URLs are blocked below. */ }
     event.preventDefault();
   });
@@ -869,7 +922,7 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
   });
   const trusted = (contents: Electron.WebContents | null, requestingOrigin: string): boolean => {
     if (!contents || (contents !== mainWindow?.webContents && contents !== panelWindow?.webContents)) return false;
-    const expected = originOf(contents === panelWindow?.webContents);
+    const expected = origin;
     try { return new URL(requestingOrigin).origin === expected && new URL(contents.getURL()).origin === expected; } catch { return false; }
   };
   // Copy buttons (device login codes, code blocks, messages) write through navigator.clipboard, which Electron asks
@@ -1090,7 +1143,7 @@ async function mountSession(value: unknown): Promise<void> {
       frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false,
       maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, show: false,
       backgroundColor: '#00000000',
-      webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
+      webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false, partition: panelPartition },
     });
     const window = panelWindow;
     secureWindow(window, true);
@@ -1111,7 +1164,7 @@ async function mountSession(value: unknown): Promise<void> {
       }
     });
     layoutPanel();
-    try { await window.loadURL(`${panelOrigin}/?desktop=panel`); }
+    try { await window.loadURL(`${origin}/?desktop=panel`); }
     catch (error) { unmountSession(); throw error; }
   } else {
     panelWindow.setIgnoreMouseEvents(!panelInteractive, { forward: true });
@@ -1181,7 +1234,7 @@ async function openCabinet(request: CabinetOpenRequest): Promise<void> {
   if (!['open-hancom', 'reveal', 'open-folder'].includes(action)) throw new Error('Unknown cabinet action.');
   const id = fileId ?? taskId;
   if (typeof id !== 'string' || !cabinetId.test(id) || (fileId && taskId)) throw new Error('Choose one cabinet item.');
-  const response = await fetch(`${origin}/api/cabinet/${fileId ? 'files' : 'tasks'}/${id}/location`);
+  const response = await serverFetch(`${origin}/api/cabinet/${fileId ? 'files' : 'tasks'}/${id}/location`);
   if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error || '서류함 항목을 찾을 수 없습니다.');
   const location = await response.json() as { path?: string; folder: string };
   const root = await realpath(cabinetRoot);
@@ -1213,7 +1266,7 @@ function authorize(event: IpcMainInvokeEvent | IpcMainEvent, capability: 'both' 
   if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) throw new Error('Desktop IPC is only available to its trusted main frame.');
   const role = window === mainWindow ? 'main' : 'panel';
   const url = new URL(event.senderFrame.url);
-  if (url.origin !== originOf(role === 'panel') || url.pathname !== '/' || url.hash || url.search !== (role === 'panel' ? '?desktop=panel' : '')) throw new Error('Untrusted desktop origin.');
+  if (url.origin !== origin || url.pathname !== '/' || url.hash || url.search !== (role === 'panel' ? '?desktop=panel' : '')) throw new Error('Untrusted desktop origin.');
   if (capability !== 'both' && role !== capability) throw new Error('This desktop capability is not available in this window.');
   return role;
 }
