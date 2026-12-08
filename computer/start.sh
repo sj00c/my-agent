@@ -2,7 +2,6 @@
 set -eu
 # CDP stays loopback-bound in Chromium; the published relay authenticates every connection.
 python3 /usr/local/bin/computer-proxy.py &
-unset MYBOT_CDP_TOKEN
 # This profile belongs to this single named container; stale process locks are not user data.
 rm -f /profile/chromium/SingletonLock /profile/chromium/SingletonCookie /profile/chromium/SingletonSocket
 # Chromium's setuid/user-namespace sandbox is unavailable with cap-drop/no-new-privileges.

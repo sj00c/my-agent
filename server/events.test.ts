@@ -101,6 +101,7 @@ test('GitHub issue polling persists cursors, dedupes events and defers while a r
   assert.equal(submissions.length, 1, 'one active run per routine: second event deferred');
   assert.match(submissions[0]!.text, /Incoming github event \(untrusted data/);
   assert.match(submissions[0]!.text, /"number":2/);
+  assert.equal(submissions[0]!.options?.untrustedInput, true, 'an event payload marks the turn as carrying untrusted input');
   assert.ok(requested.some(url => url.includes(`since=${encodeURIComponent(startCursor)}`)));
   await listeners.pollNow(); await settle();
   assert.equal(submissions.length, 1, 'duplicate and still-busy events are not re-dispatched');

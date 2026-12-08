@@ -874,10 +874,12 @@ function addUrls(into: Set<string>, text: string): void {
 /** URLs in this turn's user message (typed by the user, not a received mail or another bot) and in its search tool results. */
 function trustedUrls(context: FeatureContext, call: ToolContext): Set<string> {
   const urls = new Set<string>();
+  // An event/webhook routine's prompt embeds an outside payload in the same message, so none of its text is trusted.
+  const untrustedPrompt = context.submission(call.turnId)?.untrustedInput === true;
   const rows = context.store.db.prepare('SELECT payload FROM events WHERE session_id=? AND turn_id=? ORDER BY id').all(call.sessionId, call.turnId) as unknown as { payload: string }[];
   for (const row of rows) {
     const event = JSON.parse(row.payload) as EventPayload;
-    if (event.type === 'user' && TRUSTED_MESSAGE_SOURCES.has(event.source)) addUrls(urls, event.text);
+    if (event.type === 'user' && !untrustedPrompt && TRUSTED_MESSAGE_SOURCES.has(event.source)) addUrls(urls, event.text);
     else if (event.type === 'tool' && event.status === 'completed' && event.output && SEARCH_TOOL.test(event.name)) addUrls(urls, event.output);
   }
   return urls;

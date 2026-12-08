@@ -1,10 +1,11 @@
 import asyncio
 import hmac
-import os
 
 # The only published CDP listener requires a per-session server-held capability.
 # No request headers, page URLs, browser messages, or credentials are logged.
-SECRET = os.environ.pop("MYBOT_CDP_TOKEN")
+# The token is a read-only bind-mounted file, not an environment variable, so `docker inspect` never shows it.
+with open("/run/secrets/cdp-token", "rb") as secret_file:
+    SECRET = secret_file.read().strip().decode()
 
 
 async def relay(reader, writer):

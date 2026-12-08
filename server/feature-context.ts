@@ -74,6 +74,8 @@ export interface SubmitOptions {
   label?: string;
   /** Routine runs: a reply of exactly QUIET_REPLY ends the turn quietly (hidden in the chat, no notification). */
   quietable?: boolean;
+  /** The prompt carries data from outside (a routine's event or webhook payload): its text is no trusted URL source, and outbound calls always need a human decision. */
+  untrustedInput?: boolean;
   mode?: 'queue' | 'interrupt';
   handoffDepth?: number;
 }

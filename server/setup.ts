@@ -70,6 +70,14 @@ export const WINGET_DOCKER_ARGS = ['install', '-e', '--id', 'Docker.DockerDeskto
 const WINGET_INSTALLED = new Set([0, 0x8A15002B, 0x8A150061, 0x8A150109]);
 const DEFAULT_IMAGES: Record<ImageKind, string> = { runner: 'agent-desk-runner:local', computer: 'agent-desk-computer:local' };
 const IMAGE_NAMES: Record<ImageKind, string> = { runner: '봇 실행', computer: '컴퓨터 사용' };
+/**
+ * Contract version between this server and its Docker images. Must equal the `LABEL my-bot.image-version` of
+ * runner/Dockerfile and computer/Dockerfile; bump both whenever the server/image contract or the image contents change.
+ * An image with another (or no) label is outdated: setup offers the rebuild and /api/health reports imageReady false.
+ */
+export const IMAGE_VERSION: Record<ImageKind, string> = { runner: '2', computer: '2' };
+export const IMAGE_VERSION_LABEL = 'my-bot.image-version';
+export const IMAGE_VERSION_FORMAT = `{{index .Config.Labels "${IMAGE_VERSION_LABEL}"}}`;
 const DOCKER_START_WAIT_MS = 240_000;
 const DOCKER_POLL_MS = 3_000;
 /** The closing check of a run re-checks steps it just finished up to RECHECKS times, RECHECK_MS apart. */
@@ -248,16 +256,35 @@ export function imageSource(deps: Pick<SetupDeps, 'env' | 'exists' | 'resources'
   return undefined;
 }
 
+/**
+ * The contract version an image was built with (its my-bot.image-version label); undefined when the image does not
+ * exist, '' for an image built before the label existed.
+ */
+async function imageVersion(deps: SetupDeps, kind: ImageKind): Promise<string | undefined> {
+  const result = await deps.run('docker', ['image', 'inspect', deps.images[kind], '--format', IMAGE_VERSION_FORMAT], { timeout: 10_000 });
+  return result.code === 0 ? result.stdout.trim() : undefined;
+}
+
+/** Bundled archives that still carried an outdated image after loading: not offered again in this process. */
+const staleArchives = new WeakMap<SetupDeps, Set<string>>();
+
 async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checked> {
   const label = '봇 실행 이미지';
   if (!docker.running) return { item: item('images', label, 'missing', 'Docker Desktop이 실행된 뒤에 확인합니다.') };
   const kinds: ImageKind[] = ['runner', 'computer'];
-  const present = await Promise.all(kinds.map(async kind => (await deps.run('docker', ['image', 'inspect', deps.images[kind], '--format', '{{.Id}}'], { timeout: 10_000 })).code === 0));
-  const missing = kinds.filter((_, index) => !present[index]);
+  const versions = await Promise.all(kinds.map(kind => imageVersion(deps, kind)));
+  const absent = kinds.filter((_, index) => versions[index] === undefined);
+  const outdated = kinds.filter((kind, index) => versions[index] !== undefined && versions[index] !== IMAGE_VERSION[kind]);
+  const missing = kinds.filter(kind => absent.includes(kind) || outdated.includes(kind));
   if (!missing.length) return { item: item('images', label, 'ok', `${kinds.map(kind => deps.images[kind]).join(', ')} 준비됨`) };
   const state = missing.includes('runner') ? 'missing' : 'action';
-  const names = `${missing.map(kind => `${IMAGE_NAMES[kind]}(${deps.images[kind]})`).join(', ')} 이미지가 없습니다.`;
+  const describe = (list: ImageKind[]) => list.map(kind => `${IMAGE_NAMES[kind]}(${deps.images[kind]})`).join(', ');
+  const names = [absent.length ? `${describe(absent)} 이미지가 없습니다.` : '', outdated.length ? `${describe(outdated)} 이미지가 이 버전의 My-bot과 맞지 않습니다. 다시 만들어야 봇이 실행됩니다.` : ''].filter(Boolean).join(' ');
   const sources = missing.map(kind => ({ kind, source: imageSource(deps, kind) }));
+  const stale = staleArchives.get(deps);
+  if (sources.some(entry => entry.source?.kind === 'load' && stale?.has(entry.source.archive))) {
+    return { item: item('images', label, state, `${names} 앱에 들어 있는 이미지도 이 버전과 맞지 않습니다. 최신 My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+  }
   if (sources.some(entry => !entry.source)) {
     return { item: item('images', label, state, `${names} 이미지 원본이 앱에 들어 있지 않습니다. 최신 My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
   }
@@ -277,6 +304,10 @@ async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checke
           if (source!.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
             const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
             if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지에 ${image} 이름을 붙이지 못했습니다.`);
+          }
+          if (outdated.includes(kind) && await imageVersion(deps, kind) !== IMAGE_VERSION[kind]) {
+            if (source!.kind === 'load') (staleArchives.get(deps) ?? staleArchives.set(deps, new Set()).get(deps)!).add(source!.archive);
+            throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${source!.kind === 'load' ? '불러왔지만' : '만들었지만'} 여전히 이 버전과 맞지 않습니다. 최신 My-bot을 다시 설치하세요.`);
           }
         }
         return '봇 실행 이미지가 준비되었습니다.';

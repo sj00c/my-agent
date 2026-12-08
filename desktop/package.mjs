@@ -2,7 +2,7 @@ import { packager } from '@electron/packager';
 import { unzipSync } from 'fflate';
 import { builtinModules, createRequire } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -16,24 +16,62 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** The self-signed certificate My-bot is sealed with on this Mac; codesign needs no trust for it. */
 const SIGNING_NAME = 'My-bot Local Signing';
 /**
- * A keychain of its own holds only that key. Its password guards nothing secret and lets the build unlock it and allow
- * codesign on the key without the login-keychain prompt (a hidden prompt stalls the build).
+ * A keychain of its own holds only that key. Its random password lives in the login keychain (SIGNING_SERVICE), so only
+ * this user's session can unlock it; it is unlocked solely while codesign runs and the partition list lets codesign use
+ * the key without the login-keychain prompt (a hidden prompt stalls the build).
  */
 const SIGNING_KEYCHAIN = path.join(homedir(), 'Library/Keychains/my-bot-signing.keychain-db');
-const SIGNING_PASSWORD = 'my-bot-signing';
+const SIGNING_SERVICE = 'My-bot local signing keychain';
+/** Password of keychains created before the random one existed; used once to migrate them, never for a new keychain. */
+const LEGACY_SIGNING_PASSWORD = 'my-bot-signing';
 
-/** [keychain, identity] for codesign: SIGNING_NAME in SIGNING_KEYCHAIN, both created once (openssl key + certificate). */
-async function signingIdentity() {
-  const security = (...args) => execFileSync('/usr/bin/security', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  try { await access(SIGNING_KEYCHAIN); } catch {
-    security('create-keychain', '-p', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
-    security('set-keychain-settings', SIGNING_KEYCHAIN); // never locks itself
+const security = (...args) => execFileSync('/usr/bin/security', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** The keychain password stored in the login keychain, or undefined when none is stored. */
+function storedSigningPassword() {
+  try { return security('find-generic-password', '-a', SIGNING_NAME, '-s', SIGNING_SERVICE, '-w').trim() || undefined; } catch { return undefined; }
+}
+
+function storeSigningPassword(password) {
+  security('add-generic-password', '-U', '-a', SIGNING_NAME, '-s', SIGNING_SERVICE, '-w', password);
+}
+
+/**
+ * Creates SIGNING_KEYCHAIN when missing, or migrates one made with the legacy password, and unlocks it. Returns its
+ * password. A migrated keychain keeps its key and certificate, so the identity (and the privacy grants bound to it) stays.
+ * The new password is stored before it is applied: a failure in between leaves the stored one wrong and the legacy one
+ * valid, which the next run migrates again.
+ */
+async function unlockSigningKeychain() {
+  let exists = true;
+  try { await access(SIGNING_KEYCHAIN); } catch { exists = false; }
+  if (!exists) {
+    const password = randomBytes(32).toString('base64');
+    storeSigningPassword(password);
+    security('create-keychain', '-p', password, SIGNING_KEYCHAIN);
+    security('set-keychain-settings', SIGNING_KEYCHAIN); // never locks itself; it is locked explicitly after signing
+    security('unlock-keychain', '-p', password, SIGNING_KEYCHAIN);
+    return { password, created: true };
   }
-  security('unlock-keychain', '-p', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
-  // codesign looks identities up only in the search list, even with --keychain.
-  const searched = [...security('list-keychains', '-d', 'user').matchAll(/"([^"]+)"/g)].map(match => match[1]);
-  if (!searched.includes(SIGNING_KEYCHAIN)) security('list-keychains', '-d', 'user', '-s', ...searched, SIGNING_KEYCHAIN);
-  if (security('find-identity', '-p', 'codesigning', SIGNING_KEYCHAIN).includes(`"${SIGNING_NAME}"`)) return [SIGNING_KEYCHAIN, SIGNING_NAME];
+  const stored = storedSigningPassword();
+  if (stored) {
+    try { security('unlock-keychain', '-p', stored, SIGNING_KEYCHAIN); return { password: stored, created: false }; } catch { /* legacy keychain or stale stored password */ }
+  }
+  const password = randomBytes(32).toString('base64');
+  storeSigningPassword(password);
+  try {
+    security('unlock-keychain', '-p', LEGACY_SIGNING_PASSWORD, SIGNING_KEYCHAIN);
+    security('set-keychain-password', '-o', LEGACY_SIGNING_PASSWORD, '-p', password, SIGNING_KEYCHAIN);
+  } catch (error) {
+    throw new Error(`The My-bot signing keychain ${SIGNING_KEYCHAIN} cannot be unlocked with the stored or the legacy password; delete it to create a new identity (privacy grants must then be given again). ${String(error.stderr || error.message).trim()}`);
+  }
+  security('unlock-keychain', '-p', password, SIGNING_KEYCHAIN);
+  return { password, created: false };
+}
+
+/** Creates the certificate in the unlocked SIGNING_KEYCHAIN when it is not there yet (openssl key + certificate). */
+async function ensureSigningCertificate(password) {
+  if (security('find-identity', '-p', 'codesigning', SIGNING_KEYCHAIN).includes(`"${SIGNING_NAME}"`)) return;
   const dir = await mkdtemp(path.join(tmpdir(), 'mybot-signing-'));
   try {
     const config = path.join(dir, 'cert.cnf');
@@ -43,15 +81,36 @@ async function signingIdentity() {
       '[ext]', 'basicConstraints=critical,CA:false', 'keyUsage=critical,digitalSignature', 'extendedKeyUsage=critical,codeSigning', '',
     ].join('\n'));
     const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem'), bundle = path.join(dir, 'id.p12');
+    const transfer = randomBytes(16).toString('hex'); // protects the temporary .p12 only
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '7300', '-config', config], { stdio: 'pipe' });
     // SHA1-3DES: the PKCS#12 encryption macOS `security import` reads; both LibreSSL (/usr/bin) and OpenSSL 3+ accept it.
-    execFileSync('openssl', ['pkcs12', '-export', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1', '-inkey', key, '-in', cert, '-out', bundle, '-passout', 'pass:mybot', '-name', SIGNING_NAME], { stdio: 'pipe' });
-    security('import', bundle, '-k', SIGNING_KEYCHAIN, '-P', 'mybot', '-T', '/usr/bin/codesign');
-    security('set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', SIGNING_PASSWORD, SIGNING_KEYCHAIN);
+    execFileSync('openssl', ['pkcs12', '-export', '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1', '-inkey', key, '-in', cert, '-out', bundle, '-passout', `pass:${transfer}`, '-name', SIGNING_NAME], { stdio: 'pipe' });
+    security('import', bundle, '-k', SIGNING_KEYCHAIN, '-P', transfer, '-T', '/usr/bin/codesign');
+    security('set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', password, SIGNING_KEYCHAIN);
     console.log(`Created the code signing certificate "${SIGNING_NAME}" in ${SIGNING_KEYCHAIN}; grant Screen Recording to My-bot once more after this build.`);
-    return [SIGNING_KEYCHAIN, SIGNING_NAME];
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Seals the bundle with SIGNING_NAME. The keychain is unlocked and in the user search list only for the duration of this
+ * call (codesign looks identities up only in the search list, even with --keychain) and locked and removed afterwards.
+ */
+async function signBundle(bundle) {
+  const searched = [...security('list-keychains', '-d', 'user').matchAll(/"([^"]+)"/g)].map(match => match[1]).filter(entry => entry !== SIGNING_KEYCHAIN);
+  try {
+    const { password } = await unlockSigningKeychain();
+    security('list-keychains', '-d', 'user', '-s', ...searched, SIGNING_KEYCHAIN);
+    await ensureSigningCertificate(password);
+    execFileSync('/usr/bin/codesign', ['--force', '--keychain', SIGNING_KEYCHAIN, '--sign', SIGNING_NAME, bundle], { stdio: 'pipe', timeout: 120_000 });
+  } finally {
+    for (const step of [
+      () => security('list-keychains', '-d', 'user', '-s', ...searched),
+      () => security('lock-keychain', SIGNING_KEYCHAIN),
+    ]) {
+      try { step(); } catch (error) { console.warn(`Signing keychain cleanup failed: ${String(error.stderr || error.message).trim()}`); }
+    }
   }
 }
 const require = createRequire(import.meta.url);
@@ -192,8 +251,7 @@ if (targetPlatform === 'win32') {
     // UserNotifications delivery and permission state require a signed bundle. A local signing certificate keeps the
     // designated requirement (identifier + certificate) the same across builds, so Screen Recording and other privacy
     // grants survive a rebuild; an ad-hoc seal pins them to one build's cdhash and silently voids them on the next.
-    const [keychain, identity] = await signingIdentity();
-    execFileSync('/usr/bin/codesign', ['--force', '--keychain', keychain, '--sign', identity, bundle], { stdio: 'pipe', timeout: 120_000 });
+    await signBundle(bundle);
     args = [];
     console.log(`My-bot app: ${bundle}`);
   } finally {

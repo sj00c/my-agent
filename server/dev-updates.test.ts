@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ciState, devChannel, gitCredentialToken, githubApi, githubSlug, pullChannel, run, type Run } from './dev-updates.js';
@@ -22,6 +22,9 @@ test('the CI check reads the GitHub login of the account named in the origin URL
   await run('git', ['remote', 'add', 'origin', 'https://invitee@github.com/sj00c/my-agent.git'], dir);
   assert.equal(await gitCredentialToken(dir), 'token-of-invitee');
   await run('git', ['remote', 'set-url', 'origin', 'git@github.com:sj00c/my-agent.git'], dir);
+  assert.equal(await gitCredentialToken(dir), 'token-of-default');
+  // A look-alike host is not github.com: its URL (and the account in it) is never offered to the credential helper.
+  await run('git', ['remote', 'set-url', 'origin', 'https://invitee@evilgithub.com/sj00c/my-agent.git'], dir);
   assert.equal(await gitCredentialToken(dir), 'token-of-default');
 });
 
@@ -209,4 +212,57 @@ test('without the GitHub CLI the CI result comes from the REST API with git\'s o
   const hidden = (await devChannel(app, { run: noCli, githubToken: async () => null, http: async () => new Response('{}', { status: 404 }) }))!;
   assert.equal(hidden.ci, 'unknown');
   assert.match(hidden.error ?? '', /GitHub API 404/);
+});
+
+const hasSshKeygen = await run('ssh-keygen', ['-V'], process.cwd()).then(() => true, error => !/ENOENT/.test(String(error)));
+
+test('an update is offered and applied only when its tip is signed by a key the installed commit trusts', { skip: !hasSshKeygen && 'ssh-keygen is not installed' }, async t => {
+  const { app, developer } = await repos(t);
+  const keys = await mkdtemp(path.join(tmpdir(), 'dev-updates-keys-'));
+  t.after(() => rm(keys, { recursive: true, force: true }));
+  const makeKey = async (name: string) => {
+    await run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(keys, name)], keys);
+    return { file: `${path.join(keys, name)}.pub`, entry: `t@example.com namespaces="git" ${(await readFile(`${path.join(keys, name)}.pub`, 'utf8')).split(' ').slice(0, 2).join(' ')}\n` };
+  };
+  const trusted = await makeKey('trusted'), attacker = await makeKey('attacker');
+  const commit = async (file: string, content: string, message: string, key?: { file: string }) => {
+    await mkdir(path.dirname(path.join(developer, file)), { recursive: true });
+    await writeFile(path.join(developer, file), content);
+    await git(developer, 'add', '.');
+    await git(developer, ...(key ? ['-c', 'gpg.format=ssh', '-c', `user.signingkey=${key.file}`, 'commit', '--quiet', '-S'] : ['commit', '--quiet']), '-m', message);
+    await git(developer, 'push', '--quiet', 'origin', 'HEAD:main');
+    return git(developer, 'rev-parse', 'HEAD');
+  };
+  const ci = new Map<string, { status: string; conclusion?: string }[]>();
+  const exec = fakeRun(ci);
+  const pass = (sha: string) => ci.set(sha, [{ status: 'completed', conclusion: 'success' }]);
+
+  // The installed commit has no allowed_signers yet (an old build): the first update is not verified.
+  const introduced = await commit('.github/allowed_signers', trusted.entry, 'trust one key');
+  pass(introduced);
+  let channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.blocked, undefined);
+  await pullChannel(app, channel.remote!, exec);
+
+  // Unsigned tip: blocked when offered, and the apply path refuses on its own.
+  const unsigned = await commit('a.txt', '2\n', 'unsigned');
+  pass(unsigned);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.match(channel.blocked ?? '', /서명되지 않았거나 신뢰하지 않는 키/);
+  await assert.rejects(pullChannel(app, channel.remote!, exec), /서명되지 않았거나 신뢰하지 않는 키/);
+  assert.equal(await git(app, 'rev-parse', 'HEAD'), introduced);
+
+  // A commit that adds its own signing key to allowed_signers and is signed with it is still untrusted: the list is HEAD's.
+  const selfTrust = await commit('.github/allowed_signers', trusted.entry + attacker.entry, 'trust me', attacker);
+  pass(selfTrust);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.match(channel.blocked ?? '', /서명되지 않았거나 신뢰하지 않는 키/);
+
+  // Signed by the trusted key: offered and applied.
+  const good = await commit('a.txt', '3\n', 'signed', trusted);
+  pass(good);
+  channel = (await devChannel(app, { run: exec }))!;
+  assert.equal(channel.blocked, undefined);
+  await pullChannel(app, channel.remote!, exec);
+  assert.equal(await git(app, 'rev-parse', 'HEAD'), good);
 });
