@@ -140,7 +140,7 @@ function SetupJobView({ job, onCancel, cancelling, t }: { job: SetupJob; onCance
 
 /**
  * "한 번에 준비": one button that runs every step in order, with no second question. What the run will ask of the user
- * (the Windows administrator prompt, one restart, disk and time) is written under the button before the click; the
+ * (the Windows administrator prompt, the restarts, disk and time) is written under the button before the click; the
  * run's own state replaces it afterwards, and per-step progress shows on each item. `compact` is the setup notice,
  * which words the leftover cases itself.
  */
@@ -157,7 +157,8 @@ export function FixAll({ status, running, onChanged, onAccounts, compact = false
   };
   // After an install the steps stay "not ok" until Windows restarts: running them again would only reinstall.
   const offer = Boolean(status) && !running && run?.state !== 'restart' && steps.length > 0;
-  const installs = steps.some(step => (step.id === 'wsl' || step.id === 'docker') && step.fix?.kind === 'consent');
+  const consents = steps.filter(step => (step.id === 'wsl' || step.id === 'docker') && step.fix?.kind === 'consent');
+  const installs = consents.length > 0;
   const images = steps.some(step => step.id === 'images');
   return <div className={`setup-fix-all${compact ? ' compact' : ''}`}>
     {offer && <button type="button" className="gk-primary" disabled={busy} onClick={() => void post('/api/setup/fix-all')}>
@@ -165,7 +166,10 @@ export function FixAll({ status, running, onChanged, onAccounts, compact = false
     </button>}
     {offer && (installs || images) && <ul className="setup-fix-all-notes">
       {installs && <li>{t('Windows 관리자 확인 창이 뜨면 "예"를 누르세요.', 'When Windows asks for administrator permission, choose Yes.')}</li>}
-      {installs && <li>{t('설치가 끝나면 PC를 한 번 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'After the installs, restart this PC once. Open My-bot again and it continues by itself.')}</li>}
+      {/* Docker Desktop installs only after the restart that finishes the WSL install (server/setup.ts runSteps). */}
+      {installs && <li>{consents.length > 1
+        ? t('WSL을 설치하고 PC를 다시 시작한 뒤, 한 번에 준비를 한 번 더 눌러 Docker Desktop을 설치하고 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'It installs WSL and you restart; then press this button again to install Docker Desktop and restart once more. Open My-bot again and it continues by itself.')
+        : t('설치가 끝나면 PC를 한 번 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'After the install, restart this PC once. Open My-bot again and it continues by itself.')}</li>}
       {images && <li>{t('봇 이미지는 디스크를 약 4GB 쓰고 몇 분에서 30분까지 걸립니다.', 'Bot images use about 4 GB of disk and take minutes to half an hour.')}</li>}
     </ul>}
     {!compact && status && !running && !steps.length && <small>{t('자동으로 준비할 항목이 없습니다. 남은 항목은 각 안내를 따라 주세요.', 'Nothing left to set up automatically. Follow the guidance on any remaining item.')}</small>}

@@ -83,7 +83,7 @@ npm run desktop:package:win:full
 
 **다른 PC에 배포하기:** `dist\native\My-bot-win32-x64` 폴더를 복사해 `My-bot.exe`를 실행합니다.
 - 받는 PC에는 Git·Node.js·Python이 없어도 됩니다.
-- WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › **한 번에 준비**로 설치합니다. 관리자 확인 한 번과 재시작 한 번이 필요합니다.
+- WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › **한 번에 준비**로 설치합니다. 둘 다 없으면 WSL 설치 → 재시작 → 한 번 더 눌러 Docker Desktop 설치 → 재시작 순서입니다(관리자 확인 두 번).
 - 복사한 폴더는 체크아웃이 없어 앱 안에서 업데이트하지 못합니다. 새 폴더로 바꿔야 합니다.
 
 ### 문제 해결
