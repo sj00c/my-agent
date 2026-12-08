@@ -75,7 +75,14 @@ export function parseEvent(value: unknown): RunnerEvent | undefined {
   }
 }
 
-export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number }
+/**
+ * A turn is stopped when the runner goes quiet for `idleMs` (no output while no tool call is in flight; tool calls carry
+ * their own bounds: approval 10 min, MCP call 15 min) or when it reaches the absolute `deadlineMs` cap. Long multi-step
+ * work keeps running as long as it makes progress.
+ */
+export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number; idleMs?: number }
+export const turnDeadlineMs = 3 * 60 * 60 * 1000;
+export const turnIdleMs = 15 * 60 * 1000;
 export function startContainer(session: Session, turnId: string, workspace: string, state: string, input: RunnerInput, credential: RunCredential, onEvent: (event: RunnerEvent) => void, options: RuntimeOptions): RunningTurn {
   const runAbort = new AbortController();
   if (!input.reviewOnly && !options.bridge) throw new Error('An approval-gated tool bridge is required.');
@@ -127,12 +134,29 @@ export function startContainer(session: Session, turnId: string, workspace: stri
     })();
     return stopPromise;
   };
-  const deadline = setTimeout(() => { terminalError = '실행 제한 시간을 초과했습니다.'; void stop(); }, options.deadlineMs ?? 30 * 60 * 1000);
+  const deadlineMs = options.deadlineMs ?? turnDeadlineMs;
+  const idleMs = options.idleMs ?? turnIdleMs;
+  const resume = '대화 맥락은 남아 있으니 "계속"이라고 보내면 이어서 진행합니다.';
+  const deadline = setTimeout(() => {
+    terminalError ??= `실행 제한 시간(${Math.round(deadlineMs / 60000)}분)을 초과했습니다. ${resume}`; void stop();
+  }, deadlineMs);
   deadline.unref();
+  let inFlight = 0;
+  let idle: NodeJS.Timeout | undefined;
+  const armIdle = () => {
+    clearTimeout(idle);
+    if (inFlight > 0 || cancelled) return;
+    idle = setTimeout(() => {
+      terminalError ??= `실행기가 ${Math.round(idleMs / 60000)}분 동안 응답하지 않아 중단했습니다. ${resume}`; void stop();
+    }, idleMs);
+    idle.unref();
+  };
+  armIdle();
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
     if (cancelled) return;
+    armIdle();
     bytes += Buffer.byteLength(chunk);
     if (bytes > 16 * 1024 * 1024) { terminalError = '실행 출력 제한(16MB)을 초과했습니다.'; void stop(); return; }
     buffer += chunk;
@@ -145,9 +169,11 @@ export function startContainer(session: Session, turnId: string, workspace: stri
         if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'bridge-request') {
           if (!bridge) throw new Error('Review-only runners cannot call tools.');
           const request = bridgeRequestSchema.parse(raw);
+          inFlight++; clearTimeout(idle);
+          const finished = () => { inFlight--; armIdle(); };
           void bridge.handle(request).then(
-            result => { if (!cancelled && !settled) child.stdin.write(JSON.stringify({ type: 'bridge-response', id: request.id, result }) + '\n'); },
-            () => { if (!cancelled && !settled) child.stdin.write(JSON.stringify({ type: 'bridge-response', id: request.id, error: 'Tool broker request rejected.' }) + '\n'); },
+            result => { finished(); if (!cancelled && !settled) child.stdin.write(JSON.stringify({ type: 'bridge-response', id: request.id, result }) + '\n'); },
+            () => { finished(); if (!cancelled && !settled) child.stdin.write(JSON.stringify({ type: 'bridge-response', id: request.id, error: 'Tool broker request rejected.' }) + '\n'); },
           );
           continue;
         }
@@ -168,7 +194,7 @@ export function startContainer(session: Session, turnId: string, workspace: stri
   let settled = false;
   const settle = (success: boolean, error?: string) => {
     if (settled) return;
-    settled = true; clearTimeout(deadline);
+    settled = true; clearTimeout(deadline); clearTimeout(idle);
     runAbort.abort(); bridge?.close(); child.stdin.end();
     const safeError = error ? sanitize(error).slice(-8000) : undefined;
     void credential.dispose().catch(() => {}).then(() => resolve({ cancelled, success, ...(safeError ? { error: safeError } : {}) }));

@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { startContainer, type RuntimeOptions } from './runtime.js';
+import type { ToolBridge } from './tool-bridge.js';
+import type { Session } from '../shared/types.js';
+
+const capability = 'a'.repeat(64);
+const text = (n: number) => `{"type":"text","text":"${n}","messageId":"m","mode":"delta"}`;
+
+/** Runs a fake `docker run` whose body is `script`; `docker stop`/`rm` kill it like the real CLI would. */
+async function run(script: string, options: RuntimeOptions, reviewOnly = true) {
+  const root = await mkdtemp(path.join(tmpdir(), 'runtime-deadline-'));
+  const savedPath = process.env.PATH;
+  try {
+    await writeFile(path.join(root, 'docker'), `#!/bin/sh
+if [ "$1" != run ]; then pkill -P "$(cat '${root}/pid')"; kill "$(cat '${root}/pid')"; exit 0; fi
+echo $$ > '${root}/pid'
+${script}
+`);
+    await chmod(path.join(root, 'docker'), 0o755);
+    process.env.PATH = `${root}:${savedPath}`;
+    const now = new Date().toISOString();
+    const session: Session = { id: 's1', title: 't', provider: 'claude', status: 'running', createdAt: now, updatedAt: now };
+    const running = startContainer(session, 't1', root, root, { provider: 'claude', prompt: 'hi', reviewOnly },
+      { provider: 'claude', token: 'x', secrets: [], dispose: async () => {} }, () => {}, options);
+    return await running.completion;
+  } finally {
+    process.env.PATH = savedPath;
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('a silent runner is stopped after the idle limit, with a resume hint', async () => {
+  const result = await run('sleep 30', { idleMs: 300, deadlineMs: 60_000 });
+  assert.equal(result.success, false);
+  assert.match(result.error ?? '', /응답하지 않아/);
+  assert.match(result.error ?? '', /계속/);
+});
+
+test('steady output keeps a turn alive past the idle limit', async () => {
+  const loop = Array.from({ length: 20 }, (_, n) => n).map(n => `echo '${text(n)}'; sleep 0.1`).join('\n');
+  const result = await run(`${loop}\necho '{"type":"done"}'`, { idleMs: 1000, deadlineMs: 60_000 });
+  assert.deepEqual(result, { cancelled: false, success: true });
+});
+
+test('a tool call in flight (approval wait, long tool) does not count as idle', async () => {
+  const bridge = { openRun: () => ({ capability, handle: () => new Promise(resolve => setTimeout(() => resolve({}), 1500)), close() {} }) } as unknown as ToolBridge;
+  const script = `echo '{"type":"bridge-request","id":"r1","capability":"${capability}","method":"call","tool":"x"}'\nsleep 2\necho '{"type":"done"}'`;
+  const result = await run(script, { idleMs: 1000, deadlineMs: 60_000, bridge }, false);
+  assert.deepEqual(result, { cancelled: false, success: true });
+});
+
+test('the absolute cap still stops a turn that never finishes', async () => {
+  const result = await run(`while true; do echo '${text(0)}'; sleep 0.1; done`, { idleMs: 1000, deadlineMs: 1500 });
+  assert.equal(result.success, false);
+  assert.match(result.error ?? '', /실행 제한 시간/);
+});
