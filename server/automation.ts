@@ -416,6 +416,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     // Online before every attempt, yet the connection kept dropping: not a sleeping computer, so a real failure.
     if (attempt > network.retries) { finish(run.id, 'failed', OFFLINE_REPEATED); return; }
     if (!routine || !submission) { finish(run.id, 'failed', OFFLINE_RESTARTED); return; }
+    // Paused while its turn was queued or running: do not wait to send it again.
+    if (!routine.enabled && run.trigger !== 'manual') { finish(run.id, 'cancelled', '루틴이 일시 중지돼 연결이 끊긴 실행을 다시 보내지 않았습니다.'); return; }
     if (!db.prepare("UPDATE automation_runs SET status='waiting_network',error=NULL WHERE id=? AND status IN ('queued','running')").run(run.id).changes) return;
     attempts.set(run.id, attempt);
     context.changed('routines', run.sessionId);
@@ -584,7 +586,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   } });
   for (const enabled of [false, true]) {
     const name = enabled ? 'routines_resume' : 'routines_pause';
-    context.tools.set(name, { name, description: `${enabled ? 'Resume future scheduling for' : 'Pause future scheduling and incoming webhooks for'} this bot’s routine. Cancels a run still awaiting approval or the network; does not cancel already queued or running turns.`, risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, execute: async (input, toolContext) => {
+    context.tools.set(name, { name, description: enabled ? 'Resume future scheduling for this bot’s routine.' : 'Pause future scheduling and incoming webhooks for this bot’s routine. Pausing an active routine cancels a run still awaiting approval or the network; it does not cancel already queued or running turns.', risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, execute: async (input, toolContext) => {
       const routine = routineForTool(input.id, toolContext.sessionId); requireRoutineMutation(routine, toolContext.turnId);
       return result({ routine: saveRoutine({ enabled }, routine) });
     } });
