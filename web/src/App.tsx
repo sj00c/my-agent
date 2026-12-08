@@ -281,11 +281,13 @@ export default function App() {
     const stored = Object.entries(attachments).flatMap(([sessionId, items]) => items.filter(item => item.status === 'attached').map(item => ({ ...item, sessionId })));
     try { localStorage.setItem(attachmentsKey, JSON.stringify(stored)); } catch { /* Keep in-memory attachments if storage is unavailable. */ }
   }, [attachments]);
+  // The guide waits for a usable PC (Docker, bot images, one signed-in account): before that the setup notice leads.
+  const setupDone = Boolean(health?.docker.available && health.docker.imageReady && health.providers.some(provider => provider.configured));
   useEffect(() => {
-    if (sessionsLoading || onboardingChecked.current) return;
+    if (sessionsLoading || !setupDone || onboardingChecked.current) return;
     onboardingChecked.current = true;
     if (onboardingPending()) setOnboardingOpen(true);
-  }, [sessionsLoading]);
+  }, [sessionsLoading, setupDone]);
   useEffect(() => {
     // Local send/attachment state of deleted conversations has nothing left to refer to.
     if (sessionsLoading || sessionsError) return;
