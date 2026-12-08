@@ -317,7 +317,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     }
     const routine: Routine = { id: old?.id ?? randomUUID(), ...fields, sessionId, enabled, nextRunAt: enabled ? recalculate ? nextRun(timing) : old!.nextRunAt : null, webhookEnabled: old?.webhookEnabled ?? false, createdAt: old?.createdAt ?? now(), updatedAt: now(), owner };
     storeRoutine(routine);
-    if (!routine.enabled) for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) pending.get(String(row.id))?.abort();
+    if (old?.enabled && !routine.enabled) for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) pending.get(String(row.id))?.abort();
     return routine;
   };
   /** Plain-text first sentence (or line) of a skill, at most 80 characters, for the prompt's skill list. */
@@ -349,7 +349,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     const until = Date.now() + network.waitMs;
     for (let delay = network.firstDelayMs; ; delay = Math.min(delay * 2, network.maxDelayMs)) {
       if (signal.aborted || closed) return false;
-      if (await network.online(sessionId)) return true;
+      if (await network.online(sessionId)) return !signal.aborted && !closed;
       if (Date.now() >= until) return false;
       if (db.prepare("UPDATE automation_runs SET status='waiting_network' WHERE id=? AND status='awaiting_approval'").run(runId).changes) context.changed('routines', sessionId);
       try { await sleep(Math.min(delay, Math.max(1, until - Date.now())), undefined, { signal }); } catch { return false; }
@@ -390,7 +390,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       db.prepare(`UPDATE automation_runs SET turn_id=?,status=? WHERE id=? AND status IN ${UNDISPATCHED}`).run(submitted.turnId, submitted.queued ? 'queued' : 'running', run.id);
       context.changed('routines', routine.sessionId);
     } catch (error) { if (!closed) finish(run.id, 'failed', error instanceof Error ? error.message : String(error)); }
-    finally { pending.delete(run.id); }
+    finally { if (pending.get(run.id) === controller) pending.delete(run.id); }
   };
   const start = (routine: Routine, trigger: RoutineRun['trigger'], payload?: Record<string, unknown>) => {
     requireSession(context, routine.sessionId);
@@ -584,7 +584,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   } });
   for (const enabled of [false, true]) {
     const name = enabled ? 'routines_resume' : 'routines_pause';
-    context.tools.set(name, { name, description: `${enabled ? 'Resume future scheduling for' : 'Pause future scheduling and incoming webhooks for'} this bot’s routine. Does not cancel already queued or running turns.`, risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, execute: async (input, toolContext) => {
+    context.tools.set(name, { name, description: `${enabled ? 'Resume future scheduling for' : 'Pause future scheduling and incoming webhooks for'} this bot’s routine. Cancels a run still awaiting approval or the network; does not cancel already queued or running turns.`, risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, execute: async (input, toolContext) => {
       const routine = routineForTool(input.id, toolContext.sessionId); requireRoutineMutation(routine, toolContext.turnId);
       return result({ routine: saveRoutine({ enabled }, routine) });
     } });

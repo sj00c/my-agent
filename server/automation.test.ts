@@ -205,6 +205,38 @@ test('an event run deferred while offline says its incoming event was not proces
   assert.equal(f.submissions.length, 0);
 });
 
+test('a queued run carried over a restart that then fails offline is not resent: no approved snapshot survives a restart', async t => {
+  const f = await fixture(t, { waitMs: 1000, online: async () => true });
+  const routine = await f.routine();
+  // What a restart leaves behind: a run already handed to the dispatcher, with no in-memory approval snapshot.
+  f.store.db.prepare("INSERT INTO automation_runs(id,routine_id,session_id,status,started_at,trigger,turn_id) VALUES('run-r',?,?,'queued',?,'schedule','turn-r')").run(routine.id, f.bot.id, new Date().toISOString());
+  f.emit('turn-r', { type: 'status', status: 'running' });
+  f.emit('turn-r', { type: 'status', status: 'failed', message: offlineNotice(SDK_OFFLINE) });
+  assert.equal(f.runs(routine.id)[0]!.status, 'failed');
+  assert.match(f.runs(routine.id)[0]!.error!, /다시 시작된 뒤라.*다시 보내지 않았습니다/);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual([f.submissions.length, f.approvals.length], [0, 0]);
+});
+
+test('a manual run of a paused cron routine deferred while offline says to run it by hand, not at the next time', async t => {
+  const f = await fixture(t, { waitMs: 30, online: async () => false });
+  const routine = await f.routine();
+  assert.equal((await f.call('PATCH', `/api/routines/${routine.id}`, { enabled: false })).status, 200);
+  await f.call('POST', `/api/routines/${routine.id}/run`, {});
+  await f.until(() => f.runs(routine.id)[0]?.status === 'deferred', 'deferred');
+  assert.match(f.runs(routine.id)[0]!.error!, /지금 실행으로 다시/);
+  // Saving a paused routine again does not cancel its manual run that is waiting for the network.
+  const f2 = await fixture(t, { waitMs: 60_000, online: async () => false });
+  const paused = await f2.routine();
+  await f2.call('PATCH', `/api/routines/${paused.id}`, { enabled: false });
+  await f2.call('POST', `/api/routines/${paused.id}/run`, {});
+  await f2.until(() => f2.runs(paused.id)[0]!.status === 'waiting_network', 'waiting');
+  await f2.call('PATCH', `/api/routines/${paused.id}`, { name: 'Renamed while paused' });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f2.runs(paused.id)[0]!.status, 'waiting_network');
+  await f2.call('DELETE', `/api/routines/${paused.id}`);
+});
+
 test('pausing the routine or deleting the bot during the retry pause stops the retry cleanly', async t => {
   const f = await fixture(t, { waitMs: 1000, firstDelayMs: 200, online: async () => true });
   const failed = new Set<unknown>();
