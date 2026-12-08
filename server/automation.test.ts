@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { Store } from './store.js';
+import type { FeatureContext, SubmitOptions } from './feature-context.js';
+import type { SessionEvent } from '../shared/types.js';
+import type { Routine, RoutineRun } from '../shared/automation.js';
+import { installAutomation, type RoutineNetworkOptions } from './automation.js';
+import { isOfflineError, offlineNotice } from './network.js';
+
+const SDK_OFFLINE = "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)";
+
+async function fixture(t: { after(callback: () => Promise<void> | void): void }, network: RoutineNetworkOptions) {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-automation-'));
+  const store = new Store(root), app = express();
+  app.use(express.json());
+  const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
+  const submissions: { sessionId: string; text: string; options?: SubmitOptions; turnId: string }[] = [];
+  let eventId = 0;
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {},
+    submission: turnId => submissions.find(item => item.turnId === turnId)?.options,
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    isReady: () => true, isBusy: () => false,
+    async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
+    async approve() { return true; },
+    async review() { return { approved: false, input: {} }; },
+  };
+  const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
+  app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => {
+    automation.close();
+    const { promise, resolve } = Promise.withResolvers<void>(); server.close(() => resolve()); await promise;
+    store.close(); await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, url: string, body?: unknown) => {
+    const response = await fetch(base + url, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const bot = store.create('claude', undefined, 'Synthetic routine bot').session;
+  const routine = async (schedule: Record<string, unknown> = { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Seoul' }) => {
+    const created = await call('POST', '/api/routines', { sessionId: bot.id, name: '지원 알림', prompt: 'Check new notices.', schedule });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body.routine as Routine;
+  };
+  const runs = (routineId: string) => (store.db.prepare('SELECT id, status, error, turn_id AS turnId FROM automation_runs WHERE routine_id=? ORDER BY rowid').all(routineId) as unknown as Pick<RoutineRun, 'id' | 'status' | 'error' | 'turnId'>[]);
+  const emit = (turnId: string, payload: Record<string, unknown>) => {
+    const event = { ...payload, id: ++eventId, turnId, at: new Date().toISOString() } as SessionEvent;
+    for (const listener of listeners) listener(bot.id, event);
+  };
+  /** Polls until `check` holds; the waits under test are a few milliseconds. */
+  const until = async (check: () => boolean, label: string, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
+  };
+  return { store, call, bot, routine, runs, emit, submissions, until };
+}
+
+test('offline errors are recognized and shown in plain language with the code kept', () => {
+  assert.equal(isOfflineError(SDK_OFFLINE), true);
+  assert.equal(isOfflineError('getaddrinfo ENOTFOUND api.anthropic.com'), true);
+  assert.equal(isOfflineError('TypeError: fetch failed'), true);
+  assert.equal(isOfflineError('Claude subscription OAuth is not connected.'), false);
+  assert.equal(isOfflineError(null), false);
+  const shown = offlineNotice(SDK_OFFLINE);
+  assert.match(shown, /^인터넷에 연결되지 않아.*\(EAI_AGAIN\)/);
+  assert.equal(isOfflineError(shown), true, 'the plain text is still recognized as offline');
+  assert.equal(offlineNotice(shown), shown, 'idempotent');
+  assert.equal(offlineNotice('실행 제한 시간 초과'), '실행 제한 시간 초과');
+});
+
+test('a run while offline waits for the AI server, then runs once it is reachable', async t => {
+  let checks = 0, seenWhileWaiting: string | undefined;
+  const f = await fixture(t, { waitMs: 2000, online: async () => { checks++; if (checks === 3) seenWhileWaiting = f.runs(id)[0]?.status; return checks >= 4; } });
+  const { id } = await f.routine();
+  assert.equal((await f.call('POST', `/api/routines/${id}/run`, {})).status, 202);
+  await f.until(() => f.submissions.length === 1, 'submitted after the network returned');
+  assert.equal(seenWhileWaiting, 'waiting_network', 'shown as waiting for the network, not failed');
+  await f.until(() => f.runs(id)[0]!.status === 'running', 'running');
+  assert.equal(checks, 4);
+});
+
+test('still offline when the wait runs out: the run is deferred with a plain message, not failed and not dispatched', async t => {
+  const f = await fixture(t, { waitMs: 40, online: async () => false });
+  const { id } = await f.routine();
+  await f.call('POST', `/api/routines/${id}/run`, {});
+  await f.until(() => f.runs(id)[0]!.status === 'deferred', 'deferred');
+  assert.match(f.runs(id)[0]!.error!, /잠자기·오프라인.*미뤘습니다.*다음 예정 시각/);
+  assert.equal(f.submissions.length, 0);
+  assert.equal((await f.call('POST', `/api/routines/${id}/run`, {})).status, 202, 'a deferred run does not block the next one');
+});
+
+test('pausing a routine stops a run that is waiting for the network', async t => {
+  const f = await fixture(t, { waitMs: 60_000, online: async () => false });
+  const { id } = await f.routine();
+  await f.call('POST', `/api/routines/${id}/run`, {});
+  await f.until(() => f.runs(id)[0]!.status === 'waiting_network', 'waiting');
+  assert.equal((await f.call('POST', `/api/routines/${id}/run`, {})).status, 409, 'one pending run per routine includes a waiting one');
+  assert.equal((await f.call('PATCH', `/api/routines/${id}`, { enabled: false })).status, 200);
+  await f.until(() => f.runs(id)[0]!.status === 'cancelled', 'cancelled');
+  assert.equal(f.submissions.length, 0);
+});
+
+test('a turn that fails offline before using a tool runs again; one that used a tool is not replayed; retries are bounded', async t => {
+  const f = await fixture(t, { waitMs: 1000, retries: 2, online: async () => true });
+  const fail = (turnId: string) => { f.emit(turnId, { type: 'error', message: offlineNotice(SDK_OFFLINE) }); f.emit(turnId, { type: 'status', status: 'failed', message: offlineNotice(SDK_OFFLINE) }); };
+
+  const retried = await f.routine();
+  await f.call('POST', `/api/routines/${retried.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'first turn');
+  f.emit('turn-1', { type: 'status', status: 'running' });
+  f.emit('turn-1', { type: 'tool', toolId: 'ts', name: 'ToolSearch', status: 'completed' });
+  fail('turn-1');
+  await f.until(() => f.submissions.length === 2, 'same run submitted again once online');
+  assert.equal(f.submissions[1]!.options?.routineRunId, f.submissions[0]!.options?.routineRunId);
+  await f.until(() => f.runs(retried.id)[0]!.status === 'running', 'running again');
+  assert.equal(f.runs(retried.id).length, 1, 'a retry is the same run, not a second one');
+  f.emit('turn-2', { type: 'status', status: 'completed' });
+  assert.deepEqual([f.runs(retried.id)[0]!.status, f.runs(retried.id)[0]!.turnId], ['succeeded', 'turn-2']);
+
+  const acted = await f.routine();
+  await f.call('POST', `/api/routines/${acted.id}/run`, {});
+  await f.until(() => f.submissions.length === 3, 'acting turn');
+  f.emit('turn-3', { type: 'tool', toolId: 'x', name: 'mcp__mybot__dooray_messenger_to_me', status: 'completed' });
+  fail('turn-3');
+  assert.equal(f.runs(acted.id)[0]!.status, 'failed');
+  assert.match(f.runs(acted.id)[0]!.error!, /연결이 끊겨 멈췄습니다.*다시 하지 않습니다/);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.submissions.length, 3, 'nothing that may have had an effect is replayed');
+
+  const flaky = await f.routine({ kind: 'once', at: new Date(Date.now() + 3_600_000).toISOString(), timezone: 'Asia/Seoul' });
+  await f.call('POST', `/api/routines/${flaky.id}/run`, {});
+  for (const turn of [4, 5, 6]) {
+    await f.until(() => f.submissions.length === turn, `attempt turn-${turn}`);
+    fail(`turn-${turn}`);
+  }
+  await f.until(() => f.runs(flaky.id)[0]!.status === 'deferred', 'deferred after the retries');
+  assert.match(f.runs(flaky.id)[0]!.error!, /미뤘습니다.*지금 실행/, 'a one-shot routine says to run it again by hand');
+  assert.equal(f.submissions.length, 6, 'first attempt plus two retries');
+});
+
+test('a schedule missed during sleep runs once on wake, not once per missed occurrence', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const routine = await f.routine();
+  const overdue = { ...routine, nextRunAt: new Date(Date.now() - 3 * 86_400_000).toISOString() };
+  f.store.db.prepare('UPDATE automation_routines SET next_run_at=?, data=? WHERE id=?').run(overdue.nextRunAt, JSON.stringify(overdue), routine.id);
+  await f.until(() => f.submissions.length === 1, 'catch-up run', 3000);
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.equal(f.submissions.length, 1);
+  assert.equal(f.runs(routine.id).length, 1);
+  const next = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(routine.id) as { next_run_at: string }).next_run_at;
+  assert.ok(Date.parse(next) > Date.now(), 'the next occurrence is in the future');
+});

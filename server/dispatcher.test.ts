@@ -92,6 +92,33 @@ test('a routine shows its name, and a quiet reply ends the turn quietly only whe
   assert.equal(quietOf(typed.turnId), undefined);
 });
 
+test('a queued routine turn starts its runner (and its time limit) only when the earlier turn of the bot ends', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  await f.dispatcher.submit(id, 'Long routine', { source: 'routine' });
+  const first = await f.next();
+  const queued = await f.dispatcher.submit(id, 'Next routine', { source: 'routine' });
+  assert.equal(queued.queued, true);
+  let started = false;
+  const second = f.next().then(run => { started = true; return run; });
+  for (let attempt = 0; attempt < 20; attempt++) await nextTick();
+  assert.equal(started, false, 'no runner, so no deadline timer, while it waits in the queue');
+  first.finish({ success: true, cancelled: false });
+  assert.equal((await second).job.turnId, queued.turnId);
+});
+
+test('an offline SDK error is stored in plain language with its code', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  const raw = "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)";
+  const { turnId } = await f.dispatcher.submit(id, 'Routine', { source: 'routine' });
+  const run = await f.next();
+  run.emit({ type: 'error', message: raw });
+  run.finish({ success: false, cancelled: false, error: raw });
+  for (let attempt = 0; attempt < 50 && f.store.get(id)?.status !== 'failed'; attempt++) await nextTick();
+  const shown = f.store.events(id).filter(event => event.turnId === turnId && (event.type === 'error' || event.type === 'status')).map(event => event.type === 'error' ? event.message : event.type === 'status' ? event.message : '');
+  assert.equal(shown.filter(Boolean).length, 2);
+  for (const message of shown.filter(Boolean)) assert.match(message!, /^인터넷에 연결되지 않아.*\(EAI_AGAIN\)/);
+});
+
 test('scoped queued cancellation preserves the active turn and subsequent queued work', { timeout: 5000 }, async t => {
   const f = await fixture(t); const id = f.create();
   const first = await f.dispatcher.submit(id, 'First task');
