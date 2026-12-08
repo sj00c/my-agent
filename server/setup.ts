@@ -558,6 +558,7 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
   };
   const runSteps = async (state: SetupRun, signal: AbortSignal, automatic: boolean): Promise<Pick<SetupRun, 'state' | 'message' | 'needsLogin'>> => {
     const restarts: string[] = [];
+    let deferred = false;
     for (const id of automatic ? AUTO_PREPARE_ORDER : FIX_ALL_ORDER) {
       // Re-check right before each step: an earlier step may have fixed this one, or it may still be blocked.
       const current = await evaluateSetup(deps, new Set([id]));
@@ -566,7 +567,10 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
       const plan = current.plans[id];
       if (!target || !plan || target.state === 'ok' || !target.fix || target.fix.kind === 'manual' || target.fix.needsPath) continue;
       if (automatic && target.fix.kind !== 'auto') continue;
-      if (restarts.length && !plan.restartAfter && ENGINE_STEPS[id]) continue;
+      // Another install that needs a restart waits for it too: Docker Desktop's installer turns the WSL features on itself
+      // and fails while the WSL install still waits for a restart.
+      if (restarts.length && plan.restartAfter) { deferred = true; continue; }
+      if (restarts.length && ENGINE_STEPS[id]) continue;
       Object.assign(state, { current: id, message: `${target.label}: ${target.fix.label} 진행 중…` });
       state.ran.push(id);
       const entry = startJob(target, plan, {});
@@ -578,7 +582,9 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
       if (plan.restartAfter) restarts.push(target.label);
     }
     if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' };
-    if (restarts.length) return { state: 'restart', message: `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 My-bot을 열면 남은 준비를 이어서 진행합니다.` };
+    if (restarts.length) return { state: 'restart', message: deferred
+      ? `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작한 뒤 My-bot을 열고 한 번에 준비를 한 번 더 누르세요. 다시 시작해야 설치할 수 있는 단계가 남았습니다.`
+      : `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 My-bot을 열면 남은 준비를 이어서 진행합니다.` };
     let final = await evaluateSetup(deps);
     // A step that just succeeded can read as not ok for a while (right after loading the images the engine was busy
     // and the closing check listed Docker and the images as left): re-check before reporting it as left.
