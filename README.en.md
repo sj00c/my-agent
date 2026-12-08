@@ -10,30 +10,61 @@ Bots take the requests that arrive as Dooray mail and tasks and turn them into r
 - Conversations and files stay on the PC, and bots run in Docker containers isolated from it.
 - Anything that leaves the PC, such as sending mail or transferring files, is asked about before it runs.
 
-## Install
+## Install on Windows
 
-Paste one line and it installs everything it needs, then starts the app.
+Do these in order. Windows needs two restarts; the first install takes about 1 to 1.5 hours.
 
-**Windows** — PowerShell (not as administrator)
+**0. Check** — Task Manager → Performance → CPU must show **Virtualization: Enabled**. If it is disabled, turn on Intel VT-x (or AMD SVM) in the BIOS/UEFI. Keep at least 30 GB free on drive C.
+
+**1. Turn on the WSL features → restart (1)** — right-click PowerShell in the Start menu, **Run as administrator**, then:
+
+```powershell
+dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
+dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
+```
+
+Then **restart** Windows.
+
+**2. Install WSL** — again in an administrator PowerShell:
+
+```powershell
+wsl --update --web-download
+wsl --set-default-version 2
+```
+
+**3. Install My-bot (20 to 40 minutes)** — this time in a **normal** PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
 ```
 
-**macOS** — Terminal
+It installs Git, Node.js and Python, builds the app, then installs Docker Desktop (about 600 MB). Choose **Yes** at the administrator prompt. **My-bot** appears on the Desktop and in the Start menu.
+
+**4. Restart (2)** — the Docker permission (docker-users) applies after signing in again.
+
+**5. First start of Docker Desktop** — open it from the Start menu, **Accept** the terms, **Skip** sign-in and the survey, and wait for **Engine running** at the bottom left.
+
+**6. My-bot** — open **My-bot** from the Desktop → press **한 번에 준비** (Set up everything) on the setup card (bot images, 10 to 30 minutes) → sign in with a Claude or ChatGPT account.
+
+### If it gets stuck
+
+| On screen | Do |
+|---|---|
+| Virtual Machine Platform is not enabled | Check you restarted after step 1. If you did, see step 0 (BIOS virtualization) |
+| WSL needs updating / WSL 2 installation is incomplete | `wsl --update --web-download` in an administrator PowerShell |
+| not in the docker-users group | `net localgroup docker-users "$env:USERDOMAIN\$env:USERNAME" /add` in an administrator PowerShell, then sign out and in |
+| The Docker engine does not start | `wsl --shutdown`, then open Docker Desktop again |
+| The install script stops | Fix it, then run the step 3 line again; finished steps are skipped |
+
+## Install on macOS
+
+Paste this in Terminal. Enter your Mac password when asked and accept Docker Desktop's terms. 20 to 40 minutes the first time.
 
 ```sh
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
 ```
 
-### What you do during install
-
-| | Windows | macOS |
-|---|---|---|
-| 1 | Choose **Yes** when an administrator prompt appears | Enter your Mac password |
-| 2 | When WSL and Docker Desktop are installed, restart Windows → open **My-bot** from the Desktop → press **한 번에 준비** (Set up everything) on the setup card for the bot images | Accept Docker Desktop's terms if it asks |
-| 3 | Sign in with a Claude or ChatGPT account | Sign in with a Claude or ChatGPT account |
-| Time | 10 to 20 minutes for the script (including the 600 MB Docker download), 10 to 30 minutes for the bot images | 20 to 40 minutes the first time |
+When the app opens, press **한 번에 준비** on the setup card → sign in with a Claude or ChatGPT account.
 
 ### After install
 
