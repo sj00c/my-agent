@@ -187,7 +187,6 @@ button.chat-title:hover { background: var(--sand-hover); }
 .prompt-suggestions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
 .prompt-suggestion { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-secondary); font-size: 13px; }
 .prompt-suggestion:hover:not(:disabled) { background: var(--sand-fill-secondary-hover); color: var(--sand-text-primary); }
-.welcome-guide { margin-top: 4px; }
 
 /* Transcript: centered column that grows with the window up to 920px; user bubbles min(80%, 560px), answers up to 92%. */
 .message-list { display: flex; flex-direction: column; max-width: 920px; margin: 0 auto; padding: 16px 20px 20px; }

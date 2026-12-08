@@ -1,6 +1,6 @@
-/* Command palette, message tools, composer chips, failed sends, threads, onboarding — Sand tokens only. */
+/* Command palette, message tools, composer chips, failed sends, threads — Sand tokens only. */
 .command-palette { padding: 0; width: min(620px, calc(100vw - 28px)); max-height: min(640px, calc(100dvh - 96px)); margin: 12vh auto auto; border: 0; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); color: var(--sand-text-primary); box-shadow: var(--sand-shadow-modal); overflow: hidden; }
-.command-palette::backdrop, .onboarding-dialog::backdrop { background: color-mix(in srgb, var(--sand-scrim) 45%, transparent); }
+.command-palette::backdrop { background: color-mix(in srgb, var(--sand-scrim) 45%, transparent); }
 .command-search { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--sand-border-tertiary); color: var(--sand-icon-tertiary); }
 .command-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--sand-text-primary); font-size: 15px; line-height: 22px; }
 .command-search input::placeholder { color: var(--sand-text-tertiary); }
@@ -118,30 +118,7 @@
 .thread-composer .stop-button { background: var(--sand-fill-secondary); color: var(--sand-icon-primary); }
 
 /* First-run guide */
-.onboarding-dialog { padding: 0; width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); border: 0; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); color: var(--sand-text-primary); box-shadow: var(--sand-shadow-modal); }
-.onboarding-dialog > header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 6px 22px; }
-.onboarding-dialog > header h2 { flex: 1; font-size: 17px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); }
-.onboarding-dialog section { display: flex; flex-direction: column; gap: 12px; padding: 8px 22px 20px; font-size: 13px; line-height: 18px; color: var(--sand-text-secondary); }
-.onboarding-roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
-.onboarding-roles button { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: var(--sand-radius-xl); background: var(--sand-fill-quaternary); box-shadow: inset 0 0 0 1px var(--sand-border-tertiary); color: var(--sand-text-primary); text-align: left; font-size: 13px; }
-.onboarding-roles button span { flex: 1; }
-.onboarding-roles button[aria-pressed='true'] { background: var(--sand-fill-secondary); box-shadow: inset 0 0 0 1.5px var(--sand-text-primary); }
-.onboarding-note { font-size: 12px; }
-.onboarding-items { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
-.onboarding-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); cursor: pointer; }
-.onboarding-item:has(input:checked) { background: var(--sand-fill-secondary); box-shadow: inset 0 0 0 1px var(--sand-border-primary); }
-.onboarding-item input { margin-top: 3px; accent-color: var(--sand-accent); }
-.onboarding-item strong { display: block; color: var(--sand-text-primary); font-size: 13px; }
-.onboarding-item small { display: block; font-size: 12px; }
-.onboarding-item em { display: block; margin-top: 2px; color: var(--sand-text-tertiary); font-size: 11px; font-style: normal; }
-.onboarding-needs { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); font-size: 12px; }
-.onboarding-needs ul { grid-column: 2; margin: 0; padding-left: 16px; }
-.onboarding-results { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.onboarding-results li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
-.onboarding-results li strong { color: var(--sand-text-primary); }
-.onboarding-results li.failed { color: var(--sand-danger-text); }
 
-.onboarding-dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
 .artifact-link { color: var(--sand-accent-text); text-decoration: underline; text-align: left; padding: 0; }
 .artifact-image { display: block; padding: 0; }
 .artifact-image img { max-width: 100%; max-height: 400px; object-fit: contain; border-radius: var(--sand-radius-lg); }

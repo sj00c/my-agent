@@ -91,7 +91,7 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
   const shown = open && Boolean(view);
   useEffect(() => {
     if (!shown) return;
-    // A modal dialog above the card (onboarding, sign-in) owns its own clicks and Escape.
+    // A modal dialog above the card (sign-in) owns its own clicks and Escape.
     const modal = () => Boolean(document.querySelector('dialog[open]'));
     const pointer = (event: PointerEvent) => {
       const target = event.target;

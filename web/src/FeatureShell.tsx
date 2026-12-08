@@ -9,7 +9,7 @@ import { api, errorMessage } from './use-session';
 const resultIcons: Record<SearchResult['kind'], IconName> = { message: 'comment', file: 'file', link: 'link' };
 
 /** Global search and command palette (⌘K): bots, settings pages, plugins, bot-detail tabs, messages and files. */
-export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onGuide, onToggleSidebar, onArtifact, onClose, t }: { bots: ProductBot[]; onSelect: (id: string, eventId?: number) => void; onOpen: (target: PanelTarget) => void; onNew: () => void; onAccounts: () => void; onGuide: () => void; onToggleSidebar: () => void; onArtifact: (sessionId: string, path: string) => void; onClose: () => void; t: Translate }) {
+export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onToggleSidebar, onArtifact, onClose, t }: { bots: ProductBot[]; onSelect: (id: string, eventId?: number) => void; onOpen: (target: PanelTarget) => void; onNew: () => void; onAccounts: () => void; onToggleSidebar: () => void; onArtifact: (sessionId: string, path: string) => void; onClose: () => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
@@ -36,7 +36,6 @@ export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onGu
     { id: 'new', label: t('새 봇', 'New bot'), icon: 'plus', hint: '⇧⌘N', run: onNew },
     { id: 'sidebar', label: t('사이드바 접기/펼치기', 'Toggle compact sidebar'), icon: 'layout-sidebar-left', hint: '⌘B', run: onToggleSidebar },
     { id: 'accounts', label: t('Claude / Codex 계정 연결', 'Claude / Codex accounts'), icon: 'key', run: onAccounts },
-    { id: 'guide', label: t('시작 가이드', 'Getting started'), icon: 'compass', run: onGuide },
   ];
   const commands = allCommands.filter(command => matches(command.label));
   const surfaceLabel = { plugins: t('플러그인', 'Plugins'), settings: t('설정', 'Settings'), bot: t('봇 정보', 'Bot details') };

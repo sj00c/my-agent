@@ -31,7 +31,6 @@ import { messagePreviewText, splitAttachments, withAttachments } from '../../sha
 import MessageMarkdown from './MessageMarkdown';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
 import IssueDialog, { useIssueReports } from './IssueDialog';
-import { Onboarding, onboardingPending } from './Onboarding';
 import { TemplateImportConfirm } from './TemplateGallery';
 import { WebAuthnConsent } from './WebAuthnConsent';
 import { Icon, type IconName } from './Icon';
@@ -196,11 +195,9 @@ export default function App() {
   const [issueTarget, setIssueTarget] = useState<{ sessionId: string; eventId: number } | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [featureRevision, setFeatureRevision] = useState(0);
-  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const pendingFiles = useRef(new Map<string, { sessionId: string; file: File; name: string }>());
   const uploadQueue = useRef<string[]>([]);
-  const onboardingChecked = useRef(false);
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const listController = useRef<AbortController | null>(null);
@@ -276,13 +273,6 @@ export default function App() {
     const stored = Object.entries(attachments).flatMap(([sessionId, items]) => items.filter(item => item.status === 'attached').map(item => ({ ...item, sessionId })));
     try { localStorage.setItem(attachmentsKey, JSON.stringify(stored)); } catch { /* Keep in-memory attachments if storage is unavailable. */ }
   }, [attachments]);
-  // The guide waits for a usable PC (Docker, bot images, one signed-in account): before that the setup notice leads.
-  const setupDone = Boolean(health?.docker.available && health.docker.imageReady && health.providers.some(provider => provider.configured));
-  useEffect(() => {
-    if (sessionsLoading || !setupDone || onboardingChecked.current) return;
-    onboardingChecked.current = true;
-    if (onboardingPending()) setOnboardingOpen(true);
-  }, [sessionsLoading, setupDone]);
   useEffect(() => {
     // Local send/attachment state of deleted conversations has nothing left to refer to.
     if (sessionsLoading || sessionsError) return;
@@ -896,7 +886,6 @@ export default function App() {
     {settingsPages.map(page => <button key={page.id} role="menuitem" onClick={() => { setAccountMenu(false); setSettings({ page: page.id }); }}><Icon name={page.icon} size={16} /><span>{t(page.ko, page.en)}</span>{page.id === 'general' && <kbd>{shortcutKey},</kbd>}</button>)}
     <hr />
     <button role="menuitem" onClick={() => { setAccountMenu(false); setPaletteOpen(true); }}><Icon name="search" size={16} /><span>{t('검색 및 명령', 'Search and commands')}</span><kbd>{shortcutKey}K</kbd></button>
-    <button role="menuitem" onClick={() => { setAccountMenu(false); setOnboardingOpen(true); }}><Icon name="compass" size={16} /><span>{t('시작 가이드', 'Getting started')}</span></button>
   </div>;
 
   return <div className={`app-shell${desktopBridge ? ` desktop-app desktop-${desktopBridge.platform}` : ''}${compact ? ' sidebar-compact' : ''}${mobile ? ' mobile' : ''}${detailTab ? ' details-open' : ''}${detailOverlay ? ' details-overlay' : ''}`} data-sidebar-animating={sidebarAnimating || undefined} style={{ gridTemplateColumns: `${sidebarColumn}px minmax(0, 1fr) ${detailTab && !detailOverlay ? `${detailWidth}px` : 'auto'}`, ['--sand-sidebar-width' as string]: `${sidebarColumn}px`, ['--detail-width' as string]: detailTab && !detailOverlay ? `${detailWidth}px` : '0px' }}>
@@ -952,7 +941,6 @@ export default function App() {
               {([{ icon: 'mail', label: t('메일 요청 처리', 'Handle a mail request'), prompt: t('최근 두레이 메일 중 처리할 요청을 골라서 /mail 순서대로 결과물과 회신 초안까지 만들어 주세요. 보내기 전에는 확인을 받아 주세요.', 'Pick a request from my recent Dooray mail and follow /mail through to the deliverable and a reply draft. Ask before sending.') }, { icon: 'file', label: t('양식 채우기', 'Fill a form'), prompt: t('양식 파일을 첨부할게요. /form 으로 구조를 먼저 파악하고, 무엇을 채울지 확인받은 뒤 작성본을 만들어 주세요.', 'I will attach a form. Use /form to read its structure first, confirm what to fill in, then make the filled copy.') }, { icon: 'pencil', label: t('보고서 쓰기', 'Write a report'), prompt: t('/report 로 보고서를 쓰고 싶어요. 주제와 독자를 먼저 물어보고, 개요를 확인받은 뒤 한글 문서로 작성해 주세요.', 'I want a report with /report. Ask about the topic and audience first, confirm an outline, then write it as a Hangul document.') }] as const).map(({ icon, label, prompt }) => <button key={label} className="prompt-suggestion" disabled={running || sending || changingModel} onClick={() => { setDraft(prompt.replaceAll('\\n', '\n')); textArea.current?.focus(); }}><Icon name={icon} size={14} /><span>{label}</span></button>)}
             </div>
             {!selectedId && <button className="sand-button" data-variant="primary" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇 만들기', 'Create a bot')}</button>}
-            <button className="text-button welcome-guide" onClick={() => setOnboardingOpen(true)}><Icon name="compass" size={14} />{t('역할별 시작 가이드', 'Getting-started guide by role')}</button>
           </section>}
           {transcript.length > 0 && currentBot && <BotPresence profile={summary?.profile} id={currentBot.id} title={currentBot.title} name={botName} mood={presenceMood}
             status={presenceMood === 'tool' ? activeTool && hiddenTool(activeTool) ? t('쓸 도구 찾는 중', 'Finding the right tool') : t(`${activeTool?.name ?? ''} 사용 중`, `Using ${activeTool?.name ?? ''}`) : presenceMood === 'writing' ? t('답변 쓰는 중', 'Writing') : presenceMood === 'thinking' ? t('생각하는 중', 'Thinking') : presenceMood === 'failed' ? t('실패', 'Failed') : t('대기 중', 'Idle')} />}
@@ -1062,13 +1050,12 @@ export default function App() {
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
     <PluginsDialog open={Boolean(plugins)} initialPage={plugins?.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />
     <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />
-    {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onGuide={() => setOnboardingOpen(true)} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
+    {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
     {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />
     <WebAuthnConsent />
-    {onboardingOpen && <Onboarding onClose={() => { setOnboardingOpen(false); setFeatureRevision(value => value + 1); }} onPrompt={text => { setDraft(text); window.requestAnimationFrame(() => textArea.current?.focus()); }} onOpenPage={openTarget} onAccounts={() => openAccounts()} t={t} />}
   </div>;
 }
