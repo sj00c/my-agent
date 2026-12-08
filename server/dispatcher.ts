@@ -3,6 +3,7 @@ import type { Store } from './store.js';
 import { QUIET_REPLY, type EventPayload, type SessionEvent } from '../shared/types.js';
 import type { RunningTurn } from './runtime.js';
 import { FeatureError, type SubmitOptions } from './feature-context.js';
+import { offlineNotice } from './network.js';
 
 export interface QueuedJob {
   turnId: string;
@@ -175,13 +176,13 @@ export class TurnDispatcher {
       active.run = await this.options.execute(job, prompt, event => {
         if (event.type === 'error') reportedError = event.message;
         if (event.type === 'text') replies.set(event.messageId, event.mode === 'replace' ? event.text : (replies.get(event.messageId) ?? '') + event.text);
-        this.options.publish(job.sessionId, job.turnId, event.type === 'tool' ? { ...event, name: this.options.toolTitle?.(event.name) ?? event.name } : event);
+        this.options.publish(job.sessionId, job.turnId, event.type === 'tool' ? { ...event, name: this.options.toolTitle?.(event.name) ?? event.name } : event.type === 'error' ? { ...event, message: offlineNotice(event.message) } : event);
       }, active.abort.signal);
       if (active.cancelled || this.closed) await active.run.stop();
       const result = await active.run.completion;
-      if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: result.error });
+      if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: offlineNotice(result.error) });
       const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && ['', QUIET_REPLY].includes([...replies.values()].join('').trim()));
-      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error, quiet);
+      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error && offlineNotice(result.error), quiet);
     } catch (error) {
       const message = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';
       if (!active.cancelled) this.options.publish(job.sessionId, job.turnId, { type: 'error', message });

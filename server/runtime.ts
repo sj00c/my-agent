@@ -138,7 +138,8 @@ export function startContainer(session: Session, turnId: string, workspace: stri
   const idleMs = options.idleMs ?? turnIdleMs;
   const resume = '대화 맥락은 남아 있으니 "계속"이라고 보내면 이어서 진행합니다.';
   const deadline = setTimeout(() => {
-    terminalError ??= `실행 제한 시간(${Math.round(deadlineMs / 60000)}분)을 초과했습니다. ${resume}`; void stop();
+    // Armed when the runner starts: time spent waiting in the queue behind another turn of this bot does not count.
+    terminalError ??= `실행 제한 시간(실행 시작 후 ${Math.round(deadlineMs / 60000)}분, 대기열 시간 제외)을 초과했습니다. ${resume}`; void stop();
   }, deadlineMs);
   deadline.unref();
   let inFlight = 0;

@@ -39,7 +39,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void })
     const event = { ...payload, id: ++eventId, turnId, at: new Date().toISOString() } as SessionEvent;
     for (const listener of listeners) listener(sessionId, event);
   };
-  const automation = installAutomation(context);
+  const automation = installAutomation(context, { network: { online: async () => true } });
   t.after(async () => { automation.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   return { context, store, app, vault, submissions, emit, automation, root };
 }
