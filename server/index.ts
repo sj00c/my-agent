@@ -55,6 +55,7 @@ import { installOfficeForm } from './office-form.js';
 import { installGoalGuard } from './goal-guard.js';
 import { resourcePath } from './resources.js';
 import { installSetup } from './setup.js';
+import { apiSessionRoutes, LOGIN_PATH, loadApiSecret, PROOF_PATH, requireApiSecret } from './api-secret.js';
 
 // The packaged desktop runs this server on Electron's Node; programs it launches (host commands, MCP servers, apps
 // built on Electron) must not inherit that switch.
@@ -76,6 +77,7 @@ try {
 }
 const store = new Store(root, { cabinetRoot: cabinetRoot(), ...(process.env.MYBOT_INSTANCE_KEY ? { instanceKey: process.env.MYBOT_INSTANCE_KEY } : {}) });
 await writeServerLock(root);
+const apiSecret = await loadApiSecret(root);
 let workspaceReport: WorkspaceMoveReport;
 try { workspaceReport = await moveWorkspaces(root, new Set(store.list().map(session => session.id))); }
 catch (error) {
@@ -110,7 +112,7 @@ let closing = false;
 
 app.use((req, res, next) => {
   const host = req.headers.host;
-  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) { res.status(403).json({ error: 'Loopback host required.' }); return; }
+  if (host !== `127.0.0.1:${port}`) { res.status(403).json({ error: 'Loopback host required.' }); return; }
   const routineWebhook = req.method === 'POST' && /^\/api\/routines\/[a-zA-Z0-9_-]+\/webhook$/.test(req.path);
   if (!routineWebhook && ((req.headers.origin && req.headers.origin !== `http://${host}`) || (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin !== `http://${host}`))) {
     res.status(403).json({ error: '동일 출처 요청만 허용됩니다.' }); return;
@@ -120,10 +122,15 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   if (req.path.startsWith('/api/')) {
     res.setHeader('Cache-Control', 'no-store');
-    if ((!ready || closing) && req.path !== '/api/storage/status') { res.status(503).json({ error: '서버를 준비하거나 종료하는 중입니다.' }); return; }
+    if ((!ready || closing) && req.path !== '/api/storage/status' && req.path !== LOGIN_PATH && req.path !== PROOF_PATH) { res.status(503).json({ error: '서버를 준비하거나 종료하는 중입니다.' }); return; }
   }
   next();
 });
+// Every /api route needs the secret cookie except the exemptions listed in api-secret.ts.
+app.use(requireApiSecret(apiSecret));
+const sessionRoutes = apiSessionRoutes(apiSecret);
+app.get(LOGIN_PATH, sessionRoutes.login);
+app.get(PROOF_PATH, sessionRoutes.proof);
 app.use(/^\/api\/routines\/[a-zA-Z0-9_-]+\/webhook$/, express.json({ limit: '64kb' }));
 const normalJson = express.json({ limit: '2mb' });
 const artifactJson = express.json({ limit: '13mb' });
@@ -449,6 +456,8 @@ server.listen(port, '127.0.0.1', () => {
     dispatcher.start();
     void connectors.restore(port);
     console.log(`My-bot ready at http://127.0.0.1:${port}`);
+    // The desktop reads the secret from the data folder; a browser needs this address once to receive its cookie.
+    if (process.env.MYBOT_DESKTOP !== '1') console.log(`브라우저 로그인 주소: http://127.0.0.1:${port}${LOGIN_PATH}?key=${apiSecret}`);
   })().catch(error => { console.error('Cannot recover interrupted containers:', error.message); server.close(); process.exitCode = 1; });
 });
 

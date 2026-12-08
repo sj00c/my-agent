@@ -266,6 +266,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
       targetOrigin: { type: 'string', description: 'Origin of the login page open in the active tab, e.g. https://nsso.kist.re.kr' },
       submit: { type: 'boolean', default: false, description: 'Press the login button after filling.' },
     } },
+    prepare: input => ({ input, requireHuman: true }),
     async execute(input, tool) {
       requireSession(context, tool.sessionId);
       const row = typeof input.loginId === 'string' ? getRow(input.loginId) : undefined;

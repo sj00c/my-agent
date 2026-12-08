@@ -11,7 +11,7 @@ export interface ActionReview { decision: 'allow' | 'ask' | 'deny'; reason: stri
 export type ActionReviewer = (input: ActionReviewInput) => Promise<ActionReview>;
 export type DraftValue = string | string[];
 export interface DraftEntry extends DraftField { value: DraftValue; editable: boolean }
-/** Masked draft snapshot per request; values are updated to the final edited input on approval. */
+/** Unmasked draft snapshot per request; values are updated to the final edited input on approval. */
 export interface DraftState { fields: DraftEntry[]; revision: number; previousId: string | null; changedFields: string[] }
 export interface RuleProposal { rule: string; replaces?: string; source: 'reviewer' | 'derived' }
 const secretKey = /(?:password|secret|token|authorization|cookie|api[_-]?key|credential|private[_-]?key)$/i;
@@ -74,8 +74,7 @@ export function draftEntries(input: Record<string, unknown>, declared?: ToolDraf
   return fields.map(field => {
     const raw = input[field.key] ?? (field.kind === 'list' ? [] : '');
     const fits = field.kind === 'list' ? isStringList(raw) : typeof raw === 'string';
-    const shown = safeToolValue(raw);
-    return { ...field, value: fits ? shown as DraftValue : JSON.stringify(shown), editable: fits && !secretKey.test(field.key) && canonical(shown) === canonical(raw) };
+    return { ...field, value: fits ? raw as DraftValue : JSON.stringify(raw), editable: fits && !secretKey.test(field.key) };
   });
 }
 /** Human edits may only touch editable draft fields with the declared value type. Returns the final input and changed keys. */
@@ -178,7 +177,8 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const serialized = canonical(input.input);
     if (Buffer.byteLength(serialized) > 65536) throw new FeatureError(413, 'Tool input exceeds the review limit (64 KiB).');
     const fingerprint = createHash('sha256').update(serialized).digest('hex');
-    const preview = JSON.stringify(safeToolValue(input.input), null, 2);
+    // The human approves exactly what will run: the preview is the unmasked input. Pattern-guessed masking here could hide the real command or URL.
+    const preview = JSON.stringify(input.input, null, 2);
     const fields = editable ? draftEntries(input.input, input.draft) : [];
     let draft: DraftState | null = null;
     if (fields.length) {
@@ -196,7 +196,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const human = input.requireHuman === true;
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
     let reason = status === 'pending' ? human ? 'This change runs on this Mac and needs your explicit decision' : 'Awaiting exact-input review' : rule ? 'Exact input rule' : 'Explicit read-only policy';
-    if (status === 'pending' && allowAll()) { status = 'allowed'; reason = 'All actions allowed without asking (global setting)'; }
+    if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = 'All actions allowed without asking (global setting)'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
       const id = randomUUID(), abort = new AbortController();
@@ -276,9 +276,9 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
         const serialized = canonical(input);
         if (Buffer.byteLength(serialized) > 65536) throw new FeatureError(413, 'Tool input exceeds the review limit (64 KiB).');
         fingerprint = createHash('sha256').update(serialized).digest('hex');
-        preview = JSON.stringify(safeToolValue(input), null, 2);
+        preview = JSON.stringify(input, null, 2);
         const draft = JSON.parse(row.draft!) as DraftState;
-        draft.fields = draft.fields.map(field => edited.includes(field.key) ? { ...field, value: safeToolValue(input[field.key]) as DraftValue } : field);
+        draft.fields = draft.fields.map(field => edited.includes(field.key) ? { ...field, value: input[field.key] as DraftValue } : field);
         db.prepare('UPDATE approval_requests SET fingerprint=?,preview=?,draft=?,edited=? WHERE id=?').run(fingerprint, preview, JSON.stringify(draft), JSON.stringify(edited), row.id);
         audit(sessionId, row.id, `edited:${edited.join(',')}:sha256=${fingerprint}`);
         active.input = input;

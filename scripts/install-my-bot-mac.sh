@@ -25,9 +25,14 @@ fi
 # Document features need pip packages; Homebrew's Python refuses them (PEP 668), python.org's does not.
 if [ ! -x /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 ]; then
   step 'Python 3.12 (python.org; asks for your Mac password)'
-  curl -fsSL -o /tmp/python-3.12.pkg https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
-  sudo installer -pkg /tmp/python-3.12.pkg -target /
-  rm -f /tmp/python-3.12.pkg
+  # A private directory (not a fixed /tmp name another account could plant) and python.org's signature, checked before
+  # the package runs as root.
+  pkgdir=$(mktemp -d)
+  curl -fsSL -o "$pkgdir/python.pkg" https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg
+  pkgutil --check-signature "$pkgdir/python.pkg" | grep 'Developer ID Installer: Python Software Foundation (BMM5U3QVKW)' >/dev/null \
+    || { echo 'The downloaded Python package is not signed by the Python Software Foundation.'; exit 1; }
+  sudo installer -pkg "$pkgdir/python.pkg" -target /
+  rm -rf "$pkgdir"
 fi
 
 repo="$HOME/my-agent"

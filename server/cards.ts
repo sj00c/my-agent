@@ -233,6 +233,7 @@ export function installCards(context: FeatureContext, options: CardOptions = {})
       cardId: { type: 'string' }, card: { type: 'string', description: 'Exact label from list_payment_cards.' }, targetOrigin: { type: 'string', description: 'Checkout origin, e.g. https://shop.example.com' },
       includeBillingAddress: { type: 'boolean', default: false }, reason: { type: 'string', maxLength: 500 },
     } },
+    prepare: input => ({ input, requireHuman: true }),
     async execute(input, tool) {
       requireOwner(tool.sessionId);
       const row = typeof input.cardId === 'string' ? getRow(input.cardId) : undefined;

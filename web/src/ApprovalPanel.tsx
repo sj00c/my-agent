@@ -190,7 +190,7 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
     {!snapshot ? <p role="status">승인 정보를 불러오는 중…</p> : <>
       <fieldset className="approval-policy" disabled={Boolean(busy)}><legend>모든 봇</legend>
         <label><input type="checkbox" checked={snapshot.allowAll} onChange={event => void mutate('global','/api/approvals/global','PUT',{ sessionId, allowAll: event.target.checked })} /> 모든 작업 승인 없이 실행</label>
-        <small>켜면 메일 발송·일정 변경·삭제·이 Mac에서 실행하는 MCP 추가까지 묻지 않고 실행합니다. 직접 만든 거절 규칙만 계속 막고, 실행 기록은 남습니다.</small>
+        <small>켜면 메일 발송·일정 변경·삭제까지 묻지 않고 실행합니다. 호스트 명령, 파일 전송, 카드·비밀번호 입력, 이 Mac에서 실행하는 MCP 추가는 계속 직접 승인해야 합니다. 직접 만든 거절 규칙만 계속 막고, 실행 기록은 남습니다.</small>
       </fieldset>
       <fieldset className="approval-policy" disabled={Boolean(busy) || snapshot.allowAll}><legend>이 대화의 정책{snapshot.allowAll ? ' (모든 작업 자동 허용 중)' : ''}</legend>
         <label><input type="checkbox" checked={snapshot.policy.askFirst} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, askFirst: event.target.checked })} /> 항상 먼저 묻기</label>

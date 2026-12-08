@@ -262,6 +262,8 @@ button.chat-title:hover { background: var(--sand-hover); }
 .markdown img { max-width: 100%; height: auto; border-radius: var(--sand-radius-lg); }
 .markdown .remote-image { display: inline-block; max-width: 100%; }
 .markdown .remote-image img { display: block; max-height: 360px; object-fit: contain; }
+.markdown .remote-image-load { display: inline-flex; align-items: center; max-width: 100%; padding: 6px 10px; border: 1px dashed var(--border); border-radius: var(--sand-radius-lg); background: none; color: inherit; font: inherit; font-size: 0.9em; opacity: 0.8; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+.markdown .remote-image-load:hover { opacity: 1; }
 .inline-tool-images { display: flex; flex-wrap: wrap; gap: 8px; width: min(560px, 100%); margin: -2px 0 10px; }
 .inline-tool-images .artifact-image { margin: 0; }
 .inline-tool-images .artifact-image img { max-height: 220px; border: 1px solid var(--sand-border-tertiary); }
