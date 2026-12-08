@@ -523,20 +523,27 @@ test('한 번에 준비 runs missing steps in dependency order, skips ok items, 
   for (const id of ['docker', 'images', 'python'] as const) assert.equal(byId(status.items, id).state, 'ok');
 });
 
-test('한 번에 준비 runs the WSL and Docker installs back to back, asks for one restart, and the app resumes by itself', async () => {
+test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and restarts again, and the app resumes by itself', async () => {
   const { setup, order, reboot } = windowsPc({ wsl: 'missing', docker: 'missing', images: false });
   await setup.fixAll();
   const first = await setup.runSettled();
   assert.equal(first?.state, 'restart');
-  assert.deepEqual(first?.ran, ['wsl', 'docker'], 'Docker installs before the restart; image loading waits for the engine');
-  assert.match(first?.message ?? '', /WSL 2.*Docker Desktop 설치를 마쳤습니다.*다시 시작.*My-bot을 열면 남은 준비를 이어서 진행/);
+  assert.deepEqual(first?.ran, ['wsl'], "Docker Desktop's installer fails while the WSL features wait for the restart");
+  assert.match(first?.message ?? '', /WSL 2.*설치를 마쳤습니다.*다시 시작.*한 번에 준비를 한 번 더/);
 
   reboot();
-  const resumed = await setup.autoPrepare();
-  assert.equal(resumed?.state, 'running');
+  assert.equal(await setup.autoPrepare(), undefined, 'the Docker Desktop install needs a click');
+  await setup.fixAll();
   const second = await setup.runSettled();
-  assert.equal(second?.state, 'done');
-  assert.deepEqual(second?.ran, ['docker', 'images'], 'WSL and the Docker install are not repeated');
+  assert.equal(second?.state, 'restart');
+  assert.deepEqual(second?.ran, ['docker']);
+  assert.match(second?.message ?? '', /Docker Desktop 설치를 마쳤습니다.*My-bot을 열면 남은 준비를 이어서 진행/);
+
+  reboot();
+  assert.equal((await setup.autoPrepare())?.state, 'running');
+  const third = await setup.runSettled();
+  assert.equal(third?.state, 'done');
+  assert.deepEqual(third?.ran, ['docker', 'images'], 'WSL and the Docker install are not repeated');
   assert.deepEqual(order, ['wsl --install', 'winget docker', `launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz']);
 });
 

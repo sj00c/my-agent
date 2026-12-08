@@ -2,7 +2,9 @@
 # packages, the folder app in dist\native\My-bot-win32-x64 with Desktop and Start menu shortcuts, then WSL and Docker
 # Desktop (one administrator prompt, then a restart) when missing. The bot images are made by the app's setup card.
 # ASCII only: Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page.
-# Safe to run again; it rebuilds the app from the current checkout.
+# Safe to run again; it rebuilds the app from the current checkout. -Resume (run by Windows after the restart that turns
+# on the WSL features) skips the build and goes on with Docker Desktop.
+param([switch]$Resume)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
@@ -15,6 +17,7 @@ function Run([string]$what) {
   if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)." }
 }
 
+if (-not $Resume) {
 if (-not (Have winget)) {
   Step 'winget (Windows package manager)'
   Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
@@ -52,8 +55,10 @@ npm ci; Run 'npm ci'
 
 Step 'Building the app (a few minutes)'
 npm run desktop:package:win; Run 'Building the app'
+}
 
 $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
+if (-not (Test-Path $exe)) { throw "$exe is missing; run the install again without -Resume." }
 Step 'Shortcuts (Desktop and Start menu)'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
@@ -94,9 +99,11 @@ Start-Transcript -Path '$log' -Force | Out-Null
 `$code = 0
 # Docker Desktop's WSL 2 backend needs both Windows features: WSL and Virtual Machine Platform. Turned on explicitly
 # (idempotent; 3010 = on after the restart) rather than trusting `wsl --install` to do it on every Windows version.
+`$pending = `$false
 foreach (`$feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform') {
   dism.exe /online /enable-feature /featurename:`$feature /all /norestart
-  if (@(0, 3010) -notcontains `$LASTEXITCODE) { Write-Host "Turning on `$feature failed (dism exit code `$LASTEXITCODE)."; `$code = 1 }
+  if (`$LASTEXITCODE -eq 3010) { `$pending = `$true }
+  elseif (`$LASTEXITCODE -ne 0) { Write-Host "Turning on `$feature failed (dism exit code `$LASTEXITCODE)."; `$code = 1 }
 }
 # The WSL package and its Linux kernel, from GitHub rather than the Microsoft Store (blocked on many company networks).
 wsl.exe --update --web-download
@@ -105,7 +112,12 @@ if (`$LASTEXITCODE -ne 0) { wsl.exe --install --no-distribution --web-download }
 # Not fatal: some Windows versions only take it after the restart, and My-bot's setup card then offers the WSL update.
 if (`$LASTEXITCODE -ne 0) { Write-Host "The WSL package was not installed yet (exit code `$LASTEXITCODE); My-bot offers it again after the restart." }
 wsl.exe --set-default-version 2 2>&1 | Out-Null
-if (-not `$$dockerReady) {
+# Docker Desktop's installer turns the same features on itself (Enable-WindowsOptionalFeature) and fails while they
+# still wait for a restart: it runs after the restart instead (exit 10 = restart, then -Resume).
+if (`$code -eq 0 -and `$pending -and -not `$$dockerReady) { `$code = 10 }
+elseif (`$code -eq 0 -and -not `$$dockerReady) {
+  # The installer runs Windows PowerShell for that step; a PowerShell 7 module path breaks its Dism module.
+  `$env:PSModulePath = "`$env:ProgramFiles\WindowsPowerShell\Modules;`$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
   `$p = Start-Process -FilePath '$dockerSetup' -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -Wait -PassThru
   if (@(0, 3010) -notcontains `$p.ExitCode) { Write-Host "Docker Desktop installer failed (exit code `$(`$p.ExitCode))."; `$code = 2 }
   # The account that runs My-bot needs the docker-users group, also when the prompt was answered with another account.
@@ -117,6 +129,13 @@ exit `$code
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($elevated))
   try { $process = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $encoded }
   catch { throw 'The administrator prompt was declined or is not allowed on this PC. WSL and Docker Desktop need an administrator; run this again and choose Yes, or ask IT to install them.' }
+  if ($process.ExitCode -eq 10) {
+    # Windows runs this script again at the next sign-in, which then installs Docker Desktop (one more prompt).
+    $again = "powershell.exe -NoProfile -ExecutionPolicy Bypass -NoExit -File `"$PSCommandPath`" -Resume"
+    Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'My-bot install' -Value $again
+    Write-Host "`nWSL is turned on. Restart Windows now: after signing in, this install continues by itself with Docker Desktop (choose Yes in the administrator prompt again)." -ForegroundColor Green
+    return
+  }
   if ($process.ExitCode -ne 0) {
     if (Test-Path $log) { Get-Content $log | Select-Object -Last 30 | Write-Host }
     throw "Installing WSL or Docker Desktop failed (exit code $($process.ExitCode)). The lines above are from $log."
