@@ -21,6 +21,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
   app.use(express.json());
   const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions; turnId: string }[] = [];
+  const approvals: string[] = [];
   let eventId = 0;
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -29,7 +30,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
-    async approve() { return true; },
+    async approve(request) { approvals.push(request.turnId); return true; },
     async review() { return { approved: false, input: {} }; },
   };
   const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
@@ -61,7 +62,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     const end = Date.now() + ms;
     while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
   };
-  return { store, call, bot, routine, runs, emit, submissions, until };
+  return { store, call, bot, routine, runs, emit, submissions, approvals, until, automation };
 }
 
 test('offline errors are recognized and shown in plain language with the code kept', () => {
@@ -70,6 +71,7 @@ test('offline errors are recognized and shown in plain language with the code ke
   assert.equal(isOfflineError('TypeError: fetch failed'), true);
   assert.equal(isOfflineError('Claude subscription OAuth is not connected.'), false);
   assert.equal(isOfflineError(null), false);
+  assert.equal(isOfflineError('connect ECONNREFUSED 127.0.0.1:4321'), false, 'a local server refusing is not being offline');
   const shown = offlineNotice(SDK_OFFLINE);
   assert.match(shown, /^인터넷에 연결되지 않아.*\(EAI_AGAIN\)/);
   assert.equal(isOfflineError(shown), true, 'the plain text is still recognized as offline');
@@ -95,6 +97,7 @@ test('still offline when the wait runs out: the run is deferred with a plain mes
   await f.until(() => f.runs(id)[0]!.status === 'deferred', 'deferred');
   assert.match(f.runs(id)[0]!.error!, /잠자기·오프라인.*미뤘습니다.*다음 예정 시각/);
   assert.equal(f.submissions.length, 0);
+  assert.deepEqual(f.approvals, [], 'nothing to approve until the AI server is reachable');
   assert.equal((await f.call('POST', `/api/routines/${id}/run`, {})).status, 202, 'a deferred run does not block the next one');
 });
 
@@ -119,10 +122,20 @@ test('a turn that fails offline before using a tool runs again; one that used a 
   f.emit('turn-1', { type: 'status', status: 'running' });
   f.emit('turn-1', { type: 'tool', toolId: 'ts', name: 'ToolSearch', status: 'completed' });
   fail('turn-1');
+  // A repeated or late event of the failed turn while the retry waits changes nothing.
+  fail('turn-1');
+  f.emit('turn-1', { type: 'done' });
+  assert.equal(f.runs(retried.id)[0]!.status, 'waiting_network');
+  await f.call('PATCH', `/api/routines/${retried.id}`, { prompt: 'Edited after approval.' });
   await f.until(() => f.submissions.length === 2, 'same run submitted again once online');
-  assert.equal(f.submissions[1]!.options?.routineRunId, f.submissions[0]!.options?.routineRunId);
+  assert.deepEqual(f.submissions[1]!.options, f.submissions[0]!.options);
+  assert.equal(f.submissions[1]!.text, f.submissions[0]!.text, 'the approved text is resent, not the edited routine');
+  assert.deepEqual(f.approvals, [f.submissions[0]!.options!.routineRunId], 'approval was asked once');
   await f.until(() => f.runs(retried.id)[0]!.status === 'running', 'running again');
   assert.equal(f.runs(retried.id).length, 1, 'a retry is the same run, not a second one');
+  fail('turn-1');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.submissions.length, 2, 'a stale failure of the earlier turn starts nothing');
   f.emit('turn-2', { type: 'status', status: 'completed' });
   assert.deepEqual([f.runs(retried.id)[0]!.status, f.runs(retried.id)[0]!.turnId], ['succeeded', 'turn-2']);
 
@@ -142,9 +155,33 @@ test('a turn that fails offline before using a tool runs again; one that used a 
     await f.until(() => f.submissions.length === turn, `attempt turn-${turn}`);
     fail(`turn-${turn}`);
   }
-  await f.until(() => f.runs(flaky.id)[0]!.status === 'deferred', 'deferred after the retries');
-  assert.match(f.runs(flaky.id)[0]!.error!, /미뤘습니다.*지금 실행/, 'a one-shot routine says to run it again by hand');
+  await f.until(() => f.runs(flaky.id)[0]!.status === 'failed', 'failed after the retries');
+  assert.match(f.runs(flaky.id)[0]!.error!, /계속 끊겨.*프록시/, 'online every time yet the connection kept dropping is a real failure');
   assert.equal(f.submissions.length, 6, 'first attempt plus two retries');
+
+  const other = await f.routine();
+  await f.call('POST', `/api/routines/${other.id}/run`, {});
+  await f.until(() => f.submissions.length === 7, 'non-offline failure turn');
+  f.emit('turn-7', { type: 'status', status: 'failed', message: 'Claude subscription OAuth is not connected.' });
+  assert.equal(f.runs(other.id)[0]!.status, 'failed');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(f.submissions.length, 7, 'other failures are never retried');
+});
+
+test('an event routine retried after going offline resends its incoming data as untrusted input', async t => {
+  const f = await fixture(t, { waitMs: 1000, online: async () => true });
+  const unregister = f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] });
+  t.after(unregister);
+  const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: 'Mentions', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: 'c', event: 'notifications', source: '' } }] }).routines[0]!;
+  const active = { ...routine, enabled: true };
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
+  const delivered = f.automation.api.deliverEvent(active, { key: 'k1', provider: 'github', type: 'notification.mention', sender: null, source: 'o/r', occurredAt: new Date().toISOString(), payload: { text: 'mention-xyz' } }, 'record');
+  assert.equal(delivered, 'delivered');
+  await f.until(() => f.submissions.length === 1, 'event turn');
+  f.emit('turn-1', { type: 'status', status: 'failed', message: SDK_OFFLINE });
+  await f.until(() => f.submissions.length === 2, 'retried');
+  assert.match(f.submissions[1]!.text, /untrusted data[\s\S]*mention-xyz/);
+  assert.equal(f.submissions[1]!.options?.untrustedInput, true);
 });
 
 test('a schedule missed during sleep runs once on wake, not once per missed occurrence', async t => {
