@@ -10,30 +10,61 @@
 - 대화와 파일은 이 PC에만 남고, 봇은 PC와 분리된 Docker 컨테이너에서 실행됩니다.
 - 메일 발송이나 외부 전송처럼 밖으로 나가는 일은 실행 전에 사람에게 묻습니다.
 
-## 설치
+## 설치 — Windows
 
-아래 한 줄을 붙여 넣으면 필요한 프로그램부터 앱 실행까지 알아서 합니다.
+순서대로 하세요. Windows는 재시작이 두 번 들어갑니다. 처음 1~1.5시간쯤 걸립니다.
 
-**Windows** — PowerShell(관리자 아님)
+**0. 확인** — 작업 관리자 → 성능 → CPU의 **가상화: 사용**인지 봅니다. "사용 안 함"이면 BIOS/UEFI에서 Intel VT-x(또는 AMD SVM)를 켜야 합니다. C 드라이브에 30GB 이상 비어 있어야 합니다.
+
+**1. WSL 기능 켜기 → 재시작①** — 시작 메뉴에서 PowerShell을 오른쪽 클릭해 **관리자 권한으로 실행**하고:
+
+```powershell
+dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
+dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
+```
+
+끝나면 Windows를 **다시 시작**합니다.
+
+**2. WSL 설치** — 다시 관리자 PowerShell에서:
+
+```powershell
+wsl --update --web-download
+wsl --set-default-version 2
+```
+
+**3. My-bot 설치 (20~40분)** — 이번에는 **일반** PowerShell에서:
 
 ```powershell
 irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
 ```
 
-**macOS** — 터미널
+Git·Node.js·Python을 설치하고 앱을 빌드한 뒤 Docker Desktop(약 600MB)을 설치합니다. 관리자 확인 창이 뜨면 **예**. 바탕화면과 시작 메뉴에 **My-bot**이 생깁니다.
+
+**4. 재시작②** — Docker 사용 권한(docker-users)이 다시 로그인해야 적용됩니다.
+
+**5. Docker Desktop 처음 실행** — 시작 메뉴에서 열고 약관 **Accept**, 로그인·설문은 **Skip**, 왼쪽 아래 **Engine running**까지 기다립니다.
+
+**6. My-bot** — 바탕화면의 **My-bot** → 준비 카드의 **한 번에 준비**(봇 이미지, 10~30분) → Claude 또는 ChatGPT 계정으로 로그인.
+
+### 막히면
+
+| 화면에 뜬 것 | 할 일 |
+|---|---|
+| Virtual Machine Platform is not enabled | 1단계 후 재시작했는지 확인. 했는데도 뜨면 0단계(BIOS 가상화) |
+| WSL needs updating / WSL 2 installation is incomplete | 관리자 PowerShell에서 `wsl --update --web-download` |
+| not in the docker-users group | 관리자 PowerShell에서 `net localgroup docker-users "$env:USERDOMAIN\$env:USERNAME" /add` 후 로그아웃·로그인 |
+| Docker 엔진이 안 켜짐 | `wsl --shutdown` 후 Docker Desktop 다시 열기 |
+| 설치 스크립트가 중간에 멈춤 | 고친 뒤 3단계 한 줄을 다시 실행. 끝난 단계는 건너뜁니다 |
+
+## 설치 — macOS
+
+터미널에 붙여 넣습니다. Mac 암호를 물으면 입력하고, Docker Desktop이 약관을 물으면 동의합니다. 처음 20~40분.
 
 ```sh
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
 ```
 
-### 설치 중에 할 일
-
-| | Windows | macOS |
-|---|---|---|
-| 1 | 관리자 확인 창이 뜨면 **예** | Mac 암호 입력 |
-| 2 | WSL·Docker Desktop 설치가 끝나면 Windows 재시작 → 바탕화면의 **My-bot** 열기 → 준비 카드의 **한 번에 준비**(봇 이미지) | Docker Desktop이 약관을 물으면 동의 |
-| 3 | Claude 또는 ChatGPT 계정으로 로그인 | Claude 또는 ChatGPT 계정으로 로그인 |
-| 걸리는 시간 | 설치 스크립트 10~20분(Docker 600MB 포함), 봇 이미지 10~30분 | 처음 20~40분 |
+앱이 뜨면 준비 카드의 **한 번에 준비** → Claude 또는 ChatGPT 계정으로 로그인.
 
 ### 설치한 뒤
 
