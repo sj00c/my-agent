@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import path from 'node:path';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Request, Response } from 'express';
 import puppeteer from 'puppeteer-core';
@@ -9,6 +11,7 @@ import { z } from 'zod';
 import { FeatureError, requireSession, route } from './feature-context.js';
 import type { FeatureContext, FeatureService } from './feature-context.js';
 import { taskRegistry } from './tasks.js';
+import { mountValue } from './tool-bridge.js';
 import { readWorkspaceFile, uploadFile } from './files.js';
 import { fillInPage, fillableFrames, normalizeFillOrigin, secretsInPage, validateFillFields } from './computer-fill.js';
 import type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
@@ -156,8 +159,8 @@ export function installComputer(context: FeatureContext): FeatureService {
     s.queue = next.catch(() => {});
     return next;
   };
-  const docker = async (args: string[], timeout = 30000, secret?: string): Promise<string> => {
-    try { return (await exec('docker', args, { timeout, maxBuffer: 1024 * 1024, env: secret ? { ...process.env, MYBOT_CDP_TOKEN: secret } : process.env })).stdout.trim(); }
+  const docker = async (args: string[], timeout = 30000): Promise<string> => {
+    try { return (await exec('docker', args, { timeout, maxBuffer: 1024 * 1024 })).stdout.trim(); }
     catch { throw new FeatureError(503, 'Docker 컴퓨터 작업에 실패했습니다. Docker Desktop과 컴퓨터 이미지를 확인한 뒤 복구하세요.'); }
   };
   const inspect = async (s: State): Promise<{ running: boolean; port?: number } | null> => {
@@ -381,13 +384,21 @@ export function installComputer(context: FeatureContext): FeatureService {
     const tabs = [...s.pages].filter(([id, page]) => !page.isClosed() && /^https?:/.test(page.url()) && (!activeOnly || id === s.active)).map(([id, page]) => ({ url: page.url(), active: id === s.active })).slice(0, 20);
     db.prepare('UPDATE computer_sessions SET tabs=? WHERE session_id=?').run(tabs.length ? JSON.stringify(tabs) : null, s.id);
   };
+  // The CDP token reaches the container as a read-only bind-mounted file: `--env` would put it in Config.Env, visible to `docker inspect`.
+  // The 0700 directory keeps other host users out; the file is world-readable so the container's fixed uid 1000 can read it.
+  const cdpTokenDir = path.join(context.store.root, 'computer-secrets');
+  const cdpTokenFile = (s: State) => path.join(cdpTokenDir, s.name);
+  const removeCdpToken = (s: State) => rm(cdpTokenFile(s), { force: true });
   const launch = async (s: State): Promise<void> => {
     const existing = await inspect(s);
+    await mkdir(cdpTokenDir, { recursive: true, mode: 0o700 });
+    await removeCdpToken(s);
+    await writeFile(cdpTokenFile(s), s.cdpToken, { mode: 0o444 });
     if (existing) { if (!existing.running) await docker(['start', s.name]); }
     else await docker(['run', '-d', '--name', s.name, '--hostname', s.name, '--label', `mybot.computer=${namespace}`, '--label', `session=${s.id}`,
       '--user', '1000:1000', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--read-only', '--pids-limit=256', '--memory=2g', '--cpus=2',
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=536870912,mode=1777', '--publish', '127.0.0.1::9223',
-      '--env', 'MYBOT_CDP_TOKEN', '--mount', `type=volume,src=${s.name}-profile,dst=/profile`, '--mount', `type=volume,src=${s.name}-workspace,dst=/workspace`, computerImage], 30000, s.cdpToken);
+      '--mount', mountValue(['type=bind', `src=${cdpTokenFile(s)}`, 'dst=/run/secrets/cdp-token', 'readonly']), '--mount', `type=volume,src=${s.name}-profile,dst=/profile`, '--mount', `type=volume,src=${s.name}-workspace,dst=/workspace`, computerImage]);
     await connect(s);
     if (!existing?.running) await restoreTabs(s);
   };
@@ -406,6 +417,7 @@ export function installComputer(context: FeatureContext): FeatureService {
       if ((await inspect(s))?.running) await docker(['stop', '--time', '15', s.name]);
     } else disconnect(s);
     await docker(['rm', s.name]);
+    await removeCdpToken(s);
   };
   const currentPage = (s: State, id?: unknown): Page => {
     const page = s.pages.get(typeof id === 'string' ? id : s.active ?? '');
@@ -745,7 +757,7 @@ export function installComputer(context: FeatureContext): FeatureService {
     webauthn.broker.cancel(target => target.sessionId === id, '대화가 삭제되었습니다.');
     // Accepted operations already in this queue settle before resources disappear.
     // New HTTP/tool requests must pass state()/requireSession and cannot enter after reservation.
-    await serial(s, async () => { disconnect(s); const existing = await inspect(s); if (existing) { if (existing.running) await docker(['stop', '--time', '15', s.name]); await docker(['rm', s.name]); } for (const suffix of ['profile', 'workspace']) { const volume = `${s.name}-${suffix}`; try { await exec('docker', ['volume', 'inspect', volume], { timeout: 5000 }); } catch { continue; } await docker(['volume', 'rm', volume]); } });
+    await serial(s, async () => { disconnect(s); const existing = await inspect(s); if (existing) { if (existing.running) await docker(['stop', '--time', '15', s.name]); await docker(['rm', s.name]); } await removeCdpToken(s); for (const suffix of ['profile', 'workspace']) { const volume = `${s.name}-${suffix}`; try { await exec('docker', ['volume', 'inspect', volume], { timeout: 5000 }); } catch { continue; } await docker(['volume', 'rm', volume]); } });
     await s.liveSync;
     clearTimeout(s.stateTimer ?? undefined);
     states.delete(id);

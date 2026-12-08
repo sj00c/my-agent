@@ -12,6 +12,8 @@ RUN npx --no-install esbuild runner/index.ts --bundle --platform=node --target=n
     && chmod -R a+rX /app/runtime/node_modules /app/runner.mjs
 
 FROM node:22-bookworm-slim AS runtime
+# Contract version with the server; must equal IMAGE_VERSION.runner in server/setup.ts.
+LABEL my-bot.image-version="2"
 # Debian mirror host serving /debian and /debian-security (e.g. ftp.kr.debian.org) for networks that block
 # deb.debian.org; empty keeps the image's default sources.
 ARG AGENT_DESK_APT_MIRROR=

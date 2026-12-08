@@ -49,6 +49,39 @@ test('a turn started by a received message ends at a draft: it has no mail-sendi
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('a turn carrying an event or webhook payload needs a human for every outbound call, a trusted turn does not', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-untrusted-turn-'));
+  const store = new Store(root);
+  const turns: Record<string, SubmitOptions> = { payload: { source: 'routine', untrustedInput: true }, scheduled: { source: 'routine' } };
+  const reviews: { tool: string; requireHuman?: boolean }[] = [];
+  const context: FeatureContext = {
+    app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
+    changed() {}, submission: turnId => turns[turnId], isBusy: () => false, async submit() { throw new Error('unused'); },
+    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, requireHuman: input.requireHuman }); return { approved: true, input: input.input }; },
+  };
+  const tools: LocalTool[] = [
+    { name: 'probe_external', risk: 'external' }, { name: 'probe_host', risk: 'host' }, { name: 'probe_mail', risk: 'write', sendsMail: true },
+    { name: 'probe_files', risk: 'write', sends: ['attachments'] }, { name: 'probe_write', risk: 'write' }, { name: 'probe_read', risk: 'read' },
+  ].map(entry => ({ description: entry.name, inputSchema: { type: 'object', properties: {} }, ...entry, async execute() { return { content: [{ type: 'text' as const, text: 'ok' }] }; } }) as LocalTool);
+  for (const entry of tools) context.tools.set(entry.name, entry);
+  const bridge = createToolBridge(context);
+  const sessionId = store.create('claude').session.id;
+  try {
+    let id = 0;
+    const call = async (turnId: string, tool: string) => {
+      const run = bridge.openRun(sessionId, turnId, new AbortController().signal);
+      try { await run.handle({ type: 'bridge-request', capability: run.capability, id: `r${++id}`, method: 'call', tool, input: {} }); } finally { run.close(); }
+    };
+    const names = tools.map(entry => entry.name);
+    for (const name of names) await call('payload', name);
+    assert.deepEqual(reviews.map(review => [review.tool, review.requireHuman]), [['probe_external', true], ['probe_host', true], ['probe_mail', true], ['probe_files', true], ['probe_write', undefined], ['probe_read', undefined]], 'only outbound calls are human-only');
+    reviews.length = 0;
+    for (const name of names) await call('scheduled', name);
+    assert.ok(reviews.every(review => review.requireHuman === undefined), 'a scheduled routine\'s own prompt keeps the normal approval rules');
+  } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('a mail turn writes its result and saves its reply only after every received file of the request was opened', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-read-'));
   const store = new Store(path.join(root, 'data'), { cabinetRoot: path.join(root, 'Documents') });

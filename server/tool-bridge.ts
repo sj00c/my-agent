@@ -320,7 +320,11 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             // Files leaving the workspace are checked before the user is asked; the card shows where each came from.
             const sources = await outgoing(sessionId, tool, prepared.input);
             const shownInput = sources.length ? { ...prepared.input, attachmentSources: sources } : prepared.input;
-            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk: prepared.risk ?? tool.risk, draft: tool.draft, requireHuman: prepared.requireHuman });
+            const risk = prepared.risk ?? tool.risk;
+            // A turn carrying outside data (event/webhook routine payload) never acts outward on a remembered or automatic allow.
+            const outbound = risk === 'external' || risk === 'host' || tool.sendsMail === true || Boolean(tool.sends?.length);
+            const requireHuman = prepared.requireHuman || (outbound && context.submission(turnId)?.untrustedInput === true) || undefined;
+            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman });
             if (!review.approved) return textResult('Permission denied, cancelled, or expired. No operation was performed.', true);
             callScope.signal.throwIfAborted();
             if (context.tools.get(tool.name) !== tool) return textResult('Tool changed during review; request it again.', true);

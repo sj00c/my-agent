@@ -13,6 +13,7 @@ import { credentialRedactor } from './auth.js';
 import type { AuthManager, RunCredential } from './auth.js';
 import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
 import { safeToolValue } from './approvals.js';
+import { IMAGE_VERSION, IMAGE_VERSION_FORMAT } from './setup.js';
 
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
@@ -21,21 +22,23 @@ export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-ru
  * `docker` with a hard deadline: while Docker Desktop is starting the CLI outlives execFile's own timeout (health
  * calls with two 5 s timeouts were measured at 10–26 s), and the desktop app gives up on a health check after 12 s.
  */
-async function docker(args: string[]): Promise<void> {
+async function docker(args: string[]): Promise<string> {
   const call = exec('docker', args, { timeout: 4000, maxBuffer: 8192 });
   call.catch(() => undefined);
-  await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })]);
+  return (await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })])).stdout;
 }
 
-async function dockerHealth(): Promise<Health['docker']> {
+export async function dockerHealth(run: (args: string[]) => Promise<string> = docker): Promise<Health['docker']> {
   try {
     // A successful image inspect proves the engine is reachable too; it takes ~20 ms versus ~100 ms for `docker info`,
-    // which only runs to tell "engine unreachable" from "image missing".
-    await docker(['image', 'inspect', runnerImage, '--format', '{{.Id}}']);
+    // which only runs to tell "engine unreachable" from "image missing". The version label tells an image built for
+    // another contract version (an update kept the old local image) from the current one.
+    const version = (await run(['image', 'inspect', runnerImage, '--format', IMAGE_VERSION_FORMAT])).trim();
+    if (version !== IMAGE_VERSION.runner) return { available: true, imageReady: false, detail: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.' };
     return { available: true, imageReady: true, detail: 'Docker 실행 환경 준비됨' };
   } catch {
     try {
-      await docker(['info', '--format', '{{.ServerVersion}}']);
+      await run(['info', '--format', '{{.ServerVersion}}']);
       return { available: true, imageReady: false, detail: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.' };
     } catch { return { available: false, imageReady: false, detail: 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.' }; }
   }
@@ -92,12 +95,10 @@ export function startContainer(session: Session, turnId: string, workspace: stri
     '--workdir', '/workspace'];
   const env = { ...process.env };
   // No API-key path remains. Only the selected OAuth credential crosses into
-  // the container; the Docker CLI receives token values through its environment.
+  // the container. The Claude token travels on the runner's stdin, never in `docker run` arguments or the
+  // container's Config.Env, which `docker inspect` exposes.
   for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) delete env[key];
-  if (credential.provider === 'claude') {
-    env.CLAUDE_CODE_OAUTH_TOKEN = credential.token;
-    args.push('--env', 'CLAUDE_CODE_OAUTH_TOKEN');
-  } else {
+  if (credential.provider !== 'claude') {
     args.push('--mount', mountValue(['type=bind', `src=${credential.authFile}`, 'dst=/run/provider-auth/codex.json', 'readonly']));
   }
   args.push(runnerImage);
@@ -162,7 +163,7 @@ export function startContainer(session: Session, turnId: string, workspace: stri
   // across stderr chunks is still redacted as one complete value.
   child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-128 * 1024); });
   child.stdin.on('error', () => { /* EPIPE is reflected in process completion. */ });
-  child.stdin.write(JSON.stringify({ ...input, bridgeCapability: bridge?.capability }) + '\n');
+  child.stdin.write(JSON.stringify({ ...input, bridgeCapability: bridge?.capability, ...(credential.provider === 'claude' ? { oauthToken: credential.token } : {}) }) + '\n');
   const { promise: completion, resolve } = Promise.withResolvers<{ cancelled: boolean; success: boolean; error?: string }>();
   let settled = false;
   const settle = (success: boolean, error?: string) => {

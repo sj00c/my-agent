@@ -152,6 +152,12 @@ async function readInput(): Promise<RunnerInput> {
   }
   const reviewOnly = input.reviewOnly === true;
   if (!reviewOnly && (typeof input.bridgeCapability !== 'string' || !/^[a-f0-9]{64}$/.test(input.bridgeCapability))) throw new Error('A private per-turn tool capability is required.');
+  if (input.provider === 'claude') {
+    // Delivered on stdin so it never appears in the container's Config.Env; only the SDK process inherits it.
+    if (typeof input.oauthToken !== 'string' || !input.oauthToken || input.oauthToken.length > 4096 || /[\s\x00-\x1f]/.test(input.oauthToken)) throw new Error('Claude subscription OAuth is not connected.');
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = input.oauthToken;
+    secrets.add(input.oauthToken);
+  }
   if (typeof input.bridgeCapability === 'string') secrets.add(input.bridgeCapability);
   orderedSecrets = [...secrets].sort((a, b) => b.length - a.length);
   return { provider: input.provider, prompt: input.prompt, model: input.model as string | undefined, sdkSessionId: reviewOnly ? undefined : input.sdkSessionId as string | undefined, bridgeCapability: typeof input.bridgeCapability === 'string' ? input.bridgeCapability : undefined, reviewOnly };

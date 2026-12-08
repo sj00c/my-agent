@@ -3,6 +3,7 @@
 // follows nothing. Reports incoming commits, local commits, uncommitted edits, and the GitHub Actions result of the
 // commit an update would build. Updates are fast-forward only and never install a commit whose CI failed or is running.
 import { execFile, spawn } from 'node:child_process';
+import { verifyCommitSignature } from './commit-signature.js';
 import type { DevChannel, DevCiState, DevCommit } from '../shared/preferences.js';
 
 /**
@@ -35,7 +36,7 @@ export const run: Run = (command, args, cwd, input) => new Promise((resolve, rej
  */
 export async function gitCredentialToken(cwd: string): Promise<string | null> {
   const origin = await run('git', ['remote', 'get-url', REMOTE], cwd).then(url => url.trim(), () => '');
-  const request = /^https:\/\/[^/]*github\.com\//i.test(origin) ? `url=${origin}\n\n` : 'protocol=https\nhost=github.com\n\n';
+  const request = /^https:\/\/(?:[^/@]*@)?(?:www\.)?github\.com\//i.test(origin) ? `url=${origin}\n\n` : 'protocol=https\nhost=github.com\n\n';
   return new Promise(resolve => {
     const child = spawn('git', ['credential', 'fill'], { cwd, windowsHide: true, timeout: 15_000, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' } });
     let output = '';
@@ -162,6 +163,10 @@ export async function devChannel(root: string, options: DevChannelOptions = {}):
   else if (following && behind && dirty) blocked = '커밋하지 않은 변경이 있어 원격 커밋을 받을 수 없습니다.';
   // With uncommitted edits (and nothing incoming) the build is of the working tree, which CI never saw.
   const builtIsTarget = (following && behind > 0) || !dirty;
+  if (!blocked && following && behind > 0) {
+    const verdict = await verifyCommitSignature(root, remote!, exec);
+    if (!verdict.ok) blocked = verdict.reason;
+  }
   if (!blocked && builtIsTarget && ci === 'failure') blocked = '이 커밋의 CI가 실패해 설치하지 않습니다.';
   if (!blocked && builtIsTarget && ci === 'pending') blocked = 'CI가 아직 돌고 있습니다. 통과하면 설치할 수 있습니다.';
   return {
@@ -170,8 +175,11 @@ export async function devChannel(root: string, options: DevChannelOptions = {}):
   };
 }
 
-/** Fast-forwards the checkout to its origin branch (refuses anything else). */
+/** Fast-forwards the checkout to its origin branch (refuses anything else, and any commit not signed by a trusted key). */
 export async function pullChannel(root: string, expected: string, exec: Run = run): Promise<void> {
+  // Checked again here, right before the merge: the verdict from offering the update is not trusted.
+  const verdict = await verifyCommitSignature(root, expected, exec);
+  if (!verdict.ok) throw new Error(verdict.reason);
   await exec('git', ['merge', '--ff-only', expected], root);
   const head = (await exec('git', ['rev-parse', 'HEAD'], root)).trim();
   if (head !== expected) throw new Error(`Fast-forward ended at ${head.slice(0, 7)}, expected ${expected.slice(0, 7)}.`);
