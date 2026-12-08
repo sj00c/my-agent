@@ -49,7 +49,7 @@ export interface ProviderReadiness {
   id: Provider;
   name: string;
   configured: boolean;
-  auth: 'oauth' | 'local-login' | 'missing';
+  auth: 'oauth' | 'missing';
   detail: string;
 }
 export interface OAuthStatus {

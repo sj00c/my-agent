@@ -18,7 +18,6 @@ const LOGIN_TIMEOUT = 10 * 60 * 1000;
 const CLAUDE_TERMINAL_COLUMNS = 8192;
 const CLAUDE_TERMINAL_ROWS = 40;
 const STORED = 'OAuth 자격정보가 저장되어 있습니다. 구독 권한과 유효성은 실제 실행 시 확인됩니다.';
-const HOST = '기존 Codex ChatGPT OAuth 로그인을 읽기 전용으로 사용합니다. 유효성은 실제 실행 시 확인됩니다.';
 const MISSING = '공식 CLI의 브라우저 OAuth 로그인으로 연결하세요. API 키는 사용하지 않습니다.';
 
 export class AuthError extends Error {
@@ -273,7 +272,6 @@ export const claudeOAuthService = (instanceKey: string): string => `agent-desk.c
 export class AuthManager {
   private readonly directory: string;
   private readonly codexHome: string;
-  private readonly hostAuthFile: string | undefined;
   private readonly service: string;
   private readonly attempts = new Map<Provider, Attempt>();
   private readonly disconnecting = new Set<Provider>();
@@ -285,7 +283,6 @@ export class AuthManager {
   constructor(root: string, private readonly running: (provider: Provider) => boolean, private readonly states: (provider: Provider) => string[], options: AuthPlatform) {
     this.directory = path.join(root, 'auth');
     this.codexHome = path.join(this.directory, 'codex');
-    this.hostAuthFile = process.env.AGENT_DESK_CODEX_AUTH_FILE === 'none' ? undefined : path.resolve(process.env.AGENT_DESK_CODEX_AUTH_FILE || path.join(homedir(), '.codex', 'auth.json'));
     this.service = claudeOAuthService(options.instanceKey);
     this.platform = options.platform ?? process.platform;
     this.credentials = options.credentials ?? windowsCredentialStore;
@@ -302,14 +299,16 @@ export class AuthManager {
 
   private marker(provider: Provider): string { return path.join(this.directory, `${provider}.disconnected`); }
 
-  private codexSource(): { file: string; credential: CodexCredential; local: boolean } | undefined {
+  /**
+   * Only the login made through this app's own sign-in. An existing Codex CLI login on the computer (~/.codex/auth.json)
+   * is never picked up: a fresh install stays disconnected until the user signs in here.
+   */
+  private codexSource(): { file: string; credential: CodexCredential } | undefined {
     if (existsSync(this.marker('codex'))) return;
-    const owned = path.join(this.codexHome, 'auth.json');
-    const file = existsSync(owned) ? owned : this.hostAuthFile;
-    if (!file) return;
+    const file = path.join(this.codexHome, 'auth.json');
     const raw = readPrivateFile(file);
     const credential = raw && parseCodexCredential(raw);
-    if (credential) return { file, credential, local: file !== owned };
+    if (credential) return { file, credential };
   }
 
   private claudeAccount(): string | undefined {
@@ -357,7 +356,7 @@ export class AuthManager {
     return {
       provider, configured, canLogin: Boolean(cli) && supported && !this.closed,
       state: attempt?.state ?? (configured ? 'connected' : 'idle'),
-      message: attempt?.message ?? (!supported ? 'Claude 구독 OAuth는 macOS 또는 Windows와 공식 Claude CLI가 필요합니다.' : configured ? (provider === 'codex' && this.codexSource()?.local ? HOST : STORED) : !cli ? `공식 ${provider === 'claude' ? 'Claude' : 'Codex'} CLI를 설치한 후 다시 시도하세요.` : MISSING),
+      message: attempt?.message ?? (!supported ? 'Claude 구독 OAuth는 macOS 또는 Windows와 공식 Claude CLI가 필요합니다.' : configured ? STORED : !cli ? `공식 ${provider === 'claude' ? 'Claude' : 'Codex'} CLI를 설치한 후 다시 시도하세요.` : MISSING),
       requiresCode: attempt?.requiresCode ?? false,
       ...(attempt ? { attemptId: attempt.id } : {}),
       ...(attempt?.authorizationUrl ? { authorizationUrl: attempt.authorizationUrl } : {}),
@@ -369,8 +368,8 @@ export class AuthManager {
   async readiness(): Promise<ProviderReadiness[]> {
     return (await this.statuses()).map(status => ({
       id: status.provider, name: status.provider === 'claude' ? 'Claude Agent' : 'Codex', configured: status.configured,
-      auth: !status.configured ? 'missing' : status.provider === 'codex' && this.codexSource()?.local ? 'local-login' : 'oauth',
-      detail: status.configured ? (status.provider === 'codex' && this.codexSource()?.local ? HOST : STORED) : status.message,
+      auth: status.configured ? 'oauth' : 'missing',
+      detail: status.configured ? STORED : status.message,
     }));
   }
 
@@ -393,7 +392,7 @@ export class AuthManager {
 
   /**
    * Read-only ChatGPT bearer for server-side requests (web search). Never refreshes or writes: ChatGPT refresh tokens
-   * rotate and the source login is shared with the host CLI and every session copy, so refreshing here would revoke
+   * rotate and the source login is shared with every session copy, so refreshing here would revoke
    * their refresh token. Picks the freshest unexpired access token among the source login and the SDK-refreshed
    * per-session copies of the same account. Undefined when Codex is not connected; AuthError when every token expired.
    */
@@ -677,7 +676,7 @@ export class AuthManager {
       const attempt = this.attempts.get(provider);
       if (attempt && !attempt.finished) await this.stopAttempt(attempt, 'cancelled');
       await privateDirectory(this.directory);
-      // Persist first: no request may silently fall back to the host account,
+      // Persist first: no request may keep using the stored credential,
       // even if credential removal subsequently fails.
       await writeFile(this.marker(provider), 'disconnected\n', { mode: 0o600 });
       if (provider === 'claude' && this.platform === 'win32') {

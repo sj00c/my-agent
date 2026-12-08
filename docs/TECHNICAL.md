@@ -65,11 +65,11 @@ Windows에서 비밀 값(비밀 저장소·카드·웹 로그인·메일·연결
 
 - **Claude Pro / Max:** 공식 `claude setup-token` 흐름을 실행합니다. 브라우저가 일회성 승인 코드를 보여 주면 앱의 `OAuth 승인 코드` 칸에 입력하세요. 비밀번호나 `sk-…` 토큰을 입력하는 곳이 아닙니다. 서버는 CLI의 커서 이동·화면 지움·줄바꿈을 터미널 화면으로 복원하고, 완료 안내까지 나온 전체 토큰만 앱 전용 macOS Keychain에 저장합니다. 원시 인증 출력은 메모리에서만 처리하고 시도 종료 시 폐기합니다. 호스트 Claude CLI의 인증정보는 가져오지 않습니다.
 - Claude 장기 토큰은 1년 후 만료되어 다시 로그인해야 합니다. 이 연결은 개인·로컬 공식 CLI 연결이며, Anthropic이 승인한 제3자 OAuth 제품 통합이 아닙니다. **Claude 구독 OAuth를 제3자 제품으로 배포하려면 Anthropic의 사전 승인이 필요합니다.**
-- **Codex · ChatGPT:** 공식 `codex login` 흐름을 앱 전용 프로필에서 실행합니다. 기존 `~/.codex/auth.json`의 ChatGPT OAuth 로그인도 읽기 전용으로 인식합니다. API 키 로그인 파일은 받아들이지 않습니다.
-- 실행마다 Codex 인증 파일의 비공개 스냅샷을 읽기 전용으로 연결합니다. SDK가 갱신한 자격정보는 대화별 상태에 보존하고 원본 호스트 로그인 파일은 수정하지 않습니다. 재로그인하면 다음 실행부터 새 인증정보를 반영하며 대화 맥락은 유지합니다.
+- **Codex · ChatGPT:** 공식 `codex login` 흐름을 앱 전용 프로필에서 실행합니다. 이 컴퓨터에 이미 있는 Codex CLI 로그인(`~/.codex/auth.json`)은 쓰지 않으므로, 새로 설치하면 앱 설정에서 로그인하기 전까지 연결되지 않습니다. API 키 로그인 파일은 받아들이지 않습니다.
+- 실행마다 Codex 인증 파일의 비공개 스냅샷을 읽기 전용으로 연결합니다. SDK가 갱신한 자격정보는 대화별 상태에 보존하고 앱의 원본 로그인 파일은 수정하지 않습니다. 재로그인하면 다음 실행부터 새 인증정보를 반영하며 대화 맥락은 유지합니다.
 - 로그인 제한 시간은 10분입니다. 설정 창을 닫아도 로그인은 계속되고 다시 열면 진행 상태를 확인할 수 있습니다. `로그인 취소`는 해당 CLI와 자식 프로세스를 종료하며 기존 연결을 유지합니다.
-- `앱 연결 해제`는 앱의 자격정보와 대화별 인증 사본을 제거하고 호스트 로그인 자동 사용을 끕니다. 호스트 CLI를 로그아웃하거나 작업 파일·대화를 지우지 않습니다. 해당 제공자가 실행 중일 때는 연결을 해제할 수 없습니다.
-- `AGENT_DESK_CODEX_AUTH_FILE=none`은 호스트 로그인 사용을 끕니다. 다른 로그인 파일의 절대 경로로 지정할 수도 있습니다. `.env.example`은 비밀값 없는 서버 설정 예시입니다.
+- `앱 연결 해제`는 앱의 자격정보와 대화별 인증 사본을 제거합니다. 컴퓨터의 CLI를 로그아웃하거나 작업 파일·대화를 지우지 않습니다. 해당 제공자가 실행 중일 때는 연결을 해제할 수 없습니다.
+- `.env.example`은 비밀값 없는 서버 설정 예시입니다.
 - “연결됨”은 자격정보 존재를 뜻합니다. 계정·모델 사용 권한은 실제 실행 시 확인합니다. 인증정보를 대화, 소스 코드 또는 로그에 넣지 마세요.
 
 공식 안내: [Claude 인증](https://code.claude.com/docs/en/authentication), [Agent SDK 인증 정책](https://platform.claude.com/docs/en/agent-sdk/overview), [Codex 인증](https://developers.openai.com/codex/auth).
@@ -197,7 +197,6 @@ Claude 봇은 `mybot` 도구(약 150개, 정의만 약 4만 토큰)를 매 요�
 | `MYBOT_LEGACY_DATA_DIR` | 저장소의 `.agent-desk` | 처음 시작할 때 옮겨 올 예전 데이터 폴더 |
 | `MYBOT_MIGRATION_DRY_RUN` | 없음 | `1`이면 예전 결과물 정리를 보고서만 쓰고 옮기지 않음 |
 | `AGENT_DESK_RUNNER_IMAGE` | `agent-desk-runner:local` | 로컬 실행 이미지 |
-| `AGENT_DESK_CODEX_AUTH_FILE` | `~/.codex/auth.json` | Codex 로그인 파일 또는 `none` |
 | `AGENT_DESK_COMPUTER_IMAGE` | `agent-desk-computer:local` | 브라우저 컴퓨터 이미지 |
 | `AGENT_DESK_APT_MIRROR` | 없음 | 봇 이미지 빌드에 쓸 Debian 미러 호스트(`/debian`, `/debian-security` 제공). `deb.debian.org`가 막힌 네트워크용 |
 | `MYBOT_WHISPER_BIN` | Homebrew `whisper-cli` | 받아쓰기 엔진 절대 경로. 모델은 `<데이터 경로>/voice/ggml-base.bin` |

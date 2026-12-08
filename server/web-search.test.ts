@@ -260,10 +260,9 @@ test('tool registration: read risk, validated input, calling bot provider decide
 async function codexHome(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'web-search-auth-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const original = process.env.AGENT_DESK_CODEX_AUTH_FILE;
-  t.after(() => { if (original === undefined) delete process.env.AGENT_DESK_CODEX_AUTH_FILE; else process.env.AGENT_DESK_CODEX_AUTH_FILE = original; });
-  const host = path.join(root, 'host-auth.json');
-  process.env.AGENT_DESK_CODEX_AUTH_FILE = host;
+  // The app's own sign-in stores the login here (AuthManager root `data`).
+  const host = path.join(root, 'data', 'auth', 'codex', 'auth.json');
+  await mkdir(path.dirname(host), { recursive: true, mode: 0o700 });
   return { root, host };
 }
 const authDocument = (access: string, refresh: string) => JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: access, refresh_token: refresh, id_token: `id-${refresh}`, account_id: 'acct-synthetic' } });
