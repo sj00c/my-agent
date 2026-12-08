@@ -3,7 +3,7 @@ import type { Store } from './store.js';
 import { QUIET_REPLY, type EventPayload, type SessionEvent } from '../shared/types.js';
 import type { RunningTurn } from './runtime.js';
 import { FeatureError, type SubmitOptions } from './feature-context.js';
-import { offlineNotice } from './network.js';
+import { isOfflineError, offlineNotice } from './network.js';
 
 export interface QueuedJob {
   turnId: string;
@@ -180,11 +180,15 @@ export class TurnDispatcher {
       }, active.abort.signal);
       if (active.cancelled || this.closed) await active.run.stop();
       const result = await active.run.completion;
+      // The chat shows the plain version; the original stays in the server log.
+      if (isOfflineError(result.error)) console.error(`[dispatcher] turn ${job.turnId} offline:`, result.error!.slice(-2000));
       if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: offlineNotice(result.error) });
       const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && ['', QUIET_REPLY].includes([...replies.values()].join('').trim()));
       this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error && offlineNotice(result.error), quiet);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';
+      const raw = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';
+      if (isOfflineError(raw)) console.error(`[dispatcher] turn ${job.turnId} offline before start:`, raw.slice(-2000));
+      const message = offlineNotice(raw);
       if (!active.cancelled) this.options.publish(job.sessionId, job.turnId, { type: 'error', message });
       this.finish(job, active.cancelled ? 'cancelled' : 'failed', active.cancelled ? undefined : message);
     }

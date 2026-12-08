@@ -44,9 +44,10 @@ const PENDING = "('awaiting_approval','waiting_network','queued','running')";
 /** Not yet handed to the dispatcher: pausing or deleting the routine stops it. */
 const UNDISPATCHED = "('awaiting_approval','waiting_network')";
 const OFFLINE_PARTIAL = '실행 중에 인터넷 연결이 끊겨 멈췄습니다. 일부 단계가 이미 실행돼 자동으로 다시 하지 않습니다. 대화에서 "계속"이라고 보내면 이어서 진행합니다.';
+const OFFLINE_RESTARTED = '실행 중에 인터넷 연결이 끊겨 멈췄습니다. 앱이 다시 시작된 뒤라 승인받은 지시를 다시 보내지 않았습니다. 연결된 뒤 지금 실행으로 다시 돌리세요.';
 const OFFLINE_REPEATED = '연결된 뒤 다시 실행했지만 AI 서버 연결이 계속 끊겨 멈췄습니다. 네트워크(프록시·VPN 포함)를 확인한 뒤 지금 실행으로 다시 돌리세요.';
 /** Why an offline run was put off, and what happens to it. An event or webhook run cannot be run again by hand: its incoming data is gone. */
-const offlineDeferred = (routine: Routine, trigger: RoutineRun['trigger']) => `이 컴퓨터가 잠자기·오프라인이라 AI 서버에 연결하지 못해 이번 실행을 미뤘습니다. ${trigger === 'event' || trigger === 'webhook' ? '이번에 받은 이벤트는 처리하지 못했고, 지금 실행으로는 이 이벤트 내용 없이 돕니다.' : routine.schedule.kind === 'cron' || routine.schedule.kind === 'interval' ? '다음 예정 시각에 다시 실행합니다.' : '연결된 뒤 지금 실행으로 다시 돌리세요.'}`;
+const offlineDeferred = (routine: Routine, trigger: RoutineRun['trigger']) => `이 컴퓨터가 잠자기·오프라인이라 AI 서버에 연결하지 못해 이번 실행을 미뤘습니다. ${trigger === 'event' || trigger === 'webhook' ? '이번에 받은 이벤트는 처리하지 못했고, 지금 실행으로는 이 이벤트 내용 없이 돕니다.' : routine.enabled && (routine.schedule.kind === 'cron' || routine.schedule.kind === 'interval') ? '다음 예정 시각에 다시 실행합니다.' : '연결된 뒤 지금 실행으로 다시 돌리세요.'}`;
 /**
  * Waiting for the AI server after sleep or while offline: before a run is dispatched, and again (only when nothing was
  * done yet) after a turn fails because the connection dropped. `online` is injectable for tests.
@@ -361,11 +362,13 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return getRun(id);
   };
   /** `retry`: the approved submission again after its turn failed offline before doing anything; approval is not asked twice. */
-  const dispatch = async (routine: Routine, run: RoutineRun, payload?: Record<string, unknown>, retry?: { prompt: string; options: SubmitOptions }) => {
+  const dispatch = async (routine: Routine, run: RoutineRun, payload?: Record<string, unknown>, retry?: { prompt: string; options: SubmitOptions; delayMs: number }) => {
     const controller = new AbortController(); pending.set(run.id, controller);
     try {
+      // A short pause before a retry so a connection still settling after wake is not hit again at once; pausing or deleting stops it.
+      if (retry) await sleep(retry.delayMs, undefined, { signal: controller.signal }).catch(() => undefined);
       if (!await waitOnline(routine.sessionId, run.id, controller.signal)) {
-        if (!closed) finish(run.id, controller.signal.aborted ? 'cancelled' : 'deferred', controller.signal.aborted ? '네트워크를 기다리는 동안 루틴이 멈춰거나 지워져 실행하지 않았습니다.' : offlineDeferred(routine, run.trigger));
+        if (!closed) finish(run.id, controller.signal.aborted ? 'cancelled' : 'deferred', controller.signal.aborted ? '네트워크를 기다리는 동안 루틴이 멈췄거나 지워져 실행하지 않았습니다.' : offlineDeferred(routine, run.trigger));
         return;
       }
       if (!retry) {
@@ -382,7 +385,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
         options: { source: 'routine', routineRunId: run.id, label: current.name, quietable: true, ...(payload ? { untrustedInput: true } : {}), modelInstructions: ROUTINE_INSTRUCTIONS } as SubmitOptions,
       };
       const submitted = await context.submit(routine.sessionId, submission.prompt, submission.options);
-      approved.set(run.id, submission);
+      approved.set(run.id, { prompt: submission.prompt, options: submission.options });
       if (closed) return;
       db.prepare(`UPDATE automation_runs SET turn_id=?,status=? WHERE id=? AND status IN ${UNDISPATCHED}`).run(submitted.turnId, submitted.queued ? 'queued' : 'running', run.id);
       context.changed('routines', routine.sessionId);
@@ -412,12 +415,11 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     const attempt = (attempts.get(run.id) ?? 0) + 1;
     // Online before every attempt, yet the connection kept dropping: not a sleeping computer, so a real failure.
     if (attempt > network.retries) { finish(run.id, 'failed', OFFLINE_REPEATED); return; }
-    if (!routine || !submission) { finish(run.id, 'failed', OFFLINE_REPEATED); return; }
+    if (!routine || !submission) { finish(run.id, 'failed', OFFLINE_RESTARTED); return; }
     if (!db.prepare("UPDATE automation_runs SET status='waiting_network',error=NULL WHERE id=? AND status IN ('queued','running')").run(run.id).changes) return;
     attempts.set(run.id, attempt);
     context.changed('routines', run.sessionId);
-    // A short pause first so a connection that is still settling after wake is not hit again at once.
-    void sleep(network.firstDelayMs * 2 ** (attempt - 1)).then(() => dispatch(routine, getRun(run.id), undefined, submission));
+    void dispatch(routine, run, undefined, { ...submission, delayMs: network.firstDelayMs * 2 ** (attempt - 1) });
   };
   const unsubscribe = context.onEvent((_sessionId, event) => {
     const stored = db.prepare('SELECT id FROM automation_runs WHERE turn_id=?').get(event.turnId);
@@ -432,7 +434,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (event.type === 'error') db.prepare('UPDATE automation_runs SET error=? WHERE id=?').run(event.message, id);
     if (event.type === 'tool' && event.name !== 'ToolSearch') acted.add(id);
     // The dispatcher may recover a queued submission committed just before a crash, before our turn-id update.
-    if (event.type === 'status' && event.status === 'running') db.prepare("UPDATE automation_runs SET status='running',completed_at=NULL,error=NULL WHERE id=? AND status IN ('queued','awaiting_approval','waiting_network','interrupted')").run(id);
+    if (event.type === 'status' && event.status === 'running') db.prepare("UPDATE automation_runs SET status='running',completed_at=NULL,error=NULL WHERE id=? AND status IN ('queued','awaiting_approval','interrupted')").run(id);
     if (event.type === 'status' && event.status === 'failed' && isOfflineError(event.message ?? getRun(id).error)) { offline(getRun(id)); return; }
     if (event.type === 'status' && ['failed', 'cancelled', 'completed'].includes(event.status)) {
       const run = getRun(id); finish(id, event.status === 'completed' ? run.error ? 'failed' : 'succeeded' : event.status as 'failed' | 'cancelled', event.message ?? null);
