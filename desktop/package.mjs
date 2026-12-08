@@ -178,8 +178,6 @@ if (targetPlatform === 'win32') {
 } else if (targetPlatform && targetPlatform !== process.platform) {
   throw new Error(`Packaging for ${targetPlatform} from ${process.platform} is not supported.`);
 } else if (process.platform === 'darwin') {
-  // npm run desktop: the `이 Mac 앱` helper is built first (unchanged sources keep the existing build and its TCC grants).
-  if (launch) execFileSync('bash', ['native/macos-computer/build.sh'], { cwd: root, stdio: 'inherit' });
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-package-'));
   try {
     const appDirectory = path.join(staging, 'app');
@@ -220,7 +218,6 @@ if (targetPlatform === 'win32') {
       darwinDarkModeSupport: true,
       protocols: [{ name: 'My-bot Link', schemes: ['mybot'] }],
       extendInfo: {
-        NSMicrophoneUsageDescription: 'My-bot records audio only when you start voice input, then transcribes it locally on this computer.',
         NSAppleEventsUsageDescription: 'My-bot sends Apple Events only from host commands or app actions you approve in a conversation.',
         NSDocumentsFolderUsageDescription: 'My-bot files received attachments and finished documents in Documents/My-bot (서류함) so you can open them in Hancom or Finder.',
       },
@@ -236,16 +233,6 @@ if (targetPlatform === 'win32') {
       execFileSync('xcrun', ['swiftc', '-O', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macos12.0`, '-o', path.join(bundle, 'Contents/MacOS/notification-status'), path.join(root, 'desktop/notification-status.swift')], { stdio: 'pipe' });
     } catch (error) {
       console.warn(`Notification permission probe not built (Swift toolchain unavailable?): ${String(error.stderr || error.message).trim().split('\n')[0]}. Preferences will show the permission as unknown.`);
-    }
-    // Optional native helpers are copied verbatim with ditto: TCC grants are bound to their own signature, so they are never re-signed.
-    const helper = path.join(root, 'dist/helpers/MyBotComputerUse.app');
-    try {
-      await access(helper);
-      await mkdir(path.join(bundle, 'Contents/Helpers'), { recursive: true });
-      execFileSync('/usr/bin/ditto', [helper, path.join(bundle, 'Contents/Helpers/MyBotComputerUse.app')], { stdio: 'pipe' });
-    } catch (error) {
-      if (error.code === 'ENOENT') console.warn('Computer-use helper not built (dist/helpers/MyBotComputerUse.app missing); packaging without it.');
-      else throw error;
     }
     // Seal the outer bundle (nested code keeps its own signature) so macOS binds Info.plist and the bundle identifier;
     // UserNotifications delivery and permission state require a signed bundle. A local signing certificate keeps the

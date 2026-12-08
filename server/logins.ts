@@ -137,7 +137,7 @@ export async function fillSavedLogin(context: FeatureContext, sessionId: string,
 
 export interface WebLoginOptions { vault?: SecretStorage; fill?: LoginFiller }
 
-const GUIDANCE = 'When a login page of a saved site appears in your browser, use list_saved_logins + login_fill instead of asking the user. If no saved login matches the site, tell the user to add one in 비밀 저장소 → 웹 로그인 (never ask for an ID or password in chat, and never type credentials with browser_type). If an OTP/2FA code, CAPTCHA or security-key prompt appears after filling, hand over to the user via the live browser screen (직접 제어) and wait.';
+const GUIDANCE = 'When a login page of a saved site appears in your browser, use list_saved_logins + login_fill instead of asking the user. If no saved login matches the site, tell the user to add one in 설정 › 계정·비밀값 › 웹 로그인 (never ask for an ID or password in chat, and never type credentials with browser_type). If an OTP/2FA code, CAPTCHA or security-key prompt appears after filling, hand over to the user via the live browser screen (직접 제어) and wait.';
 
 export function installWebLogins(context: FeatureContext, options: WebLoginOptions = {}): FeatureService {
   const { app, store } = context;
@@ -255,7 +255,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
     async execute(_input, tool) {
       requireSession(context, tool.sessionId);
       const logins = visible(tool.sessionId).map(row => ({ id: row.id, label: row.label, origins: originsOf(row) }));
-      return { content: [{ type: 'text', text: JSON.stringify(logins.length ? { logins } : { logins, note: 'No saved logins. Ask the user to add one in 비밀 저장소 → 웹 로그인; never ask for passwords in chat.' }) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(logins.length ? { logins } : { logins, note: 'No saved logins. Ask the user to add one in 설정 › 계정·비밀값 › 웹 로그인; never ask for passwords in chat.' }) }] };
     },
   };
   const fillTool: LocalTool = {
@@ -276,7 +276,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
       if (!originsOf(row).includes(origin)) throw new FeatureError(403, '이 로그인은 해당 사이트에 저장되지 않았습니다. 입력하지 않았습니다.');
       if (input.submit !== undefined && typeof input.submit !== 'boolean') throw new FeatureError(400, 'submit은 true 또는 false여야 합니다.');
       const stored = await vault.get<StoredLogin>(`login-${row.id}`);
-      if (!stored?.username || !stored.password) throw new FeatureError(409, '보안 저장소에서 로그인 정보를 찾을 수 없습니다. 비밀 저장소 → 웹 로그인에서 다시 저장하세요.');
+      if (!stored?.username || !stored.password) throw new FeatureError(409, '보안 저장소에서 로그인 정보를 찾을 수 없습니다. 설정 › 계정·비밀값 › 웹 로그인에서 다시 저장하세요.');
       requireSession(context, tool.sessionId);
       tool.signal.throwIfAborted();
       const result = await fill(context, tool.sessionId, tool.signal, { origin, username: stored.username, password: stored.password, submit: input.submit === true });

@@ -8,7 +8,7 @@ import path from 'node:path';
  * Everything `npm run build` reads: the staged update build copies exactly these. scripts/ holds the prebuild and stamp steps,
  * templates/ the product templates the server imports.
  */
-export const SOURCE_DIRECTORIES = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts', 'templates'];
+export const SOURCE_DIRECTORIES = ['server', 'shared', 'web', 'desktop', 'runner', 'computer', 'scripts'];
 export const SOURCE_ENTRIES = [...SOURCE_DIRECTORIES, 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts'];
 const BUILD_ENTRIES = ['dist/server.js', 'dist/web', 'dist/desktop'];
 export const STAMP = path.join('dist', 'local-build.json');

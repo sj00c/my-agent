@@ -194,22 +194,48 @@ test('unknown avatar shapes and colors are rejected without changing the profile
   assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarColor], ['hex', 'green']);
 });
 
+
+/** A recipe with memories, two skills and two routines, standing in for the templates users save or import. */
+const plannerRecipe = {
+  format: 'my-bot-template', version: 2, title: '하루 계획 비서', description: 'Plans the day', category: 'productivity', provider: 'claude',
+  profile: { label: 'Planner', avatar: '📅', color: '#3b6ea8' },
+  memories: [
+    { kind: 'instruction', tier: 'profile', text: '계획은 한국어로, 가장 중요한 일 3가지를 먼저 제시한다.' },
+    { kind: 'instruction', tier: 'profile', text: '모르는 일정을 지어내지 않는다.' },
+    { kind: 'instruction', tier: 'profile', text: '반복되는 선호는 저장할지 먼저 묻는다.' },
+  ],
+  skills: [
+    { name: 'plan-day', instructions: '오늘의 계획을 세운다.', requirements: '', approvalBoundaries: '' },
+    { name: 'review-day', instructions: '하루를 회고한다.', requirements: '', approvalBoundaries: '' },
+  ],
+  routines: [
+    { name: '평일 아침 계획', prompt: '/plan-day 오늘 아침 계획을 세워 주세요.', schedule: { kind: 'cron', expression: '30 8 * * 1-5', timezone: 'Asia/Seoul' } },
+    { name: '평일 저녁 회고', prompt: '/review-day 오늘 하루를 정리해 주세요.', schedule: { kind: 'cron', expression: '0 18 * * 1-5', timezone: 'Asia/Seoul' } },
+  ],
+  connectors: [], references: [],
+};
+async function importPlanner(upload: (url: string, bytes: Uint8Array | string) => Promise<Response>): Promise<string> {
+  const response = await upload('/api/product/templates/import?name=planner.json', JSON.stringify(plannerRecipe));
+  assert.equal(response.status, 201);
+  return (await response.json()).template.id as string;
+}
+
 test('creating from a template installs exactly the previewed memories, bot-local skills and paused routines', async t => {
-  const { store, request } = await fixture(t, undefined, { automation: true });
-  const gallery = await (await request('/api/product/templates')).json();
-  assert.ok(gallery.templates.some((item: { id: string }) => item.id === 'bundled-daily-planner'));
+  const { store, request, upload } = await fixture(t, undefined, { automation: true });
+  assert.deepEqual((await (await request('/api/product/templates')).json()).templates, [], 'no template ships with the app');
+  const id = await importPlanner(upload);
   assert.equal((await request('/api/skills', 'POST', { name: 'plan-day', instructions: 'Existing user skill' })).status, 201);
-  const { preview } = await (await request('/api/product/templates/bundled-daily-planner/revisions/1/preview')).json();
+  const { preview } = await (await request(`/api/product/templates/${id}/revisions/1/preview`)).json();
   assert.deepEqual(preview.skills.map((skill: { installName: string }) => skill.installName), ['plan-day-2', 'review-day']);
   assert.ok(preview.routines.every((routine: { prompt: string }) => !routine.prompt.startsWith('/plan-day ')), 'routine prompts follow renamed skills');
-  const stale = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', { expected: { skills: ['plan-day', 'review-day'] } });
+  const stale = await request(`/api/product/templates/${id}/revisions/1/create`, 'POST', { expected: { skills: ['plan-day', 'review-day'] } });
   assert.equal(stale.status, 409);
   assert.equal(store.list().length, 2, 'a rejected install creates no bot');
-  const created = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', { title: 'My planner', expected: { skills: preview.skills.map((skill: { installName: string }) => skill.installName) } });
+  const created = await request(`/api/product/templates/${id}/revisions/1/create`, 'POST', { title: 'My planner', expected: { skills: preview.skills.map((skill: { installName: string }) => skill.installName) } });
   assert.equal(created.status, 201);
   const { bot, install } = await created.json();
   assert.equal(bot.title, 'My planner'); assert.equal(bot.profile.label, preview.profile.label);
-  assert.deepEqual({ templateId: install.templateId, revision: install.revision, state: install.state }, { templateId: 'bundled-daily-planner', revision: 1, state: 'installed' });
+  assert.deepEqual({ templateId: install.templateId, revision: install.revision, state: install.state }, { templateId: id, revision: 1, state: 'installed' });
   const memories = (await (await request(`/api/product/bots/${bot.id}/memories`)).json()).memories.filter((item: { sessionId: string | null }) => item.sessionId === bot.id);
   assert.deepEqual(memories.map((item: { text: string }) => item.text).sort(), preview.memories.map((item: { text: string }) => item.text).sort());
   const skills = (await (await request(`/api/skills?sessionId=${bot.id}`)).json()).skills.filter((skill: { sessionIds: string[] | null }) => skill.sessionIds !== null);
@@ -222,12 +248,13 @@ test('creating from a template installs exactly the previewed memories, bot-loca
 });
 
 test('template install over the memory limit is refused without leaving a partial bot', async t => {
-  const { root, store, request } = await fixture(t, undefined, { automation: true });
+  const { root, store, request, upload } = await fixture(t, undefined, { automation: true });
+  const id = await importPlanner(upload);
   const insert = store.db.prepare("INSERT INTO product_memories(id,session_id,kind,tier,text,source,created_at,updated_at) VALUES (?,NULL,'fact','profile',?,'test',?,?)");
   for (let index = 0; index < 199; index++) insert.run(`global-${index}`, `global fact ${index}`, new Date().toISOString(), new Date().toISOString());
-  const { preview } = await (await request('/api/product/templates/bundled-daily-planner/revisions/1/preview')).json();
+  const { preview } = await (await request(`/api/product/templates/${id}/revisions/1/preview`)).json();
   assert.equal(preview.memoryCapacity.fits, false);
-  const response = await request('/api/product/templates/bundled-daily-planner/revisions/1/create', 'POST', {});
+  const response = await request(`/api/product/templates/${id}/revisions/1/create`, 'POST', {});
   assert.equal(response.status, 409);
   assert.equal(store.list().length, 2);
   assert.equal((await (await request('/api/skills')).json()).skills.length, 0, 'no skills are installed for a refused template');
@@ -262,7 +289,8 @@ test('template revisions are immutable and reference files are exported only whe
   const library = await (await request(`/api/product/bots/${bot.id}/references`)).json();
   assert.deepEqual(library.files.map((item: { name: string }) => item.name), ['guide.md']);
   assert.equal(await (await request(`/api/product/bots/${bot.id}/references/guide.md`)).text(), 'house style');
-  assert.equal((await request('/api/product/templates/bundled-daily-planner', 'DELETE')).status, 409);
+  assert.equal((await request(`/api/product/templates/${template.id}`, 'DELETE')).status, 200);
+  assert.equal((await request(`/api/product/templates/${template.id}`, 'DELETE')).status, 404);
   assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, references: [{ name: '../x', data: 'aGk=' }] }))).status, 400);
   assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, references: [{ name: 'x.txt', data: 'not base64!' }] }))).status, 400);
   assert.equal((await upload('/api/product/templates/import', JSON.stringify({ ...file, provider: 'other' }))).status, 400);
@@ -317,10 +345,10 @@ test('reference tools return bounded UTF-8 slices and refuse links', async t => 
 
 test('deep-link staged imports install nothing until explicitly accepted', async t => {
   const { store, request, upload } = await fixture(t, undefined, { automation: true });
-  const file = await (await request('/api/product/templates/bundled-research-analyst/revisions/1/export')).text();
+  const file = JSON.stringify(plannerRecipe);
   assert.equal((await upload('/api/product/templates/staged', file)).status, 201);
   const { staged } = await (await request('/api/product/templates/staged')).json();
-  assert.equal(staged.length, 1); assert.equal(staged[0].preview.title, '웹 리서치 분석가');
+  assert.equal(staged.length, 1); assert.equal(staged[0].preview.title, '하루 계획 비서');
   assert.equal(store.list().length, 2);
   const before = (await (await request('/api/product/templates')).json()).templates.length;
   const accepted = await request(`/api/product/templates/staged/${staged[0].id}/accept`, 'POST', {});

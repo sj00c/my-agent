@@ -4,23 +4,12 @@
 .google-steps > li > ul { margin: 0; }
 /* Sentences with <strong> words must flow inline; generic panel rules make list items grids. */
 .connect-steps.google-steps > li > ul > li { display: list-item; }
-.google-step-links { display: flex; flex-wrap: wrap; gap: 8px; }
-.google-callout { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-warning-soft); font-size: 12px; line-height: 18px; }
-.google-callout > .ci, .google-callout > .ci-svg { flex: none; margin-top: 1px; color: var(--sand-warning-text); }
-.google-callout > div { display: grid; gap: 4px; min-width: 0; }
-.google-callout span { color: var(--sand-text-primary); }
 .connections-panel form.google-client-form { gap: 12px; margin: 0; }
 .connections-panel .google-client-form input:not([type=file]) { font-family: var(--sand-font-mono); }
-.google-client-file .link-button { display: inline-flex; align-items: center; gap: 6px; }
-.google-products { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.google-products > legend { float: left; width: 100%; margin: 0 0 2px; padding: 0; color: var(--sand-text-secondary); font-size: 12px; font-weight: var(--sand-font-weight-medium); }
-.google-products:disabled .connect-choice { cursor: default; opacity: .7; }
 .google-g { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #fff; color: #4285f4; font-size: 13px; font-weight: var(--sand-font-weight-semibold); }
 .connections-panel .google-close { justify-self: center; color: var(--sand-text-secondary); }
 .google-panel .connect-status small, .google-panel .connect-result small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 17px; }
 .google-avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 15px; font-weight: var(--sand-font-weight-semibold); }
-.google-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-.google-chips .gk-badge { height: 20px; font-size: 11px; }
 .google-account-problem { color: var(--sand-warning-text); }
 .connections-panel .google-route { display: grid; gap: 6px; }
 .connections-panel .google-route select { max-width: 360px; }
@@ -31,4 +20,4 @@
 .google-capability-list > li > .ci, .google-capability-list > li > .ci-svg { flex: none; margin-top: 1px; color: var(--sand-text-secondary); }
 .google-capability-list > li > div { display: grid; gap: 2px; min-width: 0; }
 .google-capability-list span { color: var(--sand-text-secondary); font-size: 12px; line-height: 17px; }
-@media (max-width: 600px) { .google-products, .google-capability-list { grid-template-columns: 1fr; } .connections-panel .google-route select { max-width: none; } }
+@media (max-width: 600px) { .google-capability-list { grid-template-columns: 1fr; } .connections-panel .google-route select { max-width: none; } }

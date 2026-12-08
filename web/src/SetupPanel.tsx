@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fixAllSteps, type SetupId, type SetupItem, type SetupJob, type SetupStatus } from '../../shared/setup';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
+import { THIS_COMPUTER } from './platform';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
 import './setup-panel.css';
 
+/** Server messages are one fact per line: show each line on its own row. */
+export const lines = (text: string) => text.split('\n').flatMap((line, index) => index ? [<br key={index} />, line] : [line]);
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 /** The readiness checklist, refreshed on `setup` feature events and every few seconds while a fix is running. */
@@ -72,12 +75,12 @@ export function SetupPanel({ t, onAccounts }: { t: Translate; onAccounts: () => 
   const jobOf = (id: SetupId) => status?.jobs.find(job => job.id === id);
   return <section className="setup-panel" aria-label={t('준비 상태', 'Readiness')}>
     <div className="gk-row setup-panel-head">
-      <p>{t('봇을 실행하고 문서를 만들기 위해 이 PC에 필요한 것들입니다. 설치·변경은 버튼을 누를 때만 진행됩니다.', 'What this PC needs to run bots and build documents. Nothing is installed or changed until you click.')}</p>
+      <p>{t('봇 실행·문서 작성에 필요한 항목 (설치는 버튼을 누를 때만 진행)', 'Needed to run bots and build documents (installs only when you click)')}</p>
       <button type="button" onClick={() => void load(true)} disabled={checking}><Icon name={checking ? 'loading' : 'refresh'} size={14} />{t('다시 확인', 'Check again')}</button>
     </div>
     <FixAll status={status} running={running} onChanged={() => load(false)} onAccounts={onAccounts} t={t} />
     {error && <p className="setup-panel-error" role="alert">{error}</p>}
-    {!status ? <p role="status">{t('이 PC를 확인하는 중…', 'Checking this PC…')}</p> : <div className="gk-card setup-list">
+    {!status ? <p role="status">{t(`${THIS_COMPUTER}를 확인하는 중…`, 'Checking this computer…')}</p> : <div className="gk-card setup-list">
       {status.items.map(item => {
         const badge = STATE_BADGE[item.state];
         const job = jobOf(item.id);
@@ -89,7 +92,7 @@ export function SetupPanel({ t, onAccounts }: { t: Translate; onAccounts: () => 
             {item.optional && <span className="gk-badge">{t('선택', 'Optional')}</span>}
             <span className={`gk-badge${badge.tone}`}>{t(badge.ko, badge.en)}</span>
           </div>
-          <p className="setup-item-detail">{item.detail}</p>
+          <p className="setup-item-detail">{lines(item.detail)}</p>
           {fix && !jobRunning && item.state !== 'ok' && <div className="gk-row setup-item-actions">
             {fix.kind === 'manual' && fix.target === 'accounts' && <button type="button" onClick={onAccounts}><Icon name="arrow-right" size={14} />{fix.label}</button>}
             {fix.url && <a className="gk-button" href={fix.url} target="_blank" rel="noopener noreferrer"><Icon name="globe" size={14} />{fix.needsPath ? t('한컴디벨로퍼 열기', 'Open Hancom Developer') : fix.label}</a>}
@@ -107,8 +110,8 @@ export function SetupPanel({ t, onAccounts }: { t: Translate; onAccounts: () => 
           </form>}
           {confirming === item.id && fix && <div className="setup-confirm" role="alertdialog" aria-label={fix.label}>
             <p>{item.id === 'images'
-              ? t('Docker 이미지를 이 PC에 저장합니다. 몇 분에서 수십 분이 걸리고 디스크를 몇 GB 사용합니다. 계속할까요?', 'This stores Docker images on this PC. It takes minutes to tens of minutes and several GB of disk. Continue?')
-              : t('이 PC에 프로그램을 설치하거나 시스템 설정을 바꿉니다. Windows 관리자 권한 확인 창이 뜨면 내용을 확인하고 "예"를 누르세요. 계속할까요?', 'This installs software or changes system settings. If Windows asks for administrator permission, review it and choose Yes. Continue?')}</p>
+              ? t('봇 이미지 저장: 몇 분~수십 분 소요, 디스크 몇 GB 사용. 계속합니까?', 'Stores bot images: minutes to tens of minutes, several GB of disk. Continue?')
+              : t('프로그램 설치·시스템 설정 변경. 관리자 확인 창이 뜨면 "예" 선택. 계속합니까?', 'Installs software or changes system settings. If asked for administrator permission, choose Yes. Continue?')}</p>
             <div className="gk-row">
               <button type="button" className="gk-primary" onClick={() => void act(item.id, 'fix')}>{t('계속', 'Continue')}</button>
               <button type="button" onClick={() => setConfirming(null)}>{t('취소', 'Cancel')}</button>
@@ -129,7 +132,7 @@ function SetupJobView({ job, onCancel, cancelling, t }: { job: SetupJob; onCance
   return <div className="setup-job" data-state={job.state}>
     <div className="gk-row">
       {running && <Icon name="loading" size={14} />}
-      <span role={job.state === 'failed' ? 'alert' : 'status'}>{job.message}</span>
+      <span role={job.state === 'failed' ? 'alert' : 'status'}>{lines(job.message)}</span>
       {running && <button type="button" onClick={onCancel} disabled={cancelling}>{t('중지', 'Stop')}</button>}
     </div>
     {job.log.length > 0 && (running
@@ -165,17 +168,17 @@ export function FixAll({ status, running, onChanged, onAccounts, compact = false
       <Icon name={busy ? 'loading' : 'wrench'} size={14} />{run?.state === 'failed' || run?.state === 'cancelled' ? t('다시 시도', 'Try again') : t('한 번에 준비', 'Set up everything')}
     </button>}
     {offer && (installs || images) && <ul className="setup-fix-all-notes">
-      {installs && <li>{t('Windows 관리자 확인 창이 뜨면 "예"를 누르세요.', 'When Windows asks for administrator permission, choose Yes.')}</li>}
+      {installs && <li>{t('관리자 확인 창이 뜨면 "예" 선택', 'If asked for administrator permission, choose Yes')}</li>}
       {/* Docker Desktop installs only after the restart that finishes the WSL install (server/setup.ts runSteps). */}
       {installs && <li>{consents.length > 1
-        ? t('WSL을 설치하고 PC를 다시 시작한 뒤, 한 번에 준비를 한 번 더 눌러 Docker Desktop을 설치하고 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'It installs WSL and you restart; then press this button again to install Docker Desktop and restart once more. Open My-bot again and it continues by itself.')
-        : t('설치가 끝나면 PC를 한 번 다시 시작합니다. 그 뒤 My-bot을 열면 나머지를 이어서 합니다.', 'After the install, restart this PC once. Open My-bot again and it continues by itself.')}</li>}
-      {images && <li>{t('봇 이미지는 디스크를 약 4GB 쓰고 몇 분에서 30분까지 걸립니다.', 'Bot images use about 4 GB of disk and take minutes to half an hour.')}</li>}
+        ? t('① WSL 설치 → PC 재시작 ② [한 번에 준비] 다시 클릭 → Docker Desktop 설치 → 재시작 ③ My-bot 실행 → 나머지 자동 진행', '① Install WSL → restart ② Click Set up everything again → install Docker Desktop → restart ③ Open My-bot → the rest continues')
+        : t('설치 후 PC 재시작 1회 → My-bot 실행 시 나머지 자동 진행', 'Restart once after install → open My-bot and the rest continues')}</li>}
+      {images && <li>{t('봇 이미지: 디스크 약 4GB, 최대 30분 소요', 'Bot images: about 4 GB of disk, up to 30 minutes')}</li>}
     </ul>}
-    {!compact && status && !running && !steps.length && <small>{t('자동으로 준비할 항목이 없습니다. 남은 항목은 각 안내를 따라 주세요.', 'Nothing left to set up automatically. Follow the guidance on any remaining item.')}</small>}
+    {!compact && status && !running && !steps.length && <small>{t('자동 준비 항목 없음 · 남은 항목은 항목별 안내 참고', 'Nothing left to set up automatically · see each item for the rest')}</small>}
     {run && <div className="setup-run" data-state={run.state} role={run.state === 'failed' ? 'alert' : 'status'}>
       {run.state === 'running' && <Icon name="loading" size={14} />}
-      <span>{run.message}</span>
+      <span>{lines(run.message)}</span>
       {run.state === 'running' && <button type="button" onClick={() => void post('/api/setup/fix-all/cancel')} disabled={busy}>{t('중지', 'Stop')}</button>}
       {run.state !== 'running' && run.needsLogin && <button type="button" onClick={onAccounts}>{t('로그인 화면 열기', 'Open sign-in')}</button>}
     </div>}

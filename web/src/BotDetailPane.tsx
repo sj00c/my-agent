@@ -70,8 +70,8 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
       {!sessionId ? <div className="gk-empty"><Icon name="robot" size={24} /><p>{t('봇을 선택하면 정보가 표시됩니다.', 'Select a bot to see its details.')}</p></div> : <>
         {tab === 'overview' && <Overview sessionId={sessionId} name={name} bot={bot} state={state} onTab={onTab} onRoutine={openRoutine} t={t} />}
         {tab === 'computer' && <ComputerPanel sessionId={sessionId} />}
-        {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} />}
-        {tab === 'skills' && <SkillsPanel sessionId={sessionId} />}
+        {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} t={t} />}
+        {tab === 'skills' && <SkillsPanel sessionId={sessionId} t={t} />}
         {(tab === 'settings' || tab === 'memory' || tab === 'references') && <BotDetailsPanel key={sessionId} sessionId={sessionId} view={tab} onChange={onChange} />}
         {tab === 'files' && <ArtifactBrowser sessionId={sessionId} onOpen={onArtifact} />}
         {tab === 'group' && <CollaborationPanel key={sessionId} sessionId={sessionId} />}
@@ -109,7 +109,7 @@ function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessio
     </section>
     <section aria-label={t('루틴', 'Routines')}>
       <div className="bot-pane-section-head"><h3>{t('루틴', 'Routines')}</h3><button type="button" className="gk-icon-button" onClick={() => onRoutine('new')} aria-label={t('새 루틴', 'New routine')} title={t('새 루틴', 'New routine')}><Icon name="plus" size={16} /></button></div>
-      {routines === null ? <p className="bot-pane-muted">{t('불러오는 중…', 'Loading…')}</p> : !routines.length ? <button type="button" className="bot-pane-item" onClick={() => onRoutine('new')}><Icon name="calendar-clock" size={16} className="bot-pane-item-icon" /><span><strong>{t('루틴 추가', 'Add a routine')}</strong><small>{t('정해진 시간에 이 봇이 할 일을 맡기세요', 'Give this bot scheduled work')}</small></span><span /></button>
+      {routines === null ? <p className="bot-pane-muted">{t('불러오는 중…', 'Loading…')}</p> : !routines.length ? <button type="button" className="bot-pane-item" onClick={() => onRoutine('new')}><Icon name="calendar-clock" size={16} className="bot-pane-item-icon" /><span><strong>{t('루틴 추가', 'Add a routine')}</strong><small>{t('정해진 시간에 이 봇이 할 일 등록', 'Schedule work for this bot')}</small></span><span /></button>
         : <ul className="bot-pane-list">{routines.map(routine => <li key={routine.id}><button type="button" className="bot-pane-item" onClick={() => onRoutine(routine.id)}>
           <Icon name="clock" size={16} className={`routine-dot ${routine.enabled ? 'on' : 'off'}`} />
           <span><strong>{routine.name}</strong><small>{routine.enabled ? when(routine) : t('일시정지', 'Paused')}</small></span><span />
@@ -126,7 +126,7 @@ function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessio
     {usages.length > 0 && <section className="bot-pane-usage gk-card" aria-label={t('사용량', 'Usage')}>
       <h3>{t('사용량', 'Usage')}</h3>
       <dl><dt>{t('입력 토큰', 'Input tokens')}</dt><dd>{usage.input.toLocaleString()}</dd><dt>{t('출력 토큰', 'Output tokens')}</dt><dd>{usage.output.toLocaleString()}</dd>{cost !== undefined && <><dt>{t('보고된 비용 (USD)', 'Reported cost (USD)')}</dt><dd>${cost.toFixed(4)}</dd></>}</dl>
-      <small>{t('SDK에서 보고한 사용량입니다. Claude 비용은 최근 누적 보고값입니다.', 'Usage reported by the SDK. Claude cost is the latest cumulative report.')}</small>
+      <small>{t('모델이 보고한 사용량 · Claude 비용은 최근 누적값', 'Usage as reported by the model · Claude cost is the latest cumulative value')}</small>
     </section>}
   </>;
 }

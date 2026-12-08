@@ -30,7 +30,7 @@ export interface MemoryImport {
   turnId: string | null; state: 'pending' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   createdAt: string; savedCount: number;
 }
-export interface MessageAnnotation { eventId: number; replyTo: number | null; reactions: string[]; read: boolean }
+export interface MessageAnnotation { eventId: number; replyTo: number | null; read: boolean }
 export interface SearchResult { sessionId: string; eventId?: number; kind: 'message' | 'link' | 'file'; text: string; path?: string; url?: string; at?: string }
 export interface BotGroup { id: string; name: string; members: string[]; createdAt: string }
 export interface GroupAttachment { sessionId: string; path: string }
@@ -44,7 +44,7 @@ export interface GroupPendingReply {
   placeholderId: number | null; state: 'dispatching' | 'queued' | 'running'; since: string;
 }
 /** Built-in tool feature groups a bot may use. `core` is always on; MCP connectors are switched per connector instead. */
-export const toolGroupIds = ['core', 'documents', 'browser', 'mac_apps', 'host', 'google', 'dooray', 'mail', 'naver_booking', 'daangn', 'payments', 'logins', 'onepassword', 'agent_history'] as const;
+export const toolGroupIds = ['core', 'documents', 'browser', 'host', 'google', 'dooray', 'logins', 'agent_history'] as const;
 export type ToolGroupId = typeof toolGroupIds[number];
 export interface ToolGroupInfo { id: ToolGroupId; label: string; description: string; toggleable: boolean; enabled: boolean; toolCount: number }
 
@@ -77,7 +77,7 @@ export interface BotTemplateRecipe {
 }
 export interface TemplateRevisionInfo { revision: number; createdAt: string; note: string; referenceCount: number; referenceBytes: number }
 export interface TemplateSummary {
-  id: string; origin: 'bundled' | 'saved' | 'imported'; title: string; description: string; category: TemplateCategory;
+  id: string; origin: 'saved' | 'imported'; title: string; description: string; category: TemplateCategory;
   provider: BotTemplateRecipe['provider']; model?: string; profile: BotTemplateRecipe['profile'];
   currentRevision: number; revisions: TemplateRevisionInfo[]; sourceSessionId: string | null;
   counts: { memories: number; skills: number; routines: number; connectors: number; references: number };

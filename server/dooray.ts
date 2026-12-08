@@ -549,7 +549,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       const loginOrigin = new URL(page.url()).origin;
       if (loginOrigin !== origin) {
         const filled = await fillSavedLogin(context, sessionId, page, loginOrigin);
-        if (!filled) throw new FeatureError(409, `두레이 웹 로그인이 필요합니다. 비밀 저장소 → 웹 로그인에 ${loginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요.`);
+        if (!filled) throw new FeatureError(409, `두레이 웹 로그인이 필요합니다. 설정 › 계정·비밀값 › 웹 로그인에 ${loginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요.`);
         await page.waitForFunction((expected: string) => location.origin === expected, { timeout: 45_000 }, origin)
           .catch(() => { throw new FeatureError(423, '로그인 뒤 추가 인증(OTP·보안문자 등)이 필요한 것 같습니다. 컴퓨터 화면에서 직접 마친 뒤 다시 시도하세요.'); });
       }

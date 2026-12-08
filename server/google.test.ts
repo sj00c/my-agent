@@ -12,13 +12,12 @@ import { simpleParser } from 'mailparser';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOptions } from './feature-context.js';
 import { installGoogle, type GoogleEndpoints, type GoogleOptions, type GoogleService } from './google.js';
-import { MAIL_BOT_TITLE } from './product.js';
 import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
-import type { GoogleLoginAttempt, GoogleLoginState, GoogleProduct, GoogleStatus } from '../shared/google.js';
+import type { GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../shared/google.js';
 
 const CLIENT_ID = '1234567890-abcdefghijklmnop.apps.googleusercontent.com';
 const CLIENT_SECRET = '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e';
@@ -54,13 +53,13 @@ class FakeGoogle {
   history: { id: number; message: FakeMessage }[] = [];
   messages = new Map<string, FakeMessage>();
   sent: { query: Record<string, unknown>; metadata: { threadId?: string }; raw: string }[] = [];
-  calendarFailure: 'disabled' | 'scope' | null = null;
+  labelsFailure: 'disabled' | 'scope' | null = null;
   private counter = 0;
 
   get endpoints(): GoogleEndpoints {
     return {
       authorize: `${this.base}/authorize`, token: `${this.base}/token`, revoke: `${this.base}/revoke`, userinfo: `${this.base}/userinfo`,
-      gmail: `${this.base}/gmail/v1`, gmailUpload: `${this.base}/upload/gmail/v1`, calendar: `${this.base}/calendar/v3`, drive: `${this.base}/drive/v3`,
+      gmail: `${this.base}/gmail/v1`, gmailUpload: `${this.base}/upload/gmail/v1`,
     };
   }
   secrets(): string[] { return [CLIENT_SECRET, ...this.issued, ...this.codes.keys()]; }
@@ -131,7 +130,11 @@ class FakeGoogle {
     app.get('/userinfo', (_req, res) => { const user = users[res.locals.user as string]!; res.json({ sub: user.sub, email: user.email, email_verified: true, ...(user.name ? { name: user.name } : {}), picture: 'https://lh3.googleusercontent.com/a/synthetic' }); });
     const gmail = '/gmail/v1/users/me';
     app.get(`${gmail}/profile`, (_req, res) => { res.json({ emailAddress: 'alice@example.com', historyId: String(this.historyId) }); });
-    app.get(`${gmail}/labels`, (_req, res) => { res.json({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'Label_1', name: 'Receipts', type: 'user' }] }); });
+    app.get(`${gmail}/labels`, (_req, res) => {
+      if (this.labelsFailure === 'disabled') { res.status(403).json({ error: { code: 403, message: 'Gmail API has not been used in project 1234567890 before or it is disabled.', status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }], details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'SERVICE_DISABLED' }] } }); return; }
+      if (this.labelsFailure === 'scope') { res.status(403).json({ error: { code: 403, message: 'Request had insufficient authentication scopes.', status: 'PERMISSION_DENIED', details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } }); return; }
+      res.json({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'Label_1', name: 'Receipts', type: 'user' }] });
+    });
     app.get(`${gmail}/history`, (req, res) => {
       const start = Number(req.query.startHistoryId);
       if (start < this.oldestHistory) { res.status(404).json({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } }); return; }
@@ -151,11 +154,6 @@ class FakeGoogle {
       const metadata = JSON.parse(parts[0]!) as { threadId?: string };
       this.sent.push({ query: req.query, metadata, raw: parts[1]! });
       res.json({ id: `sent-${this.sent.length}`, threadId: metadata.threadId ?? 'thread-new', labelIds: ['SENT'] });
-    });
-    app.get('/calendar/v3/users/me/calendarList', (_req, res) => {
-      if (this.calendarFailure === 'disabled') { res.status(403).json({ error: { code: 403, message: 'Google Calendar API has not been used in project 1234567890 before or it is disabled.', status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }], details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'SERVICE_DISABLED' }] } }); return; }
-      if (this.calendarFailure === 'scope') { res.status(403).json({ error: { code: 403, message: 'Request had insufficient authentication scopes.', status: 'PERMISSION_DENIED', details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } }); return; }
-      res.json({ items: [{ id: 'alice@example.com', summary: 'Alice', primary: true, accessRole: 'owner', timeZone: 'Asia/Seoul' }] });
     });
     this.server = app.listen(0, '127.0.0.1');
     await once(this.server, 'listening');
@@ -209,14 +207,14 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
     return { status: response.status, text: await response.text() };
   };
   const configure = async () => { const saved = await request('/api/google/client', 'PUT', { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET }); assert.equal(saved.status, 200, saved.text); };
-  const startLogin = async (body: { products?: GoogleProduct[]; accountId?: string } = {}) => {
+  const startLogin = async (body: { accountId?: string } = {}) => {
     const started = await request('/api/google/login', 'POST', body);
     assert.equal(started.status, 201, started.text);
     return JSON.parse(started.text) as GoogleLoginAttempt;
   };
   const loginState = async (attemptId: string) => JSON.parse((await request(`/api/google/login/${attemptId}`)).text) as GoogleLoginState;
-  const login = async (options: { products?: GoogleProduct[]; user?: string } = {}) => {
-    const attempt = await startLogin(options.products ? { products: options.products } : {});
+  const login = async (options: { user?: string } = {}) => {
+    const attempt = await startLogin();
     const callback = google.authorize(attempt.authorizationUrl, options.user);
     const page = await fetch(callback);
     const html = await page.text();
@@ -267,7 +265,7 @@ test('Google sign-in uses PKCE with single-use state, and tokens land only in th
   assert.equal((await f.status()).configured, false);
   const early = await f.request('/api/google/login', 'POST', {});
   assert.equal(early.status, 409);
-  assert.match(JSON.parse(early.text).error, /설정을 먼저/);
+  assert.match(JSON.parse(early.text).error, /설정 미완료/);
   assert.equal((await f.request('/api/google/client', 'PUT', { clientId: 'not-a-client', clientSecret: CLIENT_SECRET })).status, 400);
   await f.configure();
   const configured = await f.status();
@@ -281,12 +279,12 @@ test('Google sign-in uses PKCE with single-use state, and tokens land only in th
     { client_id: CLIENT_ID, response_type: 'code', code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true' });
   assert.equal(url.searchParams.get('redirect_uri'), configured.redirectUri);
   assert.match(configured.redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/api\/google\/oauth\/callback$/);
-  assert.deepEqual(url.searchParams.get('scope')!.split(' ').sort(), ['email', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/gmail.modify', 'openid', 'profile']);
+  assert.deepEqual(url.searchParams.get('scope')!.split(' ').sort(), ['email', 'https://www.googleapis.com/auth/gmail.modify', 'openid', 'profile']);
   assert.match(url.searchParams.get('state')!, /^[A-Za-z0-9_-]{43}$/);
 
   const forged = await fetch(`${configured.redirectUri}?state=${randomBytes(32).toString('base64url')}&code=forged`);
   assert.equal(forged.status, 400);
-  assert.match(await forged.text(), /찾을 수 없습니다/);
+  assert.match(await forged.text(), /로그인 요청 없음/);
   assert.equal((await f.loginState(attempt.attemptId)).state, 'waiting', 'a forged state must not touch the real attempt');
 
   // A code issued for a different PKCE challenge is rejected by the token endpoint.
@@ -301,7 +299,7 @@ test('Google sign-in uses PKCE with single-use state, and tokens land only in th
   const replay = await fetch(callback);
   assert.equal(replay.status, 400, 'state is single use');
   const account = (await f.status()).accounts.find(item => item.id === accountId)!;
-  assert.deepEqual([account.email, account.name, account.status, account.products], ['alice@example.com', 'Alice Kim', 'connected', ['gmail', 'calendar', 'drive']]);
+  assert.deepEqual([account.email, account.name, account.status, account.gmail], ['alice@example.com', 'Alice Kim', 'connected', true]);
   const stored = f.storedToken(accountId);
   assert.ok(f.google.refreshTokens.has(stored.refreshToken) && f.google.accessTokens.has(stored.accessToken));
   assert.deepEqual(f.vault.values.get('google-client'), { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET });
@@ -346,10 +344,10 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login',
   f.google.refreshTokens.clear();
   f.advance(2 * 60 * 60_000);
   const expired = await f.call('gmail_labels', {});
-  assert.match(expired, /Google 로그인이 만료되었습니다/);
+  assert.match(expired, /Google 로그인 만료/);
   for (const secret of f.google.secrets()) assert.ok(!expired.includes(secret));
   const account = (await f.status()).accounts[0]!;
-  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인이 만료되었습니다. 플러그인 → Google에서 다시 로그인하세요.']);
+  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
   assert.match(await f.call('gmail_labels', {}), /만료/);
   assert.equal(f.google.refreshCalls, 2, 'no further refresh attempts until the user signs in again');
 
@@ -359,27 +357,25 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login',
   assert.match(await f.call('gmail_labels', {}), /Receipts/);
 });
 
-test('tools follow granted products and name the missing product or disabled API', async t => {
+test('Gmail tools appear after sign-in and name the missing account, scope or disabled API', async t => {
   const f = await fixture(t);
   assert.ok(!(await f.listTools()).some(tool => tool.name.startsWith('g')), 'no tools before sign-in');
   await f.configure();
-  await f.login({ products: ['gmail'] });
-  let names = (await f.listTools()).map(tool => tool.name);
+  await f.login();
+  const names = (await f.listTools()).map(tool => tool.name);
   for (const name of ['gmail_search', 'gmail_read', 'gmail_labels', 'gmail_modify', 'gmail_trash', 'gmail_create_label', 'gmail_draft', 'gmail_send']) assert.ok(names.includes(name), name);
-  assert.ok(!names.some(name => name.startsWith('gdrive_') || name.startsWith('gcal_')), 'no Drive or Calendar scope, no Drive or Calendar tools');
+  assert.ok(!names.some(name => name.startsWith('gdrive_') || name.startsWith('gcal_')), 'Gmail only');
   await assert.rejects(f.call('gdrive_search', {}), /Tool not found/);
   assert.ok(!(await f.listTools()).find(tool => tool.name === 'gmail_send')!.inputSchema.required!.includes('account'));
 
   await f.login({ user: 'bob' });
-  names = (await f.listTools()).map(tool => tool.name);
-  assert.ok(names.includes('gdrive_read') && names.includes('gcal_create_event'));
   assert.ok((await f.listTools()).find(tool => tool.name === 'gmail_labels')!.inputSchema.required!.includes('account'), 'two Gmail accounts: account is required');
+  assert.match(await f.call('gmail_labels', { account: 'alice@example.com' }), /INBOX/);
   assert.match(await f.call('gmail_labels', {}), /여러 개.*alice@example\.com.*bob@example\.com/);
-  assert.match(await f.call('gcal_list_calendars', {}), /Asia\/Seoul/);
-  f.google.calendarFailure = 'disabled';
-  assert.match(await f.call('gcal_list_calendars', {}), /Google Calendar API가 꺼져 있습니다/);
-  f.google.calendarFailure = 'scope';
-  assert.match(await f.call('gcal_list_calendars', {}), /Google 캘린더 권한이 허용되지 않았습니다/);
+  f.google.labelsFailure = 'disabled';
+  assert.match(await f.call('gmail_labels', { account: 'alice@example.com' }), /Gmail API 꺼짐/);
+  f.google.labelsFailure = 'scope';
+  assert.match(await f.call('gmail_labels', { account: 'alice@example.com' }), /Gmail 권한 미허용/);
 });
 
 test('gmail_send encodes Korean headers, threads replies, and sends only the approved draft', async t => {
@@ -467,54 +463,36 @@ test('new-mail routing baselines the inbox and hands each new message to the bot
   assert.equal(f.submissions.length, 2);
 });
 
-test('new Gmail goes to the request bot by default; a bot the user chose and "전달 안 함" both stay', async t => {
-  const f = await fixture(t, { mailBot: true });
-  // The roster's table (installed by the product feature in the app).
-  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)');
-  const requestBots = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
+test('a connected account stays unrouted until the user picks a bot; the choice survives restarts', async t => {
+  const f = await fixture(t);
   const route = async () => (await f.status()).accounts[0]!.routeSessionId;
   await f.configure();
   f.google.addMessage('Arrived before connecting');
   const { accountId } = await f.login();
-  const [bot] = requestBots();
-  assert.ok(bot, 'connecting Gmail makes the request bot');
-  assert.equal(await route(), bot.id);
-  assert.deepEqual({ ...f.store.db.prepare('SELECT hidden, inbox FROM product_profiles WHERE session_id = ?').get(bot.id) }, { hidden: 0, inbox: 1 });
-  assert.equal(await f.service.poll(accountId), 0, 'the first check only marks where the mailbox is: older mail is not replayed');
+  assert.equal(await route(), null, 'no default bot');
+  await f.restart();
+  assert.equal(await route(), null);
+  assert.equal(f.store.list().length, 1, 'no request bot is created');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(f.submissions.length, 0);
+
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
+  assert.equal(await f.service.poll(accountId), 0, 'older mail is not replayed');
   f.google.addMessage('First request');
   assert.equal(await f.service.poll(accountId), 1);
-  assert.equal(f.submissions[0]!.sessionId, bot.id);
+  assert.equal(f.submissions[0]!.sessionId, f.bot.id);
   assert.match(f.submissions[0]!.options?.modelInstructions ?? '', /goal_set \(gmailMessageId "m2"\)[\s\S]*gmail_draft \(replyToMessageId "m2"/, 'the alert names the Gmail goal and reply tools');
-
-  // "전달 안 함" is a choice: logging in again or a restart never routes the account by default again.
-  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
-  await f.login();
-  await f.restart();
-  assert.equal(await route(), null);
-  // A bot the user chose stays over a restart.
-  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
   await f.restart();
   assert.equal(await route(), f.bot.id);
-  // When that bot is deleted the mail falls back to the request bot, which is never made twice.
-  for (const hook of f.context.beforeDeleteSession) await hook(f.bot.id);
-  assert.equal(await route(), null);
-  await f.restart();
-  assert.equal(await route(), bot.id);
-  assert.equal(requestBots().length, 1);
-  assert.deepEqual([...f.service.mailTurns(bot.id)], [], 'only a turn this bot actually has counts');
-  f.store.append(bot.id, 'turn-1', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
-  assert.deepEqual([...f.service.mailTurns(bot.id)], [['m2', 'turn-1']]);
-  assert.match(await f.service.readMail('m2', new AbortController().signal), /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
-  await assert.rejects(f.service.readMail('m999', new AbortController().signal), /Gmail 메일을 찾을 수 없습니다/);
-});
-
-test('without the request-bot default a connected account stays unrouted', async t => {
-  const f = await fixture(t);
-  await f.configure();
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
   await f.login();
-  await f.restart();
-  assert.equal((await f.status()).accounts[0]!.routeSessionId, null);
-  assert.equal(f.store.list().length, 1);
+  assert.equal(await route(), null, 'signing in again keeps "none"');
+
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [], 'only a turn this bot actually has counts');
+  f.store.append(f.bot.id, 'turn-1', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['m2', 'turn-1']]);
+  assert.match(await f.service.readMail('m2', new AbortController().signal), /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
+  await assert.rejects(f.service.readMail('m999', new AbortController().signal), /Gmail 메일 없음/);
 });
 
 test('removing an account revokes the grant and clears its vault entry', async t => {

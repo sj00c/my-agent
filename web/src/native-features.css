@@ -12,7 +12,7 @@
 .native-actions > span[role=status] { color: var(--sand-success-text); font-size: 13px; }
 .native-error { margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-danger-soft); color: var(--sand-danger-text); }
 .native-output { max-height: 500px; }
-.native-fingerprint { display: block; overflow-wrap: anywhere; font-size: 11px; }
+
 .native-panel > div[role=status] { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); }
 .native-panel > div[role=status] p { margin: 0; flex: 1; }
 @media (max-width: 600px) { .native-panel dl { grid-template-columns: 1fr; } .native-panel dd { text-align: left; } }

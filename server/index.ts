@@ -28,7 +28,6 @@ import { installConnectors } from './connectors.js';
 import { installSecrets } from './secrets.js';
 import { installAutomation } from './automation.js';
 import { installProduct } from './product.js';
-import { installVoice } from './voice.js';
 import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from './preferences.js';
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
@@ -36,14 +35,7 @@ import { installThreads } from './threads.js';
 import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
-import { installOnePassword } from './onepassword.js';
-import { installCards } from './cards.js';
 import { installWebLogins } from './logins.js';
-import { installMail } from './mail.js';
-import { installPlugins } from './plugins.js';
-import { installNativeApps } from './native-apps.js';
-import { installNaverBooking } from './naver-booking.js';
-import { installDaangn } from './daangn.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
 import { installWebSearch } from './web-search.js';
@@ -383,7 +375,7 @@ const approvals = installApprovals(context, { review: createActionReviewer(conte
 const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
 const connectors = installConnectors(context);
 const dooray = installDooray(context, { mailBot: true });
-const google = installGoogle(context, { mailBot: true });
+const google = installGoogle(context);
 const cabinet = installCabinet(context);
 // Goal checks run as independent, tool-less calls on the bot's own provider and model.
 const goals = installGoalGuard(context, {
@@ -406,10 +398,7 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context), installAutomation(context),
   // These depend on the automation service registered just above.
-  installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installPlugins(context, connectors),
-  installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context),
-  installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context),
-  installNaverBooking(context), installDaangn(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
 ];

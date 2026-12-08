@@ -65,7 +65,7 @@ export const connectorErrorMessages: Record<ConnectorErrorKind, string> = {
   server: '서비스에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요.',
   container: '컨테이너를 시작하지 못했습니다. Docker가 실행 중인지, 이미지가 MCP stdio를 지원하는지 확인하세요.',
   host: '이 Mac에서 MCP 서버를 시작하지 못했습니다. 명령·인자·작업 폴더가 맞는지, 서버가 MCP stdio를 지원하는지 확인하세요.',
-  secret: '연결에 필요한 비밀 값이 없습니다. 비밀 저장소에 다시 입력한 뒤 연결하세요.',
+  secret: '연결에 필요한 비밀 값이 없습니다. 설정 › 계정·비밀값에 다시 입력한 뒤 연결하세요.',
   duplicate: '이미 연결된 계정입니다.',
   unknown: '연결하지 못했습니다. 잠시 후 다시 시도하세요.',
 };
@@ -139,8 +139,6 @@ export interface ConnectorInfo {
   recipeId: string | null;
   /** Ready-made host connector it was added from (`kordoc`, `obsidian`), else null. */
   templateId: string | null;
-  /** `plugin:<packageId>` when a plugin package owns this connector. */
-  owner: string | null;
   /** Permission preset last applied to the tool switches; null when tools were set individually or never preset. */
   preset: ToolPreset | null;
   /** One-time notice to show until the user dismisses it (`readPresetNotice` when the meaning of `read` changed). */
@@ -164,11 +162,10 @@ export interface SecretRequest {
 export const connectorInstructionLimit = 4000;
 export const connectorAccountLimit = 12;
 
-export const connectorCategories = ['credentials', 'productivity', 'communication', 'code', 'data', 'sales', 'marketing', 'finance', 'research', 'support'] as const;
+export const connectorCategories = ['productivity', 'code'] as const;
 export type ConnectorCategory = typeof connectorCategories[number];
 export const connectorCategoryLabels: Record<ConnectorCategory, string> = {
-  credentials: '자격 증명', productivity: '생산성', communication: '커뮤니케이션', code: '개발',
-  data: '데이터', sales: '영업', marketing: '마케팅', finance: '재무', research: '리서치', support: '고객 지원',
+  productivity: '생산성', code: '개발',
 };
 
 /** Guided "paste a token" path: where to create it and what to tick, in plain words. */
@@ -276,7 +273,7 @@ const verifiedAt = '2026-10-26';
 export const connectorCatalog: ConnectorCatalogEntry[] = [
   {
     id: 'github', name: 'GitHub', publisher: 'GitHub', category: 'code', keywords: ['git', 'repository', 'issues', 'pull request', '깃허브'],
-    description: '저장소, 이슈, 풀 리퀘스트, Actions를 대화로 확인하고 처리합니다.',
+    description: '저장소·이슈·풀 리퀘스트 확인·처리',
     docsUrl: 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server',
     provenance: 'GitHub Docs와 github/github-mcp-server docs/remote-server.md: URL https://api.githubcopilot.com/mcp/, Authorization: Bearer 토큰(PAT 또는 OAuth 토큰). host-integration.md: OAuth는 호스트 앱이 OAuth App을 등록해야 함 → My-bot OAuth App(디바이스 플로)으로 등록. GitHub Docs "Authorizing OAuth apps" › Device flow.',
     verifiedAt, recommendedPreset: 'write',
@@ -284,18 +281,18 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
       {
         id: 'login', label: 'GitHub 로그인', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ',
         device: { clientId: 'Ov23li5mtjPzObxDB2vP', scope: 'repo read:org notifications', codeUrl: 'https://github.com/login/device/code', tokenUrl: 'https://github.com/login/oauth/access_token' },
-        setup: 'GitHub 페이지에서 화면의 코드 8자리를 입력하고 승인하면 연결됩니다. 토큰이나 앱을 만들 필요가 없습니다.',
+        setup: 'GitHub 페이지에서 화면의 코드 8자리 입력 → 승인하면 연결됨',
       },
       {
         id: 'pat', label: '개인 액세스 토큰(PAT)', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', auth: 'headers', headerName: 'Authorization', headerPrefix: 'Bearer ', cliImport: 'gh',
-        setup: '저장소마다 권한을 고를 수 있는 fine-grained 토큰을 권장합니다.',
+        setup: '저장소별 권한을 고르는 fine-grained 토큰 권장',
         token: {
           url: 'https://github.com/settings/personal-access-tokens/new', prefixes: ['github_pat_', 'ghp_', 'gho_'],
           steps: [
-            'Token name에 "My-bot"을 입력하고, 만료 기간을 고릅니다.',
-            'Repository access에서 봇이 다룰 저장소만 고릅니다(Only select repositories).',
-            'Permissions에서 Issues와 Pull requests는 "Read and write", Contents는 "Read-only"로 설정합니다. Metadata는 자동으로 읽기 권한이 붙습니다.',
-            'Generate token을 누르고 github_pat_로 시작하는 토큰을 복사합니다. 토큰은 한 번만 보입니다.',
+            'Token name: "My-bot" 입력 → 만료 기간 선택',
+            'Repository access: 봇이 다룰 저장소만 선택 (Only select repositories)',
+            'Permissions: Issues·Pull requests는 "Read and write", Contents는 "Read-only"',
+            'Generate token → github_pat_로 시작하는 토큰 복사 (한 번만 표시됨)',
           ],
         },
       },
@@ -303,12 +300,12 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
   },
   {
     id: 'notion', name: 'Notion', publisher: 'Notion', category: 'productivity', keywords: ['docs', 'wiki', 'database', '노션'],
-    description: 'Notion 페이지와 데이터베이스를 검색하고 편집합니다.',
+    description: '페이지·데이터베이스 검색·편집',
     docsUrl: 'https://developers.notion.com/guides/mcp/get-started-with-mcp',
     provenance: 'Notion Docs: 호스팅 서버 https://mcp.notion.com/mcp(Streamable HTTP), OAuth. "Build an MCP client" 가이드: 동적 클라이언트 등록(RFC 7591) 지원. 연결 하나는 워크스페이스 하나에 로그인됩니다.',
     verifiedAt,
     recipes: [
-      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.notion.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결하면 Notion 승인 페이지가 열리며 접근할 워크스페이스를 고릅니다.' },
+      { id: 'oauth', label: '브라우저 OAuth', transport: 'http', url: 'https://mcp.notion.com/mcp', auth: 'oauth', registration: 'dynamic', setup: '연결하면 Notion 승인 페이지가 열림 → 접근할 워크스페이스 선택' },
     ],
   },
 
@@ -337,15 +334,15 @@ export interface HostConnectorTemplate {
 }
 export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   id: 'kordoc', name: 'kordoc', docsUrl: 'https://github.com/chrisryugj/kordoc',
-  description: 'HWP·HWPX·PDF·Office 문서를 Markdown으로 읽고, 양식을 채우고(patch_document), 새 HWPX를 쓰고, 비교·검수·미리보기 렌더링을 합니다(MIT, npm kordoc 4.24.56). 봇 작업 폴더의 파일만 다룹니다.',
+  description: 'HWP·HWPX·PDF·Office 문서 읽기·양식 채우기·새 HWPX 쓰기 (봇 작업 폴더의 파일만)',
   command: 'npx', args: ['-y', 'kordoc@4.24.56', 'mcp'], workspaceFiles: true, preset: 'write',
   instructions: '한글(HWP·HWPX)·PDF·Office 문서 읽기·양식 채우기·작성·렌더·검수·비교에 씁니다. 파일 경로는 /workspace/... 로 주세요. 양식 채우기: parse_document(keep_layout_tables: true)로 읽고, 맨 위 "[포맷: …]" 줄을 뺀 뒤 표 칸·문구를 고쳐 patch_document로 저장합니다(끝 빈 칸은 keep_trailing_empty_cols: true). 결과는 out/ 같은 폴더에 저장하세요: 받은 원본이나 서류함 결과물(deliverable:<id>)에서 patch_document로 만든 .hwp/.hwpx는 자동으로 서류함 결과물이 되고 돌려주는 deliverable:<id> 참조로 보냅니다. HWP에 문단을 더하거나 지우면 kordoc은 .rewrite.hwpx 대체본을 내는데, 한글에서 표가 늘어나 쪽 수가 몇 배가 되므로 결과물로 쓰지 마세요: .hwp에 문단을 더할 때는 office_fill을 쓰세요. 채운 뒤에는 render_document로 쪽 수가 원본과 같은지 확인하세요(좁은 칸에 긴 값을 넣으면 줄이 늘어 쪽이 넘어갈 수 있습니다).',
 }, {
   id: 'obsidian', name: 'Obsidian', docsUrl: 'https://github.com/bitbonsai/mcpvault',
-  description: 'Obsidian 볼트(Markdown 노트 폴더)의 노트를 찾고 읽고 쓰고, 태그·프런트매터·위키 링크를 다룹니다(MIT, npm @bitbonsai/mcpvault 0.18.4). 볼트 파일을 직접 다루므로 Obsidian 앱이 꺼져 있어도 됩니다. 볼트 하나에 연결 하나입니다.',
+  description: '볼트의 노트 검색·읽기·쓰기',
   command: 'npx', args: ['-y', '@bitbonsai/mcpvault@0.18.4'], workspaceFiles: false, preset: 'write',
   toolAccess: { wiki_link: 'read', manage_tags: 'write', update_frontmatter: 'write', move_note: 'full', move_file: 'full', delete_note: 'full' },
-  folderArg: { label: '볼트 폴더', hint: 'Obsidian에서 볼트 관리 › 볼트 폴더의 전체 경로(예: /Users/이름/Documents/Obsidian/내볼트, C:\\Users\\이름\\Documents\\내볼트)' },
+  folderArg: { label: '볼트 폴더', hint: 'Obsidian > 볼트 관리에서 확인한 폴더 전체 경로' },
   instructions: '사용자의 Obsidian 볼트입니다. 노트를 찾을 때는 search_notes(본문·제목), 폴더는 list_directory, 읽기는 read_note·read_multiple_notes(긴 노트는 get_note_outline 뒤 read_note_lines)를 씁니다. 새 노트는 write_note, 부분 수정은 patch_note, 속성은 update_frontmatter·manage_tags로 합니다. 노트 사이 연결은 [[노트 이름]] 위키 링크로 씁니다. 지우기(delete_note)·옮기기·이름 바꾸기(move_note, move_file)는 기본으로 꺼져 있고, 켜져 있어도 사용자가 요청할 때만 합니다.',
 }];
 /** A template's own tier for a tool, when the name rules would misjudge it. */

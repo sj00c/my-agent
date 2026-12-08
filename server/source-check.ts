@@ -860,7 +860,7 @@ async function verifySources(input: Record<string, unknown>, options: SourceChec
 // A fetched URL is data the model sends out: a prompt-injected turn could put stolen text in it. So a call needs approval
 // unless every URL already appeared this turn where the model cannot have forged it: the user's own message or a search result.
 const SEARCH_TOOL = /(?:^|__|\/)(?:web_search|deep_search)$/;
-const TRUSTED_MESSAGE_SOURCES = new Set<string | undefined>([undefined, 'user', 'voice', 'routine']);
+const TRUSTED_MESSAGE_SOURCES = new Set<string | undefined>([undefined, 'user', 'routine']);
 
 function normalizedUrl(value: string): string | undefined {
   try { const url = new URL(value); url.hash = ''; return url.href; } catch { return undefined; }

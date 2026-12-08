@@ -115,18 +115,6 @@
 .gk ::-webkit-scrollbar-thumb, .gk::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 10px; background: var(--sand-fill-secondary-hover) padding-box; }
 .gk ::-webkit-scrollbar-track, .gk::-webkit-scrollbar-track { background: transparent; }
 
-/* ── Search + chips (Plugins modal, catalogs) ───────────────────────────── */
-.gk-search { position: relative; display: flex; align-items: center; }
-.gk-search > .gk-search-icon { position: absolute; left: 14px; color: var(--sand-icon-tertiary); pointer-events: none; }
-.gk .gk-search input { min-height: 44px; padding-left: 40px; border-color: transparent; border-radius: var(--sand-radius-lg); background: var(--sand-fill-secondary); font-size: 15px; }
-.gk .gk-search input:hover:not(:focus) { border-color: transparent; }
-.gk .gk-search input:focus { background: var(--sand-bg-elevated); }
-.gk-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; }
-.gk .gk-chips > button { min-height: 34px; padding: 0 14px; border: 1px solid var(--sand-border-tertiary); border-radius: var(--sand-radius-lg); background: transparent; font-size: 14px; font-weight: var(--sand-font-weight-regular); }
-.gk .gk-chips > button:hover:not(:disabled) { background: var(--sand-hover); }
-.gk .gk-chips > button[aria-pressed=true], .gk .gk-chips > button[aria-selected=true], .gk .gk-chips > button[aria-current=page] { border-color: transparent; background: var(--sand-fill-secondary); font-weight: var(--sand-font-weight-medium); }
-.gk .gk-chips > button > small { margin-left: 2px; color: var(--sand-text-tertiary); font-size: 12px; }
-
 /* Provider rows: two columns, letter tile, name, one-line description, Add/Added pill. */
 .gk-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 4px 28px; margin: 0; padding: 0; list-style: none; }
 .gk-provider-grid > li { margin: 0; min-width: 0; }
@@ -141,7 +129,6 @@
 .gk-provider-text > span { overflow: hidden; color: var(--sand-text-secondary); font-size: 14px; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; }
 .gk .gk-pill { display: inline-flex; align-items: center; min-height: 32px; padding: 0 16px; border-radius: var(--sand-radius-full); background: var(--sand-fill-secondary); color: var(--sand-text-primary); font-size: 14px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
 .gk .gk-pill.added { background: transparent; color: var(--sand-text-tertiary); }
-.gk-group-head { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 10px 8px; font-size: 14px; color: var(--sand-text-tertiary); }
 
 /* ── Modal shell (shared by Plugins and Settings) ───────────────────────── */
 .gk-modal { width: min(1000px, calc(100vw - 48px)); height: min(760px, calc(100vh - 56px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 0; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); color: var(--sand-text-primary); box-shadow: var(--sand-shadow-modal); overflow: hidden; }
@@ -228,7 +215,7 @@
 
 /* Hosted panels: the modal page title / pane header already names the surface, so panel-level titles step aside. */
 .gk .settings-main-body h2, .gk .plugins-dialog-scroll h2, .gk .bot-pane-body h2 { display: none; }
-.settings-main-body :is(.approval-heading, .native-apps-heading) > :is(.ci, .ci-svg),
+.settings-main-body .approval-heading > :is(.ci, .ci-svg),
 .settings-main-body .approval-heading > div > :is(.ci, .ci-svg),
 .bot-pane-body :is(.approval-heading, .computer-heading) > :is(.ci, .ci-svg),
 .bot-pane-body .approval-heading > div > :is(.ci, .ci-svg) { display: none; }

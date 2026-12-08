@@ -48,14 +48,14 @@ export function hostCommandInput(body: Record<string, unknown>): HostCommandSpec
   if (Object.hasOwn(shellPrograms, path.basename(executable))) throw new FeatureError(400, '셸을 거쳐 실행하는 연결은 지원하지 않습니다. 실행할 프로그램과 인자를 직접 지정하세요.');
   const args = body.args ?? [];
   if (!Array.isArray(args) || args.length > 64 || args.some(arg => typeof arg !== 'string' || arg.length > 4096 || arg.includes('\0'))) throw new FeatureError(400, 'args는 최대 64개의 문자열 배열이어야 합니다.');
-  if ((args as string[]).some(arg => maskToolText(arg) !== arg)) throw new FeatureError(400, '인자에 토큰·비밀번호처럼 보이는 값이 있습니다. 비밀 값은 비밀 저장소에 저장하고 secretEnv로 연결하세요.');
+  if ((args as string[]).some(arg => maskToolText(arg) !== arg)) throw new FeatureError(400, '인자에 토큰·비밀번호처럼 보이는 값이 있습니다. 비밀 값은 설정 › 계정·비밀값에 저장하고 secretEnv로 연결하세요.');
   const env = stringMap(body.env, 'env');
   for (const [name, value] of Object.entries(env)) {
-    if (isSecretEnv(name, value)) throw new FeatureError(400, `env ${name}: 비밀 값은 env에 넣지 말고 비밀 저장소에 저장한 뒤 secretEnv로 연결하세요.`);
+    if (isSecretEnv(name, value)) throw new FeatureError(400, `env ${name}: 비밀 값은 env에 넣지 말고 설정 › 계정·비밀값에 저장한 뒤 secretEnv로 연결하세요.`);
   }
   const secretEnv = stringMap(body.secretEnv, 'secretEnv');
   for (const [name, id] of Object.entries(secretEnv)) {
-    if (!/^[A-Za-z0-9-]{1,100}$/.test(id)) throw new FeatureError(400, `secretEnv ${name}: 비밀 저장소의 비밀 ID를 넣으세요.`);
+    if (!/^[A-Za-z0-9-]{1,100}$/.test(id)) throw new FeatureError(400, `secretEnv ${name}: 설정 › 계정·비밀값의 비밀 ID를 넣으세요.`);
     if (Object.hasOwn(env, name)) throw new FeatureError(400, `${name}이(가) env와 secretEnv에 모두 있습니다.`);
   }
   let cwd = '';

@@ -82,7 +82,7 @@ export class TurnDispatcher {
     const turnId = randomUUID();
     const source = options.source ?? 'user';
     const queued = this.isBusy(sessionId) || this.active.size >= 2 || this.options.blocked(sessionId);
-    this.options.store.db.prepare("INSERT INTO task_queue(turn_id,session_id,prompt,options,status,priority,created_at) VALUES(?,?,?,?,'queued',?,?)").run(turnId, sessionId, text.trim(), JSON.stringify({ ...options, source }), options.mode === 'interrupt' ? 2 : source === 'user' || source === 'voice' ? 1 : 0, new Date().toISOString());
+    this.options.store.db.prepare("INSERT INTO task_queue(turn_id,session_id,prompt,options,status,priority,created_at) VALUES(?,?,?,?,'queued',?,?)").run(turnId, sessionId, text.trim(), JSON.stringify({ ...options, source }), options.mode === 'interrupt' ? 2 : source === 'user' ? 1 : 0, new Date().toISOString());
     try {
       this.options.publish(sessionId, turnId, { type: 'user', text: text.trim(), ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}), source, ...(options.label?.trim() ? { label: options.label.trim().slice(0, 120) } : {}) });
       this.options.publish(sessionId, turnId, { type: 'queue', action: 'queued' });

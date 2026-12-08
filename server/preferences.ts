@@ -1,7 +1,7 @@
 import { readFile, lstat, mkdir, mkdtemp, cp, symlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { defaultPreferences, isValidTimezone, notificationTones, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel } from '../shared/preferences.js';
+import { defaultPreferences, isValidTimezone, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel } from '../shared/preferences.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
@@ -49,35 +49,33 @@ export function assertWithinLocalBudget(context: FeatureContext): void {
   if (!row) return;
   const { budget } = JSON.parse(row.value) as Preferences;
   const usage = context.store.db.prepare('SELECT COALESCE(SUM(input_tokens + output_tokens),0) tokens, COALESCE(SUM(cost),0) cost FROM preferences_usage WHERE month=?').get(new Date().toISOString().slice(0, 7)) as { tokens: number; cost: number };
-  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, 'Your configured local monthly usage limit has been reached. Adjust the limit in Preferences to continue. This is not a provider subscription quota.');
+  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, '이번 달 사용 한도에 도달함. 사용량·업데이트 페이지에서 한도 조정 (AI 구독 한도와 무관)');
 }
 
 function withDefaults(value: Partial<Preferences> | null | undefined, base: Preferences = defaultPreferences): Preferences {
   const p = value && typeof value === 'object' ? value : {};
-  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, standby: { ...base.standby, ...p.standby }, speech: { ...base.speech, ...p.speech }, budget: { ...base.budget, ...p.budget } };
+  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, standby: { ...base.standby, ...p.standby }, budget: { ...base.budget, ...p.budget } };
 }
 
 function validate(value: unknown): Preferences {
   const p = value as Preferences;
-  if (!p || !['system', 'light', 'dark'].includes(p.theme) || !['ko', 'en'].includes(p.locale)) throw new FeatureError(400, 'Invalid theme or locale.');
-  for (const key of ['enabled', 'completed', 'approval', 'badge'] as const) if (typeof p.notifications?.[key] !== 'boolean') throw new FeatureError(400, 'Invalid notification preference.');
-  if (typeof p.sound?.enabled !== 'boolean' || !notificationTones.includes(p.sound.tone)) throw new FeatureError(400, 'Invalid notification sound preference.');
+  if (!p || !['system', 'light', 'dark'].includes(p.theme) || !['ko', 'en'].includes(p.locale)) throw new FeatureError(400, '테마 또는 언어 값이 올바르지 않음');
+  for (const key of ['enabled', 'completed', 'approval', 'badge'] as const) if (typeof p.notifications?.[key] !== 'boolean') throw new FeatureError(400, '알림 설정 값이 올바르지 않음');
+  if (typeof p.sound?.enabled !== 'boolean') throw new FeatureError(400, '알림음 설정 값이 올바르지 않음');
   for (const key of ['quickChatShortcut', 'captureShortcut'] as const) {
-    if (typeof p[key] !== 'string' || p[key].length > 100 || (p[key] && !shortcutPattern.test(p[key]))) throw new FeatureError(400, 'Use an Electron shortcut such as CommandOrControl+Shift+Space, or leave blank.');
+    if (typeof p[key] !== 'string' || p[key].length > 100 || (p[key] && !shortcutPattern.test(p[key]))) throw new FeatureError(400, '단축키 형식 오류 (예: CommandOrControl+Shift+Space) · 비우면 사용 안 함');
   }
-  if (p.quickChatShortcut && p.captureShortcut && shortcutKey(p.quickChatShortcut) === shortcutKey(p.captureShortcut)) throw new FeatureError(400, 'The quick-chat and capture shortcuts must be different.');
-  if (typeof p.spellCheck !== 'boolean' || typeof p.hardwareAcceleration !== 'boolean') throw new FeatureError(400, 'Invalid spell-check or hardware acceleration preference.');
-  if (typeof p.standby?.openAtLogin !== 'boolean' || typeof p.standby.keepAwake !== 'boolean') throw new FeatureError(400, 'Invalid standby preference.');
-  if (typeof p.timezone !== 'string' || (p.timezone && !isValidTimezone(p.timezone))) throw new FeatureError(400, 'Use an IANA timezone such as Asia/Seoul, or leave blank to follow the OS.');
-  if (typeof p.speech?.enabled !== 'boolean' || typeof p.speech.autoSpeak !== 'boolean' || typeof p.speech.language !== 'string' || p.speech.language.length > 40 || typeof p.speech.voice !== 'string' || p.speech.voice.length > 300 || !Number.isFinite(p.speech.rate) || p.speech.rate < 0.5 || p.speech.rate > 2) throw new FeatureError(400, 'Invalid speech preferences.');
-  for (const key of ['monthlyUsd', 'monthlyTokens'] as const) if (p.budget?.[key] !== null && (typeof p.budget?.[key] !== 'number' || !Number.isFinite(p.budget[key]) || p.budget[key]! < 0)) throw new FeatureError(400, 'Budget must be a nonnegative number or null.');
+  if (p.quickChatShortcut && p.captureShortcut && shortcutKey(p.quickChatShortcut) === shortcutKey(p.captureShortcut)) throw new FeatureError(400, '빠른 대화와 화면 캡처 단축키는 서로 달라야 함');
+  if (typeof p.spellCheck !== 'boolean' || typeof p.hardwareAcceleration !== 'boolean') throw new FeatureError(400, '맞춤법 검사 또는 하드웨어 가속 설정 값이 올바르지 않음');
+  if (typeof p.standby?.openAtLogin !== 'boolean' || typeof p.standby.keepAwake !== 'boolean') throw new FeatureError(400, '상시 실행 설정 값이 올바르지 않음');
+  if (typeof p.timezone !== 'string' || (p.timezone && !isValidTimezone(p.timezone))) throw new FeatureError(400, '시간대 형식 오류 (예: Asia/Seoul) · 비우면 OS 설정 사용');
+  for (const key of ['monthlyUsd', 'monthlyTokens'] as const) if (p.budget?.[key] !== null && (typeof p.budget?.[key] !== 'number' || !Number.isFinite(p.budget[key]) || p.budget[key]! < 0)) throw new FeatureError(400, '한도는 0 이상의 숫자 또는 빈 값이어야 함');
   return {
     theme: p.theme, locale: p.locale,
     notifications: { enabled: p.notifications.enabled, completed: p.notifications.completed, approval: p.notifications.approval, badge: p.notifications.badge },
-    sound: { enabled: p.sound.enabled, tone: p.sound.tone },
+    sound: { enabled: p.sound.enabled },
     quickChatShortcut: p.quickChatShortcut, captureShortcut: p.captureShortcut, spellCheck: p.spellCheck, timezone: p.timezone, hardwareAcceleration: p.hardwareAcceleration,
     standby: { openAtLogin: p.standby.openAtLogin, keepAwake: p.standby.keepAwake },
-    speech: { enabled: p.speech.enabled, autoSpeak: p.speech.autoSpeak, language: p.speech.language, voice: p.speech.voice, rate: p.speech.rate },
     budget: { monthlyUsd: p.budget.monthlyUsd, monthlyTokens: p.budget.monthlyTokens },
   };
 }
@@ -136,7 +134,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }));
   context.app.put('/api/preferences/notifications/:sessionId', route((req, res) => {
     requireSession(context, req.params.sessionId);
-    if (typeof req.body?.enabled !== 'boolean') throw new FeatureError(400, 'enabled must be boolean.');
+    if (typeof req.body?.enabled !== 'boolean') throw new FeatureError(400, '알림 사용 여부는 켬/끔 값이어야 함');
     db.prepare('INSERT INTO preferences_notifications VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled').run(req.params.sessionId, Number(req.body.enabled));
     context.changed('preferences', req.params.sessionId);
     res.json({ enabled: req.body.enabled });
@@ -151,9 +149,9 @@ export function installPreferences(context: FeatureContext, options: Preferences
   const installed = options.installed ?? options.root ?? resourceRoot();
   // The Windows folder app runs its own copy, so an update also rebuilds that folder; the desktop swaps it on restart.
   const repackage = options.repackage ?? (isPackagedApp() && process.platform === 'win32');
-  const packagedMessage = '이 앱은 소스 체크아웃 없이 만들어져 앱 안에서 업데이트할 수 없습니다. 이 PC에 저장소를 clone하고 npm run desktop:package:win으로 만든 앱은 업데이트 버튼으로 갱신됩니다.';
+  const packagedMessage = '소스 폴더 없이 설치된 앱 → 앱 안에서 업데이트 불가 (저장소에서 만든 앱만 가능)';
   let child: ChildProcess | undefined;
-  let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: root ? 'Local source updates only. No upstream release service is configured.' : packagedMessage, restartRequired: false };
+  let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: root ? '아직 확인하지 않음' : packagedMessage, restartRequired: false };
   let stagedDirectory: string | undefined;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   const fingerprint = (build: boolean, directory = root!) => hashTree(directory, build);
@@ -162,7 +160,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   const running = readFile(path.join(installed, STAMP), 'utf8').then(text => JSON.parse(text) as Partial<BuildStamp>, () => undefined);
   async function localVersion(): Promise<string> {
     const metadata: unknown = JSON.parse(await readFile(path.join(root ?? installed, 'package.json'), 'utf8'));
-    if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, 'Local package version is missing.');
+    if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, '앱 버전 정보를 찾을 수 없음');
     return metadata.version;
   }
   function stopBuild(): void {
@@ -207,19 +205,19 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }));
   context.app.post('/api/preferences/update/check', route(async (_req, res) => res.json(await check())));
   context.app.post('/api/preferences/update/restart-lock', route(async (_req, res) => {
-    if (status.state !== 'ready' || !stagedDirectory) throw new FeatureError(409, 'Build a local update first.');
+    if (status.state !== 'ready' || !stagedDirectory) throw new FeatureError(409, '먼저 빌드해야 함');
     if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all tasks to finish before restarting.');
     updating.add(context);
     try {
-      if (await fingerprint(false) !== status.sourceFingerprint) throw new FeatureError(409, 'Source changed since the staged build; rebuild before restarting.');
-      if (await fingerprint(true, stagedDirectory) !== status.buildFingerprint) throw new FeatureError(409, 'Staged build changed; rebuild before restarting.');
+      if (await fingerprint(false) !== status.sourceFingerprint) throw new FeatureError(409, '빌드 후 소스가 바뀜 → 다시 빌드한 뒤 재시작');
+      if (await fingerprint(true, stagedDirectory) !== status.buildFingerprint) throw new FeatureError(409, '준비된 빌드가 바뀜 → 다시 빌드한 뒤 재시작');
       clearTimeout(restartTimer);
       restartTimer = setTimeout(() => updating.delete(context), 30_000);
       res.json({ stagedDirectory });
     } catch (error) { updating.delete(context); throw error; }
   }));
   context.app.post('/api/preferences/update/apply', route(async (req, res) => {
-    if (req.body?.confirm !== true) throw new FeatureError(400, 'Explicit rebuild confirmation is required.');
+    if (req.body?.confirm !== true) throw new FeatureError(400, '빌드 확인이 필요함');
     if (!root) throw new FeatureError(409, packagedMessage);
     if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all running and queued tasks to finish.');
     updating.add(context);
@@ -235,7 +233,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
         git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });
       }
     } catch (error) { updating.delete(context); throw error; }
-    status = { ...status, state: 'building', message: 'Building the checked-out source in a staging folder. The running app is not modified.', restartRequired: false, ...(git ? { git } : {}) };
+    status = { ...status, state: 'building', message: '빌드 중 (실행 중인 앱은 변경되지 않음)', restartRequired: false, ...(git ? { git } : {}) };
     try {
       status.version = await localVersion();
       const source = await fingerprint(false);
@@ -273,7 +271,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
           if (source !== await fingerprint(false)) throw new Error('Source changed during build. Check and rebuild again.');
           const build = await fingerprint(true, staging);
           await writeStamp(staging, { source, build, lock });
-          status = { ...status, state: 'ready', sourceFingerprint: source, buildFingerprint: build, message: 'Staged local build ready. Use the desktop to install and restart when idle. The running build has not been modified.', restartRequired: true };
+          status = { ...status, state: 'ready', sourceFingerprint: source, buildFingerprint: build, message: '빌드 완료 → 데스크탑 앱에서 설치 후 재시작 (실행 중인 앱은 변경되지 않음)', restartRequired: true };
         } catch (error) { status = { ...status, state: 'failed', message: error instanceof Error ? error.message : 'Local build failed.' }; }
         finally { updating.delete(context); child = undefined; context.changed('local-update'); }
       };
@@ -288,7 +286,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
       };
       next(0);
       res.status(202).json(status);
-    } catch (error) { updating.delete(context); status = { ...status, state: 'failed', message: 'Unable to start local build.' }; throw error; }
+    } catch (error) { updating.delete(context); status = { ...status, state: 'failed', message: '빌드를 시작하지 못함' }; throw error; }
   }));
   // Background check: a new pushed commit or a finished CI run shows up in the app without pressing anything.
   const interval = options.updateIntervalMs ?? 0;

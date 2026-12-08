@@ -33,12 +33,12 @@ function ReferenceSection({ base, onError }: { base: string; onError: (message: 
     } catch (reason) { onError(reason instanceof Error ? reason.message : '업로드 실패'); } finally { setBusy(false); }
   }
   return <section><h3>참고 자료 라이브러리</h3>
-    <p className="product-hint">작업 파일과 분리된 원본 자료입니다. 봇은 reference_list·reference_read 도구로만 읽을 수 있고(UTF-8 텍스트는 64 KiB씩, 이미지는 4 MiB까지) 수정하거나 덮어쓸 수 없습니다. 파일당 25 MiB, 최대 200개, 합계 1 GiB.</p>
+    <p className="product-hint">작업 파일과 분리된 원본 자료<br />봇은 읽기만 가능 (수정·덮어쓰기 불가)<br />한도: 파일당 25 MiB, 최대 200개, 합계 1 GiB</p>
     {library && <p className="product-hint">{library.files.length}/{library.limits.files}개 · {formatBytes(library.totalBytes)} / 1 GiB</p>}
     <label><Icon name="cloud-upload" size={14} />자료 추가<input type="file" multiple disabled={busy || !library} onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) void upload(files); }} /></label>
     <ul className="product-list">{library?.files.map(file => <li key={file.name}><span><Icon name="file" size={13} />{file.name}</span><small>{formatBytes(file.size)} · {new Date(file.modifiedAt).toLocaleString('ko-KR')}</small><div className="product-actions">
       <a className="product-download" href={`${base}/references/${encodeURIComponent(file.name)}`} download><Icon name="cloud-download" size={13} />받기</a>
-      <button disabled={busy} aria-label={`${file.name} 삭제`} onClick={() => { if (!window.confirm(`참고 자료 '${file.name}'을 삭제할까요?`)) return; setBusy(true); void request<ReferenceLibrary>(`${base}/references/${encodeURIComponent(file.name)}`, 'DELETE').then(setLibrary).catch(reason => onError(reason.message)).finally(() => setBusy(false)); }}><Icon name="trash" size={13} /></button>
+      <button disabled={busy} aria-label={`${file.name} 삭제`} onClick={() => { if (!window.confirm(`참고 자료 '${file.name}'을 삭제합니까?`)) return; setBusy(true); void request<ReferenceLibrary>(`${base}/references/${encodeURIComponent(file.name)}`, 'DELETE').then(setLibrary).catch(reason => onError(reason.message)).finally(() => setBusy(false)); }}><Icon name="trash" size={13} /></button>
     </div></li>)}</ul>
   </section>;
 }
@@ -53,7 +53,7 @@ function SaveTemplateSection({ base, sessionId, onError, onNotice }: { base: str
   const load = useCallback(async () => {
     const [nextDraft, installed, gallery] = await Promise.all([request<TemplateDraft>(`${base}/template`), request<{ install: TemplateInstall | null; savedTemplates: string[] }>(`${base}/template-install`), request<{ templates: TemplateSummary[] }>('/api/product/templates')]);
     setDraft(nextDraft); setInstall(installed.install);
-    const own = gallery.templates.filter(item => item.origin !== 'bundled');
+    const own = gallery.templates;
     setTargets(own); setTarget(installed.savedTemplates.find(id => own.some(item => item.id === id)) ?? '');
     setTitle(nextDraft.recipe.title); setDescription(nextDraft.recipe.description); setCategory(nextDraft.recipe.category);
     setConnectors(nextDraft.recipe.connectors.map(item => item.id)); setGettingStarted(nextDraft.recipe.gettingStarted?.prompt ?? ''); setReferences([]); setNote('');
@@ -64,7 +64,7 @@ function SaveTemplateSection({ base, sessionId, onError, onNotice }: { base: str
   const referenceBytes = draft.references.filter(file => references.includes(file.name)).reduce((sum, file) => sum + file.size, 0);
   return <section><h3>템플릿</h3>
     {install && <p className="product-hint">템플릿 '{install.title}'{install.revision ? ` r${install.revision}` : ''}에서 만든 봇 · {installStates[install.state]}{install.turnId ? ` · 작업 ${install.turnId}` : ''}</p>}
-    <p className="product-hint">현재 봇을 로컬 템플릿 갤러리에 저장합니다. 같은 템플릿에 다시 저장하면 기존 리비전은 그대로 두고 새 리비전을 만듭니다. 인증 정보, 대화 기록, 작업 파일, 사용자 공통 메모리는 포함하지 않습니다. 공개 링크는 만들지 않으며(이 앱은 127.0.0.1 전용), 공유는 갤러리에서 리비전을 파일로 내보내 직접 전달하세요.</p>
+    <p className="product-hint">현재 봇을 이 컴퓨터의 템플릿 갤러리에 저장<br />같은 템플릿에 다시 저장 → 새 리비전 추가 (기존 리비전 유지)<br />제외: 인증 정보·대화 기록·작업 파일·사용자 공통 메모리<br />공유: 갤러리에서 리비전 파일을 내보내 직접 전달</p>
     <form onSubmit={event => { event.preventDefault(); setBusy(true); void request<{ template: TemplateSummary }>('/api/product/templates', 'POST', {
       sessionId, templateId: target || null, title, description, category, note,
       connectors: connectors.map(id => ({ id, ...(reasons.get(id) ? { reason: reasons.get(id) } : {}) })),
@@ -72,7 +72,7 @@ function SaveTemplateSection({ base, sessionId, onError, onNotice }: { base: str
     }).then(result => { setSaved(result.template); onNotice(`템플릿 '${result.template.title}' r${result.template.currentRevision}을 저장했습니다.`); return load(); }).catch(reason => onError(reason.message)).finally(() => setBusy(false)); }}>
       <label>저장 위치<select value={target} onChange={event => setTarget(event.target.value)}><option value="">새 템플릿</option>{targets.map(item => <option key={item.id} value={item.id}>{item.title} — 새 리비전 r{item.currentRevision + 1}</option>)}</select></label>
       <label>템플릿 이름<input required maxLength={120} value={title} onChange={event => setTitle(event.target.value)} /></label>
-      <label>설명<textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder="이 봇이 무엇을 돕는지, 어떤 준비가 필요한지 적어 주세요." /></label>
+      <label>설명<textarea maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder="예: 이 봇이 돕는 일 · 필요한 준비" /></label>
       <label>카테고리<select value={category} onChange={event => setCategory(event.target.value as TemplateCategory)}>{templateCategories.map(item => <option key={item} value={item}>{categoryLabels[item]}</option>)}</select></label>
       <fieldset><legend>필요한 연결 (계정 정보는 포함되지 않음)</legend>{connectorCatalog.map(entry => <label key={entry.id}><input type="checkbox" checked={connectors.includes(entry.id)} disabled={!connectors.includes(entry.id) && connectors.length >= 20} onChange={event => setConnectors(event.target.checked ? [...connectors, entry.id] : connectors.filter(id => id !== entry.id))} />{entry.name}</label>)}</fieldset>
       <label>시작 프롬프트 (선택)<textarea maxLength={8000} value={gettingStarted} onChange={event => setGettingStarted(event.target.value)} placeholder="봇을 만든 사용자가 원할 때 보낼 첫 요청" /></label>
@@ -115,7 +115,7 @@ function BotFeaturesSection({ base, sessionId, onError, onNotice }: { base: stri
     setConnectors(current => current.map(item => item.id === updated.id ? updated : item));
   });
   return <section><h3>이 봇이 쓰는 기능</h3>
-    <p className="product-hint">이 봇의 역할에 필요한 기능만 켜 두면 봇이 더 빠르고 정확해집니다. 꺼 둔 기능은 봇에게 보이지 않고 쓸 수도 없습니다. 언제든 다시 켤 수 있습니다.</p>
+    <p className="product-hint">역할에 필요한 기능만 켜 두면 더 빠르고 정확함<br />꺼 둔 기능은 봇이 보거나 쓸 수 없음 (언제든 다시 켤 수 있음)</p>
     {!groups ? <p className="product-hint">불러오는 중…</p> : <div className="gk-card product-toggles">
       {groups.map(group => <label key={group.id}><span><strong>{group.label}{group.toggleable ? '' : ' · 항상 켜짐'}</strong><small>{group.description} 도구 {group.toolCount}개</small></span><input type="checkbox" checked={group.enabled} disabled={busy || !group.toggleable} onChange={event => toggleGroup(group, event.target.checked)} /></label>)}
       {connectors.map(connector => <label key={connector.id}><span><strong>{connector.name}</strong><small>연결한 서비스 · 도구 {connector.tools.filter(tool => tool.enabled).length}개</small></span><input type="checkbox" checked={connector.sessionEnabled !== false} disabled={busy} onChange={event => toggleConnector(connector, event.target.checked)} /></label>)}
@@ -175,7 +175,7 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
   const editProfile = (patch: Partial<ProductBot['profile']>) => setBot(current => current && ({ ...current, profile: { ...current.profile, ...patch } }));
   return <section className={`product-panel bot-details-${view}`} aria-label={view === 'memory' ? '메모리와 지식' : view === 'references' ? '참고 자료' : '봇 설정'}>
     {error && <p className="notice danger" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    {!bot ? <p>{deleted ? '삭제한 봇 대신 다른 봇을 선택하세요.' : error ? '봇 정보를 불러오지 못했습니다.' : '봇 정보를 불러오는 중…'}</p> : <>
+    {!bot ? <p>{deleted ? '삭제됨 → 다른 봇 선택' : error ? '봇 정보를 불러오지 못했습니다.' : '봇 정보를 불러오는 중…'}</p> : <>
       {view === 'settings' && <>
       <form className="bot-profile-form" onSubmit={event => { event.preventDefault(); void act(async () => { await request(base, 'PATCH', { title: bot.title, ...bot.profile }); await load(); }, '설정을 저장했습니다.'); }}>
         <BotAvatarEditor profile={bot.profile} title={bot.title} disabled={busy} onChange={editProfile} onError={setError} />
@@ -186,8 +186,8 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         <button disabled={busy} type="submit"><Icon name="save" size={14} />설정 저장</button>
       </form>
       <BotFeaturesSection base={base} sessionId={sessionId} onError={setError} onNotice={setNotice} />
-      <section><h3>모델 기억 새로 시작</h3><p className="product-hint">다음 메시지부터 모델이 이전 대화를 기억하지 않고 새로 시작합니다. 대화 기록은 화면에 그대로 남고, 메모리·루틴·스킬·파일도 유지됩니다. 대화가 길어져 느려지거나 엉뚱한 맥락을 끌고 올 때 쓰세요.</p>
-        <button disabled={busy} onClick={() => { if (window.confirm('모델이 지금까지의 대화를 잊고 새로 시작할까요? 화면의 대화 기록과 메모리·루틴·파일은 그대로 남습니다.')) void act(async () => { await request(`/api/sessions/${encodeURIComponent(sessionId)}/reset-context`, 'POST', {}); }, '다음 메시지부터 새 맥락으로 시작합니다.'); }}><Icon name="refresh" size={14} />모델 기억 새로 시작</button>
+      <section><h3>모델 기억 새로 시작</h3><p className="product-hint">다음 메시지부터 이전 대화를 잊고 새로 시작<br />유지: 대화 기록·메모리·루틴·스킬·파일<br />쓸 때: 대화가 길어져 느려지거나 엉뚱한 맥락이 섞일 때</p>
+        <button disabled={busy} onClick={() => { if (window.confirm('지금까지의 대화를 잊고 새로 시작합니까?\n유지: 화면의 대화 기록·메모리·루틴·파일')) void act(async () => { await request(`/api/sessions/${encodeURIComponent(sessionId)}/reset-context`, 'POST', {}); }, '다음 메시지부터 새 맥락으로 시작합니다.'); }}><Icon name="refresh" size={14} />모델 기억 새로 시작</button>
       </section>
       <details className="product-share"><summary><Icon name="share" size={15} />템플릿으로 공유</summary><SaveTemplateSection base={base} sessionId={sessionId} onError={setError} onNotice={setNotice} /></details>
       <section><h3>목록과 읽음</h3><div className="product-actions"><button disabled={busy} onClick={() => void act(async () => { await request(`${base}/read`, 'POST', {}); await load(); }, '읽음으로 표시했습니다.')}>읽음 표시</button><button disabled={busy} onClick={() => void act(async () => { await request(`${base}/read`, 'POST', { unread: true }); await load(); }, '안 읽음으로 표시했습니다.')}>안 읽음 표시</button></div>
@@ -195,10 +195,10 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         {sections.map(section => <div key={section.id} className="product-section-row"><input aria-label="섹션 이름" value={section.name} maxLength={80} onChange={event => setSections(sections.map(item => item.id === section.id ? { ...item, name: event.target.value } : item))} /><button disabled={busy} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'PATCH', { name: section.name }); await load(); })}>저장</button><button disabled={busy} aria-label={`${section.name} 섹션 삭제`} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'DELETE'); await load(); })}><Icon name="trash" size={14} /></button></div>)}
       </section>
       <section><h3>봇 간 전달 기록</h3>{!handoffs.length ? <p className="product-hint">전달 기록이 없습니다.</p> : <ul className="product-list">{handoffs.map(item => <li key={item.turnId}><small>{item.sourceSessionId} → {item.sessionId}</small><p>{item.state} · 깊이 {item.depth}</p><code>{item.turnId}</code></li>)}</ul>}</section>
-      <section className="product-delete"><h3>봇 삭제</h3><p>실행 및 대기 작업을 중지한 후 삭제할 수 있습니다. 대화·설정·봇 메모리가 영구 삭제됩니다.</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 소유 폴더의 작업 파일, 참고 자료와 SDK 상태도 삭제</label><p className="product-hint">파일 삭제를 선택하지 않으면 로컬 소유 폴더(작업 파일·참고 자료)는 보존됩니다. 서류함 폴더는 지워지지 않습니다.</p><label>확인: 아래 봇 ID를 입력하세요<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || confirmation !== sessionId} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setBot(null); setDeleted(true); setNotice(result.warning || '봇을 삭제했습니다.'); })}><Icon name="trash" size={14} />영구 삭제</button></section>
+      <section className="product-delete"><h3>봇 삭제</h3><p>삭제 전 실행·대기 작업 중지<br />영구 삭제: 대화·설정·봇 메모리</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 폴더의 작업 파일·참고 자료·모델 세션 상태도 삭제</label><p className="product-hint">미선택 시 작업 파일·참고 자료 보존<br />서류함 폴더는 항상 보존</p><label>확인: 아래 봇 ID 입력<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || confirmation !== sessionId} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setBot(null); setDeleted(true); setNotice(result.warning || '봇을 삭제했습니다.'); })}><Icon name="trash" size={14} />영구 삭제</button></section>
       </>}
       {view === 'memory' && <>
-      <section><h3>명시적 메모리</h3><p className="product-hint">모든 대화를 자동 기억하는 기능은 아닙니다. 프로필은 지속적인 선호·사실, 로그는 날짜나 상황에 따른 관찰입니다. 새 요청에는 프로필 우선·최근 로그 순으로 약 60,000자 이내만 주입되며, 생략한 항목은 봇의 list_memories 검색·페이지 조회로 찾을 수 있습니다. 사용자 공통 메모리는 이 로컬 사용자의 모든 봇에 적용되며 팀 공유가 아닙니다.</p>
+      <section><h3>명시적 메모리</h3><p className="product-hint">직접 등록한 항목만 기억 (대화 자동 기억 아님)<br />프로필: 지속되는 선호·사실 / 로그: 날짜·상황별 기록<br />새 요청에는 프로필 우선, 최근 로그 순으로 약 60,000자까지 전달 (나머지는 봇이 검색해 조회)<br />사용자 공통: 이 컴퓨터의 모든 봇에 적용 (팀 공유 아님)</p>
         <form onSubmit={event => { event.preventDefault(); void act(async () => { await request(`${base}/memories${editing ? `/${editing}` : ''}`, editing ? 'PATCH' : 'POST', { text: memoryText, kind, tier, scope }); setEditing(null); setMemoryText(''); await load(); }, '메모리를 저장했습니다.'); }}>
           <label>내용<textarea value={memoryText} onChange={event => setMemoryText(event.target.value)} maxLength={4000} required /></label>
           <div className="product-actions"><select aria-label="메모리 종류" value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="fact">사실</option><option value="instruction">지침 / 역할</option></select><select aria-label="메모리 계층" value={tier} onChange={event => setTier(event.target.value as typeof tier)}><option value="profile">프로필 · 지속 정보</option><option value="log">로그 · 상황 기록</option></select><select aria-label="메모리 범위" value={scope} onChange={event => setScope(event.target.value as typeof scope)}><option value="bot">이 봇만</option><option value="global">사용자 공통 · 모든 봇</option></select><button disabled={busy}>{editing ? '수정 저장' : '기억하기'}</button>{editing && <button type="button" onClick={() => { setEditing(null); setMemoryText(''); }}>취소</button>}</div>
@@ -206,12 +206,12 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         <ul className="product-list">{memories.map(memory => <li key={memory.id}><p>{memory.text}</p><small>{memory.kind === 'instruction' ? '지침' : '사실'} · {memory.tier === 'log' ? '로그' : '프로필'} · {memory.sessionId ? '이 봇' : '사용자 공통'} · 출처: {memory.source}</small><div className="product-actions"><button onClick={() => { setEditing(memory.id); setMemoryText(memory.text); setKind(memory.kind); setTier(memory.tier); setScope(memory.sessionId ? 'bot' : 'global'); }}>수정</button><button disabled={busy} onClick={() => void act(async () => { await request(`${base}/memories/${memory.id}`, 'DELETE'); await load(); })}>잊기</button></div></li>)}</ul>
       </section>
       <section><h3>텍스트에서 메모리 가져오기</h3>
-        <p className="product-hint">원문은 이 대화에 표시되고 선택한 Claude/Codex로 전송됩니다. 분석 지침은 원문과 별도로 전달합니다. 봇이 기존 메모리와 중복을 확인하고 비밀정보를 제외한 뒤 항목마다 기억하기 도구를 요청합니다. 일반 도구 승인 정책이 그대로 적용되며, 원문 전체를 자동 저장하지 않습니다. 결과·분류 요약은 대화에서, 저장 항목은 위 목록에서 확인하고 수정·삭제하세요.</p>
-        <p className="product-hint">보내기 전 암호, 인증 토큰, 키, 금융정보를 직접 제거하세요. 모델에 비밀 제외를 요청하지만 자동 감지가 완전하다고 보장하지 않습니다.</p>
-        <form onSubmit={event => { event.preventDefault(); void act(async () => { const result = await request<{ importId: string; turnId: string; queued: boolean }>(`${base}/memories/import`, 'POST', { text: importText, sourceLabel: importSource, scope: importScope, tier: importTier }); setImportText(''); await load(); setNotice(`${result.queued ? '분석 요청을 대기열에 넣었습니다.' : '분석 요청을 접수했습니다.'} 대화에서 항목별 저장 승인과 요약을 확인하세요. 작업: ${result.turnId}`); }); }}>
-          <label>텍스트 파일 불러오기<input type="file" accept=".txt,.md,.json,.csv,.log,text/*,application/json" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (!file) return; void act(async () => { if (file.size > 240000) throw new Error('파일은 240 KB, 가져올 텍스트는 60,000자 이하여야 합니다.'); const content = await file.text(); if (content.length > 60000 || content.includes('\0')) throw new Error('60,000자 이하의 텍스트 파일을 선택하세요.'); setImportText(content); setImportSource(file.name.slice(0, 120)); }); event.target.value = ''; }} /></label>
+        <p className="product-hint">원문은 대화에 표시되고 선택한 Claude/Codex로 전송됨<br />봇이 중복 확인 → 비밀정보 제외 → 항목별로 저장 요청 (원문 전체는 자동 저장 안 됨)<br />저장은 일반 승인 정책 적용<br />결과 요약은 대화에서, 저장 항목은 위 목록에서 확인·수정·삭제</p>
+        <p className="product-hint">※ 보내기 전 암호·인증 토큰·키·금융정보 직접 삭제 (자동 제외는 완전하지 않음)</p>
+        <form onSubmit={event => { event.preventDefault(); void act(async () => { const result = await request<{ importId: string; turnId: string; queued: boolean }>(`${base}/memories/import`, 'POST', { text: importText, sourceLabel: importSource, scope: importScope, tier: importTier }); setImportText(''); await load(); setNotice(`${result.queued ? '분석 요청을 대기열에 넣었습니다.' : '분석 요청을 접수했습니다.'} 대화에서 항목별 저장 승인·요약 확인. 작업: ${result.turnId}`); }); }}>
+          <label>텍스트 파일 불러오기<input type="file" accept=".txt,.md,.json,.csv,.log,text/*,application/json" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (!file) return; void act(async () => { if (file.size > 240000) throw new Error('파일은 240 KB, 가져올 텍스트는 60,000자 이하여야 합니다.'); const content = await file.text(); if (content.length > 60000 || content.includes('\0')) throw new Error('60,000자 이하 텍스트 파일만 선택 가능'); setImportText(content); setImportSource(file.name.slice(0, 120)); }); event.target.value = ''; }} /></label>
           <label>출처 이름<input required maxLength={120} value={importSource} onChange={event => setImportSource(event.target.value)} /></label>
-          <label>가져올 원문<textarea required maxLength={60000} value={importText} onChange={event => setImportText(event.target.value)} placeholder="명시적으로 가져올 선호, 사실, 역할, 기록만 붙여넣으세요." /></label>
+          <label>가져올 원문<textarea required maxLength={60000} value={importText} onChange={event => setImportText(event.target.value)} placeholder="가져올 선호·사실·역할·기록만 붙여넣기" /></label>
           <div className="product-actions"><select aria-label="가져오기 범위" value={importScope} onChange={event => setImportScope(event.target.value as typeof importScope)}><option value="bot">이 봇만</option><option value="global">사용자 공통 · 모든 봇</option></select><select aria-label="가져오기 계층" value={importTier} onChange={event => setImportTier(event.target.value as typeof importTier)}><option value="auto">프로필 / 로그 분류 요청</option><option value="profile">프로필 · 지속 정보</option><option value="log">로그 · 상황 기록</option></select></div>
           <button disabled={busy || !importText.trim()}><Icon name="cloud-upload" size={14} />봇에게 분석·항목별 저장 요청</button>
         </form>

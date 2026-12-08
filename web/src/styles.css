@@ -315,7 +315,7 @@ button.chat-title:hover { background: var(--sand-hover); }
 .composer-round:disabled { background: var(--sand-fill-primary-disabled); opacity: 1; }
 .composer-round.stop-button { background: var(--sand-fill-secondary); color: var(--sand-icon-primary); }
 .composer-round.stop-button:hover:not(:disabled) { background: var(--sand-fill-secondary-hover); }
-.composer-round.mic-button[aria-expanded='true'] { box-shadow: 0 0 0 3px var(--sand-accent-soft); }
+
 .composer-checking { display: grid; place-items: center; width: 20px; color: var(--sand-icon-tertiary); }
 .char-count { color: var(--sand-text-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .char-count.near-limit { color: var(--sand-danger-text); }
@@ -331,8 +331,6 @@ button.chat-title:hover { background: var(--sand-hover); }
 .upload-notice { display: flex; align-items: center; gap: 6px; color: var(--sand-text-secondary); font-size: 12px; }
 .upload-notice span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .jump-to-latest { position: absolute; z-index: 2; top: -40px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: var(--sand-radius-full); background: var(--sand-bg-elevated); color: var(--sand-text-secondary); font-size: 12px; box-shadow: var(--sand-shadow-popover); }
-.voice-auto-toast { position: fixed; z-index: 60; right: 20px; bottom: 20px; display: flex; align-items: center; gap: 8px; max-width: min(380px, calc(100vw - 40px)); padding: 8px 8px 8px 12px; border-radius: var(--sand-radius-xl); background: var(--sand-bg-elevated); box-shadow: var(--sand-shadow-popover); color: var(--sand-text-secondary); font-size: 13px; line-height: 18px; }
-.voice-auto-toast p { flex: 1; color: var(--sand-danger-text); overflow-wrap: anywhere; }
 
 /* ── Right detail pane ───────────────────────────────────────────────────── */
 .detail-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--sand-bg-pane); border-left: 1px solid var(--sand-border-quaternary); }

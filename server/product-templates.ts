@@ -12,17 +12,6 @@ import type { RoutineSchedule } from '../shared/automation.js';
 import { automationTemplateApi } from './automation.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { referenceName, type ReferenceLibraryService } from './reference-library.js';
-import dailyPlanner from '../templates/daily-planner.json' with { type: 'json' };
-import researchAnalyst from '../templates/research-analyst.json' with { type: 'json' };
-import githubReviewer from '../templates/github-reviewer.json' with { type: 'json' };
-import writingEditor from '../templates/writing-editor.json' with { type: 'json' };
-import meetingNotes from '../templates/meeting-notes.json' with { type: 'json' };
-import studyTutor from '../templates/study-tutor.json' with { type: 'json' };
-
-const bundledSources: Record<string, unknown> = {
-  'daily-planner': dailyPlanner, 'research-analyst': researchAnalyst, 'github-reviewer': githubReviewer,
-  'writing-editor': writingEditor, 'meeting-notes': meetingNotes, 'study-tutor': studyTutor,
-};
 
 export type ParsedRecipe = Omit<BotTemplateRecipe, 'references'> & { references: { name: string; bytes: Buffer }[] };
 
@@ -124,8 +113,6 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
       template_id TEXT, revision INTEGER, title TEXT NOT NULL, turn_id TEXT, state TEXT NOT NULL, created_at TEXT NOT NULL);
   `);
   const changed = () => context.changed('product-templates');
-  const bundled = new Map<string, ParsedRecipe>();
-  for (const [slug, raw] of Object.entries(bundledSources)) bundled.set(`bundled-${slug}`, parseRecipe(raw, deps.avatarValue));
   const staged = new Map<string, { recipe: ParsedRecipe; sourceName: string; receivedAt: number }>();
   const pruneStaged = () => { for (const [id, item] of staged) if (Date.now() - item.receivedAt > 60 * 60 * 1000) staged.delete(id); };
 
@@ -250,10 +237,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     ...(recipe.model ? { model: recipe.model } : {}), profile: recipe.profile, currentRevision: revisions[0]?.revision ?? 1, revisions, ...meta,
     counts: { memories: recipe.memories.length, skills: recipe.skills.length, routines: recipe.routines.length, connectors: recipe.connectors.length, references: revisions[0]?.referenceCount ?? 0 },
   });
-  const bundledSummary = (id: string, recipe: ParsedRecipe) => summary(id, 'bundled', recipe, [{ revision: 1, createdAt: '2026-01-01T00:00:00.000Z', note: 'Bundled with My-bot', referenceCount: recipe.references.length, referenceBytes: recipe.references.reduce((sum, file) => sum + file.bytes.length, 0) }], { sourceSessionId: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   function templateSummary(id: string): TemplateSummary {
-    const recipe = bundled.get(id);
-    if (recipe) return bundledSummary(id, recipe);
     const row = db.prepare('SELECT * FROM product_templates WHERE id=?').get(id);
     if (!row) throw new FeatureError(404, 'Template not found.');
     const revisions = revisionInfos(id);
@@ -261,8 +245,6 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     return summary(id, row.origin as TemplateSummary['origin'], JSON.parse(String(current.recipe)), revisions, { sourceSessionId: row.source_session_id as string | null, createdAt: String(row.created_at), updatedAt: String(row.updated_at) });
   }
   function loadRevision(id: string, revision: number, withFiles: boolean): ParsedRecipe {
-    const recipe = bundled.get(id);
-    if (recipe) { if (revision !== 1) throw new FeatureError(404, 'Revision not found.'); return recipe; }
     const row = db.prepare('SELECT recipe FROM product_template_revisions WHERE template_id=? AND revision=?').get(id, revision);
     if (!row) throw new FeatureError(404, 'Revision not found.');
     const files = db.prepare(`SELECT name,${withFiles ? 'data' : 'size'} FROM product_template_files WHERE template_id=? AND revision=? ORDER BY name`).all(id, revision);
@@ -275,7 +257,6 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     db.exec('BEGIN IMMEDIATE');
     try {
       if (templateId) {
-        if (bundled.has(templateId)) throw new FeatureError(409, 'Bundled templates are read-only. Save as a new template instead.');
         if (!db.prepare('SELECT id FROM product_templates WHERE id=?').get(templateId)) throw new FeatureError(404, 'Template not found.');
         db.prepare('UPDATE product_templates SET updated_at=?,source_session_id=COALESCE(?,source_session_id) WHERE id=?').run(at, sourceSessionId, templateId);
       } else {
@@ -315,7 +296,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     if (!automationTemplateApi(context)) warnings.push('Skill and routine service is unavailable; skills and routines are not included.');
     const install = db.prepare('SELECT template_id FROM product_template_installs WHERE session_id=?').get(id);
     const savedFrom = db.prepare('SELECT id FROM product_templates WHERE source_session_id=? ORDER BY updated_at DESC LIMIT 1').get(id);
-    const baseId = typeof savedFrom?.id === 'string' ? savedFrom.id : typeof install?.template_id === 'string' && (bundled.has(install.template_id) || db.prepare('SELECT id FROM product_templates WHERE id=?').get(install.template_id)) ? install.template_id : null;
+    const baseId = typeof savedFrom?.id === 'string' ? savedFrom.id : typeof install?.template_id === 'string' && db.prepare('SELECT id FROM product_templates WHERE id=?').get(install.template_id) ? install.template_id : null;
     const base = baseId ? loadRevision(baseId, templateSummary(baseId).currentRevision, false) : null;
     const recipe: Omit<ParsedRecipe, 'references'> = {
       format: 'my-bot-template', version: 2, title: bot.title, description: base?.description ?? '', category: base?.category ?? 'other',
@@ -332,7 +313,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
   // Gallery
   app.get('/api/product/templates', route((_req, res) => {
     const saved = db.prepare('SELECT id FROM product_templates ORDER BY updated_at DESC').all().map(row => templateSummary(String(row.id)));
-    res.json({ templates: [...[...bundled.keys()].map(id => templateSummary(id)), ...saved], categories: templateCategories, limits: templateLimits });
+    res.json({ templates: saved, categories: templateCategories, limits: templateLimits });
   }));
   app.get('/api/product/templates/staged', route((_req, res) => {
     pruneStaged();
@@ -393,7 +374,6 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
   app.get('/api/product/templates/:id', route((req, res) => res.json({ template: templateSummary(String(req.params.id)) })));
   app.delete('/api/product/templates/:id', route((req, res) => {
     const id = String(req.params.id);
-    if (bundled.has(id)) throw new FeatureError(409, 'Bundled templates cannot be deleted.');
     if (!Number(db.prepare('DELETE FROM product_templates WHERE id=?').run(id).changes)) throw new FeatureError(404, 'Template not found.');
     changed(); res.json({ ok: true });
   }));

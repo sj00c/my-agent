@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
+import { THIS_COMPUTER } from './platform';
 import type { Translate } from './shell-locale';
 import './approval-panel.css';
 
@@ -104,7 +105,7 @@ export function InlineApprovalCard({ sessionId, request: item, botName, autoRevi
     setBusy('rule'); setError(''); setNotice('');
     try {
       const result = await request<{ saved: 'added' | 'replaced' | 'unchanged' }>(`/api/approvals/${encodeURIComponent(item.id)}/allow-instruction`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, rule: ruleText ?? proposal.rule, ...(proposal.replaces === undefined ? {} : { replaces: proposal.replaces }) }) });
-      setNotice(result.saved === 'replaced' ? tr('기존 자동 허용 지침을 바꿨습니다. 이 작업은 아직 승인되지 않았습니다.', 'Replaced the allow instruction. This action is still awaiting your decision.') : result.saved === 'added' ? tr('자동 허용 지침에 추가했습니다. 이 작업은 아직 승인되지 않았습니다.', 'Added to allow instructions. This action is still awaiting your decision.') : tr('같은 지침이 이미 저장되어 있습니다.', 'The same instruction is already saved.'));
+      setNotice(result.saved === 'replaced' ? tr('자동 허용 지침 교체됨 · 이 작업은 승인 대기 중', 'Allow instruction replaced · this action still awaits approval') : result.saved === 'added' ? tr('자동 허용 지침 추가됨 · 이 작업은 승인 대기 중', 'Allow instruction added · this action still awaits approval') : tr('같은 지침이 이미 저장됨', 'The same instruction is already saved'));
       setRuleText(null); onChange();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(''); }
@@ -128,7 +129,7 @@ export function InlineApprovalCard({ sessionId, request: item, botName, autoRevi
         const update = (next: string) => setEdits(current => ({ ...current, [field.key]: next }));
         return <label key={field.key} className={`approval-field${changed.has(field.key) ? ' changed' : ''}${dirty.includes(field) ? ' edited' : ''}`}>
           <span>{label(field)}{changed.has(field.key) && <em>{tr('변경됨', 'Changed')}</em>}{dirty.includes(field) && <em>{tr('내가 편집함', 'Edited by you')}</em>}</span>
-          {!field.editable ? <><pre>{value}</pre><small>{tr('가려진 비밀 값이나 지원되지 않는 형식이 있어 여기서 편집할 수 없습니다.', 'Contains hidden secrets or an unsupported format, so it cannot be edited here.')}</small></>
+          {!field.editable ? <><pre>{value}</pre><small>{tr('편집 불가 (가려진 비밀 값 또는 미지원 형식 포함)', 'Not editable (hidden secrets or unsupported format)')}</small></>
             : field.kind === 'text' ? <input type="text" value={value} onChange={event => update(event.target.value)} />
             : <textarea rows={field.kind === 'list' ? Math.min(6, Math.max(2, value.split('\n').length)) : Math.min(14, Math.max(4, value.split('\n').length + 1))} value={value} onChange={event => update(event.target.value)} />}
           {field.editable && field.kind === 'list' && <small>{tr('한 줄에 하나씩 (쉼표로도 구분)', 'One per line (commas also separate)')}</small>}
@@ -142,14 +143,14 @@ export function InlineApprovalCard({ sessionId, request: item, botName, autoRevi
       <button disabled={Boolean(busy)} onClick={() => void resolve('allow-once')}><Icon name="check" size={15} /> {dirty.length ? tr('편집한 내용으로 한 번 허용', 'Allow once with edits') : tr('한 번 허용', 'Allow once')}</button>
       <button disabled={Boolean(busy)} onClick={() => void resolve('always')}>{dirty.length ? tr('편집한 입력 항상 허용', 'Always allow edited input') : tr('동일한 입력 항상 허용', 'Always allow exact input')}</button>
     </div>
-    <small>{tr('편집하면 편집한 최종 입력만 실행되고 기록됩니다. 항상 허용은 이 대화·도구·위험도·최종 입력 전체가 정확히 일치할 때만 적용됩니다.', 'If you edit, only the final edited input runs and is recorded. Always-allow applies only when this conversation, tool, risk, and the entire final input match exactly.')}</small>
+    <small>{tr('편집 시 최종 입력만 실행·기록됨 / 항상 허용: 대화·도구·위험도·입력이 모두 같을 때만 적용', 'Edited input is what runs and is logged / Always allow: only when conversation, tool, risk and input all match')}</small>
     {proposal && <details className="approval-proposal">
       <summary><Icon name="sparkles" size={13} /> {proposal.replaces === undefined ? tr('비슷한 작업을 위한 자동 허용 지침 추가 제안', 'Suggested allow instruction for similar actions') : tr('기존 자동 허용 지침을 넓히는 대체 제안', 'Suggested replacement for an existing allow instruction')}</summary>
       <p className="approval-proposal-source">{proposal.source === 'reviewer' ? tr('독립 검토 모델의 제안', 'Suggested by the independent reviewer') : tr('도구와 대상에서 만든 제안', 'Derived from the tool and target')} · {proposal.replaces === undefined ? tr('새 지침 추가', 'Adds a new instruction') : tr('기존 지침 1개 대체', 'Replaces one instruction')}</p>
       {proposal.replaces !== undefined && <p className="approval-proposal-replaces"><span>{tr('현재 지침', 'Current')}</span><del>{proposal.replaces}</del></p>}
       <textarea rows={3} maxLength={1000} aria-label={tr('저장할 자동 허용 지침', 'Allow instruction to save')} value={ruleText ?? proposal.rule} onChange={event => setRuleText(event.target.value)} />
-      <small>{tr('작업을 허용해도 지침은 저장되지 않습니다. 저장은 아래 버튼으로만 하며, 자동 검토(Auto Review)가 비슷한 작업을 판단할 때 사용합니다. 목록당 최대 20개·1,000자, 비밀 값은 가려집니다.', 'Allowing the action never saves an instruction. Only the button below saves it; Auto Review uses it for similar actions. Up to 20 instructions of 1,000 characters; secrets are masked.')}</small>
-      {autoReview === false && <small>{tr('현재 자동 검토가 꺼져 있어 저장해도 켜기 전까지는 적용되지 않습니다.', 'Auto Review is off, so a saved instruction has no effect until you turn it on.')}</small>}
+      <small>{tr('허용해도 지침은 저장 안 됨 → 아래 버튼으로만 저장 / 자동 검토가 비슷한 작업 판단에 사용 / 최대 20개·1,000자, 비밀 값 가림', 'Allowing does not save the instruction → only the button below saves it / used by auto review for similar actions / max 20 items, 1,000 characters, secrets masked')}</small>
+      {autoReview === false && <small>{tr('※ 자동 검토 꺼짐 → 켜기 전까지 저장해도 적용 안 됨', '※ Auto review is off → saved instructions do not apply until you turn it on')}</small>}
       <button type="button" disabled={Boolean(busy) || !(ruleText ?? proposal.rule).trim()} onClick={() => void saveRule()}>{proposal.replaces === undefined ? tr('지침으로 저장', 'Save instruction') : tr('기존 지침 바꾸기', 'Replace instruction')}</button>
     </details>}
     {notice && <p className="approval-notice" role="status">{notice}</p>}
@@ -185,28 +186,28 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
   const history = snapshot?.requests.filter(item => item.status !== 'pending') ?? [];
   return <section className="approval-panel" aria-label="실행 승인">
     <header className="approval-heading"><div><Icon name="shield-check" size={20} /><h2>실행 승인</h2>{pending.length > 0 && <span className="approval-count">{pending.length}</span>}</div><button className="icon-button" aria-label="승인 새로고침" onClick={() => void refresh()}><Icon name="refresh" size={16} /></button></header>
-    <p className="approval-help">도구의 실제 입력을 확인한 뒤 허용하세요. 셸·브라우저 조작·외부 전송·호스트 작업은 실행 전에 멈춥니다. 비밀 값은 표시와 기록에서 가려집니다.</p>
+    <p className="approval-help">실제 입력 확인 후 허용 / 명령 실행·브라우저 조작·외부 전송은 실행 전 대기 / 비밀 값은 가림</p>
     {error && <p className="notice danger" role="alert">{error}</p>}
     {!snapshot ? <p role="status">승인 정보를 불러오는 중…</p> : <>
       <fieldset className="approval-policy" disabled={Boolean(busy)}><legend>모든 봇</legend>
         <label><input type="checkbox" checked={snapshot.allowAll} onChange={event => void mutate('global','/api/approvals/global','PUT',{ sessionId, allowAll: event.target.checked })} /> 모든 작업 승인 없이 실행</label>
-        <small>켜면 메일 발송·일정 변경·삭제까지 묻지 않고 실행합니다. 호스트 명령, 파일 전송, 카드·비밀번호 입력, 이 Mac에서 실행하는 MCP 추가는 계속 직접 승인해야 합니다. 직접 만든 거절 규칙만 계속 막고, 실행 기록은 남습니다.</small>
+        <small>켜면 메일 발송·일정 변경·삭제도 묻지 않고 실행 / ※ 컴퓨터 명령·파일 전송·카드·비밀번호 입력·{THIS_COMPUTER}에서 실행하는 외부 연동 추가는 계속 직접 승인 / 직접 만든 거절 규칙은 유지, 실행 기록 남음</small>
       </fieldset>
       <fieldset className="approval-policy" disabled={Boolean(busy) || snapshot.allowAll}><legend>이 대화의 정책{snapshot.allowAll ? ' (모든 작업 자동 허용 중)' : ''}</legend>
         <label><input type="checkbox" checked={snapshot.policy.askFirst} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, askFirst: event.target.checked })} /> 항상 먼저 묻기</label>
-        <small>저장한 허용 규칙과 읽기 자동 허용보다 우선합니다. 거절 규칙은 계속 적용됩니다.</small>
+        <small>저장한 허용 규칙·읽기 자동 허용보다 우선 / 거절 규칙은 계속 적용</small>
         <label><input type="checkbox" checked={snapshot.policy.allowReads} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, allowReads: event.target.checked })} /> 명시적으로 읽기 전용인 도구 자동 허용</label>
-        <small>셸 명령은 읽기 명령처럼 보여도 읽기 전용 정책으로 자동 허용하지 않습니다.</small>
-        <label><input type="checkbox" checked={snapshot.policy.autoReview} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, autoReview: event.target.checked })} /> 독립 모델 자동 검토 (Auto Review)</label>
-        <label>검토 계정 <select aria-label="독립 검토 제공자" value={snapshot.policy.reviewProvider} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, reviewProvider: event.target.value })}><option value="claude">Claude OAuth</option><option value="codex">Codex OAuth</option></select></label>
-        <small>별도의 새 모델 실행이 비밀 값을 가린 입력만 검토합니다. 사용자 대화·작업 파일이나 실행 가능한 도구 권한은 주지 않습니다. 검토 결과는 허용·질문·거절이며 계정 사용량이 발생합니다. 오류·불확실성·가려진 입력은 사람에게 묻습니다. 항상 먼저 묻기 및 거절 규칙이 우선합니다.</small>
+        <small>명령 실행은 읽기처럼 보여도 자동 허용 제외</small>
+        <label><input type="checkbox" checked={snapshot.policy.autoReview} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, autoReview: event.target.checked })} /> 독립 모델 자동 검토</label>
+        <label>검토 계정 <select aria-label="독립 검토 제공자" value={snapshot.policy.reviewProvider} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, reviewProvider: event.target.value })}><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+        <small>별도 모델이 비밀 값을 가린 입력만 검토 (대화·작업 파일·도구 권한 없음) / 결과: 허용·질문·거절 / 계정 사용량 발생 / 오류·불확실·가려진 입력은 사용자에게 질문 / 먼저 묻기·거절 규칙이 우선</small>
         <label className="approval-instruction-label">자동 허용 지침 (한 줄에 하나)
           <textarea rows={5} maxLength={21000} value={instructionDraft?.allow ?? snapshot.policy.allowInstructions.join('\n')} placeholder="예: 작업 공간의 임시 초안 파일 생성은 허용" onChange={event => setInstructionDraft({ allow: event.target.value, askFirst: instructionDraft?.askFirst ?? snapshot.policy.askFirstInstructions.join('\n') })} />
         </label>
         <label className="approval-instruction-label">먼저 묻기 지침 (한 줄에 하나)
           <textarea rows={5} maxLength={21000} value={instructionDraft?.askFirst ?? snapshot.policy.askFirstInstructions.join('\n')} placeholder="예: 외부로 메시지를 보내기 전에는 나에게 묻기" onChange={event => setInstructionDraft({ allow: instructionDraft?.allow ?? snapshot.policy.allowInstructions.join('\n'), askFirst: event.target.value })} />
         </label>
-        <small>각 목록은 최대 20개, 지침당 1,000자이며 저장 시 공백·중복을 정리하고 비밀 값을 가립니다. 먼저 묻기는 최종 거절이 아니라 사람의 결정을 요청하며, 허용 지침보다 우선합니다. 자동 검토가 꺼져 있고 먼저 묻기 지침이 있으면 안전하게 사람에게 직접 묻습니다. 모델은 이 지침을 수정할 수 없습니다.</small>
+        <small>목록당 최대 20개, 지침당 1,000자 / 저장 시 공백·중복 정리, 비밀 값 가림 / 먼저 묻기: 거절이 아니라 사용자 결정 요청, 허용 지침보다 우선 / 자동 검토 꺼짐 + 먼저 묻기 지침 있음 → 사용자에게 직접 질문 / 모델은 지침 수정 불가</small>
         <button type="button" disabled={!instructionDraft || Boolean(busy)} onClick={() => {
           if (!instructionDraft) return;
           void mutate('instructions', '/api/approvals/policy', 'PUT', { sessionId, ...snapshot.policy, allowInstructions: instructionDraft.allow.split('\n'), askFirstInstructions: instructionDraft.askFirst.split('\n') }).then(saved => { if (saved && currentSession.current === sessionId) setInstructionDraft(null); });
@@ -214,10 +215,10 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
       </fieldset>
       <div className="approval-pending" aria-live="polite">
         {snapshot.reviewing.map((active, index) => <p role="status" key={`${active.turnId}:${index}`}><Icon name="clock" size={14} /> {active.provider} 독립 검토 중 · {active.tool} (최대 90초)</p>)}
-        {pending.length === 0 && snapshot.reviewing.length === 0 && <p className="approval-empty"><Icon name="check" size={17} /> 현재 기다리는 승인이 없습니다.</p>}
+        {pending.length === 0 && snapshot.reviewing.length === 0 && <p className="approval-empty"><Icon name="check" size={17} /> 대기 중인 승인 없음</p>}
         {pending.map(item => <InlineApprovalCard key={item.id} sessionId={sessionId} request={item} botName={snapshot.botName} autoReview={snapshot.policy.autoReview} onChange={() => void refresh()} />)}
       </div>
-      <section className="approval-rules"><h3>정확한 입력 규칙</h3>{snapshot.rules.length === 0 ? <p>저장한 규칙이 없습니다.</p> : snapshot.rules.map(rule => <article key={rule.id} className="approval-rule"><div><strong>{rule.tool}</strong><select aria-label={`${rule.tool} 규칙`} value={rule.decision} disabled={Boolean(busy)} onChange={event => void mutate(rule.id,`/api/approvals/rules/${encodeURIComponent(rule.id)}`,'PUT',{sessionId,decision:event.target.value})}><option value="allow">허용</option><option value="ask">항상 묻기</option><option value="deny">항상 거절</option></select><button className="icon-button" aria-label={`${rule.tool} 규칙 삭제`} disabled={Boolean(busy)} onClick={() => void mutate(rule.id,`/api/approvals/rules/${encodeURIComponent(rule.id)}?sessionId=${encodeURIComponent(sessionId)}`,'DELETE')}><Icon name="trash" size={14} /></button></div><details><summary>규칙의 전체 입력</summary><pre>{rule.preview}</pre></details></article>)}</section>
+      <section className="approval-rules"><h3>정확한 입력 규칙</h3>{snapshot.rules.length === 0 ? <p>저장된 규칙 없음</p> : snapshot.rules.map(rule => <article key={rule.id} className="approval-rule"><div><strong>{rule.tool}</strong><select aria-label={`${rule.tool} 규칙`} value={rule.decision} disabled={Boolean(busy)} onChange={event => void mutate(rule.id,`/api/approvals/rules/${encodeURIComponent(rule.id)}`,'PUT',{sessionId,decision:event.target.value})}><option value="allow">허용</option><option value="ask">항상 묻기</option><option value="deny">항상 거절</option></select><button className="icon-button" aria-label={`${rule.tool} 규칙 삭제`} disabled={Boolean(busy)} onClick={() => void mutate(rule.id,`/api/approvals/rules/${encodeURIComponent(rule.id)}?sessionId=${encodeURIComponent(sessionId)}`,'DELETE')}><Icon name="trash" size={14} /></button></div><details><summary>규칙의 전체 입력</summary><pre>{rule.preview}</pre></details></article>)}</section>
       <section className="approval-history">
         <button className="text-button" aria-expanded={showHistory} onClick={() => setShowHistory(value => !value)}>최근 승인 기록 ({history.length})</button>
         {showHistory && <ul>{history.map(item => <li key={item.id}>

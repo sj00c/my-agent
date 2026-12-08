@@ -40,8 +40,8 @@ Grok Bot · dots · Muse 등 상시 실행형 개인 에이전트를 사람들�
 
 | 분야 | 상태 |
 |---|---|
-| 메일 | Google 로그인(OAuth)으로 Gmail 검색·읽기·라벨·보관·휴지통·초안·보내기(승인), 새 메일 → 봇 전달. 그 외 메일은 IMAP/SMTP 메일함(`mail_list`·`mail_read`·`mail_send`) |
-| 일정 | Google 캘린더 조회·빈 시간·일정 생성/변경/삭제(승인). ICS 구독 빈 시간 계산(`calendar_free_time`) |
+| 메일 | Google 로그인(OAuth)으로 Gmail 검색·읽기·라벨·보관·휴지통·초안·보내기(승인), 받을 봇을 고른 계정의 새 메일 → 봇 전달. 두레이 메일은 별도 도구 |
+| 일정 | 두레이 캘린더 도구만. Google 캘린더·ICS 빈 시간 계산은 제거 |
 | 대신 연락 | 전화 없음. Grok Bot은 0.77에서 서버 측 발신 기능 공개(서버 플래그 `sand_voice_outbound_call`) |
 | 개발 | GitHub MCP 연결, GitHub·Linear 이벤트 루틴 |
-| 예약·중고 | 네이버 예약·당근 도구(로그인 필요한 단계는 미검증) |
+| 예약·중고 | 전용 도구 없음(봇 브라우저로 처리) |

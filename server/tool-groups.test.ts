@@ -17,20 +17,12 @@ import { installConnectors } from './connectors.js';
 import { installSecrets } from './secrets.js';
 import { installAutomation } from './automation.js';
 import { installProduct } from './product.js';
-import { installVoice } from './voice.js';
 import { installPreferences } from './preferences.js';
 import { installHostTools } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
 import { installListeners } from './listeners.js';
-import { installOnePassword } from './onepassword.js';
-import { installCards } from './cards.js';
 import { installWebLogins } from './logins.js';
-import { installMail } from './mail.js';
-import { installPlugins } from './plugins.js';
-import { installNativeApps } from './native-apps.js';
-import { installNaverBooking } from './naver-booking.js';
-import { installDaangn } from './daangn.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
 import { installWebSearch } from './web-search.js';
@@ -66,19 +58,16 @@ test('every registered built-in tool belongs to a feature group', async t => {
   const services: FeatureService[] = [installApprovals(context), createToolBridge(context)];
   const connectors = installConnectors(context, vault);
   services.push(installPreferences(context), installSecrets(context, vault), installComputer(context), connectors, installProduct(context), installAutomation(context),
-    installListeners(context), installPlugins(context, connectors), installVoice(context), installHostTools(context), installArtifacts(context), installThreads(context),
-    installOnePassword(context), installCards(context), installWebLogins(context), installMail(context), installNativeApps(context), installNaverBooking(context), installDaangn(context), installGoogle(context), installDooray(context),
+    installListeners(context), installHostTools(context), installArtifacts(context), installThreads(context), installWebLogins(context), installGoogle(context), installDooray(context),
     installWebSearch(context, { resolve: async () => { throw new Error('No credentials in tests.'); }, codexAccess: () => undefined }), installChatImages(context),
     installGoalGuard(context, { judge: async () => null }), installHwpReport(context, { verify: async () => { throw new Error('No network in tests.'); } }), installOfficeForm(context));
   defer(async () => { for (const service of services.toReversed()) await service.close(); });
   const names = [...context.tools.keys()];
-  assert.ok(names.length > 100, `expected the full built-in tool set, got ${names.length}`);
+  assert.ok(names.length > 80, `expected the full built-in tool set, got ${names.length}`);
   const unclassified = names.filter(name => !isConnectorTool(name) && classifyTool(name) === undefined);
   assert.deepEqual(unclassified, [], 'add these tools to server/tool-groups.ts');
   assert.equal(classifyTool('browser_navigate'), 'browser');
   assert.equal(classifyTool('gmail_send'), 'google');
-  assert.equal(classifyTool('calendar_free_time'), 'naver_booking');
-  assert.equal(classifyTool('fill_payment_card'), 'payments');
   assert.equal(classifyTool('list_saved_logins'), 'logins');
   assert.equal(classifyTool('login_fill'), 'logins');
   for (const name of ['hwp_report', 'office_inspect', 'office_fill']) assert.ok(names.includes(name) && classifyTool(name) === 'documents', `${name} is a documents tool`);

@@ -3,31 +3,23 @@ import type { ConnectorInfo } from '../../shared/connectors';
 import { openActivity } from './activity';
 import { ConnectorsPanel, type ConnectorView } from './ConnectorsPanel';
 import { CabinetPanel } from './CabinetPanel';
-import { DaangnPanel } from './DaangnPanel';
 import { DoorayPanel } from './DoorayPanel';
 import { GooglePanel } from './GooglePanel';
 import { Icon, type IconName } from './Icon';
-import { MailPanel } from './MailPanel';
-import { NaverBookingPanel } from './NaverBookingPanel';
 import { TemplateGallery } from './TemplateGallery';
 import type { Translate } from './shell-locale';
 import { api } from './use-session';
 import './grok-panels.css';
 
-export type PluginsPage = ConnectorView | 'google' | 'dooray' | 'templates' | 'mail' | 'naver-booking' | 'daangn' | 'cabinet';
+export type PluginsPage = ConnectorView | 'google' | 'dooray' | 'templates' | 'cabinet';
 export const pluginsPages: { id: PluginsPage; ko: string; en: string; icon: IconName }[] = [
+  { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
+  { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
+  { id: 'google', ko: 'Google', en: 'Google', icon: 'globe' },
   { id: 'catalog', ko: '앱', en: 'Apps', icon: 'extensions' },
   { id: 'installed', ko: '설치됨', en: 'Installed', icon: 'plug' },
-  { id: 'google', ko: 'Google', en: 'Google', icon: 'globe' },
-  { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
-  { id: 'plugins', ko: '플러그인 패키지', en: 'Plugin packages', icon: 'organization' },
   { id: 'templates', ko: '템플릿', en: 'Templates', icon: 'robot' },
-  { id: 'mail', ko: '메일함', en: 'Inboxes', icon: 'mail' },
-  { id: 'naver-booking', ko: '네이버 예약', en: 'Naver Booking', icon: 'calendar-clock' },
-  { id: 'daangn', ko: '당근', en: 'Daangn', icon: 'storefront' },
-  { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
-  { id: 'custom', ko: '직접 추가', en: 'Add manually', icon: 'plus' },
-  { id: 'transfer', ko: '가져오기·내보내기', en: 'Import & export', icon: 'sync' },
+  { id: 'advanced', ko: '고급', en: 'Advanced', icon: 'wrench' },
 ];
 
 /** Installed connections, kept current from the shared activity stream; shown as the sidebar Plugins count. */
@@ -48,8 +40,8 @@ export function usePluginCount(): number {
 
 interface Props { open: boolean; onClose: () => void; initialPage?: PluginsPage; sessionId?: string | null; onBotCreated: (botId: string) => void; t: Translate }
 
-/** Grok's Plugins modal: one large white sheet holding the app catalog, connections, packages, templates and mail. */
-export default function PluginsDialog({ open, onClose, initialPage = 'catalog', sessionId, onBotCreated, t }: Props) {
+/** The Plugins modal: one large sheet holding Dooray, the cabinet, Google, apps, connections, templates and advanced setup. */
+export default function PluginsDialog({ open, onClose, initialPage = 'dooray', sessionId, onBotCreated, t }: Props) {
   if (!open) return null;
   return <PluginsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} onBotCreated={onBotCreated} t={t} />;
 }
@@ -65,7 +57,7 @@ function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { on
     element?.querySelector<HTMLElement>('h1')?.focus();
     return () => { element?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
-  const connectorView = page === 'google' || page === 'dooray' || page === 'templates' || page === 'mail' || page === 'naver-booking' || page === 'daangn' || page === 'cabinet' ? null : page;
+  const connectorView = page === 'catalog' || page === 'installed' || page === 'advanced' ? page : null;
   return <dialog ref={dialog} className="gk gk-modal plugins-dialog" aria-labelledby="plugins-dialog-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <button type="button" className="gk-icon-button gk-modal-close" onClick={onClose} aria-label={t('닫기', 'Close')} title={t('닫기', 'Close')}><Icon name="close" size={18} /></button>
     <div className="plugins-dialog-scroll">
@@ -73,14 +65,11 @@ function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { on
       <nav className="plugins-sections" aria-label={t('플러그인 영역', 'Plugin sections')}>
         {pluginsPages.map(item => <button key={item.id} type="button" aria-current={page === item.id ? 'page' : undefined} onClick={() => setPage(item.id)}>{t(item.ko, item.en)}</button>)}
       </nav>
-      {connectorView && <ConnectorsPanel sessionId={sessionId ?? undefined} view={connectorView} onView={setPage} onGoogle={() => setPage('google')} />}
+      {connectorView && <ConnectorsPanel sessionId={sessionId ?? undefined} view={connectorView} onView={setPage} />}
       {page === 'google' && <GooglePanel sessionId={sessionId} />}
       {page === 'dooray' && <DoorayPanel sessionId={sessionId} />}
       {page === 'templates' && <TemplateGallery onCreated={botId => { onClose(); onBotCreated(botId); }} />}
-      {page === 'mail' && <MailPanel sessionId={sessionId ?? undefined} />}
-      {page === 'naver-booking' && <NaverBookingPanel sessionId={sessionId} t={t} />}
       {page === 'cabinet' && <CabinetPanel />}
-      {page === 'daangn' && <DaangnPanel sessionId={sessionId} t={t} />}
     </div>
   </dialog>;
 }

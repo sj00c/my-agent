@@ -185,7 +185,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
 
   /** What the user typed or said themselves; alerts, routines, handoffs and integrations are not instructions. */
   const direct = (event: SessionEvent): event is Extract<SessionEvent, { type: 'user' }> =>
-    event.type === 'user' && (event.source === undefined || event.source === 'user' || event.source === 'voice');
+    event.type === 'user' && (event.source === undefined || event.source === 'user');
 
   /**
    * The user's own messages about a mail request: from the turn after its alert up to the next mail alert turn (Dooray or Gmail),

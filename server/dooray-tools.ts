@@ -1,5 +1,5 @@
 import { FeatureError, requireSession, type FeatureContext, type LocalTool, type ToolContext, type ToolDraft, type ToolResult } from './feature-context.js';
-import { sanitizeMailText } from './mail.js';
+import { sanitizeMailText } from './mail-text.js';
 import { decodeEntities } from './google-tools.js';
 import { FileAccessError } from './files.js';
 import { taskRegistry } from './tasks.js';

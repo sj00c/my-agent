@@ -15,7 +15,6 @@ import { api, errorMessage, useSession } from './use-session';
 
 import type { BotSection, ProductBot } from '../../shared/product';
 import ArtifactPanel from './ArtifactPanel';
-import VoicePanel, { VoiceAutoReader } from './VoicePanel';
 import { BotRoster, rosterOrder } from './BotRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
@@ -27,7 +26,6 @@ import SettingsDialog, { settingsPages, type SettingsPage } from './SettingsDial
 import { AttachmentChips, ComposerPickers, FailedSendCards, ErrorActions, FormatToolbar, InlineApprovals, MessageActions, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorsPanel';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
-import { useReactionPrefs } from './EmojiReactions';
 import MessageAttachments from './MessageAttachments';
 import { messagePreviewText, splitAttachments, withAttachments } from '../../shared/attachments';
 import MessageMarkdown from './MessageMarkdown';
@@ -35,7 +33,6 @@ import { ThreadPane, type ThreadTarget } from './ThreadPane';
 import IssueDialog, { useIssueReports } from './IssueDialog';
 import { Onboarding, onboardingPending } from './Onboarding';
 import { TemplateImportConfirm } from './TemplateGallery';
-import { NativeAppsIndicator } from './NativeAppsPanel';
 import { WebAuthnConsent } from './WebAuthnConsent';
 import { Icon, type IconName } from './Icon';
 import { useShellPreferences, type Locale, type Translate } from './shell-locale';
@@ -158,7 +155,6 @@ export default function App() {
     if (current && artifactGuard.current && !artifactGuard.current()) return;
     artifactRef.current = next; setArtifactState(next);
   }, []);
-  const [voiceOpen, setVoiceOpen] = useState(false);
   const [reply, setReply] = useState<{ eventId: number; text: string } | null>(null);
   const [recipient, setRecipient] = useState<string | null>(null);
   const [sendMode, setSendMode] = useState<'queue' | 'interrupt'>('queue');
@@ -202,7 +198,6 @@ export default function App() {
   const [featureRevision, setFeatureRevision] = useState(0);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const reactionPrefs = useReactionPrefs();
   const pendingFiles = useRef(new Map<string, { sessionId: string; file: File; name: string }>());
   const uploadQueue = useRef<string[]>([]);
   const onboardingChecked = useRef(false);
@@ -363,7 +358,7 @@ export default function App() {
   const authMissing = Boolean(session && readiness && !readiness.configured);
   // The setup notice walks the PC setup and the first sign-in; this covers a ready PC whose selected bot uses the other, signed-out account.
   const botLogin = !healthError && health && environmentReady && authMissing && session ? session.provider : null;
-  const sendBlocker = healthError ? `${t('서버 상태 확인 실패', 'Server status unavailable')}: ${healthError}` : !health ? t('실행 환경 확인 중입니다.', 'Checking environment.') : !health.docker.available || !health.docker.imageReady ? health.docker.detail : session && !readiness?.configured ? readiness?.detail || t('선택한 에이전트의 인증이 필요합니다.', 'Authenticate the selected agent.') : '';
+  const sendBlocker = healthError ? `${t('서버 상태 확인 실패', 'Server status unavailable')}: ${healthError}` : !health ? t('실행 환경 확인 중', 'Checking environment.') : !health.docker.available || !health.docker.imageReady ? health.docker.detail : session && !readiness?.configured ? readiness?.detail || t('선택한 에이전트의 인증이 필요합니다.', 'Authenticate the selected agent.') : '';
 
   useEffect(() => {
     void refreshSessions();
@@ -563,10 +558,10 @@ export default function App() {
     if ((!draft.trim() && !attachedNames.length) || submitLock.current || modelLock.current || uploading || loading) return;
     if (!selectedId) { setNewTaskOpen(true); return; }
     if (!session) return;
-    if (attachmentsBusy) { setOperationError(t('첨부 파일 업로드가 끝난 뒤 보내 주세요.', 'Wait for attachments to finish uploading.')); return; }
+    if (attachmentsBusy) { setOperationError(t('첨부 파일 업로드 완료 후 전송', 'Wait for attachments to finish uploading.')); return; }
     if (sendBlocker) { setOperationError(sendBlocker); return; }
     const outgoing: Outgoing = { text: draft, attachments: attachedNames, ...(reply ? { replyTo: reply } : {}), ...(recipient ? { recipient } : {}), mode: sendMode };
-    if (promptFor(outgoing).length > (recipient ? 20000 : maxPromptLength)) { setOperationError(recipient ? t('봇 전달 메시지는 첨부 목록을 포함해 20,000자 이내여야 합니다.', 'Handoff messages, including the attachment list, must be at most 20,000 characters.') : t('메시지는 첨부 목록을 포함해 32,000자 이내로 입력해 주세요.', 'Messages, including the attachment list, must be at most 32,000 characters.')); return; }
+    if (promptFor(outgoing).length > (recipient ? 20000 : maxPromptLength)) { setOperationError(recipient ? t('봇 전달 메시지는 첨부 목록 포함 20,000자 이내', 'Handoff messages, including the attachment list, must be at most 20,000 characters.') : t('메시지는 첨부 목록 포함 32,000자 이내', 'Messages, including the attachment list, must be at most 32,000 characters.')); return; }
     const id = selectedId;
     const attemptedAt = Date.now();
     const controller = new AbortController();
@@ -666,7 +661,7 @@ export default function App() {
       for (let itemId = uploadQueue.current.shift(); itemId; itemId = uploadQueue.current.shift()) {
         const entry = pendingFiles.current.get(itemId);
         if (!entry) continue;
-        if (selectedRef.current !== entry.sessionId) { updateAttachment(entry.sessionId, itemId, { status: 'failed', error: t('대화를 전환해 업로드하지 않았습니다.', 'Not uploaded because you switched conversations.') }); continue; }
+        if (selectedRef.current !== entry.sessionId) { updateAttachment(entry.sessionId, itemId, { status: 'failed', error: t('대화가 바뀌어 업로드하지 않음', 'Not uploaded because you switched conversations.') }); continue; }
         if (entry.file.size > maxUploadBytes) { updateAttachment(entry.sessionId, itemId, { status: 'failed', error: t('최대 20 MB까지 첨부할 수 있습니다.', 'Attachments are limited to 20 MB.') }); continue; }
         const controller = new AbortController();
         operations.current.add(controller);
@@ -685,7 +680,7 @@ export default function App() {
           pendingFiles.current.delete(itemId);
           updateAttachment(entry.sessionId, itemId, { name, status: 'attached', error: undefined });
         } catch (cause) {
-          updateAttachment(entry.sessionId, itemId, { status: 'failed', error: controller.signal.aborted ? t('업로드가 중단되었습니다.', 'Upload was interrupted.') : errorMessage(cause) });
+          updateAttachment(entry.sessionId, itemId, { status: 'failed', error: controller.signal.aborted ? t('업로드 중단됨', 'Upload was interrupted.') : errorMessage(cause) });
           takenFor = '';
         } finally { operations.current.delete(controller); }
       }
@@ -697,7 +692,7 @@ export default function App() {
 
   function addFiles(files: File[]) {
     if (!files.length) return;
-    if (!selectedId || !session) { setOperationError(t('먼저 대화를 선택하거나 만들어 주세요.', 'Select or create a conversation first.')); return; }
+    if (!selectedId || !session) { setOperationError(t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')); return; }
     const id = selectedId;
     const items = files.map((file): AttachmentRef => {
       const item: AttachmentRef = { id: crypto.randomUUID(), name: attachmentName(file), size: file.size, status: 'pending' };
@@ -889,7 +884,6 @@ export default function App() {
     ...(selectedId ? [
       { id: 'bots', icon: 'at' as const, label: t('다른 봇에게 전달 (@)', 'Hand off to a bot (@)'), run: () => setPicker('bots') },
       { id: 'skills', icon: 'skills' as const, label: t('스킬 사용 (/)', 'Use a skill (/)'), run: () => setPicker('skills') },
-      { id: 'voice', icon: 'speaker-waves' as const, label: voiceOpen ? t('음성 패널 닫기', 'Close voice panel') : t('음성 대화 및 받아쓰기', 'Voice and dictation'), pressed: voiceOpen, run: () => setVoiceOpen(value => !value) },
     ] : []),
     ...(running ? [
       { id: 'queue', icon: 'hourglass' as const, label: t('추가 지시: 완료 후 보내기', 'Additional instruction: after current turn'), pressed: sendMode === 'queue', run: () => setSendMode('queue') },
@@ -917,7 +911,7 @@ export default function App() {
       </div>
       {(!compact || sidebarOpen) && <button className="sidebar-search" onClick={() => setPaletteOpen(true)} aria-label={t('검색 및 명령', 'Search and commands')}><Icon name="search" size={14} /><span>{t('검색', 'Search')}</span><kbd>{shortcutKey}K</kbd></button>}
       <nav className="roster" aria-label={t('봇', 'Bots')}>
-        {sessionsLoading ? <div className="sidebar-empty" role="status"><Icon name="loading" size={16} /><p>{t('불러오는 중', 'Loading')}</p></div> : sessionsError ? <div className="sidebar-error" role="alert"><p>{sessionsError}</p><button className="sand-button" data-variant="ghost" onClick={() => void refreshSessions()}>{t('다시 시도', 'Retry')}</button></div> : rosterBots.length === 0 ? <div className="sidebar-empty"><p>{t('첫 봇을 만들어 보세요', 'Create your first bot')}</p><button className="sand-button" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇', 'New bot')}</button></div> : <BotRoster bots={rosterBots} sections={sections} selectedId={selectedId} compact={compact && !sidebarOpen} onSelect={selectSession} onDetails={id => { selectSession(id); setDetailTab('settings'); }} t={t} locale={locale} />}
+        {sessionsLoading ? <div className="sidebar-empty" role="status"><Icon name="loading" size={16} /><p>{t('불러오는 중', 'Loading')}</p></div> : sessionsError ? <div className="sidebar-error" role="alert"><p>{sessionsError}</p><button className="sand-button" data-variant="ghost" onClick={() => void refreshSessions()}>{t('다시 시도', 'Retry')}</button></div> : rosterBots.length === 0 ? <div className="sidebar-empty"><p>{t('첫 봇 만들기', 'Create your first bot')}</p><button className="sand-button" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇', 'New bot')}</button></div> : <BotRoster bots={rosterBots} sections={sections} selectedId={selectedId} compact={compact && !sidebarOpen} onSelect={selectSession} onDetails={id => { selectSession(id); setDetailTab('settings'); }} t={t} locale={locale} />}
       </nav>
       <footer className="sidebar-footer">
         <button className="sidebar-footer-row" onClick={() => { setSidebarOpen(false); setPlugins({}); }} aria-label={`${t('플러그인', 'Plugins')} ${pluginCount}`} title={t('플러그인', 'Plugins')}><span className="footer-icon"><Icon name="plug" size={16} /></span><span className="footer-label">{t('플러그인', 'Plugins')}</span>{pluginCount > 0 && <span className="footer-count">{pluginCount}</span>}</button>
@@ -930,7 +924,7 @@ export default function App() {
     </aside>
 
     <main className="main-pane" onDragEnter={event => { if (hasFiles(event)) { event.preventDefault(); setDragging(true); } }} onDragOver={event => { if (hasFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = session ? 'copy' : 'none'; } }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false); }} onDrop={dropFiles}>
-      {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 만들어 주세요.', 'Select or create a conversation first.')}</p></div>}
+      {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')}</p></div>}
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
@@ -945,24 +939,23 @@ export default function App() {
         </div>
       </header>
       <div className="chat-banners">
-        {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결을 복구하고 있습니다.', 'Restoring live connection.')}</div>}
-        <NativeAppsIndicator t={t} />
-        {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화입니다. 원본 대화의 파일과 외부 작업은 복제되지 않았습니다.', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
+        {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결 복구 중', 'Restoring live connection.')}</div>}
+        {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
       </div>
       <div className="chat-scroll" ref={chatScroll} onScroll={() => { const element = chatScroll.current; if (element) { const away = element.scrollHeight - element.scrollTop - element.clientHeight > 110; stickToBottom.current = !away; setAwayFromBottom(away); } }}>
-        {loading && selectedId ? <div className="chat-loading" role="status"><Icon name="loading" size={20} /><p>{t('대화를 불러오는 중입니다.', 'Loading conversation.')}</p></div> : sessionError && selectedId ? <div className="chat-load-error" role="alert"><Icon name="error" size={24} /><h2>{t('대화를 불러오지 못했습니다', 'Could not load conversation')}</h2><p>{sessionError}</p><button className="sand-button" onClick={reload}>{t('다시 불러오기', 'Reload')}</button></div> : <>
+        {loading && selectedId ? <div className="chat-loading" role="status"><Icon name="loading" size={20} /><p>{t('대화 불러오는 중', 'Loading conversation.')}</p></div> : sessionError && selectedId ? <div className="chat-load-error" role="alert"><Icon name="error" size={24} /><h2>{t('대화를 불러오지 못함', 'Could not load conversation')}</h2><p>{sessionError}</p><button className="sand-button" onClick={reload}>{t('다시 불러오기', 'Reload')}</button></div> : <>
           {transcript.length === 0 && <section className="empty-stage" aria-labelledby="welcome-title">
             {currentBot ? <BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={64} decorative /> : <MyBotIcon className="welcome-mark" />}
-            <h1 id="welcome-title" className="sand-h2">{currentBot ? botName : t('무엇을 함께 해볼까요?', 'What shall we work on?')}</h1>
-            <p className="welcome-description">{currentBot ? t(`${providerName} 봇입니다. 질문하고, 만들고, 다듬어 보세요. 대화와 작업 파일이 이곳에 남습니다.`, `A ${providerName} bot. Ask, create, and refine — your conversation and files stay here.`) : t('Claude 또는 Codex 봇을 만들고 나만의 작업을 시작하세요.', 'Create a Claude or Codex bot and start your own work.')}</p>
+            <h1 id="welcome-title" className="sand-h2">{currentBot ? botName : t('무엇을 시작합니까?', 'What shall we work on?')}</h1>
+            <p className="welcome-description">{currentBot ? t(`${providerName} 봇 · 대화와 작업 파일은 이곳에 남음`, `A ${providerName} bot. Conversation and files stay here.`) : t('Claude 또는 Codex 봇 만들기 → 작업 시작', 'Create a Claude or Codex bot and start your own work.')}</p>
             <div className="prompt-suggestions">
-              {([{ icon: 'sparkle', label: t('아이디어 구체화', 'Explore an idea'), prompt: t('아이디어를 실행 가능한 계획으로 구체화하고 싶어요. 먼저 필요한 질문을 해 주세요.', 'Help turn my idea into an actionable plan. Start by asking the necessary questions.') }, { icon: 'code', label: t('코드 함께 만들기', 'Build together'), prompt: t('만들고 싶은 기능이 있어요. 요구사항과 구현 방향을 함께 정리해 주세요.', 'Help me clarify the requirements and implementation for a feature I want to build.') }, { icon: 'file', label: t('내용 정리하기', 'Summarize'), prompt: t('아래 내용을 핵심 요약과 다음 할 일로 정리해 주세요.\\n\\n', 'Summarize the following into key points and next steps.\\n\\n') }] as const).map(({ icon, label, prompt }) => <button key={label} className="prompt-suggestion" disabled={running || sending || changingModel} onClick={() => { setDraft(prompt.replaceAll('\\n', '\n')); textArea.current?.focus(); }}><Icon name={icon} size={14} /><span>{label}</span></button>)}
+              {([{ icon: 'mail', label: t('메일 요청 처리', 'Handle a mail request'), prompt: t('최근 두레이 메일 중 처리할 요청을 골라서 /mail 순서대로 결과물과 회신 초안까지 만들어 주세요. 보내기 전에는 확인을 받아 주세요.', 'Pick a request from my recent Dooray mail and follow /mail through to the deliverable and a reply draft. Ask before sending.') }, { icon: 'file', label: t('양식 채우기', 'Fill a form'), prompt: t('양식 파일을 첨부할게요. /form 으로 구조를 먼저 파악하고, 무엇을 채울지 확인받은 뒤 작성본을 만들어 주세요.', 'I will attach a form. Use /form to read its structure first, confirm what to fill in, then make the filled copy.') }, { icon: 'pencil', label: t('보고서 쓰기', 'Write a report'), prompt: t('/report 로 보고서를 쓰고 싶어요. 주제와 독자를 먼저 물어보고, 개요를 확인받은 뒤 한글 문서로 작성해 주세요.', 'I want a report with /report. Ask about the topic and audience first, confirm an outline, then write it as a Hangul document.') }] as const).map(({ icon, label, prompt }) => <button key={label} className="prompt-suggestion" disabled={running || sending || changingModel} onClick={() => { setDraft(prompt.replaceAll('\\n', '\n')); textArea.current?.focus(); }}><Icon name={icon} size={14} /><span>{label}</span></button>)}
             </div>
             {!selectedId && <button className="sand-button" data-variant="primary" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇 만들기', 'Create a bot')}</button>}
             <button className="text-button welcome-guide" onClick={() => setOnboardingOpen(true)}><Icon name="compass" size={14} />{t('역할별 시작 가이드', 'Getting-started guide by role')}</button>
           </section>}
           {transcript.length > 0 && currentBot && <BotPresence profile={summary?.profile} id={currentBot.id} title={currentBot.title} name={botName} mood={presenceMood}
-            status={presenceMood === 'tool' ? activeTool && hiddenTool(activeTool) ? t('쓸 도구 찾는 중', 'Finding the right tool') : t(`${activeTool?.name ?? ''} 사용 중`, `Using ${activeTool?.name ?? ''}`) : presenceMood === 'writing' ? t('답변 쓰는 중', 'Writing') : presenceMood === 'thinking' ? t('생각하는 중', 'Thinking') : presenceMood === 'failed' ? t('실패했어요', 'Failed') : t('대기 중', 'Idle')} />}
+            status={presenceMood === 'tool' ? activeTool && hiddenTool(activeTool) ? t('쓸 도구 찾는 중', 'Finding the right tool') : t(`${activeTool?.name ?? ''} 사용 중`, `Using ${activeTool?.name ?? ''}`) : presenceMood === 'writing' ? t('답변 쓰는 중', 'Writing') : presenceMood === 'thinking' ? t('생각하는 중', 'Thinking') : presenceMood === 'failed' ? t('실패', 'Failed') : t('대기 중', 'Idle')} />}
           <div className="message-list">
             {displayTranscript.map(entry => {
               if (entry.kind === 'reset') {
@@ -971,7 +964,7 @@ export default function App() {
                 const size = (tokens: number) => `${Math.round(tokens / 1000).toLocaleString(locale)}k`;
                 return <p className="date-separator context-reset" role="note" key={entry.value.key}><time dateTime={entry.value.at}>{dayLabel(previousAt, locale, t)}</time>{summarized
                   ? t(`맥락을 요약했습니다 (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} 토큰) — 이전 세부 내용은 요약으로만 기억합니다`, `Context summarized (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} tokens) — earlier details are remembered only as a summary`)
-                  : t('새 맥락으로 시작 — 이전 대화는 화면에 남지만 모델은 기억하지 않습니다', 'Fresh context — earlier messages stay on screen, but the model no longer remembers them')}</p>;
+                  : t('새 맥락으로 시작 · 이전 대화는 화면에만 남고 AI는 기억하지 않음', 'Fresh context — earlier messages stay on screen, but the model no longer remembers them')}</p>;
               }
               const at = Date.parse(entry.value.at);
               const separator = !previousAt || new Date(previousAt).toDateString() !== new Date(at).toDateString() || at - previousAt > 3_600_000 ? dayLabel(at, locale, t) : '';
@@ -1011,7 +1004,7 @@ export default function App() {
                       if (!selectedId) return content;
                       if (entry.value.role === 'error') return <ErrorActions text={entry.value.text} at={entry.value.at} bubble={content} issue={issueReports.reports.find(item => item.eventId === entry.value.order)} locale={locale} onReport={() => setIssueTarget({ sessionId: selectedId, eventId: entry.value.order })} t={t} />;
                       const shown = entry.value.role === 'user' ? messagePreviewText(entry.value.text) : entry.value.text;
-                      return <MessageActions sessionId={selectedId} eventId={entry.value.order} text={shown} at={entry.value.at} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} prefs={reactionPrefs} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} onChange={conversationFeatures.refresh} t={t} />;
+                      return <MessageActions text={shown} at={entry.value.at} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} t={t} />;
                     })()}
                   </div>
                 </article>;
@@ -1020,7 +1013,7 @@ export default function App() {
             {selectedId && <InlineApprovals key={selectedId} sessionId={selectedId} requests={conversationFeatures.approvals} botName={conversationFeatures.approvalContext.botName} autoReview={conversationFeatures.approvalContext.autoReview} onChange={conversationFeatures.refresh} t={t} />}
             {selectedId && <ConnectorChatCards key={`connectors:${selectedId}`} sessionId={selectedId} />}
             <FailedSendCards items={sessionFailures} busy={resending} recipientLabel={id => sessions.find(item => item.id === id)?.profile.label || sessions.find(item => item.id === id)?.title || id} onResend={item => void resendFailed(item)} onEdit={editFailed} onDelete={id => setFailedSends(current => current.filter(item => item.id !== id))} t={t} locale={locale} />
-            {running && <div className="turn-status running" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span><span>{stopping ? t('실행을 중지하고 있습니다', 'Stopping execution') : state.statusMessage || t('응답 중', 'Responding')}</span></div>}
+            {running && <div className="turn-status running" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span><span>{stopping ? t('중지 중', 'Stopping execution') : state.statusMessage || t('응답 중', 'Responding')}</span></div>}
             {session && !running && (session.status === 'failed' || session.status === 'cancelled') && <div className={`turn-status ${session.status}`} role="status"><Icon name={session.status === 'failed' ? 'error' : 'stop'} size={14} /><span>{statusLabels[session.status]}{state.statusMessage ? ` · ${state.statusMessage}` : ''}</span></div>}
           </div>
         </>}
@@ -1033,7 +1026,6 @@ export default function App() {
           {reply && <div className="composer-reference"><Icon name="arrow-bend-up-left" size={14} /><span>{t('답장', 'Reply')}: {reply.text.slice(0, 160)}</span><button className="sand-icon-button" onClick={() => setReply(null)} aria-label={t('답장 취소', 'Cancel reply')}><Icon name="close" size={14} /></button></div>}
           <ReferenceChips recipient={recipient ? sessions.find(item => item.id === recipient)?.profile.label || sessions.find(item => item.id === recipient)?.title || recipient : undefined} skill={skillReference} onRemoveRecipient={() => setRecipient(null)} onRemoveSkill={() => setDraft(draft.replace(/^\s*\/[a-z][a-z0-9-]*\s?/, ''))} t={t} />
           <AttachmentChips items={sessionAttachments} sessionId={selectedId ?? undefined} onRemove={removeAttachment} onRetry={retryAttachment} t={t} />
-          {voiceOpen && selectedId && <section className="composer-voice"><button className="sand-icon-button" onClick={() => setVoiceOpen(false)} aria-label={t('음성 패널 닫기', 'Close voice panel')}><Icon name="close" size={14} /></button><VoicePanel key={selectedId} sessionId={selectedId} onDictation={text => setDrafts(current => ({ ...current, [selectedId]: [current[selectedId], text].filter(Boolean).join(' ') }))} /></section>}
           {operationError && <div className="notice danger composer-notice" role="alert"><Icon name="error" size={14} /><p>{operationError}</p><button className="sand-icon-button" aria-label={t('오류 메시지 닫기', 'Dismiss error')} onClick={() => setOperationError('')}><Icon name="close" size={14} /></button></div>}
           {uploadNotice && <div className="upload-notice" role="status"><Icon name="check" size={14} /><span>{uploadNotice}</span><button className="sand-icon-button" aria-label={t('알림 닫기', 'Dismiss notice')} onClick={() => setUploadNotice('')}><Icon name="close" size={14} /></button></div>}
           {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => botLogin ? openAccounts(botLogin) : setSetupSignal(signal => signal + 1)}><Icon name={botLogin ? 'key' : 'warning'} size={14} />{botLogin ? t(`${botLogin === 'claude' ? 'Claude' : 'Codex'} 로그인 필요`, `Sign in to ${botLogin === 'claude' ? 'Claude' : 'Codex'}`) : healthError ? t('서버 상태 확인 필요', 'Server check needed') : t('실행 환경 준비 필요', 'Environment setup needed')}</button>}
@@ -1049,14 +1041,12 @@ export default function App() {
                   <p className="composer-shortcuts">Enter {t('전송', 'send')} · Shift+Enter {t('줄바꿈', 'new line')} · {shortcutKey}Enter {t('항상 전송', 'always send')}</p>
                 </div>}
               </div>
-              <textarea id="composer" className="composer-textarea" ref={textArea} placeholder={running ? t('추가 지시를 보내세요', 'Send an additional instruction') : selectedId ? t(`${botName}에게 메시지 보내기`, `Message ${botName}`) : t('어떤 작업을 시작할까요?', 'What would you like to work on?')} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={composerKeyDown} onPaste={pasteFiles} onFocus={() => { composerFocusWanted.current = true; }} onBlur={event => { if (event.relatedTarget) composerFocusWanted.current = false; }} rows={1} maxLength={maxPromptLength} spellCheck={spellCheck} disabled={composerDisabled} readOnly={sending} aria-busy={sending} />
+              <textarea id="composer" className="composer-textarea" ref={textArea} placeholder={running ? t('추가 지시 입력', 'Send an additional instruction') : selectedId ? t(`${botName}에게 메시지 보내기`, `Message ${botName}`) : t('작업 내용 입력', 'What would you like to work on?')} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={composerKeyDown} onPaste={pasteFiles} onFocus={() => { composerFocusWanted.current = true; }} onBlur={event => { if (event.relatedTarget) composerFocusWanted.current = false; }} rows={1} maxLength={maxPromptLength} spellCheck={spellCheck} disabled={composerDisabled} readOnly={sending} aria-busy={sending} />
               <div className="composer-submit">
                 {draft.length > 30000 && <span className="char-count near-limit">{draft.length.toLocaleString(locale)} / 32,000</span>}
                 {!health && !healthError && selectedId && <span className="composer-checking" role="status" title={t('실행 환경 확인 중', 'Checking environment')}><Icon name="loading" size={14} /></span>}
                 {running && <button className="composer-round stop-button" type="button" onClick={() => void stopRun()} disabled={stopping} aria-label={t('현재 실행 및 대기열 중지', 'Stop current turn and queue')} title={t('현재 실행 및 대기열 중지', 'Stop current turn and queue')}><Icon name={stopping ? 'loading' : 'stop'} size={14} filled /></button>}
-                {canSend || sending || !selectedId
-                  ? <button className="composer-round send-button" type="submit" disabled={!canSend || sending || uploading || changingModel || Boolean(selectedId && (!session || loading))} aria-label={running ? t('추가 지시 보내기', 'Send additional instruction') : t('메시지 보내기', 'Send message')} title={running ? t('추가 지시 보내기', 'Send additional instruction') : t('메시지 보내기', 'Send message')}><Icon name={sending ? 'loading' : 'arrow-up'} size={16} /></button>
-                  : <button className="composer-round mic-button" type="button" aria-label={t('음성', 'Voice')} title={t('음성 대화 및 받아쓰기', 'Voice and dictation')} aria-expanded={voiceOpen} onClick={() => setVoiceOpen(value => !value)}><Icon name="mic" size={16} /></button>}
+                <button className="composer-round send-button" type="submit" disabled={!canSend || sending || uploading || changingModel || Boolean(selectedId && (!session || loading))} aria-label={running ? t('추가 지시 보내기', 'Send additional instruction') : t('메시지 보내기', 'Send message')} title={running ? t('추가 지시 보내기', 'Send additional instruction') : t('메시지 보내기', 'Send message')}><Icon name={sending ? 'loading' : 'arrow-up'} size={16} /></button>
               </div>
             </div>
           </form>
@@ -1071,7 +1061,7 @@ export default function App() {
     </aside>}
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
     <PluginsDialog open={Boolean(plugins)} initialPage={plugins?.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />
-    <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => openAccounts()} onClose={() => setSettings(null)} t={t} />
+    <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onGuide={() => setOnboardingOpen(true)} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
@@ -1079,7 +1069,6 @@ export default function App() {
     {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />
     <WebAuthnConsent />
-    <VoiceAutoReader sessionId={selectedId} />
     {onboardingOpen && <Onboarding onClose={() => { setOnboardingOpen(false); setFeatureRevision(value => value + 1); }} onPrompt={text => { setDraft(text); window.requestAnimationFrame(() => textArea.current?.focus()); }} onOpenPage={openTarget} onAccounts={() => openAccounts()} t={t} />}
   </div>;
 }
