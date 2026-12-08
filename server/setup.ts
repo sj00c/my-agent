@@ -165,7 +165,7 @@ function checkDocker(deps: SetupDeps, docker: DockerProbe, winget: () => Promise
     };
     return { item: item('docker', label, 'action', 'Docker Desktop이 설치되어 있지만 실행 중이 아닙니다. 응용 프로그램에서 Docker Desktop을 실행한 뒤 다시 확인하세요.', { fix: { kind: 'manual', label: 'Docker Desktop을 직접 실행' } }) };
   }
-  const detail = 'Docker Desktop이 없습니다. 봇은 Docker 컨테이너 안에서 실행됩니다. Docker Desktop은 개인과 소규모 사업자(직원 250명 미만·연매출 1천만 달러 미만)에게 무료이며, 그 밖의 조직은 Docker 유료 구독이 필요합니다.';
+  const detail = 'Docker Desktop이 없습니다. 봇은 Docker 컨테이너 안에서 실행됩니다.';
   if (!windows) return { item: item('docker', label, 'missing', detail, { fix: { kind: 'manual', label: '다운로드 페이지 열기', url: DOCKER_DOWNLOAD_URL } }) };
   return winget().then(available => available
     ? {
