@@ -58,6 +58,8 @@ class FakeDooray {
   logsFail = false;
   /** Multipart uploads that reached the file host: where, under which name, with which bytes. */
   uploads: { path: string; parentId: string | undefined; name: string; content: string }[] = [];
+  /** Bytes `?media=raw` serves (from the file host) for drive files. */
+  driveContent: Record<string, string> = {};
   driveItems: Record<string, { id: string; driveId: string; name: string; type: string; size?: number }> = {
     '9100000000000000001': { id: '9100000000000000001', driveId: '9000000000000000777', name: '자문의견서', type: 'folder' },
     '9100000000000000002': { id: '9100000000000000002', driveId: '9000000000000000777', name: '안내.pdf', type: 'file', size: 96294 },
@@ -153,6 +155,12 @@ class FakeDooray {
       const item = this.driveItems[req.params.id];
       if (req.query.media !== 'meta' || !item) { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'no file' }, result: null }); return; }
       ok(res, item);
+    });
+    app.get(['/drive/v1/drives/:did/files/:fid', '/uploads/drive/v1/drives/:did/files/:fid'], (req, res) => {
+      const item = this.driveItems[req.params.fid];
+      if (req.query.media !== 'raw' || !item || item.driveId !== req.params.did || item.type !== 'file') { res.status(404).json({ header: { isSuccessful: false, resultMessage: 'no file' }, result: null }); return; }
+      if (!req.path.startsWith('/uploads/')) { res.redirect(307, `/uploads${req.originalUrl}`); return; }
+      res.type('application/octet-stream').send(Buffer.from(this.driveContent[req.params.fid] ?? ''));
     });
     app.get('/drive/v1/drives/:did/files', (req, res) => ok(res, Object.values(this.driveItems).filter(item => item.driveId === req.params.did && req.query.parentId === '9100000000000000001' && item.type === 'file'), { totalCount: 1 }));
     app.post('/project/v1/projects/:pid/posts/:id/set-done', (_req, res) => ok(res, null));
@@ -806,6 +814,51 @@ test('drive upload, comment attachments and task body edits use the official fil
   assert.deepEqual(put.body, { mimeType: 'text/x-markdown', content: '| 이름 | 회신 |\n|---|---|\n| 박윤식 | O |' });
   assert.deepEqual([put.subject, put.milestoneId, put.tagIds, put.startedAt], ['자문 요청', '61', ['71', '72'], '2026-11-01T00:00:00Z'], 'fields the tool does not change are sent back');
   assert.equal((await f.call('dooray_task_update', { postId: post.id, subject: '  ' })).isError, true);
+});
+
+test('drive files are downloaded through the file host into the request, with distinct missing and rejected token guidance', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  f.dooray.driveItems['9100000000000000004'] = { id: '9100000000000000004', driveId: '9000000000000000777', name: '자문요청서.hwpx', type: 'file', size: 7 };
+  f.dooray.driveContent['9100000000000000004'] = 'PK-hwpx';
+  f.dooray.driveContent['9100000000000000002'] = '%PDF';
+
+  const saved = await f.call('dooray_drive_download', { files: ['https://kist.gov-dooray.com/project/drive-files/9100000000000000004', '9100000000000000002', '9100000000000000004'] });
+  assert.equal(saved.isError, false, saved.text);
+  const out = JSON.parse(saved.text) as { files: { id: string; name: string; path?: string; skipped?: string }[] };
+  assert.deepEqual(out.files.map(file => [file.id, file.name]), [['9100000000000000004', '자문요청서.hwpx'], ['9100000000000000002', '안내.pdf']], 'a repeated file is fetched once');
+  assert.match(out.files[0]!.path!, /^in\/.+\/자문요청서\.hwpx$/, 'the read-only copy is under in/<request folder>/');
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.files[0]!.path!), 'utf8'), 'PK-hwpx');
+  assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), out.files[1]!.path!), 'utf8'), '%PDF');
+  const raw = f.dooray.requests.filter(item => item.method === 'GET' && item.path.endsWith('/drive/v1/drives/9000000000000000777/files/9100000000000000004'));
+  assert.deepEqual(raw.map(item => [item.path.startsWith('/uploads/'), item.authorization]), [[false, `dooray-api ${TOKEN}`], [true, `dooray-api ${TOKEN}`]], 'API host first, then the file host with the token');
+  const outgoing = await taskRegistry(f.store).resolveOutgoing(f.bot.id, out.files[0]!.path!, 1_000_000);
+  assert.equal(outgoing.source, '받은 원본(두레이 드라이브 9000000000000000777)', 'a downloaded file is a received original');
+
+  const folder = await f.call('dooray_drive_download', { files: ['9100000000000000001'] });
+  assert.equal(folder.isError, true);
+  assert.match(folder.text, /파일이 아닙니다: 자문의견서.*dooray_drive_files/, 'a folder ID is refused with a pointer to the listing tool');
+  assert.equal((await f.call('dooray_drive_download', { files: ['../x'] })).isError, true);
+
+  f.dooray.driveItems['9100000000000000005'] = { id: '9100000000000000005', driveId: '9000000000000000777', name: '큰파일.zip', type: 'file', size: 30 * 1024 * 1024 };
+  const big = JSON.parse((await f.call('dooray_drive_download', { files: ['9100000000000000005'] })).text) as { files: { path?: string; skipped?: string }[] };
+  assert.equal(big.files[0]!.path, undefined);
+  assert.match(big.files[0]!.skipped!, /크기 제한\(25MB\)/);
+
+  // A revoked token: the tool stops with the re-registration guidance instead of a per-file skip.
+  await f.vault.set('dooray-token', { token: 'revoked-token-value-123' });
+  await f.restart();
+  const rejected = await f.call('dooray_drive_download', { files: ['9100000000000000004'] });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.text, /인증 토큰을 거부했습니다.*플러그인 → 두레이/);
+  assert.ok(!rejected.text.includes('revoked-token-value-123'));
+  assert.equal((await f.status()).account?.status, 'auth_failed', 'the panel shows the token needs registering again');
+
+  // No account: the Dooray tools are not offered at all, and the panel asks for a token rather than a re-registration.
+  assert.equal((await f.request('/api/dooray/account', 'DELETE')).status, 200);
+  assert.equal(f.context.tools.get('dooray_drive_download')!.available!(f.bot.id), false);
+  await assert.rejects(f.call('dooray_drive_download', { files: ['9100000000000000004'] }), /Tool not found/);
+  assert.equal((await f.status()).account, null);
 });
 
 test('mail drafts go to the Dooray drafts folder through the web app form, never sent', async t => {

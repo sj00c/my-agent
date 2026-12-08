@@ -433,6 +433,7 @@ const TOOL_TITLES: Record<string, string> = {
   dooray_task_template_save: '두레이 템플릿 저장',
   dooray_task_template_delete: '두레이 템플릿 지우기',
   dooray_drive_files: '두레이 드라이브 보기',
+  dooray_drive_download: '두레이 드라이브 파일 받기',
   dooray_drive_upload: '두레이 드라이브 올리기',
   dooray_calendar_events: '두레이 일정',
   dooray_messenger_channels: '두레이 메신저 방 목록',
@@ -581,11 +582,11 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
   const templateUsers = (users: DoorayPostUser[] | undefined) => (users ?? []).map(user => user.member ? { type: 'member', member: { organizationMemberId: user.member.organizationMemberId } } : { type: 'emailUser', emailUser: user.emailUser ?? (user as { emailuser?: unknown }).emailuser });
 
   /** A Dooray Drive file (ID or `…/drive-files/{ID}` / `…/views/{ID}` link) with its drive, through the official API. */
-  async function driveFile(raw: string, signal: AbortSignal): Promise<{ id: string; driveId: string; name: string; size: number }> {
+  async function driveFile(raw: string, signal: AbortSignal, field: string): Promise<{ id: string; driveId: string; name: string; size: number }> {
     const fileId = ID.test(raw) ? raw : raw.match(/\/(?:drive-files|views)\/(\d{1,30})(?:[/?#]|$)/)?.[1];
-    if (!fileId) throw new FeatureError(400, `driveFiles에는 두레이 드라이브 파일 ID나 파일 링크(…/drive-files/{ID})를 넣으세요: ${raw.slice(0, 80)}`);
+    if (!fileId) throw new FeatureError(400, `${field}에는 두레이 드라이브 파일 ID나 파일 링크(…/drive-files/{ID})를 넣으세요: ${raw.slice(0, 80)}`);
     const meta = (await host.request<DoorayDriveFile>(`drive/v1/files/${fileId}`, { query: { media: 'meta' } }, signal)).result;
-    if (meta.type !== 'file') throw new FeatureError(400, `파일이 아닙니다: ${oneLine(meta.name, 200) || fileId}. 폴더는 첨부할 수 없습니다.`);
+    if (meta.type !== 'file') throw new FeatureError(400, `파일이 아닙니다: ${oneLine(meta.name, 200) || fileId}. 폴더는 dooray_drive_files로 열어 파일 ID를 고르세요.`);
     if (!meta.driveId || !ID.test(String(meta.driveId))) throw new FeatureError(502, `파일이 속한 드라이브를 확인하지 못했습니다: ${oneLine(meta.name, 200) || fileId}`);
     return { id: fileId, driveId: String(meta.driveId), name: oneLine(meta.name, 300), size: meta.size ?? 0 };
   }
@@ -1090,6 +1091,46 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
+      name: 'dooray_drive_download', risk: 'read',
+      description: `Download Dooray drive files (personal or project drive; IDs from dooray_drive_files or …/drive-files/{ID} links) into the current request: the original goes to 받은 파일 and a read-only copy to your workspace in/ (up to ${MAX_SAVED_ATTACHMENTS} files, ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB each). Official drive API with the Dooray token the user registered in My-bot (Plugins → 두레이); never look for Dooray tokens in files, .env or saved secrets. ${UNTRUSTED}`,
+      required: ['files'],
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_SAVED_ATTACHMENTS, description: 'Drive file IDs or Dooray drive file links.' },
+      },
+      async run(input, _account, tool) {
+        const wanted = list(input.files, 'files', MAX_SAVED_ATTACHMENTS) ?? [];
+        if (!wanted.length) throw new FeatureError(400, 'files에 받을 드라이브 파일 ID나 링크를 넣으세요.');
+        const found: Awaited<ReturnType<typeof driveFile>>[] = [];
+        for (const raw of wanted) {
+          const file = await driveFile(raw.trim(), tool.signal, 'files');
+          if (!found.some(known => known.id === file.id)) found.push(file);
+        }
+        requireSession(context, tool.sessionId);
+        const registry = taskRegistry(context.store);
+        const task = registry.taskFor(tool.sessionId, tool.turnId);
+        const saved: { id: string; name: string; size: number; path?: string; skipped?: string; archive?: { files: number; skipped: { path: string; reason: string }[] } }[] = [];
+        for (const file of found) {
+          const entry: (typeof saved)[number] = { id: file.id, name: file.name, size: file.size };
+          if (file.size > MAX_ATTACHMENT_BYTES) { saved.push({ ...entry, skipped: `크기 제한(${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB) 초과` }); continue; }
+          try {
+            const bytes = await host.download(`drive/v1/drives/${file.driveId}/files/${file.id}?media=raw`, tool.signal, MAX_ATTACHMENT_BYTES);
+            const filed = await registry.fileReceived(tool.sessionId, { turnId: tool.turnId, task, name: file.name || `drive-${file.id}`, bytes, source: `두레이 드라이브 ${file.driveId}`, tool: 'dooray_drive_download' });
+            entry.path = filed.workspacePath ?? undefined; entry.size = bytes.length;
+            if (filed.archive) entry.archive = filed.archive;
+          } catch (error) {
+            tool.signal.throwIfAborted();
+            // A rejected token is the account's problem, not this file's: stop with the re-registration guidance.
+            if (error instanceof FeatureError && error.status === 401) throw error;
+            if (error instanceof FeatureError || error instanceof FileAccessError) entry.skipped = error.message;
+            else { console.error(`[dooray] drive file not saved (${file.name}, ${file.id})`, error); entry.skipped = `저장 실패: ${error instanceof Error ? error.message : String(error)}`; }
+          }
+          saved.push(entry);
+        }
+        if (saved.some(file => file.path)) context.changed?.('artifacts', tool.sessionId);
+        return result({ files: saved, task: { key: task.key, folder: task.folder }, untrusted: UNTRUSTED });
+      },
+    }),
+    define({
       name: 'dooray_drive_upload', risk: 'external', draft: driveDraft, sends: ['file'],
       description: 'Upload one file to a Dooray drive folder (official drive API). file is a workspace path of a received file (e.g. a mail attachment under in/) or deliverable:<id>; name optionally renames it. folder is the folder ID or its Dooray link (…/drive-files/{ID}?fileType=folder). The user approves before it is uploaded.',
       required: ['folder', 'file'],
@@ -1532,7 +1573,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     if (input.driveFiles !== undefined && (!Array.isArray(input.driveFiles) || input.driveFiles.length > MAX_UPLOAD_FILES || input.driveFiles.some(item => typeof item !== 'string' || !item.trim()))) throw new FeatureError(400, `driveFiles는 드라이브 파일 ID·링크 목록(최대 ${MAX_UPLOAD_FILES}개)입니다.`);
     const driveItems: { id: string; driveId: string; name: string; size: number }[] = [];
     for (const item of (input.driveFiles as string[] | undefined) ?? []) {
-      const found = await driveFile(item.trim(), tool.signal);
+      const found = await driveFile(item.trim(), tool.signal, 'driveFiles');
       if (!driveItems.some(known => known.id === found.id)) driveItems.push(found);
     }
     if (replyTo) {
