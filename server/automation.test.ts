@@ -62,7 +62,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     const end = Date.now() + ms;
     while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
   };
-  return { store, call, bot, routine, runs, emit, submissions, approvals, until, automation };
+  return { store, call, bot, routine, runs, emit, submissions, approvals, until, automation, context };
 }
 
 test('offline errors are recognized and shown in plain language with the code kept', () => {
@@ -72,6 +72,9 @@ test('offline errors are recognized and shown in plain language with the code ke
   assert.equal(isOfflineError('Claude subscription OAuth is not connected.'), false);
   assert.equal(isOfflineError(null), false);
   assert.equal(isOfflineError('connect ECONNREFUSED 127.0.0.1:4321'), false, 'a local server refusing is not being offline');
+  assert.equal(isOfflineError('connect ECONNREFUSED ::1:4318'), false);
+  assert.equal(isOfflineError('connect ECONNREFUSED [::1]:80'), false);
+  assert.equal(isOfflineError('connect ECONNREFUSED 2001:db8::1:443'), true, 'only the loopback address is local');
   const shown = offlineNotice(SDK_OFFLINE);
   assert.match(shown, /^인터넷에 연결되지 않아.*\(EAI_AGAIN\)/);
   assert.equal(isOfflineError(shown), true, 'the plain text is still recognized as offline');
@@ -182,6 +185,52 @@ test('an event routine retried after going offline resends its incoming data as 
   await f.until(() => f.submissions.length === 2, 'retried');
   assert.match(f.submissions[1]!.text, /untrusted data[\s\S]*mention-xyz/);
   assert.equal(f.submissions[1]!.options?.untrustedInput, true);
+});
+
+test('an event run deferred while offline says its incoming event was not processed; a one-shot says to run it by hand', async t => {
+  const f = await fixture(t, { waitMs: 30, online: async () => false });
+  const unregister = f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] });
+  t.after(unregister);
+  const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: 'Mentions', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: 'c', event: 'notifications', source: '' } }] }).routines[0]!;
+  const active = { ...routine, enabled: true };
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
+  f.automation.api.deliverEvent(active, { key: 'k1', provider: 'github', type: 'notification.mention', sender: null, source: 'o/r', occurredAt: new Date().toISOString(), payload: { text: 'x' } }, 'record');
+  await f.until(() => f.runs(routine.id)[0]?.status === 'deferred', 'event deferred');
+  assert.match(f.runs(routine.id)[0]!.error!, /받은 이벤트는 처리하지 못했고/);
+
+  const once = await f.routine({ kind: 'once', at: new Date(Date.now() + 3_600_000).toISOString(), timezone: 'Asia/Seoul' });
+  await f.call('POST', `/api/routines/${once.id}/run`, {});
+  await f.until(() => f.runs(once.id)[0]!.status === 'deferred', 'once deferred');
+  assert.match(f.runs(once.id)[0]!.error!, /지금 실행으로 다시/);
+  assert.equal(f.submissions.length, 0);
+});
+
+test('pausing the routine or deleting the bot during the retry pause stops the retry cleanly', async t => {
+  const f = await fixture(t, { waitMs: 1000, firstDelayMs: 200, online: async () => true });
+  const failed = new Set<unknown>();
+  const onRejection = (reason: unknown) => { failed.add(reason); };
+  process.on('unhandledRejection', onRejection);
+  t.after(() => { process.off('unhandledRejection', onRejection); });
+  const offlineFail = (turnId: string) => f.emit(turnId, { type: 'status', status: 'failed', message: SDK_OFFLINE });
+
+  const manual = await f.routine();
+  await f.call('POST', `/api/routines/${manual.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'manual turn');
+  offlineFail('turn-1');
+  assert.equal(f.runs(manual.id)[0]!.status, 'waiting_network');
+  assert.equal((await f.call('PATCH', `/api/routines/${manual.id}`, { enabled: false })).status, 200);
+  await f.until(() => f.runs(manual.id)[0]!.status === 'cancelled', 'paused during the retry pause');
+
+  const other = await f.routine();
+  await f.call('POST', `/api/routines/${other.id}/run`, {});
+  await f.until(() => f.submissions.length === 2, 'second turn');
+  offlineFail('turn-2');
+  // Deleting the bot runs every feature's cleanup, which removes the run rows while the retry pause is pending.
+  for (const cleanup of f.context.beforeDeleteSession) await cleanup(f.bot.id);
+  assert.equal(f.runs(other.id).length, 0);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(f.submissions.length, 2, 'no retry after the pause or delete');
+  assert.deepEqual([...failed], [], 'no unhandled rejection');
 });
 
 test('a schedule missed during sleep runs once on wake, not once per missed occurrence', async t => {
