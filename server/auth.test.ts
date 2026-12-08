@@ -69,20 +69,32 @@ test('host output redaction follows SDK credential rotation without forgetting p
   assert.equal(redact(`${access} ${rotated} ${refresh}`), '[REDACTED] [REDACTED] [REDACTED]');
 });
 
-test('Codex fallback is read-only, snapshots private, disconnect durable and provider-running guarded', async t => {
+test('Codex ignores an existing CLI login, snapshots private, disconnect durable and provider-running guarded', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-auth-'));
-  const originalOverride = process.env.AGENT_DESK_CODEX_AUTH_FILE;
-  const host = path.join(root, 'host-auth.json');
-  process.env.AGENT_DESK_CODEX_AUTH_FILE = host;
+  const originalHome = process.env.HOME;
+  process.env.HOME = path.join(root, 'home');
   t.after(async () => {
-    if (originalOverride === undefined) delete process.env.AGENT_DESK_CODEX_AUTH_FILE;
-    else process.env.AGENT_DESK_CODEX_AUTH_FILE = originalOverride;
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
     await rm(root, { recursive: true, force: true });
   });
+  // A Codex CLI login already on the computer must not connect the app by itself.
+  const host = path.join(root, 'home', '.codex', 'auth.json');
+  await mkdir(path.dirname(host), { recursive: true });
   await writeFile(host, document, { mode: 0o600 });
   const data = path.join(root, 'app');
   const state = path.join(data, 'state');
   await mkdir(state, { recursive: true });
+  const fresh = new AuthManager(data, () => false, () => [], { instanceKey: data });
+  assert.equal((await fresh.status('codex')).configured, false);
+  assert.equal((await fresh.readiness()).find(item => item.id === 'codex')?.auth, 'missing');
+  await assert.rejects(fresh.resolve('codex'), AuthError);
+  assert.equal(fresh.codexAccess(), undefined);
+  await fresh.close();
+  // The login made through the app's own sign-in.
+  const owned = path.join(data, 'auth', 'codex', 'auth.json');
+  await mkdir(path.dirname(owned), { recursive: true, mode: 0o700 });
+  await writeFile(owned, document, { mode: 0o600 });
   // A container-created intermediate symlink must never turn disconnect into a
   // deletion outside that session's state directory.
   const external = path.join(root, 'external');
@@ -99,7 +111,7 @@ test('Codex fallback is read-only, snapshots private, disconnect durable and pro
   const credential = await manager.resolve('codex');
   assert.equal(credential.provider, 'codex');
   if (credential.provider !== 'codex') throw new Error('Expected Codex snapshot.');
-  assert.notEqual(credential.authFile, host);
+  assert.notEqual(credential.authFile, owned);
   assert.equal(await readFile(credential.authFile, 'utf8'), document);
   assert.equal((await stat(credential.authFile)).mode & 0o777, 0o600);
   assert.equal((await stat(path.dirname(credential.authFile))).mode & 0o777, 0o700);
@@ -110,7 +122,8 @@ test('Codex fallback is read-only, snapshots private, disconnect durable and pro
   await assert.rejects(manager.disconnect('codex'), (error: unknown) => error instanceof AuthError && error.status === 409);
   running = false;
   assert.equal((await manager.disconnect('codex')).configured, false);
-  assert.equal(await readFile(host, 'utf8'), document);
+  assert.equal(await readFile(host, 'utf8'), document, 'the CLI login is never touched');
+  await assert.rejects(readFile(owned), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(external, 'auth.json'), 'utf8'), document);
   await assert.rejects(readFile(orphaned), { code: 'ENOENT' });
   const reopened = new AuthManager(data, () => false, () => [], { instanceKey: data });
@@ -181,7 +194,7 @@ test('a sign-in reports each visible step once and settles when it connects, fai
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-auth-events-'));
   const bin = path.join(root, 'bin');
   const gate = path.join(root, 'approved');
-  const saved = { path: process.env.PATH, host: process.env.AGENT_DESK_CODEX_AUTH_FILE };
+  const saved = process.env.PATH;
   const restore = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
   await mkdir(bin);
   // Stands in for the official CLI: prints the sign-in page, waits for the browser approval, then stores the login.
@@ -194,12 +207,11 @@ printf '%s' '${document}' > "$CODEX_HOME/auth.json"
 `);
   await chmod(path.join(bin, 'codex'), 0o755);
   process.env.PATH = `${bin}:/usr/bin:/bin`;
-  process.env.AGENT_DESK_CODEX_AUTH_FILE = 'none';
   const events: string[] = [];
   const manager = new AuthManager(path.join(root, 'app'), () => false, () => [], { instanceKey: root, onChange: (provider, change) => { events.push(`${provider}:${change}`); } });
   t.after(async () => {
     await manager.close();
-    restore('PATH', saved.path); restore('AGENT_DESK_CODEX_AUTH_FILE', saved.host);
+    restore('PATH', saved);
     await rm(root, { recursive: true, force: true });
   });
   const until = async (done: () => Promise<boolean> | boolean) => {
