@@ -123,12 +123,10 @@ Windows는 이 PC에서 패키징한 앱만 앱 안에서 업데이트할 수 �
 desktop/   Electron 앱: 창, 바탕화면 패널, 알림, 단축키, 업데이트, 로컬 서버 수명주기
 web/       React UI: 채팅, 플러그인·설정 패널, 승인 카드
 server/    로컬 서버(127.0.0.1:4318): SQLite, 실행 대기열, 승인·도구 브로커,
-           MCP 연결, 두레이·메일·Google, 루틴, 서류함
+           MCP 연결, 두레이·Gmail, 루틴, 서류함
 runner/    봇 실행 이미지: Claude Agent SDK·Codex SDK 스트림 어댑터, 턴 전용 MCP 브리지
 computer/  봇 브라우저 이미지(Chromium)와 인증 CDP 중계
-native/    macOS 앱 제어 helper(Swift)
 shared/    서버·실행기·UI가 함께 쓰는 타입과 계약
-templates/ 기본 봇 템플릿
 ```
 
 앱은 로컬 서버를 띄우고 UI가 그 서버에 붙습니다. 봇의 한 턴은 `runner` 컨테이너에서 SDK로 실행됩니다. 도구 호출은 서버의 브로커를 거쳐 승인 규칙을 적용한 뒤 실행됩니다. 자세한 설계와 검증 범위는 [TECHNICAL.md](TECHNICAL.md)에 있습니다.

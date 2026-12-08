@@ -1,13 +1,13 @@
 import type { CSSProperties } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import {
-  AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AtSign, BarChart3, Bell, Bold, Book, BookOpen, Bot, Brain, Braces, Bug, Building2, Cable, Calendar, CalendarClock,
+  AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AtSign, BarChart3, Bell, Bold, Book, BookOpen, Bot, Brain, Braces, Bug, Cable, Calendar, CalendarClock,
   Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, Circle, CircleAlert, CircleCheck, CircleHelp, CircleX, Clock, CloudDownload,
   CloudUpload, Code, Command, Compass, Copy, CornerUpLeft, CreditCard, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, Files, Filter, FlaskConical, Folder,
   GitBranch, Globe, Hourglass, Image, Inbox, Info, Italic, Key, Keyboard, Laptop, Layers, LayoutGrid, Library, Link, List, ListOrdered, LoaderCircle, Lock, LockOpen,
-  Mail, MessageSquare, MessagesSquare, Mic, Minus, Monitor, Moon, PanelLeft, PanelRight, Palette, Paperclip, Pencil, Pin, PinOff, Play, Plug, Plus, Puzzle, Quote,
-  RefreshCw, RotateCcw, Search, Send, Settings, Share, Shield, ShieldCheck, Slash, SmilePlus, Smile, Sparkle, Sparkles, Square, SquarePen, Star, Store, Sun, Table,
-  Terminal, Trash2, TriangleAlert, Upload, User, UserPlus, Users, Vault, Volume2, WandSparkles, Wrench, X, Zap, Save, Pause, ArrowLeftRight, Unplug,
+  Mail, MessageSquare, MessagesSquare, Minus, Monitor, Moon, PanelLeft, PanelRight, Palette, Paperclip, Pencil, Pin, PinOff, Play, Plug, Plus, Puzzle, Quote,
+  RefreshCw, RotateCcw, Search, Send, Settings, Share, Shield, ShieldCheck, Slash, SmilePlus, Sparkle, Sparkles, Square, SquarePen, Star, Sun, Table,
+  Terminal, Trash2, TriangleAlert, Upload, User, UserPlus, Users, WandSparkles, Wrench, X, Zap, Save, Pause, ArrowLeftRight, Unplug,
 } from 'lucide-react';
 
 /** App icon names, each drawn with a Lucide icon (ISC license, bundled). */
@@ -100,11 +100,9 @@ const icons = {
   'lock': Lock,
   'magic-wand': WandSparkles,
   'mail': Mail,
-  'mic': Mic,
   'minus': Minus,
   'moon': Moon,
   'more': Ellipsis,
-  'organization': Building2,
   'palette': Palette,
   'paperclip': Paperclip,
   'pencil': Pencil,
@@ -133,15 +131,12 @@ const icons = {
   'shield-check': ShieldCheck,
   'skills': WandSparkles,
   'slash': Slash,
-  'smiley-happy': Smile,
   'smiley-plus': SmilePlus,
   'sparkle': Sparkle,
   'sparkles': Sparkles,
-  'speaker-waves': Volume2,
   'squares': LayoutGrid,
   'star': Star,
   'stop': Square,
-  'storefront': Store,
   'sun': Sun,
   'sync': RefreshCw,
   'table': Table,
@@ -154,7 +149,6 @@ const icons = {
   'trash': Trash2,
   'unlock': LockOpen,
   'upload': Upload,
-  'vault': Vault,
   'vm': Monitor,
   'wand': WandSparkles,
   'warning': TriangleAlert,

@@ -34,7 +34,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     async set(id, value) { values.set(id, value); },
     async delete(id) { values.delete(id); },
   };
-  const sources: Record<string, SubmitOptions['source']> = { 'turn-user': 'user', 'turn-routine': 'routine', 'turn-mail': 'mail', 'turn-voice': 'voice', 'turn-handoff': 'handoff' };
+  const sources: Record<string, SubmitOptions['source']> = { 'turn-user': 'user', 'turn-routine': 'routine', 'turn-mail': 'mail', 'turn-handoff': 'handoff' };
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: turnId => Object.hasOwn(sources, turnId) ? { source: sources[turnId] } : undefined,
@@ -177,7 +177,7 @@ test('automated turns cannot add or change connectors that run on this Mac; the 
   const f = await fixture(t);
   const secretId = await f.saveSecret('Fixture token', SECRET);
   const host = { name: 'Everything', transport: 'host', command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'], secretEnv: { EVERYTHING_TOKEN: secretId } };
-  for (const turn of ['turn-routine', 'turn-mail', 'turn-voice', 'turn-handoff', 'turn-unknown']) {
+  for (const turn of ['turn-routine', 'turn-mail', 'turn-handoff', 'turn-unknown']) {
     await assert.rejects(f.prepare('connectors_add', host, turn), /자동 실행/);
     await assert.rejects(f.call('connectors_add', host, turn), /자동 실행/);
     await assert.rejects(f.prepare('connectors_add', { name: 'Local', transport: 'http', url: 'http://127.0.0.1:7777/mcp' }, turn), /자동 실행/);

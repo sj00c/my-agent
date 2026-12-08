@@ -2,6 +2,7 @@ import { openActivity } from './activity';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { Icon } from './Icon';
+import { THIS_COMPUTER, isWindows } from './platform';
 import type { ComputerInputEvent, ComputerStatus, WebAuthnStatus } from '../../shared/computer';
 import './computer-panel.css';
 
@@ -40,14 +41,14 @@ export function ComputerPanel({ sessionId }: Props) {
   const lastDown = useRef({ at: 0, x: 0, y: 0, count: 0 });
   const lastMove = useRef(0);
   const api = useCallback(async <T,>(endpoint: string, body?: unknown): Promise<T> => {
-    if (!sessionId) throw new Error('먼저 대화를 선택하세요.');
+    if (!sessionId) throw new Error('대화를 먼저 선택');
     const response = await fetch(`/api/computer/${encodeURIComponent(sessionId)}/${endpoint}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json', 'x-computer-csrf': status?.csrfToken ?? '', 'x-computer-owner': owner },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '브라우저 요청에 실패했습니다.');
+    if (!response.ok) throw new Error(result.error || '브라우저 요청 실패');
     return result as T;
   }, [sessionId, status?.csrfToken, owner]);
   const apiRef = useRef(api);
@@ -164,7 +165,7 @@ export function ComputerPanel({ sessionId }: Props) {
   }, [flush]);
   const takeover = () => run(async () => {
     const reclaim = !!status?.humanOwned && !status.ownerMatches;
-    if (reclaim && !window.confirm('다른 화면의 직접 제어권을 회수할까요? 기존 화면의 입력은 차단됩니다.')) return;
+    if (reclaim && !window.confirm('다른 화면의 직접 제어권을 회수합니까?\n기존 화면의 입력은 차단됨')) return;
     const result = await api<{ ownerToken: string }>('takeover', { reclaim });
     sessionStorage.setItem(`computer-owner:${sessionId}`, result.ownerToken); setOwner(result.ownerToken);
   });
@@ -233,10 +234,10 @@ export function ComputerPanel({ sessionId }: Props) {
     await loadKeyStatus();
   });
 
-  if (!sessionId) return <div className="computer-empty"><Icon name="display" size={28} /><p>대화를 선택하면 전용 브라우저를 열 수 있습니다.</p></div>;
+  if (!sessionId) return <div className="computer-empty"><Icon name="display" size={28} /><p>대화를 선택하면 전용 브라우저 사용 가능</p></div>;
   return <section className="computer-panel" aria-label="로컬 브라우저 컴퓨터">
     <header className="computer-heading"><Icon name="display" size={18} /><h2>컴퓨터</h2><span>{status?.running ? liveState === 'live' ? `실시간 · 최대 ${status.live.maxFps}fps` : '브라우저 실행 중' : '중지됨'}</span></header>
-    <p className="computer-hint">이 대화 전용 Chromium · 로컬 Docker · 로그인·쿠키와 열린 탭은 재시작 후에도 유지됩니다. 화면은 실시간으로 전송되며 이 기기 밖으로 나가지 않습니다.</p>
+    <p className="computer-hint">이 대화 전용 브라우저 · 로그인·쿠키·열린 탭은 재시작 후에도 유지 · 화면은 이 기기 밖으로 나가지 않음</p>
     {(error || status?.error) && <div className="computer-error" role="alert"><Icon name="warning" size={16} /><span>{error || status?.error}</span></div>}
     {notice && <p role="status" className="computer-hint">{notice}</p>}
     <div className="computer-toolbar">
@@ -246,7 +247,7 @@ export function ComputerPanel({ sessionId }: Props) {
       {mine ? <button disabled={pending} onClick={() => void run(async () => { releaseKeys(); await api('release', {}); sessionStorage.removeItem(`computer-owner:${sessionId}`); setOwner(''); setInput(''); })}><Icon name="person" size={14} />봇에게 돌려주기</button>
         : <button disabled={pending || !status} onClick={takeover}><Icon name="person" size={14} />{status?.humanOwned ? '제어권 회수' : '직접 제어'}</button>}
     </div>
-    <p className="computer-ownership" role="status">{mine ? '직접 제어 중 — 화면을 클릭하고 바로 입력하세요(드래그·휠·단축키·한글 입력·붙여넣기). 봇의 입력·화면 읽기는 잠겨 있습니다.' : status?.humanOwned ? '다른 화면에서 직접 제어 중 — 이 화면과 봇의 접근이 잠겨 있습니다.' : '보기 전용 · 봇 제어 모드 — 직접 조작하려면 직접 제어를 선택하세요.'}</p>
+    <p className="computer-ownership" role="status">{mine ? '직접 제어 중 · 화면 클릭 후 바로 입력 가능 · 봇의 입력·화면 읽기는 잠김' : status?.humanOwned ? '다른 화면에서 직접 제어 중 · 이 화면과 봇의 접근은 잠김' : '보기 전용 (봇 제어 중) · 직접 조작: [직접 제어] 선택'}</p>
     <div className="computer-tabs" aria-label="브라우저 탭">{status?.tabs.map(tab => <div key={tab.id} className={status.activeTabId === tab.id ? 'selected' : ''}>
       <button disabled={!canInput} title={tab.url} onClick={() => void send({ action: 'tab', operation: 'select', tabId: tab.id })}>{tab.title || '새 탭'}</button>
       <button disabled={!canInput} aria-label={`${tab.title || '탭'} 닫기`} onClick={() => void send({ action: 'tab', operation: 'close', tabId: tab.id })}><Icon name="close" size={12} /></button>
@@ -257,7 +258,7 @@ export function ComputerPanel({ sessionId }: Props) {
     </form>
     <div ref={screenRef} className={`computer-screen ${live ? 'interactive' : ''}`} role="group" aria-label="원격 브라우저 실시간 화면. 직접 제어 중에는 클릭 후 키보드로 입력합니다."
       onPointerDown={event => pointer(event, 'down')} onPointerUp={event => pointer(event, 'up')} onPointerMove={event => pointer(event, 'move')} onContextMenu={event => { if (live) event.preventDefault(); }}>
-      {frame ? <img ref={imageRef} src={frame} draggable={false} alt="현재 브라우저 화면" /> : <div className="computer-empty"><Icon name="display" size={32} /><p>{status?.humanOwned && !mine ? '직접 제어 중인 비공개 화면' : status?.running ? liveState === 'connecting' ? '실시간 화면에 연결하는 중입니다.' : '화면을 가져오는 중입니다.' : '컴퓨터를 시작하면 실제 브라우저 화면이 표시됩니다.'}</p></div>}
+      {frame ? <img ref={imageRef} src={frame} draggable={false} alt="현재 브라우저 화면" /> : <div className="computer-empty"><Icon name="display" size={32} /><p>{status?.humanOwned && !mine ? '직접 제어 중인 비공개 화면' : status?.running ? liveState === 'connecting' ? '실시간 화면 연결 중…' : '화면을 가져오는 중…' : '[시작]을 누르면 브라우저 화면 표시'}</p></div>}
       {live && <textarea ref={keyboardRef} className="computer-keyboard" aria-label="원격 브라우저 키보드 입력" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || pasteShortcut(event)) return;
@@ -292,12 +293,12 @@ export function ComputerPanel({ sessionId }: Props) {
       <label>입력 대상 CSS 선택자 (선택 사항)<input value={selector} onChange={event => setSelector(event.target.value)} placeholder="비워 두면 클릭한 입력란" disabled={!canInput} /></label>
       <label>보안 텍스트 입력<input type={showInput ? 'text' : 'password'} value={input} onChange={event => setInput(event.target.value)} autoComplete="off" spellCheck={false} disabled={!canInput} placeholder="비밀번호·인증 코드·일반 텍스트" /></label>
       <div className="computer-toolbar"><label className="computer-checkbox"><input type="checkbox" checked={showInput} onChange={event => setShowInput(event.target.checked)} />입력 표시</label><button disabled={!canInput || !input}>브라우저에 입력</button></div>
-      <small>화면에서 직접 입력하거나 붙여넣은 내용과 이 입력란의 내용은 모델이나 가르치기 기록으로 전송하지 않습니다. 완료 후 봇에게 제어를 돌려주면 현재 웹페이지 내용은 봇이 볼 수 있습니다.</small>
+      <small>직접 입력·붙여넣기·이 입력란의 내용은 모델과 가르치기 기록에 전달되지 않음<br />※ 제어를 봇에게 돌려주면 봇이 현재 웹페이지 내용을 볼 수 있음</small>
     </form>
-    <section className="computer-teaching"><h3>동작 가르치기</h3><p>주소 이동·클릭·키·스크롤을 기록합니다. 모든 입력 텍스트는 비밀 보호를 위해 가리며, 드래그는 기록하지 않습니다. 저장된 기록은 자동화의 스킬 편집기에서 검토해 사용하세요.</p><button disabled={!canInput} onClick={() => void run(() => api('recording', { action: recording ? 'stop' : 'start' }))}>{recording ? <Icon name="debug-stop" size={14} /> : <Icon name="play" size={14} />}{recording ? '기록 중지 및 저장' : '기록 시작'}</button>{status?.recording && <span>{status.recording.steps.length}단계 · {recording ? '기록 중' : '저장됨'}</span>}</section>
-    <details className="computer-files"><summary>명시적 파일 전송</summary><p>브라우저 다운로드는 전용 /workspace 볼륨에 저장됩니다. 대화 작업 파일과 자동으로 공유되지 않습니다. 전송은 파일별로 실행하며 기존 파일을 덮어쓰지 않습니다.</p>
+    <section className="computer-teaching"><h3>동작 가르치기</h3><p>기록 대상: 주소 이동·클릭·키·스크롤 (입력 텍스트는 가림, 드래그는 제외)<br />저장된 기록은 자동화의 스킬 편집기에서 검토 후 사용</p><button disabled={!canInput} onClick={() => void run(() => api('recording', { action: recording ? 'stop' : 'start' }))}>{recording ? <Icon name="debug-stop" size={14} /> : <Icon name="play" size={14} />}{recording ? '기록 중지 및 저장' : '기록 시작'}</button>{status?.recording && <span>{status.recording.steps.length}단계 · {recording ? '기록 중' : '저장됨'}</span>}</section>
+    <details className="computer-files"><summary>명시적 파일 전송</summary><p>브라우저 다운로드는 대화 작업 파일과 자동 공유되지 않음<br />파일별로 직접 전송 (기존 파일은 덮어쓰지 않음)</p>
       <button disabled={!canInput} onClick={() => void run(loadFiles)}>브라우저 파일 새로고침</button>
-      <ul>{files.map(file => <li key={file.name}><span>{file.name} ({Math.ceil(file.size / 1024)} KB)</span><button disabled={!canInput} onClick={() => void run(async () => { await api('files', { direction: 'export', name: file.name }); setNotice('대화 작업 파일로 복사했습니다.'); })}>대화로 복사</button><button disabled={!canInput} onClick={() => { setFileName(file.name); }}>선택</button></li>)}</ul>
+      <ul>{files.map(file => <li key={file.name}><span>{file.name} ({Math.ceil(file.size / 1024)} KB)</span><button disabled={!canInput} onClick={() => void run(async () => { await api('files', { direction: 'export', name: file.name }); setNotice('대화 작업 파일로 복사됨'); })}>대화로 복사</button><button disabled={!canInput} onClick={() => { setFileName(file.name); }}>선택</button></li>)}</ul>
       <label>대화 작업 파일 경로<input value={sourcePath} onChange={event => setSourcePath(event.target.value)} placeholder="report.pdf" /></label>
       <label>브라우저 파일명<input value={fileName} onChange={event => setFileName(event.target.value)} placeholder="report.pdf" /></label>
       <button disabled={!canInput || !sourcePath || !fileName} onClick={() => void run(async () => { await api('files', { direction: 'import', path: sourcePath, name: fileName }); await loadFiles(); })}>대화 파일을 브라우저로 복사</button>
@@ -305,15 +306,15 @@ export function ComputerPanel({ sessionId }: Props) {
       <button disabled={!canInput || !fileName || !fileSelector} onClick={() => void run(() => api('files', { direction: 'attach', name: fileName, selector: fileSelector }))}>선택한 브라우저 파일을 웹페이지에 첨부</button>
     </details>
     <details className="computer-keys"><summary><Icon name="key" size={13} /> 보안 키(WebAuthn) 전달</summary>
-      <p>컴퓨터 브라우저의 웹사이트가 보안 키 로그인·등록을 요청하면 My-bot에 출처와 RP ID가 표시된 확인 카드가 뜹니다. 승인하면 이 Mac에 연결된 USB/NFC FIDO2 보안 키(예: YubiKey)를 터치해 응답합니다. PIN은 보안 키에만 전달되고 모델·기록·로그에 남지 않습니다.</p>
-      <p><strong>지원하지 않음:</strong> iCloud 키체인·Touch ID 같은 플랫폼 패스키, 휴대폰(하이브리드) 패스키, 생체 인식 전용 사용자 확인, iframe 안의 요청.</p>
+      <p>웹사이트의 보안 키 로그인·등록 요청 → My-bot에 확인 카드 표시<br />승인 → {THIS_COMPUTER}에 연결된 보안 키(USB/NFC, 예: YubiKey) 터치<br />PIN은 보안 키에만 전달 (모델·기록·로그에 남지 않음)</p>
+      <p><strong>미지원:</strong> 플랫폼 패스키(iCloud 키체인·Touch ID 등)·휴대폰 패스키·생체 인식 전용 확인·iframe 안의 요청</p>
       <p>상태: {keyStatus ? `${keyStatus.enabled ? '켜짐' : '꺼짐(기본값)'} · 도구 ${keyStatus.toolsReady ? '설치됨' : '미설치'}${keyStatus.setup.state === 'installing' ? ' · 설치 중…' : keyStatus.setup.state === 'failed' ? ` · 설치 실패: ${keyStatus.setup.error ?? ''}` : ''}` : '확인 중'}</p>
       {keyStatus && !keyStatus.toolsReady && (keyStatus.setup.state === 'installing'
         ? <button disabled={pending} onClick={() => void setupKeys(true)}>설치 취소</button>
-        : <button disabled={pending || !keyStatus.canInstall} onClick={() => { if (window.confirm('Homebrew로 libfido2(fido2-token·fido2-assert·fido2-cred)를 설치합니다. 계속할까요?')) void setupKeys(); }}>Homebrew로 libfido2 설치</button>)}
-      {keyStatus && !keyStatus.toolsReady && !keyStatus.canInstall && <p>Homebrew가 없습니다. libfido2를 직접 설치한 뒤(/opt/homebrew/bin 또는 /usr/local/bin) 다시 여세요.</p>}
+        : <button disabled={pending || !keyStatus.canInstall} onClick={() => { if (window.confirm('Homebrew로 보안 키 도구(libfido2)를 설치합니다. 계속합니까?')) void setupKeys(); }}>Homebrew로 libfido2 설치</button>)}
+      {keyStatus && !keyStatus.toolsReady && !keyStatus.canInstall && <p>{isWindows ? '자동 설치 미지원 · libfido2 직접 설치 후 다시 열기' : 'Homebrew 없음 · libfido2 직접 설치 후 다시 열기'}</p>}
       {keyStatus?.toolsReady && <label className="computer-checkbox"><input type="checkbox" checked={keyStatus.enabled} disabled={pending} onChange={event => void toggleKeys(event.target.checked)} />보안 키 전달 사용 (모든 대화의 컴퓨터 브라우저)</label>}
     </details>
-    <details className="computer-maintenance"><summary>런타임 관리</summary><p>이미지: <code>{status?.image || 'agent-desk-computer:local'}</code></p><p>호스트에서 <code>docker build -f computer/Dockerfile -t agent-desk-computer:local .</code> 실행 후 업데이트를 적용하세요. 재시작·복구·업데이트는 로그인 프로필과 열린 탭을 보존합니다.</p><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(() => api('update', {}))}>빌드한 이미지로 업데이트</button><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(async () => { const confirmation = window.prompt('모든 브라우저 로그인·쿠키·기록과 저장된 탭을 삭제합니다. 대화/작업 파일은 유지됩니다. RESET BROWSER PROFILE을 입력하세요.'); if (confirmation === null) return; await api('reset', { confirmation }); })}>로그인 프로필 초기화…</button></details>
+    <details className="computer-maintenance"><summary>런타임 관리</summary><p>이미지: <code>{status?.image || 'agent-desk-computer:local'}</code></p><p>새 이미지를 빌드한 뒤 [빌드한 이미지로 업데이트]<br />재시작·복구·업데이트 시 로그인 프로필·열린 탭 유지</p><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(() => api('update', {}))}>빌드한 이미지로 업데이트</button><button disabled={pending || !status || (status.humanOwned && !mine)} onClick={() => void run(async () => { const confirmation = window.prompt('삭제: 브라우저 로그인·쿠키·기록·저장된 탭\n유지: 대화·작업 파일\n계속하려면 RESET BROWSER PROFILE 입력'); if (confirmation === null) return; await api('reset', { confirmation }); })}>로그인 프로필 초기화…</button></details>
   </section>;
 }

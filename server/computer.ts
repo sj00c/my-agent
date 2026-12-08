@@ -13,13 +13,10 @@ import type { FeatureContext, FeatureService } from './feature-context.js';
 import { taskRegistry } from './tasks.js';
 import { mountValue } from './tool-bridge.js';
 import { readWorkspaceFile, uploadFile } from './files.js';
-import { fillInPage, fillableFrames, normalizeFillOrigin, secretsInPage, validateFillFields } from './computer-fill.js';
-import type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
+import { secretsInPage } from './computer-fill.js';
 import { bridgeSource, installWebAuthn } from './webauthn.js';
 import type { WebAuthnOutcome, WebAuthnService } from './webauthn.js';
 import type { BrowserRecording, BrowserRecordingStep, ComputerStatus } from '../shared/computer.js';
-
-export type { SecureFillKind, SecureFillRequest, SecureFillResult } from './computer-fill.js';
 
 const exec = promisify(execFile);
 export const computerImage = process.env.AGENT_DESK_COMPUTER_IMAGE || 'agent-desk-computer:local';
@@ -78,19 +75,6 @@ interface State {
   press: { x: number; y: number; selector?: string } | null;
   /** Last agent/human use; idle browsers are put to sleep after IDLE_SLEEP_MS. */
   lastUsed: number;
-}
-
-/** Secret-safe fill entry points, one per installed computer service. */
-const fillers = new WeakMap<FeatureContext, (sessionId: string, request: SecureFillRequest) => Promise<SecureFillResult>>();
-/**
- * Fills detected fields in the session browser's active tab only when its top-level origin equals `request.origin`.
- * Only frames with that same origin are filled (cross-origin payment iframes are reported as missing).
- * Values are never returned, recorded, logged, or exposed to the model; the caller must obtain user approval first.
- */
-export async function fillSecureFields(context: FeatureContext, sessionId: string, request: SecureFillRequest): Promise<SecureFillResult> {
-  const fill = fillers.get(context);
-  if (!fill) throw new FeatureError(503, '컴퓨터 서비스가 실행 중이 아닙니다.');
-  return fill(sessionId, request);
 }
 
 type PageWork = <T>(sessionId: string, signal: AbortSignal, work: (page: Page) => Promise<T>, options?: { url?: string }) => Promise<T>;
@@ -681,26 +665,6 @@ export function installComputer(context: FeatureContext): FeatureService {
     }); context.changed('files', s.id); res.json({ transferred: true });
   }));
 
-  fillers.set(context, async (sessionId, request) => {
-    const s = state(sessionId);
-    const origin = normalizeFillOrigin(request.origin);
-    const fields = validateFillFields(request.fields);
-    return serial(s, async () => {
-      if (request.signal?.aborted) throw new FeatureError(409, '자동 입력이 취소되었습니다.');
-      if (!s.browser?.connected) throw new FeatureError(409, '컴퓨터 브라우저가 실행 중이 아닙니다.');
-      const page = currentPage(s);
-      const frames = fillableFrames(origin, page.url(), page.frames().map(frame => ({ frame, url: frame.url() })));
-      const filled = new Set<SecureFillKind>();
-      for (const { frame } of frames) {
-        const remaining = fields.filter(field => !filled.has(field.kind));
-        if (!remaining.length || request.signal?.aborted) break;
-        const kinds = await frame.evaluate(fillInPage, origin, remaining).catch(() => [] as SecureFillKind[]);
-        for (const kind of kinds) if (remaining.some(field => field.kind === kind)) filled.add(kind);
-      }
-      try { for (let index = 0; index < filled.size; index++) record(s, { action: 'type', redacted: true }); } catch { /* Recording limit reached; the fill itself already happened. */ }
-      return { filled: [...filled], missing: fields.filter(field => !filled.has(field.kind)).map(field => field.kind) };
-    });
-  });
   pageRunners.set(context, (sessionId, signal, work, options) => {
     const s = state(sessionId);
     return serial(s, async () => {
@@ -714,8 +678,7 @@ export function installComputer(context: FeatureContext): FeatureService {
     });
   });
 
-  // browser_* = this bot's own isolated Docker browser. Names must stay distinct from the macOS app computer_* tools
-  // (native-apps.ts); a shared name silently replaced one set with the other.
+  // browser_* = this bot's own isolated Docker browser.
   const tools = [
     { name: 'browser_navigate', description: 'Navigate this bot\'s own isolated browser (bot computer) to an HTTP(S) URL. Human takeover blocks access.', risk: 'external' as const, properties: { url: { type: 'string' } }, required: ['url'], action: 'navigate' },
     { name: 'browser_click', description: 'Click a CSS selector or viewport coordinates in this bot\'s own browser.', risk: 'external' as const, properties: { selector: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' } }, required: [], action: 'click' },
@@ -724,7 +687,7 @@ export function installComputer(context: FeatureContext): FeatureService {
     { name: 'browser_scroll', description: 'Scroll this bot\'s own browser viewport.', risk: 'read' as const, properties: { deltaY: { type: 'number' }, deltaX: { type: 'number' } }, required: ['deltaY'], action: 'scroll' },
     { name: 'browser_tabs', description: 'List, create, select, or close tabs of this bot\'s own browser.', risk: 'write' as const, properties: { operation: { type: 'string', enum: ['list', 'new', 'select', 'close'] }, tabId: { type: 'string' } }, required: ['operation'], action: 'tab' },
     { name: 'browser_read', description: 'Read visible page text and link/button selectors in this bot\'s own browser, excluding form values. Unavailable during human takeover.', risk: 'read' as const, properties: {}, required: [], action: 'read' },
-    { name: 'browser_screenshot', description: 'Capture this bot\'s own browser viewport; the user sees it in the chat. Unavailable during human takeover or while autofilled card/password/one-time-code fields still hold values.', risk: 'read' as const, properties: {}, required: [], action: 'screenshot' },
+    { name: 'browser_screenshot', description: 'Capture this bot\'s own browser viewport; the user sees it in the chat. Unavailable during human takeover or while autofilled password/one-time-code fields still hold values.', risk: 'read' as const, properties: {}, required: [], action: 'screenshot' },
   ];
   for (const definition of tools) if (context.tools.has(definition.name)) throw new Error(`Duplicate tool ${definition.name}`); else context.tools.set(definition.name, {
     name: definition.name, description: definition.description, risk: definition.risk,
@@ -736,7 +699,7 @@ export function installComputer(context: FeatureContext): FeatureService {
         guard(); await launch(s); guard();
         const page = currentPage(s, input.tabId);
         if (definition.action === 'screenshot') {
-          for (const frame of page.frames()) if (await frame.evaluate(secretsInPage).catch(() => false)) throw new FeatureError(423, '카드·비밀번호·인증 코드가 자동 입력된 화면은 모델이 캡처할 수 없습니다. 제출하거나 값을 지운 뒤 다시 시도하세요.');
+          for (const frame of page.frames()) if (await frame.evaluate(secretsInPage).catch(() => false)) throw new FeatureError(423, '비밀번호·인증 코드가 자동 입력된 화면은 모델이 캡처할 수 없습니다. 제출하거나 값을 지운 뒤 다시 시도하세요.');
           const bytes = await page.screenshot({ type: 'png' }); guard();
           return { content: [{ type: 'image' as const, data: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' }] };
         }
@@ -787,7 +750,7 @@ export function installComputer(context: FeatureContext): FeatureService {
   idleTimer.unref();
   return { close: async () => {
     clearInterval(idleTimer);
-    closed = true; context.beforeDeleteSession.delete(removeSession); fillers.delete(context); pageRunners.delete(context);
+    closed = true; context.beforeDeleteSession.delete(removeSession); pageRunners.delete(context);
     for (const definition of tools) context.tools.delete(definition.name);
     for (const s of states.values()) { for (const viewer of [...s.viewers]) endViewer(s, viewer, 'closed'); clearTimeout(s.stateTimer ?? undefined); }
     await webauthn.close();

@@ -63,7 +63,7 @@ export interface ReviewResult {
 }
 export interface SubmitOptions {
   /** 'mail' is an untrusted external message: treated like an autonomous source, never as the user. */
-  source?: 'user' | 'routine' | 'handoff' | 'voice' | 'group' | 'mail';
+  source?: 'user' | 'routine' | 'handoff' | 'group' | 'mail';
   replyTo?: number;
   sourceSessionId?: string;
   groupId?: string;

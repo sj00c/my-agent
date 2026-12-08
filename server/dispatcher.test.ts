@@ -96,7 +96,7 @@ test('scoped queued cancellation preserves the active turn and subsequent queued
   const f = await fixture(t); const id = f.create();
   const first = await f.dispatcher.submit(id, 'First task');
   const active = await f.next();
-  const cancelled = await f.dispatcher.submit(id, 'Cancel only this queued voice utterance', { source: 'voice' });
+  const cancelled = await f.dispatcher.submit(id, 'Cancel only this queued voice utterance', { source: 'handoff' });
   const last = await f.dispatcher.submit(id, 'Preserve this queued instruction');
   assert.equal(await f.dispatcher.cancelTurn(id, cancelled.turnId), true);
   assert.equal(active.signal.aborted, false);
@@ -110,7 +110,7 @@ test('scoped queued cancellation preserves the active turn and subsequent queued
 
 test('active cancellation is bound to both session and turn and does not cancel its queue', { timeout: 5000 }, async t => {
   const f = await fixture(t); const a = f.create(), b = f.create();
-  const first = await f.dispatcher.submit(a, 'Active voice response', { source: 'voice' });
+  const first = await f.dispatcher.submit(a, 'Active voice response', { source: 'handoff' });
   const active = await f.next();
   const queued = await f.dispatcher.submit(a, 'Unrelated queued message');
   assert.equal(await f.dispatcher.cancelTurn(b, first.turnId), false);

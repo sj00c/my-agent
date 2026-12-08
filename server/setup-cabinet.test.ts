@@ -17,14 +17,14 @@ test('an unwritable 서류함 shows its folder and the macOS permission path', a
   const [item] = await evaluate('darwin', false);
   assert.equal(item.state, 'action');
   assert.match(item.detail, /\/Users\/kim\/Documents\/My-bot/);
-  assert.match(item.detail, /시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더에서 My-bot의 문서 접근을 허용하세요/);
+  assert.match(item.detail, /시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더 → My-bot의 문서 접근 허용/);
 });
 
 test('Windows points at the Documents folder and OneDrive; an unchecked cabinet is not reported ok', async () => {
   const [item] = await evaluate('win32', undefined);
   assert.equal(item.state, 'action');
   assert.match(item.detail, /OneDrive/);
-  assert.match(item.detail, /아직 확인하지 못했습니다/);
+  assert.match(item.detail, /아직 확인 전/);
 });
 
 test('without a cabinet getter the checklist has no 서류함 item', async () => {

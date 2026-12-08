@@ -1,4 +1,4 @@
-/* Connections, plugin packages, mail, secrets, cards and 1Password share this Grok card language (see grok-panels.css). */
+/* Connections and secrets share the card language of grok-panels.css. */
 .connections-panel { display: grid; gap: 12px; min-width: 0; color: var(--sand-text-primary); }
 .connections-panel > header h2 { margin: 0 0 4px; }
 .connections-panel form { display: grid; gap: 14px; margin-top: 4px; }
@@ -65,9 +65,7 @@
 .connect-choice strong { display: flex; align-items: center; gap: 6px; font-size: 14px; }
 .connect-choice strong .gk-badge { height: 18px; font-size: 10px; }
 .connect-choice small { color: var(--sand-text-tertiary); font-size: 12px; line-height: 17px; }
-.connect-advanced { display: grid; gap: 8px; }
-.connect-advanced > summary { color: var(--sand-text-secondary); font-weight: var(--sand-font-weight-regular); }
-.connect-advanced[open] > summary { margin-bottom: 8px; }
+
 .connections-panel form.connect-body { gap: 12px; margin: 0; }
 .connect-steps { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; counter-reset: connect-step; }
 .connect-steps > li { position: relative; display: grid; gap: 8px; padding-left: 34px; counter-increment: connect-step; }
@@ -81,7 +79,7 @@
 .connections-panel .connect-token-field input { width: 100%; padding-right: 44px; font-family: var(--sand-font-mono); }
 .connect-token-field .gk-icon-button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
 .connect-hint { color: var(--sand-warning-text); font-size: 12px; line-height: 17px; }
-.connect-callback-label { font-size: 12px; color: var(--sand-text-secondary); }
+
 .connector-copy { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 6px 6px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); border: 1px solid var(--sand-border-tertiary); }
 .connector-copy code { flex: 1; min-width: 0; padding: 0; background: transparent; font-size: 12px; overflow-wrap: anywhere; }
 .connector-copy button { flex: none; gap: 4px; min-height: 28px; }

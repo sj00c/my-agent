@@ -3,7 +3,8 @@ import { blockingItems, fixAllSteps, setupStage, type SetupStage } from '../../s
 import type { Provider } from '../../shared/types';
 import { Icon, type IconName } from './Icon';
 import { ProviderIcon } from './Icons';
-import { FixAll, useSetupStatus } from './SetupPanel';
+import { FixAll, lines, useSetupStatus } from './SetupPanel';
+import { THIS_COMPUTER } from './platform';
 import type { Translate } from './shell-locale';
 
 /** `server`: the app server did not answer. `bot-login`: the PC and one account are ready, but not the selected bot's. `done`: setup just finished. */
@@ -113,23 +114,23 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
   const details = () => { setOpen(false); onDetails(); };
 
   const title = view === 'server' ? t('서버 상태를 확인하지 못했습니다', 'Could not check the server')
-    : view === 'working' ? t('이 PC를 준비하고 있습니다', 'Setting up this PC')
-    : view === 'restart' ? t('PC를 다시 시작해 주세요', 'Restart this PC')
+    : view === 'working' ? t(`${THIS_COMPUTER}를 준비하고 있습니다`, 'Setting up this computer')
+    : view === 'restart' ? t('PC 재시작 필요', 'Restart this PC')
     : view === 'failed' ? t('준비 중 문제가 생겼습니다', 'Setup ran into a problem')
-    : view === 'environment' ? t('이 PC에서 봇을 쓰려면 준비가 필요합니다', 'This PC needs setup before bots can run')
-    : view === 'accounts' ? t('이제 계정에 로그인하세요', 'Now sign in to an account')
+    : view === 'environment' ? t(`${THIS_COMPUTER}에서 봇을 쓰려면 준비가 필요합니다`, 'This computer needs setup before bots can run')
+    : view === 'accounts' ? t('계정 로그인 필요', 'Sign in to an account')
     : view === 'bot-login' ? t(`${providerLabel(botLogin!)} 로그인이 필요합니다`, `Sign in to ${providerLabel(botLogin!)}`)
     : t('준비를 마쳤습니다', 'Everything is ready');
   const description = view === 'server' ? serverError
-    : view === 'working' ? t('끝나면 알려 드립니다. 그동안 다른 일을 하셔도 됩니다.', 'You will be notified when it finishes. You can keep working meanwhile.')
-    : view === 'restart' ? t('재시작한 뒤 My-bot을 열면 남은 준비를 자동으로 이어서 진행합니다.', 'After restarting, open My-bot and it continues the remaining setup by itself.')
-    : view === 'failed' ? t('아래 내용을 확인한 뒤 다시 시도하세요.', 'Check the message below, then try again.')
+    : view === 'working' ? t('완료되면 알림 · 그동안 다른 작업 가능', 'You will be notified when done · you can keep working')
+    : view === 'restart' ? t('재시작 후 My-bot 실행 → 남은 준비 자동 진행', 'Restart, then open My-bot → the remaining setup continues')
+    : view === 'failed' ? t('아래 내용 확인 후 다시 시도', 'Check the message below, then try again')
     : view === 'environment' ? (steps.length
-      ? t('버튼 한 번으로 아래 항목을 순서대로 준비합니다.', 'One click prepares the items below in order.')
-      : t('남은 항목은 직접 설치해야 합니다. 자세히에서 항목별 안내를 확인하세요.', 'The remaining items need a manual install. Open Details for guidance on each item.'))
-    : view === 'accounts' ? t('이 PC 준비는 끝났습니다. Claude 또는 Codex 중 하나에만 로그인하면 바로 시작할 수 있습니다.', 'This PC is ready. Sign in to either Claude or Codex to start.')
-    : view === 'bot-login' ? t(`이 봇은 ${providerLabel(botLogin!)} 계정으로 실행됩니다. 로그인하면 바로 요청할 수 있습니다.`, `This bot runs on your ${providerLabel(botLogin!)} account. Sign in and it can take requests.`)
-    : t('이제 봇에게 요청할 수 있습니다.', 'You can send requests to your bots now.');
+      ? t('버튼 1회로 아래 항목을 순서대로 준비', 'One click prepares the items below in order')
+      : t('남은 항목은 직접 설치 필요 · [자세히]에서 항목별 안내 확인', 'Remaining items need a manual install · see Details for each item'))
+    : view === 'accounts' ? t(`${THIS_COMPUTER} 준비 완료 · Claude 또는 Codex 중 하나만 로그인하면 시작`, 'This computer is ready · sign in to Claude or Codex to start')
+    : view === 'bot-login' ? t(`이 봇은 ${providerLabel(botLogin!)} 계정으로 실행 · 로그인 후 요청 가능`, `This bot runs on your ${providerLabel(botLogin!)} account · sign in to send requests`)
+    : t('봇에게 요청 가능', 'You can send requests to your bots now');
 
   return <div className="setup-notice">
     <button ref={button} type="button" className="update-button setup-notice-button" data-tone={pill.tone} aria-expanded={shown} aria-haspopup="dialog" title={title}
@@ -155,8 +156,8 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
         })}
       </ol>}
       {(view === 'environment' || view === 'working' || view === 'restart' || view === 'failed') && <>
-        {!run && activeJob && <p className="setup-notice-text" role="status">{activeJob.message}</p>}
-        {view === 'failed' && run?.state !== 'failed' && status?.jobs.filter(job => job.state === 'failed').map(job => <p key={job.id} className="setup-panel-error" role="alert">{job.message}</p>)}
+        {!run && activeJob && <p className="setup-notice-text" role="status">{lines(activeJob.message)}</p>}
+        {view === 'failed' && run?.state !== 'failed' && status?.jobs.filter(job => job.state === 'failed').map(job => <p key={job.id} className="setup-panel-error" role="alert">{lines(job.message)}</p>)}
         <FixAll status={status} running={running} onChanged={() => load(false)} onAccounts={() => accounts()} compact t={t} />
       </>}
       <div className="gk-row setup-notice-actions">

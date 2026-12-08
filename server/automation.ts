@@ -168,8 +168,6 @@ function routineFields(input: Record<string, unknown>, old?: Routine) {
 
 export interface TemplateSkillInput { name: string; instructions: string; requirements?: string; approvalBoundaries?: string; steps?: SkillStep[] }
 export interface TemplateRoutineInput { name: string; prompt: string; schedule: RoutineSchedule; eventFilter?: RoutineEventFilter }
-export interface OwnedSkillInput extends TemplateSkillInput { sessionIds?: string[] | null; enabled?: boolean }
-export interface OwnedRoutineInput { name: string; sessionId: string; prompt: string; schedule: RoutineSchedule; eventFilter?: Partial<RoutineEventFilter> }
 /**
  * Outcome of offering one provider event to one routine.
  * delivered: run created; duplicate: already delivered/filtered before; filtered: filters did not match (recorded, never re-offered);
@@ -191,16 +189,7 @@ export interface AutomationApi {
   installForBot(sessionId: string, input: { skills: TemplateSkillInput[]; routines: TemplateRoutineInput[] }, owner?: string): { skills: Skill[]; routines: Routine[] };
   /** Bot-local skills and this bot's routines as recipe inputs (no ids, tokens, history; provider connection IDs cleared). */
   exportForBot(sessionId: string): { skills: TemplateSkillInput[]; routines: TemplateRoutineInput[] };
-  /** Create/update a skill owned by `owner`; FeatureError 409 if the name belongs to a user skill or another owner. Default scope: all bots. */
-  upsertOwnedSkill(owner: string, input: OwnedSkillInput): Skill;
-  removeOwnedSkills(owner: string, name?: string): number;
-  listOwnedSkills(owner: string): Skill[];
   getSkillByName(name: string): Skill | undefined;
-  /** Always created paused; the user enables it. */
-  createOwnedRoutine(owner: string, input: OwnedRoutineInput): Routine;
-  /** FeatureError 409 (nothing removed) if any owned routine has a queued/running turn. */
-  removeOwnedRoutines(owner: string, sessionId?: string): number;
-  listOwnedRoutines(owner: string): Routine[];
   registerEventSource(registration: EventSourceRegistration): () => void;
   /** Enabled routines with provider triggers. */
   eventRoutines(provider?: EventProvider): Routine[];
@@ -487,7 +476,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   };
   const autonomousTurn = (turnId: string) => {
     const source = context.submission(turnId)?.source;
-    return source !== undefined && source !== 'user' && source !== 'voice';
+    return source !== undefined && source !== 'user';
   };
   const requireRoutineMutation = (routine: Routine, turnId: string) => {
     if (autonomousTurn(turnId) && currentRoutineId(turnId) !== routine.id) throw new FeatureError(403, 'An automated turn may modify only its own routine; ask the user to change another routine.');
@@ -572,7 +561,6 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     db.exec('BEGIN IMMEDIATE');
     try { const value = operation(); db.exec('COMMIT'); return value; } catch (error) { db.exec('ROLLBACK'); throw error; }
   };
-  const ownedRoutines = (owner: string, sessionId?: string) => db.prepare('SELECT data FROM automation_routines ORDER BY rowid').all().map(row => parse(row, routineSchema)).filter(routine => routine.owner === owner && (!sessionId || routine.sessionId === sessionId));
   const api: AutomationApi = {
     validateSkill: input => skillFields(object(input)),
     validateRoutine: input => routineFields(object(input)),
@@ -602,27 +590,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
         routines: db.prepare('SELECT data FROM automation_routines WHERE session_id=? ORDER BY rowid').all(sessionId).map(row => parse(row, routineSchema)).map(routine => ({ name: routine.name, prompt: routine.prompt, schedule: routine.schedule.kind === 'provider' ? { ...routine.schedule, connectionId: '' } : routine.schedule, eventFilter: routine.eventFilter })),
       };
     },
-    upsertOwnedSkill(owner, input) {
-      const tag = ownerTag(owner); const fields = skillFields(object(input));
-      const existing = listSkills().find(skill => skill.name === fields.name);
-      if (existing && existing.owner !== tag) throw new FeatureError(409, `Skill /${fields.name} already exists and is not managed by ${tag}.`);
-      return saveSkill({ ...input }, existing, tag);
-    },
-    removeOwnedSkills(owner, name) {
-      const tag = ownerTag(owner); const owned = listSkills().filter(skill => skill.owner === tag && (name === undefined || skill.name === name));
-      for (const skill of owned) db.prepare('DELETE FROM automation_skills WHERE id=?').run(skill.id);
-      if (owned.length) context.changed('skills');
-      return owned.length;
-    },
-    listOwnedSkills: owner => listSkills().filter(skill => skill.owner === ownerTag(owner)),
     getSkillByName: name => listSkills().find(skill => skill.name === name),
-    createOwnedRoutine: (owner, input) => saveRoutine({ ...input, enabled: false }, undefined, ownerTag(owner)),
-    removeOwnedRoutines(owner, sessionId) {
-      const owned = ownedRoutines(ownerTag(owner), sessionId);
-      if (owned.some(routine => db.prepare("SELECT id FROM automation_runs WHERE routine_id=? AND status IN ('queued','running')").get(routine.id))) throw new FeatureError(409, 'Stop queued/running turns of these routines before removing them.');
-      return transaction(() => { owned.forEach(deleteRoutine); return owned.length; });
-    },
-    listOwnedRoutines: owner => ownedRoutines(ownerTag(owner)),
     registerEventSource(registration) {
       eventSources.set(registration.provider, registration);
       return () => { if (eventSources.get(registration.provider) === registration) eventSources.delete(registration.provider); };

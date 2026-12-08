@@ -303,7 +303,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     const rows = (recentMessages.all(id) as { at: string; payload: string }[]).map(row => ({ at: row.at, event: JSON.parse(row.payload) as { type: string; text?: string; label?: string; source?: string; messageId?: string; mode?: string } }));
     const latest = rows[0];
     if (!latest) return undefined;
-    const incoming = latest.event.type === 'user' && latest.event.source !== undefined && latest.event.source !== 'user' && latest.event.source !== 'voice';
+    const incoming = latest.event.type === 'user' && latest.event.source !== undefined && latest.event.source !== 'user';
     let value = latest.event.source === 'routine' ? `루틴 · ${latest.event.label ?? '실행'}` : messagePreviewText(latest.event.text ?? '');
     if (latest.event.type === 'text') {
       value = '';
@@ -371,8 +371,8 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
   app.delete('/api/product/bots/:id/memories/:memoryId', route((req, res) => { const id = String(req.params.id); requireSession(context, id); db.prepare('DELETE FROM product_memories WHERE id=? AND (session_id=? OR session_id IS NULL)').run(String(req.params.memoryId), id); changed(id); res.json({ memories: memories(id) }); }));
   app.get('/api/product/bots/:id/annotations', route((req, res) => {
     const id = String(req.params.id); requireSession(context, id);
-    const rows = db.prepare('SELECT event_id,reply_to,reactions,is_read FROM product_annotations WHERE session_id=? ORDER BY event_id DESC LIMIT 2000').all(id);
-    res.json({ annotations: rows.map(row => ({ eventId: Number(row.event_id), replyTo: row.reply_to == null ? null : Number(row.reply_to), reactions: JSON.parse(String(row.reactions)), read: Boolean(row.is_read) })) });
+    const rows = db.prepare('SELECT event_id,reply_to,is_read FROM product_annotations WHERE session_id=? ORDER BY event_id DESC LIMIT 2000').all(id);
+    res.json({ annotations: rows.map(row => ({ eventId: Number(row.event_id), replyTo: row.reply_to == null ? null : Number(row.reply_to), read: Boolean(row.is_read) })) });
   }));
   app.patch('/api/product/bots/:id/annotations/:eventId', route((req, res) => {
     const id = String(req.params.id); requireSession(context, id); const eventId = integer(req.params.eventId);
@@ -381,11 +381,9 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     if (replyTo !== undefined && replyTo !== null && !db.prepare('SELECT id FROM events WHERE id=? AND session_id=?').get(integer(replyTo), id)) throw new FeatureError(400, 'Reply target must belong to this bot.');
     db.prepare('INSERT OR IGNORE INTO product_annotations(event_id,session_id) VALUES (?,?)').run(eventId, id);
     const row = db.prepare('SELECT * FROM product_annotations WHERE event_id=?').get(eventId)!;
-    const reactions = JSON.parse(String(row.reactions)) as string[];
-    if (req.body?.reaction !== undefined) { const reaction = text(req.body.reaction, 32); const index = reactions.indexOf(reaction); if (index >= 0) reactions.splice(index, 1); else { if (reactions.length >= 16) throw new FeatureError(400, 'At most 16 reactions.'); reactions.push(reaction); } }
     if (req.body?.read !== undefined && typeof req.body.read !== 'boolean') throw new FeatureError(400, 'Invalid read status.');
-    db.prepare('UPDATE product_annotations SET reply_to=?,reactions=?,is_read=? WHERE event_id=?').run(replyTo === undefined ? row.reply_to : replyTo, JSON.stringify(reactions), req.body?.read === undefined ? row.is_read : Number(req.body.read), eventId);
-    changed(id); res.json({ annotation: { eventId, replyTo: replyTo === undefined ? row.reply_to : replyTo, reactions, read: req.body?.read ?? Boolean(row.is_read) } });
+    db.prepare('UPDATE product_annotations SET reply_to=?,is_read=? WHERE event_id=?').run(replyTo === undefined ? row.reply_to : replyTo, req.body?.read === undefined ? row.is_read : Number(req.body.read), eventId);
+    changed(id); res.json({ annotation: { eventId, replyTo: replyTo === undefined ? row.reply_to : replyTo, read: req.body?.read ?? Boolean(row.is_read) } });
   }));
   app.get('/api/search', route(async (req, res) => {
     const query = text(req.query.q, 200); const limit = Math.min(100, Math.max(1, integer(req.query.limit ?? 40)));

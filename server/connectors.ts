@@ -105,13 +105,6 @@ class HostLaunchError extends Error {
 }
 export interface ConnectorsService extends FeatureService {
   catalogStatus(catalogId: string): ConnectorCatalogStatus;
-  /** Validates a credential-free spec; container connectors require explicit consent. */
-  validateSpec(input: unknown, containerConsent: boolean): ConnectorSpec;
-  createOwned(owner: string, spec: ConnectorSpec): string;
-  /** Stops all accounts; erases credentials when the origin, transport, or auth method changes. */
-  updateOwned(owner: string, id: string, spec: ConnectorSpec): Promise<void>;
-  removeOwned(owner: string, id: string): Promise<void>;
-  ownedIds(owner: string): string[];
   describe(id: string): ConnectorInfo | undefined;
   /** Reconnects every enabled account that can connect without the user (stored credentials, no auth, or approved local process). */
   restore(port: number): Promise<void>;
@@ -514,7 +507,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     let owner = '';
     for (const [name, id] of Object.entries(secretEnv)) {
       const secret = secretRow(id);
-      if (!secret || (secret.session_id && !owners.includes(secret.session_id))) throw new FeatureError(400, `secretEnv ${name}: 비밀 저장소에서 찾을 수 없는 비밀입니다. 먼저 비밀을 저장하고 그 ID를 쓰세요.`);
+      if (!secret || (secret.session_id && !owners.includes(secret.session_id))) throw new FeatureError(400, `secretEnv ${name}: 설정 › 계정·비밀값에서 찾을 수 없는 비밀입니다. 먼저 비밀을 저장하고 그 ID를 쓰세요.`);
       if (secret.session_id && owner && owner !== secret.session_id) throw new FeatureError(400, '서로 다른 봇의 전용 비밀을 한 연결에 함께 쓸 수 없습니다.');
       if (secret.session_id) owner = secret.session_id;
     }
@@ -567,7 +560,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         name: tool.name, description: tool.description, enabled: Boolean(tool.enabled), available: accounts.some(entry => entry.availableTools.includes(tool.name)),
         access: (tool.access || classifyConnectorTool({ name: tool.name })) as ToolAccess, ...(sessionId ? { sessionEnabled: allowed(item.id, sessionId, tool.name) } : {}),
       })),
-      accounts, instructions: item.instructions, catalogId: item.catalog_id || null, recipeId: item.recipe_id || null, templateId: item.template_id || null, owner: item.owner || null,
+      accounts, instructions: item.instructions, catalogId: item.catalog_id || null, recipeId: item.recipe_id || null, templateId: item.template_id || null,
       preset: (toolPresets as string[]).includes(item.preset) ? item.preset as ToolPreset : null,
       ...(item.read_notice ? { notice: readPresetNotice } : {}),
     };
@@ -1371,7 +1364,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.delete('/api/connectors/:id', route(async (req, res) => {
     const item = row(String(req.params.id));
-    if (item.owner) throw new FeatureError(409, '플러그인 패키지가 관리하는 연결입니다. 플러그인에서 제거하세요.');
     await remove(item.id);
     res.json({ removed: true });
   }));
@@ -1616,7 +1608,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           status: state.status, ...(state.message ? { message: state.message } : {}),
           enabledForThisBot: state.enabled && state.sessionEnabled !== false, scope: item.bot_only ? 'bot' : 'all', auth: item.auth,
           ...needs, credentialsMissing: needs.needs === 'credential', preset: state.preset,
-          toolCount: state.tools.length, enabledToolCount: usable.length, tools: usable.slice(0, 80), ...(item.owner ? { managedByPlugin: true } : {}),
+          toolCount: state.tools.length, enabledToolCount: usable.length, tools: usable.slice(0, 80),
         };
       });
       return json({ connectors });
@@ -1751,7 +1743,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     prepare(input, call): PreparedCall {
       requireSession(context, call.sessionId);
       const item = findConnector(input), spec = rowSpec(item), scope = scopeInput(input.scope, 'all');
-      if (scope === 'all' && item.owner) throw new FeatureError(409, '플러그인 패키지가 관리하는 연결입니다. 플러그인에서 제거하거나 scope "bot"으로 이 봇에서만 끄세요.');
       return { input: { id: item.id, connector: item.name, runsOn: runsOn(spec), target: address(spec), scope, effect: scope === 'all' ? '연결과 모든 계정의 저장된 로그인 정보를 삭제합니다.' : '이 봇에서만 이 연결을 끕니다.' } };
     },
     async execute(input, call) {
@@ -1759,7 +1750,6 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       const item = findConnector(input), scope = scopeInput(input.scope, 'all');
       if (scope === 'bot') setRule(item.id, call.sessionId, '', false);
       else {
-        if (item.owner) throw new FeatureError(409, '플러그인 패키지가 관리하는 연결입니다. 플러그인에서 제거하세요.');
         await remove(item.id);
       }
       for (const cards of chatCards.values()) cards.delete(item.id);
@@ -1789,26 +1779,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     chatCards.delete(sessionId);
   };
   context.beforeDeleteSession.add(cleanup);
-  const owned = (owner: string, id: string): ConnectorRow => {
-    const item = row(id);
-    if (item.owner !== owner) throw new FeatureError(409, 'Connector is not owned by this package.');
-    return item;
-  };
   return {
     catalogStatus,
-    validateSpec: (input, containerConsent) => {
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new FeatureError(400, 'Connector definition must be an object.');
-      return connectorSpec(input as Record<string, unknown>, { container: containerConsent });
-    },
-    createOwned(owner, spec) {
-      const id = insert(spec, owner);
-      insertAccount(id, undefined, undefined, id);
-      context.changed('connectors');
-      return id;
-    },
-    async updateOwned(owner, id, spec) { owned(owner, id); await reconfigure(id, spec, false); },
-    async removeOwned(owner, id) { owned(owner, id); await remove(id); },
-    ownedIds: owner => (store.db.prepare('SELECT id FROM feature_connectors WHERE owner = ? ORDER BY name').all(owner) as { id: string }[]).map(entry => entry.id),
     describe: id => { const item = store.db.prepare('SELECT * FROM feature_connectors WHERE id = ?').get(id) as unknown as ConnectorRow | undefined; return item && info(item); },
     async restore(port) {
       const callback = `http://127.0.0.1:${port}/api/connectors/oauth/callback`;

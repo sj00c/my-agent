@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  connectMethod, connectorCatalog, connectorCategories, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit, formatCommandLine, hostConnectorTemplates, isLoopbackUrl, presetAllows,
+  connectMethod, connectorCatalog, connectorErrorMessages, connectorInstructionLimit, formatCommandLine, hostConnectorTemplates, isLoopbackUrl, presetAllows,
   toolAccessLabels, toolPresetDescriptions, toolPresetLabels, toolPresets,
-  type ConnectMethod, type ConnectorAccount, type ConnectorCatalogEntry, type ConnectorCatalogStatus, type ConnectorCategory, type ConnectorChatCard, type ConnectorConnectResult,
+  type ConnectMethod, type ConnectorAccount, type ConnectorCatalogEntry, type ConnectorCatalogStatus, type ConnectorChatCard, type ConnectorConnectResult,
   type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo, type ConnectorRecipe, type DeviceLoginStart, type DeviceLoginStatus, type GitHubCliStatus, type SecretInfo, type ToolAccess, type ToolPreset,
 } from '../../shared/connectors';
-import { PluginsPanel } from './PluginsPanel';
 import { Icon } from './Icon';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import './connectors.css';
@@ -28,16 +27,13 @@ async function request<T>(url: string, method = 'GET', body?: unknown): Promise<
   return data as T;
 }
 
-const authLabels: Record<ConnectorInfo['auth'], string> = { none: '인증 없음', headers: '토큰', oauth: '브라우저 로그인(OAuth)' };
+const authLabels: Record<ConnectorInfo['auth'], string> = { none: '인증 없음', headers: '토큰', oauth: '브라우저 로그인' };
 const chipLabels: Record<ConnectorInfo['status'], { label: string; tone: string }> = {
   connected: { label: '연결됨', tone: 'ok' }, 'authorization-required': { label: '로그인 필요', tone: 'warn' }, connecting: { label: '연결 중', tone: '' },
   error: { label: '오류', tone: 'danger' }, disconnected: { label: '연결 안 됨', tone: '' },
 };
 /** Brand-colored letter tiles; no third-party logo assets ship with the app. */
-const brandColors: Record<string, string> = {
-  github: '#24292f', notion: '#191919', atlassian: '#0c66e4', sentry: '#362d59', stripe: '#635bff',
-  cloudflare: '#f38020', hubspot: '#ff5c35', asana: '#f06a6a', intercom: '#1f8ded',
-};
+const brandColors: Record<string, string> = { github: '#24292f', notion: '#191919' };
 
 function ServiceTile({ entry, name, small }: { entry?: ConnectorCatalogEntry; name: string; small?: boolean }) {
   const color = entry && brandColors[entry.id];
@@ -74,24 +70,24 @@ function CredentialFields({ auth, recipe, onChange }: { auth: ConnectorInfo['aut
         const extra = extraHeaders ? JSON.parse(extraHeaders) : {};
         if (!extra || Array.isArray(extra) || typeof extra !== 'object') throw new Error();
         onChange({ headers: { ...extra, ...(headerValue ? { [headerName]: `${prefix}${headerValue}` } : {}) } }); setInvalid('');
-      } catch { setInvalid('추가 헤더는 JSON 객체여야 합니다.'); onChange({ headers: null }); }
+      } catch { setInvalid('추가 헤더: JSON 객체 형식만 가능'); onChange({ headers: null }); }
     } else if (auth === 'oauth') onChange(clientId ? { clientId, clientSecret, issuer } : {});
   }, [auth, headerName, headerValue, extraHeaders, clientId, clientSecret, issuer, prefix, onChange]);
   if (auth === 'none') return null;
   if (auth === 'oauth' && recipe?.registration === 'dynamic') return null;
-  return <fieldset className="connector-fields"><legend>{auth === 'oauth' ? 'OAuth 클라이언트 등록' : '보안 요청 헤더'}</legend>
+  return <fieldset className="connector-fields"><legend>{auth === 'oauth' ? '로그인 앱 등록 정보' : '보안 헤더'}</legend>
     {auth === 'headers' ? <>
       {!recipe && <label>헤더 이름<input value={headerName} onChange={event => setHeaderName(event.target.value)} placeholder="Authorization" autoComplete="off" /></label>}
       <label>{recipe ? '토큰' : '헤더 값'}<input type="password" value={headerValue} onChange={event => setHeaderValue(event.target.value)} placeholder={prefix ? '토큰' : 'Bearer your-token'} autoComplete="new-password" /></label>
       {!recipe && <label>추가 헤더 (JSON, 가려짐)<input type="password" value={extraHeaders} onChange={event => setExtraHeaders(event.target.value)} placeholder={'{"X-API-Key":"…"}'} autoComplete="new-password" /></label>}
       {invalid && <p role="alert">{invalid}</p>}
     </> : <>
-      <p>서비스가 동적 등록을 지원하면 비워 두세요. 아니면 아래 콜백 URL로 데스크톱 OAuth 클라이언트를 등록하세요.</p>
+      <p>자동 등록되는 서비스: 비워 두기<br />그 외: 서비스에서 앱을 만들고 로그인 후 돌아올 주소를 등록</p>
       <label>Client ID<input value={clientId} onChange={event => setClientId(event.target.value)} autoComplete="off" /></label>
-      <label>Client secret (필요한 경우)<input type="password" value={clientSecret} onChange={event => setClientSecret(event.target.value)} autoComplete="new-password" /></label>
-      <label>인증 서버 issuer (정적 클라이언트에 필수)<input type="url" required={Boolean(clientId)} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="https://your-authorization-server" /></label>
+      <label>Client secret (있을 때만)<input type="password" value={clientSecret} onChange={event => setClientSecret(event.target.value)} autoComplete="new-password" /></label>
+      <label>인증 서버 주소 (Client ID 입력 시 필수)<input type="url" required={Boolean(clientId)} value={issuer} onChange={event => setIssuer(event.target.value)} placeholder="https://your-authorization-server" /></label>
     </>}
-    <small>값은 {SECURE_STORE}에 저장되며 저장 후 다시 표시되지 않습니다.</small>
+    <small>※ 값은 {SECURE_STORE}에 저장 · 저장 후 다시 표시 안 됨</small>
   </fieldset>;
 }
 
@@ -232,7 +228,7 @@ function PermissionPanel({ item, entry, scope, sessionId, busy, act }: { item: C
   const perBot = scope === 'bot' && Boolean(sessionId);
   const toggle = (tool: string, enabled: boolean) => void act(() => request(`/api/connectors/${item.id}`, 'PATCH', { tool, enabled, ...(perBot ? { sessionId } : {}) }));
   const groups: ToolAccess[] = ['read', 'write', 'full'];
-  if (!item.tools.length) return <section className="connector-permissions"><p className="connector-help">연결하면 이 서비스의 도구 목록과 권한 설정이 나타납니다.</p></section>;
+  if (!item.tools.length) return <section className="connector-permissions"><p className="connector-help">연결하면 도구 목록·권한 설정 표시</p></section>;
   return <section className="connector-permissions" aria-label={`${item.name} 권한`}>
     <div className="connector-permissions-head"><strong>봇이 할 수 있는 일</strong><span>켜진 도구 {item.tools.filter(tool => tool.enabled).length}/{item.tools.length}</span></div>
     {item.notice && <p className="connector-note" role="status"><Icon name="info" size={14} />{item.notice} <button type="button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/notice`, 'POST', {}))}>확인</button></p>}
@@ -242,9 +238,9 @@ function PermissionPanel({ item, entry, scope, sessionId, busy, act }: { item: C
         <span><strong>{toolPresetLabels[preset]}{preset === recommended && <span className="gk-badge accent">추천</span>}</strong><small>{toolPresetDescriptions[preset]}</small><small className="connector-preset-count">도구 {item.tools.filter(tool => presetAllows(preset, tool.access)).length}개</small></span>
       </label>)}
     </div>
-    {!current && <p className="connector-help">지금은 도구를 하나씩 직접 고른 상태입니다.{recommended ? ` 권장: ${toolPresetLabels[recommended]}.` : ''}</p>}
-    <p className="connector-note"><Icon name="shield-check" size={14} />어떤 설정이든 봇은 외부 서비스에서 작업하기 전에 승인을 요청합니다. 직접 "항상 허용"한 작업만 예외입니다.</p>
-    <details className="connector-tool-list"><summary>도구별로 고르기 (고급){perBot ? ' · 현재 봇에만 적용' : ''}</summary>
+    {!current && <p className="connector-help">상태: 도구를 하나씩 직접 고름{recommended ? ` · 권장: ${toolPresetLabels[recommended]}` : ''}</p>}
+    <p className="connector-note"><Icon name="shield-check" size={14} />외부 서비스 작업 전에는 항상 승인 요청 ("항상 허용"한 작업만 예외)</p>
+    <details className="connector-tool-list"><summary>도구별로 고르기{perBot ? ' · 현재 봇에만 적용' : ''}</summary>
       {groups.map(access => { const tools = item.tools.filter(tool => tool.access === access); return tools.length ? <div key={access} className="connector-tool-group">
         <span className={`gk-badge ${access === 'full' ? 'danger' : access === 'write' ? 'warn' : 'ok'}`}>{toolAccessLabels[access]} {tools.length}</span>
         {tools.map(tool => <label className="connector-tool" key={tool.name}><input type="checkbox" disabled={busy} checked={perBot ? tool.sessionEnabled !== false : tool.enabled} onChange={event => toggle(tool.name, event.target.checked)} /><span><strong>{tool.name}</strong>{!tool.available && <small> · 다시 연결하면 사용 가능</small>}<span>{tool.description}</span></span></label>)}
@@ -358,69 +354,38 @@ function ConnectCard({ entry, recipes, target, connectors, callbackUrl, sessionI
   </article>;
 }
 
-/** Gmail, Calendar and Drive connect through the dedicated Google tab (one Google sign-in), not an MCP recipe. */
-const googleKeywords = ['google', '구글', 'gmail', '지메일', 'mail', '메일', 'calendar', '캘린더', '일정', 'drive', '드라이브', 'docs', '문서', 'sheets', '시트'];
-
-function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReload, onInstalled, onGoogle }: { connectors: ConnectorInfo[]; callbackUrl: string; sessionId?: string; scope: 'global' | 'bot'; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void>; onInstalled(): void; onGoogle?(): void }) {
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<ConnectorCategory | 'all'>('all');
+function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReload, onInstalled }: { connectors: ConnectorInfo[]; callbackUrl: string; sessionId?: string; scope: 'global' | 'bot'; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void>; onInstalled(): void }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [obsidian, setObsidian] = useState(false);
   const status = useMemo(() => Object.fromEntries(connectorCatalog.map(entry => {
     const installed = connectors.filter(item => catalogEntryFor(item)?.id === entry.id);
     return [entry.id, { catalogId: entry.id, installed: installed.length, connected: installed.filter(item => item.status === 'connected').length }];
   })) as Record<string, ConnectorCatalogStatus>, [connectors]);
-  const needle = query.trim().toLowerCase();
-  const matches = connectorCatalog.filter(entry => (category === 'all' || entry.category === category) && (!needle || [entry.name, entry.publisher, entry.description, ...entry.keywords].some(text => text.toLowerCase().includes(needle))));
-  const showGoogle = Boolean(onGoogle) && (category === 'all' || category === 'productivity' || category === 'communication') && (!needle || googleKeywords.some(word => word.startsWith(needle) || needle.includes(word)));
-  const showObsidian = (category === 'all' || category === 'productivity') && (!needle || obsidianKeywords.some(word => word.startsWith(needle) || needle.includes(word)));
   const obsidianConnected = connectors.filter(item => item.templateId === 'obsidian' && item.status === 'connected').length;
   if (obsidian) return <ObsidianSetup connectors={connectors} sessionId={sessionId} busy={busy} act={act} onBack={() => setObsidian(false)} onDone={async () => { await onReload(); onInstalled(); }} />;
   const entry = connectorCatalog.find(item => item.id === selected);
   if (entry) return <ConnectCard key={entry.id} entry={entry} recipes={entry.recipes} connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={onReload} onBack={() => setSelected(null)} onFinish={onInstalled} />;
-  const groups: [ConnectorCategory | 'results', ConnectorCatalogEntry[]][] = category === 'all' && !needle
-    ? connectorCategories.map(item => [item, matches.filter(entry => entry.category === item)] as [ConnectorCategory, ConnectorCatalogEntry[]]).filter(([, entries]) => entries.length > 0)
-    : [['results', matches]];
   return <div className="connector-catalog">
     {connectors.length > 0 && <button type="button" className="plugins-installed" onClick={onInstalled}><span className="plugins-installed-stack" aria-hidden>{connectors.slice(0, 4).map(item => <ServiceTile key={item.id} entry={catalogEntryFor(item)} name={item.name} />)}</span>{connectors.length}개 설치됨<Icon name="chevron-right" size={14} /></button>}
-    <label className="gk-search"><Icon name="search" size={16} className="gk-search-icon" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="앱 검색 (예: 이슈, 결제, CRM)" aria-label="카탈로그 검색" /></label>
-    <div className="gk-chips" role="group" aria-label="분류">
-      <button type="button" aria-pressed={category === 'all'} onClick={() => setCategory('all')}>전체 <small>{connectorCatalog.length}</small></button>
-      {connectorCategories.map(item => { const count = connectorCatalog.filter(entry => entry.category === item).length; return <button type="button" key={item} aria-pressed={category === item} disabled={!count} onClick={() => setCategory(item)}>{connectorCategoryLabels[item]} <small>{count}</small></button>; })}
-    </div>
-    <p className="connector-help">서비스를 고르고 로그인하면 바로 대화에서 쓸 수 있습니다. 목록에 없는 서비스는 "직접 추가"를 사용하세요.</p>
-    {!matches.length && !showGoogle && !showObsidian && <p className="gk-empty">검색 결과가 없습니다.</p>}
-    {showGoogle && <section aria-label="Google">
-      <div className="gk-group-head"><span>Google</span></div>
-      <ul className="gk-provider-grid"><li><button type="button" className="gk-provider" onClick={onGoogle} aria-label="Google (Gmail · 캘린더 · 드라이브) 연결">
-        <span className="gk-tile connector-logo" style={{ background: '#fff', color: '#4285f4' }} aria-hidden>G</span>
-        <span className="gk-provider-text"><strong>Google</strong><span>Gmail · 캘린더 · 드라이브를 Google 로그인 한 번으로 연결</span></span>
-        <span className="gk-pill" aria-hidden>연결</span>
-      </button></li></ul>
-    </section>}
-    {showObsidian && <section aria-label="이 컴퓨터">
-      <div className="gk-group-head"><span>이 컴퓨터</span></div>
-      <ul className="gk-provider-grid"><li><button type="button" className="gk-provider" onClick={() => setObsidian(true)} aria-label="Obsidian 볼트 연결">
-        <span className="gk-tile connector-logo" style={{ background: '#7c3aed', color: '#fff' }} aria-hidden>O</span>
-        <span className="gk-provider-text"><strong>Obsidian</strong><span>{obsidianTemplate.description}</span></span>
-        <span className={`gk-pill${obsidianConnected ? ' added' : ''}`} aria-hidden>{obsidianConnected ? `볼트 ${obsidianConnected}개 연결됨 · 추가` : '연결'}</span>
-      </button></li></ul>
-    </section>}
-    {groups.map(([group, entries]) => <section key={group} aria-label={group === 'results' ? '검색 결과' : connectorCategoryLabels[group]}>
-      <div className="gk-group-head"><span>{group === 'results' ? `결과 ${entries.length}` : connectorCategoryLabels[group]}</span></div>
-      <ul className="gk-provider-grid">{entries.map(item => {
+    <p className="connector-help">① 앱 선택 ② 로그인 ③ 대화에서 사용<br />※ 목록에 없는 서비스: 고급에서 직접 추가</p>
+    <ul className="gk-provider-grid">
+      {connectorCatalog.map(item => {
         const installed = status[item.id]?.installed ?? 0, connected = status[item.id]?.connected ?? 0;
         return <li key={item.id}><button type="button" className="gk-provider" onClick={() => setSelected(item.id)} aria-label={`${item.name} ${connected ? '연결됨 · 상세' : '연결'}`}>
           <ServiceTile entry={item} name={item.name} />
           <span className="gk-provider-text"><strong>{item.name}</strong><span title={item.description}>{item.description}</span></span>
           <span className={`gk-pill${connected ? ' added' : ''}`} aria-hidden>{connected ? '연결됨' : installed ? '로그인 필요' : '연결'}</span>
         </button></li>;
-      })}</ul>
-    </section>)}
+      })}
+      <li><button type="button" className="gk-provider" onClick={() => setObsidian(true)} aria-label="Obsidian 볼트 연결">
+        <span className="gk-tile connector-logo" style={{ background: '#7c3aed', color: '#fff' }} aria-hidden>O</span>
+        <span className="gk-provider-text"><strong>Obsidian</strong><span>{obsidianTemplate.description}</span></span>
+        <span className={`gk-pill${obsidianConnected ? ' added' : ''}`} aria-hidden>{obsidianConnected ? `볼트 ${obsidianConnected}개 연결됨 · 추가` : '연결'}</span>
+      </button></li>
+    </ul>
   </div>;
 }
 
-const obsidianKeywords = ['obsidian', '옵시디언', 'vault', '볼트', 'note', '노트', 'markdown', '마크다운'];
 const obsidianTemplate = hostConnectorTemplates.find(template => template.id === 'obsidian')!;
 
 /** The vault an Obsidian connection runs on: its last program argument. */
@@ -459,20 +424,20 @@ function ObsidianSetup({ connectors, target, sessionId, busy, act, onBack, onDon
     await request(`/api/connectors/${saved.id}/connect`, 'POST', {});
   }).then(async ok => { if (ok) await onDone(); }); }}>
     <button type="button" className="link-button connector-back" onClick={onBack}><Icon name="chevron-left" size={14} />{target ? '닫기' : '앱 목록'}</button>
-    {!target && <><h3>Obsidian</h3><p className="connector-help">{template.description} 볼트를 하나 고르면 그 볼트만 연결됩니다. 다른 볼트도 쓰려면 한 번 더 추가하세요.</p></>}
-    {target && <p className="connector-help">이 연결이 다룰 볼트를 바꿉니다. 지금: <code>{current}</code></p>}
-    {vaults === null ? <p className="connector-help">이 컴퓨터의 볼트를 찾는 중…</p> : vaults.length > 0 && <fieldset className="connector-fields"><legend>이 컴퓨터의 Obsidian 볼트</legend>
+    {!target && <><h3>Obsidian</h3><p className="connector-help">{template.description}<br />볼트 하나당 연결 하나<br />다른 볼트: 한 번 더 추가</p></>}
+    {target && <p className="connector-help">현재 볼트: <code>{current}</code><br />연결할 볼트를 바꿈</p>}
+    {vaults === null ? <p className="connector-help">볼트 찾는 중…</p> : vaults.length > 0 && <fieldset className="connector-fields"><legend>Obsidian 볼트 (이 컴퓨터)</legend>
       {vaults.map(vault => { const other = taken(vault.path); return <label className="connector-check" key={vault.path}>
         <input type="radio" name={`obsidian-vault-${target?.id ?? 'new'}`} disabled={Boolean(other)} checked={sameFolder(trimmed, vault.path)} onChange={() => setFolder(vault.path)} />
         <span><strong>{vault.name}</strong> <small>{vault.path}{other ? ` · "${other.name}"으로 연결됨` : ''}</small></span>
       </label>; })}
     </fieldset>}
-    {vaults !== null && !vaults.length && <p className="connector-help">이 컴퓨터의 Obsidian에서 연 볼트를 찾지 못했습니다. 볼트 폴더 경로를 직접 넣으세요.</p>}
+    {vaults !== null && !vaults.length && <p className="connector-help">열어 둔 볼트 없음 → 볼트 폴더 경로를 직접 입력</p>}
     <label>{template.folderArg!.label}<input required value={folder} onChange={event => setFolder(event.target.value)} placeholder="/Users/이름/Documents/Obsidian/내볼트" spellCheck={false} /></label>
     <small>{template.folderArg!.hint}</small>
-    {duplicate && <p className="connector-help">이 볼트는 이미 "{duplicate.name}"으로 연결되어 있습니다.</p>}
-    <p className="connector-note"><Icon name="warning" size={14} />npm의 {template.args.find(arg => arg.startsWith('@'))}를 이 컴퓨터에서 내 권한으로 실행해 볼트 파일을 직접 읽고 씁니다. Obsidian 앱은 켜 두지 않아도 됩니다. 노트 지우기·옮기기 도구는 꺼진 채로 시작합니다.</p>
-    <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />이 프로그램을 이 컴퓨터에서 내 권한으로 실행하는 것에 동의합니다.</label>
+    {duplicate && <p className="connector-help">이미 연결된 볼트: "{duplicate.name}"</p>}
+    <p className="connector-note"><Icon name="warning" size={14} />이 컴퓨터에서 프로그램 실행 → 볼트 파일을 직접 읽고 씀<br />Obsidian 앱은 꺼져 있어도 됨<br />노트 삭제·이동은 꺼진 채로 시작</p>
+    <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />이 컴퓨터에서 프로그램을 내 권한으로 실행하는 것에 동의함</label>
     <button disabled={busy || !name || Boolean(duplicate) || unchanged} type="submit">{target ? '볼트 바꾸기' : '볼트 연결'}</button>
   </form>;
 }
@@ -485,7 +450,7 @@ function hostBody(draft: HostDraft): Record<string, unknown> {
   const env: Record<string, string> = {};
   for (const line of draft.env.split('\n').filter(entry => entry.trim())) {
     const separator = line.indexOf('=');
-    if (separator < 1) throw new Error('환경 변수는 한 줄에 하나씩 이름=값 형식으로 쓰세요.');
+    if (separator < 1) throw new Error('환경 변수: 한 줄에 하나, 이름=값 형식');
     env[line.slice(0, separator).trim()] = line.slice(separator + 1);
   }
   const secretEnv = Object.fromEntries(draft.secretEnv.filter(entry => entry.env.trim() && entry.secretId).map(entry => [entry.env.trim(), entry.secretId]));
@@ -503,10 +468,10 @@ function HostFields({ draft, sessionId, onChange }: { draft: HostDraft; sessionI
   const update = (patch: Partial<HostDraft>) => onChange({ ...draft, ...patch });
   const setSecret = (index: number, patch: Partial<HostDraft['secretEnv'][number]>) => update({ secretEnv: draft.secretEnv.map((entry, position) => position === index ? { ...entry, ...patch } : entry) });
   return <>
-    <p className="connector-help">이 Mac에서 프로그램을 직접 실행해 MCP 서버(stdio)로 씁니다. 셸을 거치지 않고 프로그램과 인자를 적힌 그대로 실행합니다.</p>
+    <p className="connector-help">이 Mac에서 프로그램을 직접 실행<br />입력한 프로그램·인자를 그대로 실행 (셸 미사용)</p>
     <label>프로그램<input required value={draft.command} onChange={event => update({ command: event.target.value })} placeholder="npx 또는 /Applications/…/mcp-server" autoComplete="off" spellCheck={false} /></label>
     <label>인자 (한 줄에 하나)<textarea value={draft.args} onChange={event => update({ args: event.target.value })} placeholder={'-y\n@modelcontextprotocol/server-everything'} spellCheck={false} /></label>
-    <label>환경 변수 (한 줄에 하나, 이름=값 · 비밀 값은 넣지 마세요)<textarea value={draft.env} onChange={event => update({ env: event.target.value })} placeholder="LOG_LEVEL=info" spellCheck={false} /></label>
+    <label>환경 변수 (한 줄에 하나, 이름=값 · 비밀 값 입력 금지)<textarea value={draft.env} onChange={event => update({ env: event.target.value })} placeholder="LOG_LEVEL=info" spellCheck={false} /></label>
     <fieldset className="connector-fields"><legend>비밀 환경 변수</legend>
       {draft.secretEnv.map((entry, index) => <div className="connector-secret-env" key={index}>
         <input aria-label="환경 변수 이름" value={entry.env} onChange={event => setSecret(index, { env: event.target.value })} placeholder="GITHUB_TOKEN" autoComplete="off" spellCheck={false} />
@@ -518,21 +483,21 @@ function HostFields({ draft, sessionId, onChange }: { draft: HostDraft; sessionI
         <button type="button" onClick={() => update({ secretEnv: draft.secretEnv.filter((_, position) => position !== index) })}>삭제</button>
       </div>)}
       <button type="button" onClick={() => update({ secretEnv: [...draft.secretEnv, { env: '', secretId: '' }] })}>비밀 환경 변수 추가</button>
-      <small>값은 연결할 때만 {SECURE_STORE}에서 읽어 이 프로그램에만 전달되고, 설정·내보내기·봇 응답에는 이름만 남습니다. 비밀은 비밀 저장소에서 먼저 저장하세요. 이 봇 전용 비밀을 고르면 이 연결도 이 봇에서만 쓰입니다.</small>
+      <small>※ 비밀은 보안 저장소에 먼저 저장<br />값은 연결할 때만 {SECURE_STORE}에서 읽어 이 프로그램에만 전달<br />이 봇 전용 비밀을 고르면 이 연결도 그 봇에서만 사용</small>
     </fieldset>
-    <label>작업 폴더 (선택, 절대 경로)<input value={draft.cwd} onChange={event => update({ cwd: event.target.value })} placeholder="비워 두면 My-bot 데이터 폴더 안의 전용 폴더" spellCheck={false} /></label>
-    <label className="connector-check"><input type="checkbox" checked={draft.workspaceFiles} onChange={event => update({ workspaceFiles: event.target.checked })} />봇 작업 폴더의 파일만 넘기기: 도구의 파일·폴더 경로를 부른 봇의 작업 폴더(/workspace/…) 안으로 제한하고, 호출마다 복사본에서 실행한 뒤 결과 파일만 작업 폴더에 저장합니다.</label>
-    <p className="connector-note"><Icon name="warning" size={14} />이 프로그램은 샌드박스 없이 내 Mac 사용자 권한으로 실행되어 파일·네트워크·다른 앱에 접근할 수 있습니다. 믿을 수 있는 프로그램만 추가하세요.</p>
-    <label className="connector-check"><input required type="checkbox" checked={draft.consent} onChange={event => update({ consent: event.target.checked })} />이 명령을 이 Mac에서 내 권한으로 실행하는 것에 동의합니다.</label>
+    <label>작업 폴더 (선택, 절대 경로)<input value={draft.cwd} onChange={event => update({ cwd: event.target.value })} placeholder="비우면 My-bot 전용 폴더" spellCheck={false} /></label>
+    <label className="connector-check"><input type="checkbox" checked={draft.workspaceFiles} onChange={event => update({ workspaceFiles: event.target.checked })} />봇 작업 폴더의 파일만 넘기기 (호출마다 복사본에서 실행 → 결과 파일만 작업 폴더에 저장)</label>
+    <p className="connector-note"><Icon name="warning" size={14} />샌드박스 없이 내 권한으로 실행 → 파일·네트워크·다른 앱 접근 가능<br />믿을 수 있는 프로그램만 추가</p>
+    <label className="connector-check"><input required type="checkbox" checked={draft.consent} onChange={event => update({ consent: event.target.checked })} />이 명령을 이 Mac에서 내 권한으로 실행하는 것에 동의함</label>
   </>;
 }
 /** Consent for a URL on this Mac (127.0.0.1, localhost, [::1]). */
 function LocalUrlConsent({ url, consent, onConsent }: { url: string; consent: boolean; onConsent(value: boolean): void }) {
   if (!isLoopbackUrl(url)) return null;
-  return <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => onConsent(event.target.checked)} />이 Mac에서 실행 중인 로컬 서버({new URL(url).host})에 연결하는 것에 동의합니다. 그 서버는 샌드박스 밖에서 실행됩니다.</label>;
+  return <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => onConsent(event.target.checked)} />이 Mac의 로컬 서버({new URL(url).host})에 연결하는 것에 동의함 (샌드박스 밖에서 실행)</label>;
 }
 const transportOptions = <>
-  <option value="http">Streamable HTTP</option><option value="sse">Legacy SSE</option><option value="stdio">격리된 컨테이너 (stdio)</option><option value="host">이 Mac에서 실행 (명령)</option>
+  <option value="http">웹 주소 (HTTP)</option><option value="sse">웹 주소 (SSE, 구형)</option><option value="stdio">격리 컨테이너</option><option value="host">이 Mac에서 실행</option>
 </>;
 
 function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { callbackUrl: string; busy: boolean; sessionId?: string; act(action: () => Promise<unknown>): Promise<boolean>; onSaved(): void }) {
@@ -551,26 +516,26 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
   const [formKey, setFormKey] = useState(0);
   return <form onSubmit={event => { event.preventDefault(); void act(async () => {
     let parsed: unknown = [];
-    if (transport === 'stdio') { try { parsed = JSON.parse(command); } catch { throw new Error('명령 인자는 JSON 배열이어야 합니다.'); } }
+    if (transport === 'stdio') { try { parsed = JSON.parse(command); } catch { throw new Error('명령 인자: JSON 배열 형식만 가능'); } }
     await request('/api/connectors', 'POST', transport === 'host'
       ? { name, ...hostBody(host), ...extras, sessionId }
       : { name, url, transport, auth: transport === 'stdio' ? 'none' : auth, image, command: parsed, containerConsent: consent, hostConsent: localConsent, ...credentials, sessionId });
     setName(''); setUrl(''); setCredentials({}); setHost(emptyHostDraft); setExtras(undefined); setLocalConsent(false); setFormKey(value => value + 1);
   }).then(ok => { if (ok) onSaved(); }); }}>
-    <p className="connector-help">서비스 운영자가 제공한 MCP 주소를 입력하거나, 이 Mac에서 실행할 MCP 서버 명령을 입력하세요. 저장한 뒤 설치됨 탭에서 연결합니다. 채팅에서 봇에게 "○○ MCP 추가해줘"라고 요청해도 됩니다.</p>
+    <p className="connector-help">① 서비스의 MCP 주소 또는 실행 명령 입력<br />② [연결 저장]<br />③ 설치됨에서 로그인<br />※ 채팅에서 봇에게 추가를 요청해도 됨</p>
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="내 업무 계정" /></label>
-    <label>전송 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
+    <label>연결 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
     {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.filter(template => !template.folderArg).map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
       setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions, templateId: template.id });
       setHost({ ...emptyHostDraft, command: template.command, args: template.args.join('\n'), workspaceFiles: template.workspaceFiles });
     }}>{template.name} 채우기</button>)}</div>}
     {transport === 'stdio' ? <ContainerFields image={image} command={command} consent={consent} onImage={setImage} onCommand={setCommand} onConsent={setConsent} />
       : transport === 'host' ? <HostFields draft={host} sessionId={sessionId} onChange={setHost} /> : <>
-      <label>MCP 서비스 URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://your-service.example/mcp 또는 http://127.0.0.1:포트/mcp" /></label>
+      <label>서비스 주소 (MCP)<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://your-service.example/mcp 또는 http://127.0.0.1:포트/mcp" /></label>
       <LocalUrlConsent url={url} consent={localConsent} onConsent={setLocalConsent} />
-      <label>인증<select value={auth} onChange={event => setAuth(event.target.value as ConnectorInfo['auth'])}><option value="oauth">브라우저 OAuth (PKCE)</option><option value="headers">토큰 / 사용자 지정 헤더</option><option value="none">인증 없음</option></select></label>
+      <label>인증<select value={auth} onChange={event => setAuth(event.target.value as ConnectorInfo['auth'])}><option value="oauth">브라우저 로그인</option><option value="headers">토큰 · 보안 헤더</option><option value="none">인증 없음</option></select></label>
       <CredentialFields key={`${formKey}-${auth}`} auth={auth} onChange={setCredentials} />
-      {auth === 'oauth' && <p className="connector-callback">OAuth 콜백: <code>{callbackUrl}</code></p>}
+      {auth === 'oauth' && <p className="connector-callback">로그인 후 돌아올 주소: <code>{callbackUrl}</code></p>}
     </>}
     <button disabled={busy} type="submit">연결 저장</button>
   </form>;
@@ -578,11 +543,11 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
 
 function ContainerFields({ image, command, consent, onImage, onCommand, onConsent }: { image: string; command: string; consent: boolean; onImage(value: string): void; onCommand(value: string): void; onConsent(value: boolean): void }) {
   return <>
-    <p>Docker가 실행 중이어야 합니다. 이미지는 권한 없는 사용자로, 호스트 마운트·Linux capability 없이, 읽기 전용 루트와 제한된 자원, 네트워크 접근으로 실행됩니다. 호스트 셸 명령은 실행하지 않습니다.</p>
+    <p>Docker 실행 필요<br />권한 없는 격리 컨테이너로 실행 (읽기 전용 · 자원 제한 · 이 Mac 파일 접근 불가)</p>
     <label>컨테이너 이미지<input required value={image} onChange={event => onImage(event.target.value)} placeholder="registry/your-mcp-image:tag" /></label>
     <label>명령 인자 (JSON 배열)<textarea value={command} onChange={event => onCommand(event.target.value)} placeholder={'["server", "--stdio"]'} /></label>
-    <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => onConsent(event.target.checked)} />이 이미지를 신뢰하며 네트워크 접근이 있는 격리 컨테이너에서 실행하는 것을 승인합니다.</label>
-    <small>명령 인자에 비밀 값을 넣지 마세요. 인증이 필요한 서비스는 {SECURE_STORE}에 저장한 헤더 또는 OAuth를 쓰는 원격 HTTP 연결을 사용하세요.</small>
+    <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => onConsent(event.target.checked)} />이 이미지를 신뢰하며 네트워크 접근이 있는 격리 컨테이너로 실행하는 것을 승인함</label>
+    <small>※ 명령 인자에 비밀 값 입력 금지 → 인증이 필요하면 웹 주소(HTTP) 연결 사용</small>
   </>;
 }
 
@@ -602,22 +567,22 @@ function ConfigEditor({ item, sessionId, busy, act, onDone }: { item: ConnectorI
   const recipe = connectorCatalog.find(entry => entry.id === item.catalogId)?.recipes.find(entry => entry.id === item.recipeId);
   return <form onSubmit={event => { event.preventDefault(); void act(async () => {
     let parsed: unknown = [];
-    if (transport === 'stdio') { try { parsed = JSON.parse(command); } catch { throw new Error('명령 인자는 JSON 배열이어야 합니다.'); } }
+    if (transport === 'stdio') { try { parsed = JSON.parse(command); } catch { throw new Error('명령 인자: JSON 배열 형식만 가능'); } }
     await request(`/api/connectors/${item.id}/config`, 'PUT', transport === 'host' ? { name, ...hostBody(host), sessionId }
       : transport === 'stdio' ? { name, transport, auth: 'none', image, command: parsed, containerConsent: consent } : { name, transport, url, auth, hostConsent: localConsent });
   }).then(ok => { if (ok) onDone(); }); }}>
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} /></label>
-    <label>전송 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
+    <label>연결 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
     {transport === 'stdio'
       ? <ContainerFields image={image} command={command} consent={consent} onImage={setImage} onCommand={setCommand} onConsent={setConsent} />
       : transport === 'host' ? <HostFields draft={host} sessionId={sessionId} onChange={setHost} />
       : <>
-        <label>MCP 서비스 URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} /></label>
+        <label>서비스 주소 (MCP)<input type="url" required value={url} onChange={event => setUrl(event.target.value)} /></label>
         {recipe && url !== recipe.url && <small>카탈로그 권장 주소({recipe.url})와 다릅니다.</small>}
         <LocalUrlConsent url={url} consent={localConsent} onConsent={setLocalConsent} />
-        <label>인증<select value={auth} onChange={event => setAuth(event.target.value as ConnectorInfo['auth'])}><option value="oauth">브라우저 OAuth (PKCE)</option><option value="headers">토큰 / 사용자 지정 헤더</option><option value="none">인증 없음</option></select></label>
+        <label>인증<select value={auth} onChange={event => setAuth(event.target.value as ConnectorInfo['auth'])}><option value="oauth">브라우저 로그인</option><option value="headers">토큰 · 보안 헤더</option><option value="none">인증 없음</option></select></label>
       </>}
-    <small>인증 방식·전송 방식·주소의 출처(호스트)가 바뀌면 모든 계정의 저장된 자격 증명을 삭제하고 다시 인증해야 합니다. 같은 호스트의 경로 변경은 자격 증명을 유지합니다.</small>
+    <small>※ 인증·연결 방식 또는 서비스 호스트를 바꾸면 저장된 로그인 정보가 모두 삭제되어 다시 로그인 필요<br />같은 호스트의 경로만 바꾸면 유지</small>
     <div className="connector-actions"><button disabled={busy} type="submit">설정 저장</button><button type="button" onClick={onDone}>취소</button></div>
   </form>;
 }
@@ -626,8 +591,8 @@ function InstructionsEditor({ item, busy, act }: { item: ConnectorInfo; busy: bo
   const [text, setText] = useState(item.instructions);
   useEffect(() => setText(item.instructions), [item.instructions]);
   return <form onSubmit={event => { event.preventDefault(); void act(() => request(`/api/connectors/${item.id}/instructions`, 'PUT', { instructions: text })); }}>
-    <label>이 커넥터 사용 지침<textarea maxLength={connectorInstructionLimit} value={text} onChange={event => setText(event.target.value)} placeholder="예: 기본 프로젝트는 Platform 팀을 사용하고, 이슈 제목은 한국어로 작성." /></label>
-    <small>{text.length}/{connectorInstructionLimit}자 · 이 커넥터의 도구를 현재 봇이 실제로 쓸 수 있을 때만 모델에 전달됩니다. 지침은 꺼진 도구·계정을 켜거나 승인을 건너뛰지 못합니다.</small>
+    <label>이 앱 사용 지침<textarea maxLength={connectorInstructionLimit} value={text} onChange={event => setText(event.target.value)} placeholder="예: 기본 프로젝트는 Platform 팀 · 이슈 제목은 한국어" /></label>
+    <small>{text.length}/{connectorInstructionLimit}자<br />이 앱을 쓸 수 있는 봇에만 전달<br />※ 꺼진 도구·계정을 켜거나 승인을 건너뛰지 못함</small>
     <button disabled={busy || text === item.instructions} type="submit">지침 저장</button>
   </form>;
 }
@@ -641,21 +606,21 @@ function AccountStatusRow({ item, account, recipe, connectors, sessionId, busy, 
   const authProblem = (flow.phase === 'failed' && flow.kind === 'auth') || (flow.phase === 'idle' && account.errorKind === 'auth');
   const canPasteToken = item.catalogId !== null && recipe?.auth === 'headers' && item.auth === 'headers';
   const name = account.identity || account.label;
-  const detail = account.status === 'connected' ? `도구 ${account.availableTools.length}개 사용 가능` : account.status === 'authorization-required' ? '브라우저에서 로그인을 마치면 연결됩니다.' : account.status === 'error' ? account.message : account.hasCredentials || item.auth === 'none' ? '앱을 다시 시작하면 다시 연결해야 할 수 있습니다.' : '아직 로그인하지 않았습니다.';
+  const detail = account.status === 'connected' ? `도구 ${account.availableTools.length}개 사용 가능` : account.status === 'authorization-required' ? '브라우저에서 로그인 완료 시 연결됨' : account.status === 'error' ? account.message : account.hasCredentials || item.auth === 'none' ? '앱 재시작 후 다시 연결 필요할 수 있음' : '로그인 전';
   return <li className="connector-account-row">
     <div className="connector-account-main">
       <div className="connector-account-text"><strong>{name}{account.identity && account.label !== account.identity && <small> · {account.label}</small>}</strong><small className="connector-detail">{detail}</small></div>
       <StatusChip status={account.status} hasCredentials={account.hasCredentials || item.auth === 'none'} />
       <div className="connector-account-actions">
         <button type="button" className={account.status === 'connected' ? undefined : 'gk-primary'} disabled={busy || working || !item.enabled || !account.enabled} onClick={reconnect}>{working ? <Icon name="loading" size={14} /> : null}{account.status === 'connected' ? '다시 연결' : item.auth === 'none' ? '연결' : item.auth === 'oauth' || !account.hasCredentials ? '로그인' : '다시 연결'}</button>
-        {(account.hasCredentials || account.status !== 'disconnected') && <button type="button" disabled={busy || working} onClick={() => { if (window.confirm(`${name} 연결을 해제하고 저장된 로그인 정보를 지울까요?`)) void act(() => request(`/api/connectors/${item.id}/disconnect`, 'POST', { accountId: account.id })); }}>연결 해제</button>}
+        {(account.hasCredentials || account.status !== 'disconnected') && <button type="button" disabled={busy || working} onClick={() => { if (window.confirm(`${name} 연결 해제 + 저장된 로그인 정보 삭제`)) void act(() => request(`/api/connectors/${item.id}/disconnect`, 'POST', { accountId: account.id })); }}>연결 해제</button>}
       </div>
     </div>
-    {account.status === 'authorization-required' && account.authorizationUrl && flow.phase === 'idle' && <p className="connector-help"><a href={account.authorizationUrl} target="_blank" rel="noopener noreferrer">로그인 창 열기</a> — 로그인 페이지 주소가 예상한 서비스인지 확인한 뒤 진행하세요.</p>}
+    {account.status === 'authorization-required' && account.authorizationUrl && flow.phase === 'idle' && <p className="connector-help"><a href={account.authorizationUrl} target="_blank" rel="noopener noreferrer">로그인 창 열기</a><br />※ 로그인 페이지 주소가 해당 서비스인지 확인 후 진행</p>}
     {flow.phase !== 'idle' && flow.phase !== 'done' && <FlowStatus flow={flow} onCancel={() => void cancel()} onRetry={reconnect} />}
-    {flow.phase === 'done' && <p className="connector-help" role="status"><Icon name="check-circle" size={14} /> 다시 연결되었습니다.</p>}
+    {flow.phase === 'done' && <p className="connector-help" role="status"><Icon name="check-circle" size={14} /> 다시 연결됨</p>}
     {authProblem && canPasteToken && recipe && <form className="connect-body" onSubmit={event => { event.preventDefault(); if (tokenReady(token)) void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', { connectorId: item.id, accountId: account.id, token, sessionId })).then(() => setToken('')); }}>
-      <p className="connector-help">새 토큰을 붙여넣으면 바로 다시 연결합니다.{recipe.token && <> <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a></>}</p>
+      <p className="connector-help">새 토큰 붙여넣기 → 바로 다시 연결{recipe.token && <> · <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a></>}</p>
       <TokenInput recipe={recipe} value={token} onChange={setToken} />
       <div className="connector-actions"><button type="submit" className="gk-primary" disabled={!tokenReady(token) || working}>연결</button><button type="button" onClick={() => setFlow({ phase: 'idle' })}>닫기</button></div>
     </form>}
@@ -671,21 +636,21 @@ function AccountAdvanced({ item, account, callbackUrl, busy, act }: { item: Conn
   const recipe = connectorCatalog.find(entry => entry.id === item.catalogId)?.recipes.find(entry => entry.id === item.recipeId);
   const base = `/api/connectors/${item.id}/accounts/${account.id}`;
   return <li className="connector-account">
-    <div className="connector-title"><strong>{account.label}{account.identity && <small> · {account.identity}</small>}</strong><span>{account.hasCredentials ? `${SECURE_STORE}에 로그인 정보 저장됨` : '저장된 로그인 정보 없음'}</span></div>
+    <div className="connector-title"><strong>{account.label}{account.identity && <small> · {account.identity}</small>}</strong><span>{account.hasCredentials ? `로그인 정보 저장됨 (${SECURE_STORE})` : '저장된 로그인 정보 없음'}</span></div>
     <div className="connector-actions">
       <button type="button" disabled={busy} onClick={() => setMode(mode === 'rename' ? 'none' : 'rename')}>이름 변경</button>
-      {item.auth !== 'none' && <button type="button" disabled={busy} onClick={() => { setMode(mode === 'credentials' ? 'none' : 'credentials'); setReplacement({}); }}>자격 증명 직접 교체</button>}
-      {item.accounts.length > 1 && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${account.label} 계정과 저장된 자격 증명을 삭제할까요?`)) void act(() => request(base, 'DELETE')); }}>계정 삭제</button>}
+      {item.auth !== 'none' && <button type="button" disabled={busy} onClick={() => { setMode(mode === 'credentials' ? 'none' : 'credentials'); setReplacement({}); }}>토큰 다시 입력</button>}
+      {item.accounts.length > 1 && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${account.label} 계정 + 저장된 로그인 정보 삭제`)) void act(() => request(base, 'DELETE')); }}>계정 삭제</button>}
     </div>
     {mode === 'rename' && <form onSubmit={event => { event.preventDefault(); void act(() => request(base, 'PATCH', { label, identity })).then(ok => { if (ok) setMode('none'); }); }}>
-      <label>계정 이름 (봇이 계정을 고를 때 사용)<input required maxLength={80} value={label} onChange={event => setLabel(event.target.value)} /></label>
+      <label>계정 이름 (봇이 계정을 고를 때 표시)<input required maxLength={80} value={label} onChange={event => setLabel(event.target.value)} /></label>
       <label>계정 식별 정보 (선택)<input maxLength={200} value={identity} onChange={event => setIdentity(event.target.value)} /></label>
       <button disabled={busy}>저장</button>
     </form>}
     {mode === 'credentials' && <form onSubmit={event => { event.preventDefault(); void act(() => request(`/api/connectors/${item.id}/credentials`, 'PUT', { accountId: account.id, ...replacement })).then(ok => { if (ok) setMode('none'); }); }}>
       <CredentialFields auth={item.auth} recipe={recipe?.auth === item.auth ? recipe : undefined} onChange={setReplacement} />
-      {item.auth === 'oauth' && <p className="connector-callback">OAuth 콜백: <code>{callbackUrl}</code></p>}
-      <button disabled={busy}>안전하게 교체</button>
+      {item.auth === 'oauth' && <p className="connector-callback">로그인 후 돌아올 주소: <code>{callbackUrl}</code></p>}
+      <button disabled={busy}>저장</button>
     </form>}
   </li>;
 }
@@ -696,9 +661,9 @@ function AddAccount({ item, callbackUrl, busy, act, onDone }: { item: ConnectorI
   return <form className="connect-body" onSubmit={event => { event.preventDefault(); void act(() => request(`/api/connectors/${item.id}/accounts`, 'POST', { label, ...credentials })).then(ok => { if (ok) onDone(); }); }}>
     <label>계정 이름 (선택)<input maxLength={80} value={label} onChange={event => setLabel(event.target.value)} placeholder="예: 개인" /></label>
     <CredentialFields auth={item.auth} onChange={setCredentials} />
-    {item.auth === 'oauth' && <p className="connector-callback">OAuth 콜백: <code>{callbackUrl}</code></p>}
+    {item.auth === 'oauth' && <p className="connector-callback">로그인 후 돌아올 주소: <code>{callbackUrl}</code></p>}
     <button disabled={busy}>계정 추가</button>
-    <small>추가한 뒤 계정 줄의 "로그인"을 누르세요.</small>
+    <small>※ 추가 후 계정 줄의 [로그인] 클릭</small>
   </form>;
 }
 
@@ -716,16 +681,16 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
   return <article className="connector-card connector-installed">
     <div className="connector-installed-row">
       <ServiceTile entry={entry} name={item.name} />
-      <div className="connector-installed-text"><strong>{item.name}</strong><small>{item.tools.length ? `도구 ${item.tools.filter(tool => tool.enabled).length}/${item.tools.length}개 켜짐 · 권한: ${current ? toolPresetLabels[current] : '사용자 지정'}` : '연결하면 도구가 나타납니다'}{item.owner ? ' · 플러그인 패키지가 관리' : ''}{item.botOnly ? ' · 켠 봇에서만 사용' : ''}</small></div>
+      <div className="connector-installed-text"><strong>{item.name}</strong><small>{item.tools.length ? `도구 ${item.tools.filter(tool => tool.enabled).length}/${item.tools.length}개 켜짐 · 권한: ${current ? toolPresetLabels[current] : '사용자 지정'}` : '연결하면 도구 표시'}{item.botOnly ? ' · 켠 봇에서만 사용' : ''}</small></div>
       <StatusChip status={item.status} hasCredentials={item.hasCredentials || item.auth === 'none'} />
     </div>
     {item.local && <div className="connector-local">
       <span className="gk-badge warn"><Icon name="laptop" size={12} />{item.transport === 'host' ? '이 Mac에서 실행' : '이 Mac의 로컬 서버'}</span>
       <code className="connector-address">{item.transport === 'host' ? formatCommandLine(item.executable, item.command) : item.url}</code>
       {item.transport === 'host' && (Object.keys(item.env).length > 0 || item.secretEnv.length > 0) && <small className="connector-help">환경 변수: {[...Object.keys(item.env), ...item.secretEnv.map(ref => `${ref.env} (비밀 "${ref.name ?? '삭제됨'}")`)].join(', ')}</small>}
-      {item.transport === 'host' && <small className="connector-help">샌드박스 없이 내 Mac 사용자 권한으로 실행됩니다.</small>}
+      {item.transport === 'host' && <small className="connector-help">※ 샌드박스 없이 내 권한으로 실행</small>}
     </div>}
-    {!item.enabled && <p className="connector-help">이 연결은 꺼져 있습니다. "더 보기"에서 켤 수 있습니다.</p>}
+    {!item.enabled && <p className="connector-help">꺼진 연결 → [더 보기]에서 켜기</p>}
     {recommended && item.tools.length > 0 && current !== recommended && <div className="connector-recommend">
       <Icon name="shield-check" size={16} />
       <span>권장 권한: <strong>{toolPresetLabels[recommended]}</strong>. {toolPresetDescriptions[recommended]}</span>
@@ -744,29 +709,29 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
     {panel === 'more' && <div className="connector-more">
       <label className="connector-check"><input type="checkbox" checked={perBot ? item.sessionEnabled !== false : item.enabled} disabled={busy} onChange={event => void act(() => request(`/api/connectors/${item.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{perBot ? '이 봇에서 사용' : '모든 봇에서 사용'}</label>
       {item.accounts.map(account => <label key={account.id} className="connector-check"><input type="checkbox" disabled={busy} checked={perBot ? account.sessionEnabled !== false : account.enabled} onChange={event => void act(() => request(`/api/connectors/${item.id}/accounts/${account.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{account.identity || account.label} 계정 {perBot ? '이 봇에서 사용' : '사용'}</label>)}
-      {item.botOnly && <p className="connector-help">봇이 채팅에서 추가했거나 봇 전용 비밀을 쓰는 연결이라, 켠 봇에서만 쓰입니다. <button type="button" className="text-button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/scope`, 'PUT', { botOnly: false }))}>모든 봇에서 쓰기</button></p>}
+      {item.botOnly && <p className="connector-help">봇 전용 연결 (채팅에서 추가했거나 봇 전용 비밀 사용) <button type="button" className="text-button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/scope`, 'PUT', { botOnly: false }))}>모든 봇에서 쓰기</button></p>}
       <details><summary>사용 지침{item.instructions ? ' (설정됨)' : ''}</summary><InstructionsEditor item={item} busy={busy} act={act} /></details>
       <details><summary>계정 관리</summary><ul className="connector-accounts">{item.accounts.map(account => <AccountAdvanced key={account.id} item={item} account={account} callbackUrl={callbackUrl} busy={busy} act={act} />)}</ul></details>
-      <details><summary>기술 정보</summary><dl className="catalog-facts">
+      <details><summary>연결 정보</summary><dl className="catalog-facts">
         <dt>{item.transport === 'host' ? '명령' : '주소'}</dt><dd><code>{item.transport === 'host' ? formatCommandLine(item.executable, item.command) : item.transport === 'stdio' ? `${item.image} ${JSON.stringify(item.command)}` : item.url}</code></dd>
         {item.transport === 'host' && <>
           {Object.keys(item.env).length > 0 && <><dt>환경 변수</dt><dd><code>{Object.entries(item.env).map(([key, value]) => `${key}=${value}`).join(' ')}</code></dd></>}
           {item.secretEnv.length > 0 && <><dt>비밀 환경 변수</dt><dd>{item.secretEnv.map(ref => `${ref.env} ← ${ref.name ?? '(삭제된 비밀)'}`).join(', ')}</dd></>}
           <dt>작업 폴더</dt><dd>{item.cwd ? <code>{item.cwd}</code> : 'My-bot 데이터 폴더 안의 전용 폴더'}</dd>
         </>}
-        <dt>방식</dt><dd>{item.transport} · {authLabels[item.auth]}{entry ? ` · 카탈로그: ${entry.name}` : ' · 직접 추가'}</dd>
+        <dt>방식</dt><dd>{item.transport} · {authLabels[item.auth]}{entry ? ` · 앱 목록: ${entry.name}` : ' · 직접 추가'}</dd>
         {entry && <><dt>공식 문서</dt><dd><a href={entry.docsUrl} target="_blank" rel="noopener noreferrer">{entry.docsUrl}</a></dd></>}
       </dl></details>
       <div className="connector-actions">
         {item.templateId === 'obsidian' && <button type="button" disabled={busy} aria-expanded={vault} onClick={() => { setVault(!vault); setEditing(false); }}>볼트 바꾸기</button>}
         <button type="button" disabled={busy} onClick={() => { setEditing(!editing); setVault(false); }}>설정 편집</button>
         <a className="connector-button" href={`/api/connectors/export?id=${encodeURIComponent(item.id)}`} download={`${item.name}.mcp.json`}>내보내기</a>
-        <button type="button" disabled={busy || Boolean(item.owner)} title={item.owner ? '플러그인 패키지에서 제거하세요.' : undefined} onClick={() => { if (window.confirm(`${item.name} 연결과 모든 계정의 저장된 로그인 정보를 삭제할까요?`)) void act(() => request(`/api/connectors/${item.id}`, 'DELETE')); }}>제거</button>
+        <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${item.name} 연결 + 모든 계정의 저장된 로그인 정보 삭제`)) void act(() => request(`/api/connectors/${item.id}`, 'DELETE')); }}>제거</button>
       </div>
       {vault && <ObsidianSetup connectors={connectors} target={item} sessionId={sessionId} busy={busy} act={act} onBack={() => setVault(false)} onDone={() => setVault(false)} />}
       {editing && <ConfigEditor item={item} sessionId={sessionId} busy={busy} act={act} onDone={() => setEditing(false)} />}
     </div>}
-    {connected === 0 && item.accounts.length > 1 && <small className="connector-help">계정 {item.accounts.length}개 중 연결된 계정이 없습니다.</small>}
+    {connected === 0 && item.accounts.length > 1 && <small className="connector-help">계정 {item.accounts.length}개 모두 연결 안 됨</small>}
   </article>;
 }
 
@@ -775,21 +740,21 @@ function ImportExport({ busy, act, onImported }: { busy: boolean; act(action: ()
   const [items, setItems] = useState<ConnectorImportItem[] | null>(null);
   const [consent, setConsent] = useState(false);
   const [hostConsent, setHostConsent] = useState(false);
-  const parse = () => { try { return JSON.parse(text) as unknown; } catch { throw new Error('JSON 형식이 올바르지 않습니다.'); } };
+  const parse = () => { try { return JSON.parse(text) as unknown; } catch { throw new Error('JSON 형식 오류'); } };
   const actionLabels: Record<ConnectorImportItem['action'], string> = { create: '추가', duplicate: '이미 있음', rejected: '거부' };
   return <div>
-    <p className="connector-help">Claude Code(.mcp.json)·Claude Desktop 등에서 쓰는 <code>{'{"mcpServers": {…}}'}</code> 형식을 지원합니다. 내보내기에는 자격 증명·계정 정보·비밀 값이 포함되지 않고(비밀 환경 변수는 이름만), 가져올 때 헤더 값은 무시되므로 계정 인증을 다시 해야 합니다. <code>docker run</code> 형식은 격리 컨테이너로, npx 같은 명령은 "이 Mac에서 실행" 연결로 가져오며 둘 다 동의가 필요합니다. 비밀처럼 보이는 env 값은 가져오지 않습니다.</p>
+    <p className="connector-help">형식: Claude Code(.mcp.json)·Claude Desktop의 <code>{'{"mcpServers": {…}}'}</code><br />내보내기: 로그인 정보·비밀 값 제외 (비밀 환경 변수는 이름만)<br />가져오기: 헤더 값 무시 → 로그인 다시 필요<br />docker run → 격리 컨테이너 · npx 등 → 이 Mac에서 실행 (둘 다 동의 필요)<br />※ 비밀처럼 보이는 환경 변수 값은 가져오지 않음</p>
     <div className="connector-actions">
       <a className="connector-button" href="/api/connectors/export" download="my-bot.mcp.json">전체 내보내기 (.json)</a>
-      <button disabled={busy} onClick={() => void act(async () => setText(JSON.stringify(await request('/api/connectors/export'), null, 2)))}>내보낸 JSON 보기</button>
+      <button disabled={busy} onClick={() => void act(async () => setText(JSON.stringify(await request('/api/connectors/export'), null, 2)))}>내보낸 내용 보기</button>
     </div>
-    <label>MCP 설정 JSON<textarea className="connector-json" value={text} onChange={event => { setText(event.target.value); setItems(null); }} placeholder={'{\n  "mcpServers": {\n    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" }\n  }\n}'} /></label>
+    <label>연결 설정 (JSON)<textarea className="connector-json" value={text} onChange={event => { setText(event.target.value); setItems(null); }} placeholder={'{\n  "mcpServers": {\n    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" }\n  }\n}'} /></label>
     <label className="connector-check"><input type="file" accept="application/json,.json" onChange={event => { const file = event.target.files?.[0]; if (file) void file.text().then(value => { setText(value); setItems(null); }); }} />파일에서 불러오기</label>
     <div className="connector-actions"><button disabled={busy || !text.trim()} onClick={() => void act(async () => setItems((await request<{ items: ConnectorImportItem[] }>('/api/connectors/import', 'POST', { config: parse(), containerConsent: consent, hostConsent })).items))}>미리보기</button></div>
     {items && <>
       <table className="connector-import"><thead><tr><th>이름</th><th>주소</th><th>인증</th><th>결과</th></tr></thead><tbody>{items.map((item, index) => <tr key={index}><td>{item.name}</td><td className="connector-address">{item.address ?? '-'}</td><td>{item.auth ? authLabels[item.auth] : '-'}{item.needsCredentials ? ' · 인증 필요' : ''}</td><td>{actionLabels[item.action]}{item.reason ? ` — ${item.reason}` : ''}</td></tr>)}</tbody></table>
-      {items.some(item => item.transport === 'stdio' && item.action === 'create') && <label className="connector-check"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />가져오는 컨테이너 이미지를 신뢰하며 격리 컨테이너 실행을 승인합니다.</label>}
-      {items.some(item => item.action === 'create' && (item.transport === 'host' || isLoopbackUrl(item.address ?? ''))) && <label className="connector-check"><input type="checkbox" checked={hostConsent} onChange={event => setHostConsent(event.target.checked)} />위 명령을 이 Mac에서 샌드박스 없이 내 권한으로 실행하거나 이 Mac의 로컬 서버에 연결하는 것에 동의합니다.</label>}
+      {items.some(item => item.transport === 'stdio' && item.action === 'create') && <label className="connector-check"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />가져오는 컨테이너 이미지를 신뢰하며 격리 컨테이너 실행을 승인함</label>}
+      {items.some(item => item.action === 'create' && (item.transport === 'host' || isLoopbackUrl(item.address ?? ''))) && <label className="connector-check"><input type="checkbox" checked={hostConsent} onChange={event => setHostConsent(event.target.checked)} />위 명령을 이 Mac에서 샌드박스 없이 내 권한으로 실행하거나 로컬 서버에 연결하는 것에 동의함</label>}
       <button disabled={busy || !items.some(item => item.action === 'create')} onClick={() => void act(async () => { await request('/api/connectors/import', 'POST', { config: parse(), apply: true, containerConsent: consent, hostConsent }); setItems(null); setText(''); }).then(ok => { if (ok) onImported(); })}>{items.filter(item => item.action === 'create').length}개 가져오기</button>
     </>}
   </div>;
@@ -840,9 +805,9 @@ function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorC
         <label>헤더 값<input type="password" value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer your-token" autoComplete="new-password" /></label>
       </>}
       {recipe?.token && <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a>}
-      <small>값은 {SECURE_STORE}에만 저장되고 봇과 채팅에는 전달되지 않습니다.</small>
+      <small>※ 값은 {SECURE_STORE}에만 저장 · 봇·채팅에 전달 안 됨</small>
       <div className="connector-actions"><button type="submit" className="gk-primary" disabled={busy || !tokenReady(token)}>저장하고 연결</button></div>
-    </form> : <p className="connector-help">이 서비스는 직접 만든 OAuth 앱(Client ID)이 필요합니다. 플러그인 &gt; 설치됨에서 이 연결의 "계정 관리"를 열어 입력하세요.</p>)}
+    </form> : <p className="connector-help">Client ID 필요 → 플러그인 &gt; 설치됨 &gt; 이 연결의 [더 보기] &gt; 계정 관리에서 입력</p>)}
     {error && <p className="connector-error" role="alert">{error}</p>}
   </section>;
 }
@@ -860,9 +825,9 @@ export function ConnectorChatCards({ sessionId }: { sessionId: string }) {
   return <>{cards.map(card => <ConnectorChatCardView key={card.connectorId} card={card} sessionId={sessionId} onChange={() => setRevision(value => value + 1)} />)}</>;
 }
 
-export type ConnectorView = 'catalog' | 'installed' | 'custom' | 'transfer' | 'plugins';
+export type ConnectorView = 'catalog' | 'installed' | 'advanced';
 /** Connector surfaces hosted by the Plugins modal; the modal owns navigation between views. */
-export function ConnectorsPanel({ sessionId, view, onView, onGoogle }: { sessionId?: string; view: ConnectorView; onView(view: ConnectorView): void; onGoogle?(): void }) {
+export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: string; view: ConnectorView; onView(view: ConnectorView): void }) {
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [callbackUrl, setCallbackUrl] = useState('');
   const [error, setError] = useState('');
@@ -889,13 +854,14 @@ export function ConnectorsPanel({ sessionId, view, onView, onGoogle }: { session
   const attention = connectors.filter(item => item.status !== 'connected').length;
   return <section className="connections-panel" aria-label="연결된 앱">
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {view === 'catalog' && <Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} onGoogle={onGoogle} />}
-    {view === 'custom' && <CustomConnectorForm callbackUrl={callbackUrl} busy={busy} sessionId={sessionId} act={act} onSaved={() => onView('installed')} />}
-    {view === 'transfer' && <ImportExport busy={busy} act={act} onImported={() => onView('installed')} />}
-    {view === 'plugins' && <PluginsPanel onChanged={() => void load()} />}
+    {view === 'catalog' && <Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} />}
+    {view === 'advanced' && <>
+      <section aria-label="직접 추가"><h3>직접 추가</h3><CustomConnectorForm callbackUrl={callbackUrl} busy={busy} sessionId={sessionId} act={act} onSaved={() => onView('installed')} /></section>
+      <section aria-label="가져오기·내보내기"><h3>가져오기·내보내기</h3><ImportExport busy={busy} act={act} onImported={() => onView('installed')} /></section>
+    </>}
     {view === 'installed' && <>
       <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" /><label className="connector-scope">적용 범위<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">모든 봇</option><option value="bot" disabled={!sessionId}>현재 봇만</option></select></label><button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act(load)}><Icon name="refresh" size={16} /></button></div>
-      {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결된 앱이 없습니다.</p><button type="button" onClick={() => onView('catalog')}>앱 둘러보기</button></div>}
+      {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결된 앱 없음</p><button type="button" onClick={() => onView('catalog')}>앱 목록 열기</button></div>}
       {connectors.map(item => <InstalledConnector key={item.id} item={item} connectors={connectors} scope={scope} sessionId={sessionId} callbackUrl={callbackUrl} busy={busy} act={act} onReload={load} />)}
     </>}
   </section>;

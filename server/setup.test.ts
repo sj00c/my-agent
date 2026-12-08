@@ -263,7 +263,7 @@ test('an image without the current version label is outdated: rebuilt through th
   }, { files: ['/res/images/agent-desk-runner.tar.gz'] });
   const outdated = byId((await setup.status(true)).items, 'images');
   assert.equal(outdated.state, 'missing');
-  assert.match(outdated.detail, /봇 실행\(agent-desk-runner:local\) 이미지가 이 버전의 My-bot과 맞지 않습니다\. 다시 만들어야 봇이 실행됩니다\./);
+  assert.match(outdated.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 봇 실행 가능/);
   assert.doesNotMatch(outdated.detail, /컴퓨터 사용/);
   assert.deepEqual(outdated.fix, { kind: 'auto', label: '이미지 불러오기' });
   assert.ok(of('docker').filter(args => args[0] === 'image').every(args => args.at(-1) === IMAGE_VERSION_FORMAT));
@@ -287,8 +287,8 @@ test('an outdated image is not loaded again once its bundled archive proved old,
   await setup.fix('images');
   assert.equal((await setup.settled('images'))?.state, 'failed');
   const images = byId((await setup.status(true)).items, 'images');
-  assert.deepEqual(images.fix, { kind: 'manual', label: '앱을 다시 설치하세요' });
-  assert.match(images.detail, /최신 My-bot을 다시 설치하세요/);
+  assert.deepEqual(images.fix, { kind: 'manual', label: '앱 다시 설치' });
+  assert.match(images.detail, /최신 My-bot 다시 설치 필요/);
   assert.equal(of('docker').filter(args => args[0] === 'load').length, 1);
 
   const builds = fake('win32', {
@@ -308,7 +308,7 @@ test('the version label is checked on an overridden image name too', async () =>
   }, { files: ['/res/images/agent-desk-runner.tar.gz'], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
   const images = byId((await setup.status(true)).items, 'images');
   assert.equal(images.state, 'missing');
-  assert.match(images.detail, /my\/runner:1\) 이미지가 이 버전의 My-bot과 맞지 않습니다/);
+  assert.match(images.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음/);
   labels['my/runner:1'] = '2';
   assert.equal(byId((await setup.status(true)).items, 'images').state, 'ok');
 });
@@ -398,7 +398,7 @@ test('Python pip failures explain PEP 668; a broken bundled Python asks to reins
   await managed.setup.fix('python');
   const job = await managed.setup.settled('python');
   assert.equal(job?.state, 'failed');
-  assert.match(job?.message ?? '', /PEP 668/);
+  assert.match(job?.message ?? '', /시스템이 관리해 pip 설치가 막혀 있음/);
 
   const bundled = fake('win32', { reg: () => fail(), ...python({ 'C:\\app\\python\\python.exe': ['pptx'] }, name => name) }, { pythons: ['C:\\app\\python\\python.exe'], bundledPython: 'C:\\APP\\python\\python.exe' });
   const item = byId((await bundled.setup.status(true)).items, 'python');
@@ -442,7 +442,7 @@ test('Hancom security module: guided registration of the DLL the user picked, HK
   assert.deepEqual(item.fix, { kind: 'consent', label: '보안 모듈 등록', url: HANCOM_DEVELOPER_URL, needsPath: true });
   assert.equal(await setup.pick('hancom-security'), dll);
   await assert.rejects(setup.fix('hancom-security'), (error: Error & { status?: number }) => error.status === 400);
-  await assert.rejects(setup.fix('hancom-security', { path: 'C:\\nope.dll' }), /없습니다/);
+  await assert.rejects(setup.fix('hancom-security', { path: 'C:\\nope.dll' }), /파일 없음/);
   await assert.rejects(setup.fix('hancom-security', { path: 'relative\\x.dll' }), /전체 경로/);
   await assert.rejects(setup.fix('hancom-security', { path: `${dll}" /f` }), /전체 경로/);
   await setup.fix('hancom-security', { path: dll });
@@ -606,7 +606,7 @@ test('한 번에 준비 runs missing steps in dependency order, skips ok items, 
   assert.deepEqual(run?.ran, ['docker', 'images', 'python'], 'WSL was already ok');
   assert.deepEqual(order, [`launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz', 'pip']);
   assert.equal(run?.needsLogin, true);
-  assert.match(run?.message ?? '', /로그인하세요/);
+  assert.match(run?.message ?? '', /로그인 필요/);
   const status = await setup.status();
   assert.equal(status.run?.state, 'done');
   assert.deepEqual(status.jobs.map(job => [job.id, job.state]), [['docker', 'done'], ['images', 'done'], ['python', 'done']]);
@@ -619,7 +619,7 @@ test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and
   const first = await setup.runSettled();
   assert.equal(first?.state, 'restart');
   assert.deepEqual(first?.ran, ['wsl'], "Docker Desktop's installer fails while the WSL features wait for the restart");
-  assert.match(first?.message ?? '', /WSL 2.*설치를 마쳤습니다.*다시 시작.*한 번에 준비를 한 번 더/);
+  assert.match(first?.message ?? '', /WSL 2.*설치 완료[\s\S]*다시 시작[\s\S]*한 번에 준비\] 한 번 더/);
 
   reboot();
   assert.equal(await setup.autoPrepare(), undefined, 'the Docker Desktop install needs a click');
@@ -627,7 +627,7 @@ test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and
   const second = await setup.runSettled();
   assert.equal(second?.state, 'restart');
   assert.deepEqual(second?.ran, ['docker']);
-  assert.match(second?.message ?? '', /Docker Desktop 설치를 마쳤습니다.*My-bot을 열면 남은 준비를 이어서 진행/);
+  assert.match(second?.message ?? '', /Docker Desktop 설치 완료[\s\S]*My-bot 실행 시 남은 준비 자동 진행/);
 
   reboot();
   assert.equal((await setup.autoPrepare())?.state, 'running');
@@ -677,7 +677,7 @@ test('the closing summary re-checks a step that just finished before listing it 
     return brokenRun(command, args, options);
   };
   await broken.setup.autoPrepare();
-  assert.match((await broken.setup.runSettled())?.message ?? '', /아직 남은 항목: Docker Desktop/, 'a step that stays down is still reported');
+  assert.match((await broken.setup.runSettled())?.message ?? '', /남은 항목: Docker Desktop/, 'a step that stays down is still reported');
 });
 
 test('한 번에 준비 stops on the first failure with its message', async () => {
@@ -685,7 +685,7 @@ test('한 번에 준비 stops on the first failure with its message', async () =
   await setup.fixAll();
   const run = await setup.runSettled();
   assert.equal(run?.state, 'failed');
-  assert.match(run?.message ?? '', /^문서 엔진 \(Python\): pip 설치에 실패했습니다/);
+  assert.match(run?.message ?? '', /^문서 엔진 \(Python\): pip 설치 실패/);
   assert.deepEqual(run?.ran, ['python']);
 });
 
@@ -714,7 +714,7 @@ test('한 번에 준비 on macOS installs nothing new: check-only items are skip
   const run = await setup.runSettled();
   assert.equal(run?.state, 'done');
   assert.deepEqual(run?.ran, []);
-  assert.match(run?.message ?? '', /자동으로 준비할 항목이 없습니다/);
+  assert.match(run?.message ?? '', /자동으로 준비할 항목 없음/);
   assert.ok(!calls.some(call => call.command === 'winget'));
 });
 

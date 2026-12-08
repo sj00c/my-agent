@@ -64,7 +64,7 @@ function FilePreview({ file }: { file: CabinetFile }) {
       const response = await fetch(`/api/cabinet/files/${encodeURIComponent(file.id)}/preview`);
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: string } | null;
-        throw new Error(body?.error || `미리보기를 불러오지 못했습니다 (HTTP ${response.status}).`);
+        throw new Error(body?.error || `미리보기 불러오기 실패 (HTTP ${response.status})`);
       }
       const type = response.headers.get('Content-Type') ?? '';
       if (type.startsWith('text/')) setPreview({ kind: 'text', text: await response.text() });
@@ -96,7 +96,7 @@ function BindLatestTurn({ task, onBound }: { task: CabinetTask; onBound: () => v
     try {
       const detail = await api<SessionDetail>(`/api/sessions/${encodeURIComponent(task.owner)}`);
       const user = detail.events.findLast(event => event.type === 'user' && (event.source === undefined || event.source === 'user' || event.source === 'voice'));
-      if (!user || user.type !== 'user') throw new Error('이 봇에는 아직 사용자 메시지가 없습니다.');
+      if (!user || user.type !== 'user') throw new Error('이 봇에 사용자 메시지 없음');
       setLatest({ turnId: user.turnId, text: user.text });
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   };
@@ -105,14 +105,14 @@ function BindLatestTurn({ task, onBound }: { task: CabinetTask; onBound: () => v
     setBusy(true); setError('');
     try {
       await api<{ task: CabinetTask }>(`/api/cabinet/tasks/${encodeURIComponent(task.id)}/bind`, json('POST', { turnId: latest.turnId }));
-      setMessage('이 메시지의 작업을 이 요청에 연결했습니다. 이 메시지로 받은 파일은 이 요청 폴더로 옮겨졌고, 이후 결과물도 여기에 모입니다.');
+      setMessage('연결됨: 이 메시지로 받은 파일 → 이 요청 폴더로 이동 · 이후 결과물도 여기에 저장');
       setLatest(null); onBound();
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   };
   return <div className="cabinet-bind">
     {!latest && <button type="button" disabled={busy} onClick={() => void pick()}>이 요청으로 작업</button>}
     {latest && <div className="connector-card">
-      <p><small>{task.ownerTitle ?? '봇'}의 가장 최근 메시지를 이 요청에 연결합니다.</small></p>
+      <p><small>{task.ownerTitle ?? '봇'}의 가장 최근 메시지 → 이 요청에 연결</small></p>
       <pre className="cabinet-draft">{latest.text.length > 300 ? `${latest.text.slice(0, 300)}…` : latest.text}</pre>
       <div className="connector-actions">
         <button type="button" disabled={busy} onClick={() => void bind()}>연결</button>
@@ -198,7 +198,7 @@ function TaskDetail({ id, timeZone, onBack, onChanged }: { id: string; timeZone:
         ? <details key={role} className="connector-card"><summary>{title} ({group.length})</summary>{list}</details>
         : <div key={role} className="connector-card"><h3>{title}</h3>{list}</div>;
     })}
-    {!files.length && <p><small>아직 파일이 없습니다.</small></p>}
+    {!files.length && <p><small>파일 없음</small></p>}
   </section>;
 }
 
@@ -225,9 +225,9 @@ export function CabinetPanel() {
   if (selected) return <TaskDetail id={selected} timeZone={timeZone} onBack={() => setSelected(null)} onChanged={() => void load()} />;
   const sorted = [...tasks].sort((a, b) => b.dated.localeCompare(a.dated) || b.updatedAt.localeCompare(a.updatedAt));
   return <section className="connections-panel cabinet-panel" aria-label="서류함">
-    <header><h2>서류함</h2><p>받은 요청마다 폴더가 하나씩 만들어지고, 받은 파일과 봇이 만든 결과물이 그 안에 모입니다. 서류함 폴더는 봇을 삭제해도 지워지지 않습니다.{root ? <> 위치: <code>{root}</code></> : null}</p></header>
+    <header><h2>서류함</h2><p>요청마다 폴더 1개 (받은 파일 + 봇이 만든 결과물)<br />※ 봇을 삭제해도 폴더는 유지됨{root ? <><br />위치: <code>{root}</code></> : null}</p></header>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {loaded && !error && !sorted.length && <p>서류함이 비어 있습니다.</p>}
+    {loaded && !error && !sorted.length && <p>서류함 비어 있음</p>}
     <ul className="cabinet-tasks">{sorted.map(task => <li key={task.id}>
       <button type="button" className="cabinet-task" onClick={() => setSelected(task.id)}>
         <span className="cabinet-task-date">{formatDay(task.dated, timeZone)}</span>

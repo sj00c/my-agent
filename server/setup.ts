@@ -168,46 +168,46 @@ function checkDocker(deps: SetupDeps, docker: DockerProbe, winget: () => Promise
   const windows = deps.platform === 'win32';
   if (docker.installed) {
     if (windows && deps.exists(docker.app)) return {
-      item: item('docker', label, 'action', 'Docker Desktop이 설치되어 있지만 실행 중이 아닙니다.', { fix: { kind: 'auto', label: 'Docker Desktop 시작' } }),
+      item: item('docker', label, 'action', 'Docker Desktop 설치됨 · 실행 중 아님', { fix: { kind: 'auto', label: 'Docker Desktop 시작' } }),
       plan: { run: fix => startDocker(deps, docker.app, fix) },
     };
-    return { item: item('docker', label, 'action', 'Docker Desktop이 설치되어 있지만 실행 중이 아닙니다. 응용 프로그램에서 Docker Desktop을 실행한 뒤 다시 확인하세요.', { fix: { kind: 'manual', label: 'Docker Desktop을 직접 실행' } }) };
+    return { item: item('docker', label, 'action', 'Docker Desktop 설치됨 · 실행 중 아님\n① 응용 프로그램에서 Docker Desktop 실행 ② [다시 확인]', { fix: { kind: 'manual', label: 'Docker Desktop을 직접 실행' } }) };
   }
-  const detail = 'Docker Desktop이 없습니다. 봇은 Docker 컨테이너 안에서 실행됩니다.';
+  const detail = 'Docker Desktop 없음 · 봇 실행에 필요';
   if (!windows) return { item: item('docker', label, 'missing', detail, { fix: { kind: 'manual', label: '다운로드 페이지 열기', url: DOCKER_DOWNLOAD_URL } }) };
   return winget().then(available => available
     ? {
-      item: item('docker', label, 'missing', `${detail} 설치 중 Windows 관리자 권한 확인 창이 뜨면 "예"를 누르세요. 설치 후 PC를 다시 시작해야 할 수 있습니다.`, { fix: { kind: 'consent', label: 'Docker Desktop 설치 (winget)' } }),
-      plan: { run: fix => installDocker(deps, fix), cancelNote: ' 이미 시작된 설치 프로그램은 끝까지 진행될 수 있습니다.', restartAfter: true },
+      item: item('docker', label, 'missing', `${detail}\n설치 중 관리자 확인 창이 뜨면 "예" 선택\n설치 후 PC를 다시 시작해야 할 수 있음`, { fix: { kind: 'consent', label: 'Docker Desktop 설치 (winget)' } }),
+      plan: { run: fix => installDocker(deps, fix), cancelNote: '\n※ 이미 시작된 설치 프로그램은 끝까지 진행될 수 있음', restartAfter: true },
     }
-    : { item: item('docker', label, 'missing', `${detail} 이 PC에는 winget(앱 설치 관리자)이 없어 공식 설치 파일로 설치해야 합니다.`, { fix: { kind: 'manual', label: '설치 안내 열기', url: DOCKER_WINDOWS_URL } }) });
+    : { item: item('docker', label, 'missing', `${detail}\n앱 설치 관리자(winget)가 없어 공식 설치 파일로 직접 설치`, { fix: { kind: 'manual', label: '설치 안내 열기', url: DOCKER_WINDOWS_URL } }) });
 }
 
 async function startDocker(deps: SetupDeps, app: string, fix: FixRun): Promise<string> {
-  fix.log('Docker Desktop을 시작합니다.');
+  fix.log('Docker Desktop 시작');
   deps.launch(app);
   for (let waited = DOCKER_POLL_MS; waited <= DOCKER_START_WAIT_MS; waited += DOCKER_POLL_MS) {
     await deps.sleep(DOCKER_POLL_MS, fix.signal);
     // The same "running" test as probeDocker: exit 0 and a server version.
     const info = await dockerInfo(deps, fix.signal);
-    if (info.code === 0 && info.stdout.trim()) return 'Docker Desktop이 실행되었습니다.';
+    if (info.code === 0 && info.stdout.trim()) return 'Docker Desktop 실행됨';
     if (waited % 15_000 === 0) fix.log(`Docker 엔진을 기다리는 중… ${waited / 1000}초`);
   }
-  throw new SetupFailure('4분 안에 Docker 엔진이 준비되지 않았습니다. Docker Desktop 창을 확인하세요: 처음 실행이면 서비스 약관 동의나 WSL 업데이트 안내가 나올 수 있습니다.');
+  throw new SetupFailure('4분 안에 Docker 엔진이 준비되지 않음\nDocker Desktop 창 확인: 첫 실행이면 서비스 약관 동의·WSL 업데이트 안내가 뜰 수 있음');
 }
 
 async function installDocker(deps: SetupDeps, fix: FixRun): Promise<string> {
-  fix.log('winget으로 Docker Desktop을 설치합니다. 관리자 권한 확인 창이 뜨면 "예"를 누르세요.');
+  fix.log('Docker Desktop 설치 시작 · 관리자 확인 창이 뜨면 "예" 선택');
   const result = await deps.run('winget', WINGET_DOCKER_ARGS, { signal: fix.signal, onLine: fix.log, timeout: 60 * 60_000 });
   fix.signal.throwIfAborted();
   // Windows exit codes are DWORDs; winget's HRESULTs arrive as large unsigned numbers.
   const code = result.code === null ? null : result.code >>> 0;
   if (code !== null && WINGET_INSTALLED.has(code)) {
-    return 'Docker Desktop을 설치했습니다. PC를 다시 시작하면 My-bot이 Docker Desktop을 켭니다. 처음 켤 때 Docker 창에 서비스 약관이 나오면 동의하세요.';
+    return 'Docker Desktop 설치 완료\nPC를 다시 시작하면 My-bot이 Docker Desktop을 실행\n※ 첫 실행 시 Docker 창의 서비스 약관에 동의';
   }
   throw new SetupFailure(code === null
-    ? 'winget을 실행하지 못했습니다. Microsoft Store에서 "앱 설치 관리자"를 업데이트하거나 Docker 공식 설치 파일을 사용하세요.'
-    : `Docker Desktop 설치에 실패했습니다 (winget 코드 0x${code.toString(16).toUpperCase()}). 관리자 권한 확인 창에서 "예"를 눌렀는지 확인하고 다시 시도하세요.`);
+    ? '앱 설치 관리자(winget) 실행 실패\nMicrosoft Store에서 "앱 설치 관리자" 업데이트 또는 Docker 공식 설치 파일 사용'
+    : `Docker Desktop 설치 실패 (코드 0x${code.toString(16).toUpperCase()})\n관리자 확인 창에서 "예"를 눌렀는지 확인 후 다시 시도`);
 }
 
 async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> {
@@ -219,22 +219,22 @@ async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> 
   const installed = status.code === 0 && !/not installed|설치되어 있지 않/i.test(status.stdout + status.stderr);
   const wslRun = (args: string[], done: string): FixPlan => ({
     run: async fix => {
-      fix.log('WSL을 준비합니다. 관리자 권한 확인 창이 뜨면 "예"를 누르세요.');
+      fix.log('WSL 준비 시작 · 관리자 확인 창이 뜨면 "예" 선택');
       const result = await deps.run('wsl', args, { env, signal: fix.signal, onLine: fix.log, timeout: 30 * 60_000 });
       fix.signal.throwIfAborted();
       if (result.code === 0) return done;
-      throw new SetupFailure(`WSL 명령이 실패했습니다 (코드 ${result.code ?? '실행 불가'}). 관리자 권한 확인 창에서 "예"를 눌렀는지 확인하고, 계속 실패하면 Microsoft 안내(${WSL_URL})를 따르세요.`);
+      throw new SetupFailure(`WSL 명령 실패 (코드 ${result.code ?? '실행 불가'})\n관리자 확인 창에서 "예"를 눌렀는지 확인\n계속 실패하면 Microsoft 안내 참고: ${WSL_URL}`);
     },
   });
   if (!installed) return {
-    item: item('wsl', label, 'missing', 'Docker Desktop이 쓰는 WSL 2가 설치되어 있지 않습니다. 설치 후 PC를 다시 시작해야 합니다.', { fix: { kind: 'consent', label: 'WSL 2 설치' } }),
-    plan: { ...wslRun(['--install', '--no-distribution'], 'WSL 설치를 마쳤습니다. PC를 다시 시작하면 적용됩니다.'), restartAfter: true },
+    item: item('wsl', label, 'missing', 'Docker Desktop용 WSL 2 미설치\n설치 후 PC를 다시 시작해야 함', { fix: { kind: 'consent', label: 'WSL 2 설치' } }),
+    plan: { ...wslRun(['--install', '--no-distribution'], 'WSL 설치 완료 · PC를 다시 시작하면 적용됨'), restartAfter: true },
   };
   const version = await deps.run('wsl', ['--version'], { timeout: 20_000, env });
   if (version.code === 0) return { item: item('wsl', label, 'ok', version.stdout.split(/\r?\n/).find(line => line.trim())?.trim() || 'WSL 설치됨') };
   return {
-    item: item('wsl', label, 'action', '오래된 WSL이 설치되어 있습니다. Docker Desktop에는 최신 WSL이 필요합니다.', { fix: { kind: 'consent', label: 'WSL 업데이트' } }),
-    plan: wslRun(['--update'], 'WSL을 업데이트했습니다. Docker Desktop을 다시 시작하세요.'),
+    item: item('wsl', label, 'action', '오래된 WSL 설치됨\nDocker Desktop에는 최신 WSL이 필요', { fix: { kind: 'consent', label: 'WSL 업데이트' } }),
+    plan: wslRun(['--update'], 'WSL 업데이트 완료 · Docker Desktop 다시 시작 필요'),
   };
 }
 
@@ -278,36 +278,36 @@ async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checke
   const missing = kinds.filter(kind => absent.includes(kind) || outdated.includes(kind));
   if (!missing.length) return { item: item('images', label, 'ok', `${kinds.map(kind => deps.images[kind]).join(', ')} 준비됨`) };
   const state = missing.includes('runner') ? 'missing' : 'action';
-  const describe = (list: ImageKind[]) => list.map(kind => `${IMAGE_NAMES[kind]}(${deps.images[kind]})`).join(', ');
-  const names = [absent.length ? `${describe(absent)} 이미지가 없습니다.` : '', outdated.length ? `${describe(outdated)} 이미지가 이 버전의 My-bot과 맞지 않습니다. 다시 만들어야 봇이 실행됩니다.` : ''].filter(Boolean).join(' ');
+  const describe = (list: ImageKind[]) => list.map(kind => IMAGE_NAMES[kind]).join(', ');
+  const names = [absent.length ? `${describe(absent)} 이미지 없음` : '', outdated.length ? `${describe(outdated)} 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 봇 실행 가능` : ''].filter(Boolean).join('\n');
   const sources = missing.map(kind => ({ kind, source: imageSource(deps, kind) }));
   const stale = staleArchives.get(deps);
   if (sources.some(entry => entry.source?.kind === 'load' && stale?.has(entry.source.archive))) {
-    return { item: item('images', label, state, `${names} 앱에 들어 있는 이미지도 이 버전과 맞지 않습니다. 최신 My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+    return { item: item('images', label, state, `${names}\n앱에 포함된 이미지도 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
   }
   if (sources.some(entry => !entry.source)) {
-    return { item: item('images', label, state, `${names} 이미지 원본이 앱에 들어 있지 않습니다. 최신 My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+    return { item: item('images', label, state, `${names}\n앱에 이미지 원본이 없음\n※ 최신 My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
   }
   const builds = sources.some(entry => entry.source!.kind === 'build');
   return {
-    item: item('images', label, state, `${names} ${builds ? '인터넷에서 기반 이미지를 받아 이 PC에서 만듭니다 (10~30분, 디스크 약 4GB).' : '앱에 들어 있는 이미지를 Docker로 불러옵니다 (몇 분, 디스크 약 4GB).'}`,
+    item: item('images', label, state, `${names}\n${builds ? '인터넷에서 기반 이미지를 받아 이 컴퓨터에서 만듦 (10~30분, 디스크 약 4GB)' : '앱에 포함된 이미지를 Docker로 불러옴 (몇 분, 디스크 약 4GB)'}`,
       { fix: { kind: builds ? 'consent' : 'auto', label: builds ? '이미지 만들기' : '이미지 불러오기' } }),
     plan: {
       run: async fix => {
         for (const { kind, source } of sources) {
           const image = deps.images[kind];
-          fix.log(`${IMAGE_NAMES[kind]} 이미지(${image})를 ${source!.kind === 'load' ? '불러옵니다' : '만듭니다'}.`);
+          fix.log(`${IMAGE_NAMES[kind]} 이미지(${image}) ${source!.kind === 'load' ? '불러오기' : '만들기'}`);
           const args = source!.kind === 'load' ? ['load', '-i', source!.archive] : source!.args;
           const result = await deps.run('docker', args, { signal: fix.signal, onLine: fix.log, timeout: (source!.kind === 'load' ? 30 : 90) * 60_000 });
           fix.signal.throwIfAborted();
-          if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 ${source!.kind === 'load' ? '불러오지' : '만들지'} 못했습니다 (docker 코드 ${result.code ?? '중단'}). 디스크 공간과 Docker Desktop 상태를 확인하세요.`);
+          if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 ${source!.kind === 'load' ? '불러오기' : '만들기'} 실패 (코드 ${result.code ?? '중단'})\n디스크 공간·Docker Desktop 상태 확인`);
           if (source!.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
             const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
-            if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지에 ${image} 이름을 붙이지 못했습니다.`);
+            if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지의 이름을 ${image}(으)로 바꾸지 못함`);
           }
           if (outdated.includes(kind) && await imageVersion(deps, kind) !== IMAGE_VERSION[kind]) {
             if (source!.kind === 'load') (staleArchives.get(deps) ?? staleArchives.set(deps, new Set()).get(deps)!).add(source!.archive);
-            throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${source!.kind === 'load' ? '불러왔지만' : '만들었지만'} 여전히 이 버전과 맞지 않습니다. 최신 My-bot을 다시 설치하세요.`);
+            throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${source!.kind === 'load' ? '불러왔지만' : '만들었지만'} 여전히 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`);
           }
         }
         return '봇 실행 이미지가 준비되었습니다.';
@@ -344,27 +344,27 @@ async function checkPython(deps: SetupDeps): Promise<Checked> {
   }
   const found = chosen ?? fallback;
   if (!found) {
-    return { item: item('python', label, 'missing', `한글·PowerPoint·Excel 문서를 만들고 채우는 데 Python 3이 필요하지만 찾지 못했습니다 (확인한 경로: ${deps.pythons.join(', ')}).${deps.bundledPython ? ' 앱에 포함된 Python이 없거나 실행되지 않으면 My-bot을 다시 설치하세요.' : ''}`,
+    return { item: item('python', label, 'missing', `문서(한글·PowerPoint·Excel) 작성에 필요한 Python 3을 찾지 못함\n확인한 경로: ${deps.pythons.join(', ')}${deps.bundledPython ? '\n※ 앱에 포함된 Python이 없거나 실행되지 않으면 My-bot 다시 설치' : ''}`,
       { fix: { kind: 'manual', label: 'Python 설치 페이지 열기', url: PYTHON_URL } }) };
   }
   if (!found.missing.length) return { item: item('python', label, 'ok', `Python ${found.version} · 엔진 패키지 모두 준비됨 (${found.exe})`) };
   const packages = modules.filter(entry => found.missing.includes(entry.module)).map(entry => entry.pip);
-  const detail = `Python ${found.version}(${found.exe})에 빠진 패키지: ${packages.join(', ')}.`;
+  const detail = `Python ${found.version} · 빠진 패키지: ${packages.join(', ')}`;
   if (deps.bundledPython && samePath(found.exe, deps.bundledPython, deps.platform)) {
-    return { item: item('python', label, 'action', `${detail} 앱에 포함된 Python이 손상되었습니다. My-bot을 다시 설치하세요.`, { fix: { kind: 'manual', label: '앱을 다시 설치하세요' } }) };
+    return { item: item('python', label, 'action', `${detail}\n앱에 포함된 Python이 손상됨\n※ My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
   }
   return {
-    item: item('python', label, 'action', `${detail} 이 사용자 계정에만 설치합니다 (pip --user). pyhwp는 AGPL 라이선스입니다.`, { fix: { kind: 'auto', label: '패키지 설치 (pip)' } }),
+    item: item('python', label, 'action', `${detail}\n이 사용자 계정에만 설치\n※ pyhwp는 AGPL 라이선스`, { fix: { kind: 'auto', label: '패키지 설치 (pip)' } }),
     plan: {
       run: async fix => {
-        fix.log(`pip로 설치합니다: ${packages.join(' ')}`);
+        fix.log(`pip 설치: ${packages.join(' ')}`);
         const result = await deps.run(found.exe, ['-m', 'pip', 'install', '--user', ...packages], { env: pythonEnv(deps.platform, deps.env), signal: fix.signal, onLine: fix.log, timeout: 20 * 60_000 });
         fix.signal.throwIfAborted();
-        if (result.code === 0) return `패키지를 설치했습니다: ${packages.join(', ')}`;
+        if (result.code === 0) return `패키지 설치 완료: ${packages.join(', ')}`;
         const output = result.stdout + result.stderr;
-        if (/externally-managed-environment/.test(output)) throw new SetupFailure(`이 Python은 시스템이 관리해 pip 설치가 막혀 있습니다 (PEP 668). python.org의 Python을 설치하거나 터미널에서 직접 설치하세요: ${found.exe} -m pip install --user --break-system-packages ${packages.join(' ')}`);
-        if (/No module named pip/.test(output)) throw new SetupFailure('이 Python에는 pip이 없습니다. python.org에서 Python을 설치한 뒤 다시 확인하세요.');
-        throw new SetupFailure(`pip 설치에 실패했습니다 (코드 ${result.code ?? '중단'}). 인터넷 연결을 확인하고 위 기록을 참고하세요.`);
+        if (/externally-managed-environment/.test(output)) throw new SetupFailure(`이 Python은 시스템이 관리해 pip 설치가 막혀 있음\npython.org의 Python 설치 또는 터미널에서 직접 설치:\n${found.exe} -m pip install --user --break-system-packages ${packages.join(' ')}`);
+        if (/No module named pip/.test(output)) throw new SetupFailure('이 Python에는 pip이 없음\npython.org에서 Python 설치 후 다시 확인');
+        throw new SetupFailure(`pip 설치 실패 (코드 ${result.code ?? '중단'})\n인터넷 연결 확인 후 위 기록 참고`);
       },
     },
   };
@@ -402,10 +402,10 @@ async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security
   const securityLabel = '한글 파일 접근 보안 모듈';
   if (!await comRegistered(deps, HWP_PROGID)) {
     return {
-      hancom: { item: item('hancom', label, 'missing', '한컴오피스 한글이 설치되어 있지 않습니다. 한글이 없어도 HWP·HWPX 문서는 만들고 검사할 수 있으며, 한글로 그린 미리보기만 생략됩니다.', { optional: true }) },
+      hancom: { item: item('hancom', label, 'missing', '한컴오피스 한글 미설치\n한글 없이도 HWP·HWPX 문서 작성·검사 가능 (한글로 그린 미리보기만 생략)', { optional: true }) },
     };
   }
-  const hancom: Checked = { item: item('hancom', label, 'ok', `한글 자동화 개체(${HWP_PROGID})가 등록되어 있습니다.`, { optional: true }) };
+  const hancom: Checked = { item: item('hancom', label, 'ok', `한글 자동화 개체(${HWP_PROGID}) 등록됨`, { optional: true }) };
   const values = parseRegValues(await regQuery(deps, HWP_MODULES_KEY) ?? '');
   const usable = values.filter(value => value.data && deps.exists(expandWindowsVariables(value.data, deps.env)));
   const chosen = pickSecurityModule(usable.map(value => value.name));
@@ -413,9 +413,11 @@ async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security
   return {
     hancom,
     security: {
-      item: item('hancom-security', securityLabel, 'action', '등록되지 않았습니다. 이 모듈이 없으면 My-bot이 한글로 파일을 열 때마다 "접근 허용" 창이 떠서 미리보기가 멈춥니다. '
-        + '① 한컴디벨로퍼에서 보안 모듈 ZIP을 내려받아 압축을 풀고, DLL을 지우지 않을 폴더(예: 문서\\HwpAutomation)에 두세요. ② 그 DLL을 선택해 등록하면 현재 사용자 레지스트리(HKCU)에만 기록합니다. '
-        + '한컴 오토메이션은 개인·비상업적 이용에 무료이며 상업적 이용에는 한컴 라이선스가 필요하므로, 모듈은 앱에 포함하지 않습니다.',
+      item: item('hancom-security', securityLabel, 'action', '상태: 미등록 → 한글 미리보기 때마다 "접근 허용" 창 뜸\n'
+        + '① [한컴디벨로퍼 열기] → 보안 모듈 ZIP 받기\n'
+        + '② 압축 풀기 → 문서\\HwpAutomation에 보관 (DLL 삭제 금지)\n'
+        + '③ [보안 모듈 등록] → DLL 선택\n'
+        + '※ 한컴 라이선스상 앱에 포함하지 않음 (개인·비상업 무료)',
       { optional: true, fix: { kind: 'consent', label: '보안 모듈 등록', url: HANCOM_DEVELOPER_URL, needsPath: true } }),
       plan: {
         validate: input => { validateModulePath(deps, input.path); },
@@ -424,8 +426,8 @@ async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security
           fix.log(`${HWP_MODULES_KEY}\\${SECURITY_MODULE_NAME} = ${file}`);
           const result = await deps.run('reg', ['add', HWP_MODULES_KEY, '/v', SECURITY_MODULE_NAME, '/t', 'REG_SZ', '/d', file, '/f'], { timeout: 15_000, signal: fix.signal, onLine: fix.log });
           fix.signal.throwIfAborted();
-          if (result.code !== 0) throw new SetupFailure('레지스트리에 기록하지 못했습니다.');
-          return '보안 모듈을 등록했습니다. 실행 중인 한글이 있으면 닫았다가 다시 사용하세요.';
+          if (result.code !== 0) throw new SetupFailure('레지스트리 기록 실패');
+          return '보안 모듈 등록 완료 · 실행 중인 한글은 닫았다가 다시 열기';
         },
       },
     },
@@ -433,10 +435,10 @@ async function checkHancom(deps: SetupDeps): Promise<{ hancom: Checked; security
 }
 
 function validateModulePath(deps: SetupDeps, value: unknown): string {
-  if (typeof value !== 'string' || !value.trim()) throw new FeatureError(400, '보안 모듈 DLL 파일을 선택하세요.');
+  if (typeof value !== 'string' || !value.trim()) throw new FeatureError(400, '보안 모듈 DLL 파일 선택 필요');
   const file = value.trim();
-  if (file.length > 1024 || /[\0-\x1f"]/.test(file) || !path.win32.isAbsolute(file) || !/\.dll$/i.test(file)) throw new FeatureError(400, '보안 모듈은 전체 경로의 .dll 파일이어야 합니다.');
-  if (!deps.exists(file)) throw new FeatureError(400, '선택한 DLL 파일이 없습니다.');
+  if (file.length > 1024 || /[\0-\x1f"]/.test(file) || !path.win32.isAbsolute(file) || !/\.dll$/i.test(file)) throw new FeatureError(400, '보안 모듈은 전체 경로의 .dll 파일만 가능');
+  if (!deps.exists(file)) throw new FeatureError(400, '선택한 DLL 파일 없음');
   return file;
 }
 
@@ -447,25 +449,25 @@ async function checkOffice(deps: SetupDeps): Promise<Checked | undefined> {
   const apps = [{ name: 'PowerPoint', progid: 'PowerPoint.Application' }, { name: 'Excel', progid: 'Excel.Application' }];
   const registered = await Promise.all(apps.map(app => comRegistered(deps, app.progid)));
   const missing = apps.filter((_, index) => !registered[index]).map(app => app.name);
-  if (!missing.length) return { item: item('office', label, 'ok', 'PowerPoint와 Excel 자동화를 사용할 수 있습니다.', { optional: true }) };
-  return { item: item('office', label, 'missing', `${missing.join('·')}이(가) 설치되어 있지 않습니다. 양식은 채울 수 있지만 그 앱으로 그린 미리보기는 생략됩니다.`, { optional: true }) };
+  if (!missing.length) return { item: item('office', label, 'ok', 'PowerPoint·Excel 자동화 사용 가능', { optional: true }) };
+  return { item: item('office', label, 'missing', `${missing.join('·')} 미설치\n양식 작성은 가능 (해당 앱으로 그린 미리보기만 생략)`, { optional: true }) };
 }
 
 function checkCabinet(deps: SetupDeps, cabinet: { root: string; writable: boolean | undefined }): Checked {
   const label = '서류함';
-  if (cabinet.writable) return { item: item('cabinet', label, 'ok', `${cabinet.root} — 받은 파일과 봇이 만든 문서를 요청별로 모아 두는 폴더입니다.`, { optional: true }) };
+  if (cabinet.writable) return { item: item('cabinet', label, 'ok', `${cabinet.root}\n받은 파일·봇이 만든 문서를 요청별로 보관하는 폴더`, { optional: true }) };
   const hint = deps.platform === 'darwin'
-    ? '시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더에서 My-bot의 문서 접근을 허용하세요.'
-    : deps.platform === 'win32' ? '문서 폴더가 있는지, OneDrive를 쓴다면 OneDrive에 연결되어 있는지 확인하세요.' : '문서 폴더가 있고 쓸 수 있는지 확인하세요.';
-  const state = cabinet.writable === undefined ? '아직 확인하지 못했습니다' : '폴더가 없거나 쓸 수 없습니다';
-  return { item: item('cabinet', label, 'action', `${cabinet.root} — ${state}. ${hint}`, { optional: true }) };
+    ? '시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더 → My-bot의 문서 접근 허용'
+    : deps.platform === 'win32' ? '문서 폴더 존재 여부 확인 (OneDrive 사용 시 OneDrive 연결도 확인)' : '문서 폴더가 있고 쓸 수 있는지 확인';
+  const state = cabinet.writable === undefined ? '아직 확인 전' : '폴더 없음 또는 쓰기 불가';
+  return { item: item('cabinet', label, 'action', `${cabinet.root}\n${state}\n${hint}`, { optional: true }) };
 }
 
 async function checkAccounts(deps: SetupDeps): Promise<Checked> {
   const providers = await deps.accounts();
   const detail = providers.map(provider => `${provider.name}: ${provider.configured ? '연결됨' : '로그인 필요'}`).join(' · ');
   if (providers.some(provider => provider.configured)) return { item: item('accounts', 'Claude · Codex 로그인', 'ok', detail) };
-  return { item: item('accounts', 'Claude · Codex 로그인', 'action', `${detail}. 봇을 쓰려면 둘 중 하나에 로그인하세요.`,
+  return { item: item('accounts', 'Claude · Codex 로그인', 'action', `${detail}\n봇을 쓰려면 둘 중 하나에 로그인`,
     { fix: { kind: 'manual', label: '로그인 화면 열기', target: 'accounts' } }) };
 }
 
@@ -523,11 +525,11 @@ function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { mes
   const remaining = blockingItems(items).filter(entry => entry.id !== 'accounts');
   const needsLogin = items.some(entry => entry.id === 'accounts' && entry.state !== 'ok');
   const security = items.some(entry => entry.id === 'hancom-security' && entry.state === 'action');
-  const parts = [ran.length ? '준비를 마쳤습니다.' : '자동으로 준비할 항목이 없습니다.'];
-  if (remaining.length) parts.push(`아직 남은 항목: ${remaining.map(entry => entry.label).join(', ')} — 각 항목의 안내를 따라 주세요.`);
-  if (needsLogin) parts.push('봇을 쓰려면 Claude 또는 Codex에 로그인하세요.');
-  if (security) parts.push('선택: 한글 보안 모듈은 한컴 라이선스 때문에 직접 받아 "보안 모듈 등록"으로 등록해야 합니다.');
-  return { message: parts.join(' '), needsLogin };
+  const parts = [ran.length ? '준비 완료' : '자동으로 준비할 항목 없음'];
+  if (remaining.length) parts.push(`남은 항목: ${remaining.map(entry => entry.label).join(', ')} → 항목별 안내 참고`);
+  if (needsLogin) parts.push('Claude 또는 Codex 로그인 필요');
+  if (security) parts.push('선택: 한글 보안 모듈은 한컴 라이선스상 직접 받아 [보안 모듈 등록]으로 등록');
+  return { message: parts.join('\n'), needsLogin };
 }
 
 /** `notify`: the checklist, a job or a run changed. `runEnded`: a run reached its final state (not while it works). */
@@ -552,9 +554,9 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
     return pending;
   };
   const assertIdle = () => {
-    if (closed) throw new FeatureError(503, '앱이 종료되는 중입니다.');
+    if (closed) throw new FeatureError(503, '앱 종료 중');
     if (starting || run?.state.state === 'running' || [...jobs.values()].some(entry => entry.job.state === 'running')) {
-      throw new FeatureError(409, '다른 준비 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.');
+      throw new FeatureError(409, '다른 준비 작업 진행 중 · 끝난 뒤 다시 시도');
     }
   };
   const startJob = (target: SetupItem, plan: FixPlan, input: FixInput): JobEntry => {
@@ -573,8 +575,8 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
         controller.signal.throwIfAborted();
         Object.assign(job, { state: 'done', message });
       } catch (error) {
-        if (controller.signal.aborted) Object.assign(job, { state: 'cancelled', message: `취소했습니다.${plan.cancelNote ?? ''}` });
-        else Object.assign(job, { state: 'failed', message: error instanceof SetupFailure || error instanceof FeatureError ? error.message : `준비 작업이 실패했습니다: ${(error as Error).message}` });
+        if (controller.signal.aborted) Object.assign(job, { state: 'cancelled', message: `취소됨${plan.cancelNote ?? ''}` });
+        else Object.assign(job, { state: 'failed', message: error instanceof SetupFailure || error instanceof FeatureError ? error.message : `준비 작업 실패: ${(error as Error).message}` });
       } finally {
         job.finishedAt = new Date().toISOString();
         cache = undefined;
@@ -608,19 +610,19 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
       const stop = () => entry.controller.abort();
       signal.addEventListener('abort', stop, { once: true });
       const job = await entry.done.finally(() => signal.removeEventListener('abort', stop));
-      if (job.state === 'cancelled') return { state: 'cancelled', message: `${target.label} 단계에서 중지했습니다. ${job.message}` };
+      if (job.state === 'cancelled') return { state: 'cancelled', message: `${target.label} 단계에서 중지됨\n${job.message}` };
       if (job.state === 'failed') return { state: 'failed', message: `${target.label}: ${job.message}` };
       if (plan.restartAfter) restarts.push(target.label);
     }
-    if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' };
+    if (signal.aborted) return { state: 'cancelled', message: '한 번에 준비 중지됨' };
     if (restarts.length) return { state: 'restart', message: deferred
-      ? `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작한 뒤 My-bot을 열고 한 번에 준비를 한 번 더 누르세요. 다시 시작해야 설치할 수 있는 단계가 남았습니다.`
-      : `${restarts.join(', ')} 설치를 마쳤습니다. PC를 다시 시작(또는 로그아웃 후 다시 로그인)한 뒤 My-bot을 열면 남은 준비를 이어서 진행합니다.` };
+      ? `${restarts.join(', ')} 설치 완료\n① PC 다시 시작 ② My-bot 실행 ③ [한 번에 준비] 한 번 더 클릭\n※ 다시 시작해야 설치할 수 있는 단계가 남아 있음`
+      : `${restarts.join(', ')} 설치 완료\nPC를 다시 시작(또는 로그아웃 후 다시 로그인) → My-bot 실행 시 남은 준비 자동 진행` };
     let final = await evaluateSetup(deps);
     // A step that just succeeded can read as not ok for a while (right after loading the images the engine was busy
     // and the closing check listed Docker and the images as left): re-check before reporting it as left.
     for (let attempt = 0; attempt < RECHECKS && final.items.some(entry => state.ran.includes(entry.id) && entry.state !== 'ok'); attempt++) {
-      try { await deps.sleep(RECHECK_MS, signal); } catch { return { state: 'cancelled', message: '한 번에 준비를 중지했습니다.' }; }
+      try { await deps.sleep(RECHECK_MS, signal); } catch { return { state: 'cancelled', message: '한 번에 준비 중지됨' }; }
       final = await evaluateSetup(deps);
     }
     cache = { at: Date.now(), value: final };
@@ -629,11 +631,11 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
   const startRun = (automatic: boolean): SetupRun => {
     assertIdle();
     const controller = new AbortController();
-    const state: SetupRun = { state: 'running', ran: [], message: automatic ? '이 PC를 자동으로 준비하는 중…' : '이 PC를 확인하는 중…', startedAt: new Date().toISOString() };
+    const state: SetupRun = { state: 'running', ran: [], message: automatic ? '이 컴퓨터를 자동으로 준비하는 중…' : '이 컴퓨터를 확인하는 중…', startedAt: new Date().toISOString() };
     const done = (async () => {
       let result: Pick<SetupRun, 'state' | 'message' | 'needsLogin'>;
       try { result = await runSteps(state, controller.signal, automatic); }
-      catch (error) { result = { state: 'failed', message: `${automatic ? '자동 준비' : '한 번에 준비'}가 실패했습니다: ${(error as Error).message}` }; }
+      catch (error) { result = { state: 'failed', message: `${automatic ? '자동 준비' : '한 번에 준비'} 실패: ${(error as Error).message}` }; }
       Object.assign(state, result, { current: undefined, finishedAt: new Date().toISOString() });
       notify();
       runEnded();
@@ -649,16 +651,16 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
       return { items, jobs: [...jobs.values()].map(entry => cloneJob(entry.job)), ...run ? { run: cloneRun(run.state) } : {}, checkedAt: new Date(cache?.at ?? Date.now()).toISOString() };
     },
     async fix(id, input = {}) {
-      if (!SETUP_IDS.includes(id)) throw new FeatureError(400, '알 수 없는 준비 항목입니다.');
+      if (!SETUP_IDS.includes(id)) throw new FeatureError(400, '알 수 없는 준비 항목');
       assertIdle();
       starting = true;
       try {
         const current = await evaluateSetup(deps, new Set([id]));
         const target = current.items.find(entry => entry.id === id);
         const plan = current.plans[id];
-        if (!target || !plan || target.fix?.kind === 'manual') throw new FeatureError(409, target?.state === 'ok' ? '이미 준비되어 있습니다.' : '자동으로 해결할 수 없는 항목입니다. 화면의 안내를 따라 주세요.');
+        if (!target || !plan || target.fix?.kind === 'manual') throw new FeatureError(409, target?.state === 'ok' ? '이미 준비됨' : '자동 해결 불가 항목 · 화면의 안내 참고');
         plan.validate?.(input);
-        if (closed) throw new FeatureError(503, '앱이 종료되는 중입니다.');
+        if (closed) throw new FeatureError(503, '앱 종료 중');
         return cloneJob(startJob(target, plan, input).job);
       } finally { starting = false; }
     },
@@ -828,7 +830,7 @@ export function systemSetupDeps(options: SetupOptions): SetupDeps {
 function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
   const body: Record<string, unknown> = req.body && typeof req.body === 'object' ? { ...req.body } : {};
   const id = SETUP_IDS.find(candidate => candidate === body.id);
-  if (!id) throw new FeatureError(400, '알 수 없는 준비 항목입니다.');
+  if (!id) throw new FeatureError(400, '알 수 없는 준비 항목');
   if (body.path !== undefined && typeof body.path !== 'string') throw new FeatureError(400, 'path must be a string.');
   return { id, path: body.path };
 }

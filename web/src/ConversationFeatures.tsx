@@ -4,7 +4,6 @@ import type { Skill } from '../../shared/automation';
 import type { ThreadBranch } from '../../shared/threads';
 import type { IssueReport } from '../../shared/issues';
 import type { FormatKind } from './composer-format';
-import { EmojiPicker, ReactionBar, reactionLimits, type ReactionPrefsApi } from './EmojiReactions';
 import { Icon, type IconName } from './Icon';
 import { artifactContentUrl } from '../../shared/artifacts';
 import { isImageName } from '../../shared/attachments';
@@ -47,32 +46,21 @@ export function InlineApprovals({ sessionId, requests, botName, autoReview, onCh
 }
 
 /**
- * Grok Bot's message hover tray: two 24px icon buttons (add reaction, more) beside the bubble,
- * vertically centred on it — never over neighbouring messages. Reply, thread and copy live in "more".
- * Chosen reactions, thread links and reply references stay visible under the bubble. "More" opens with the message's date and time.
+ * The message hover tray: one 24px "more" button beside the bubble, vertically centred on it — never over neighbouring messages.
+ * Reply, thread and copy live in "more", which opens with the message's date and time.
+ * Thread links and reply references stay visible under the bubble.
  */
-export function MessageActions({ sessionId, eventId, text, at, side, bubble, annotation, threads, threadable, prefs, locale, onReply, onThread, onOpenThread, onChange, t }: { sessionId: string; eventId: number; text: string; at: string; side: 'start' | 'end'; bubble: ReactNode; annotation?: MessageAnnotation; threads: ThreadBranch[]; threadable: boolean; prefs: ReactionPrefsApi; locale: Locale; onReply: () => void; onThread: () => void; onOpenThread: (thread: ThreadBranch) => void; onChange: () => void; t: Translate }) {
-  const [busy, setBusy] = useState(false);
+export function MessageActions({ text, at, side, bubble, annotation, threads, threadable, locale, onReply, onThread, onOpenThread, t }: { text: string; at: string; side: 'start' | 'end'; bubble: ReactNode; annotation?: MessageAnnotation; threads: ThreadBranch[]; threadable: boolean; locale: Locale; onReply: () => void; onThread: () => void; onOpenThread: (thread: ThreadBranch) => void; t: Translate }) {
   const [error, setError] = useState('');
-  const { open, setOpen, tray, flip } = useTray<'react' | 'more'>();
+  const { open, setOpen, tray, flip } = useTray<'more'>();
   const [copied, setCopied] = useState(false);
-  const reactions = annotation?.reactions ?? [];
-  async function react(reaction: string) {
-    setBusy(true); setError('');
-    try { await api(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations/${eventId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reaction }) }); onChange(); }
-    catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  }
-  const pick = (emoji: string) => { if (!reactions.includes(emoji)) prefs.used(emoji); setOpen(null); void react(emoji); };
   const copy = () => { void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(cause => setError(errorMessage(cause))); setOpen(null); };
   const item = (icon: IconName, label: string, run: () => void) => <button type="button" role="menuitem" onClick={() => { setOpen(null); run(); }}><Icon name={icon} size={16} /><span>{label}</span></button>;
   return <>
     <div className="message-bubble">
       {bubble}
       <div ref={tray} className={`message-tools ${side}${open ? ' open' : ''}${flip ? ' flip' : ''}`} role="toolbar" aria-label={t('메시지 도구', 'Message tools')}>
-        <button type="button" disabled={busy || reactions.length >= reactionLimits.perMessage} aria-expanded={open === 'react'} aria-label={t('반응 추가', 'Add reaction')} title={t('반응 추가', 'Add reaction')} onClick={() => setOpen(value => value === 'react' ? null : 'react')}><Icon name="smiley-happy" size={16} /></button>
         <button type="button" aria-haspopup="menu" aria-expanded={open === 'more'} aria-label={t('메시지 작업 더 보기', 'More message actions')} title={copied ? t('복사됨', 'Copied') : t('더 보기', 'More')} onClick={() => setOpen(value => value === 'more' ? null : 'more')}><Icon name={copied ? 'check' : 'dots-3-horizontal'} size={16} /></button>
-        {open === 'react' && <EmojiPicker locale={locale} reactions={reactions} prefs={prefs} onPick={pick} onClose={() => setOpen(null)} t={t} />}
         {open === 'more' && <div className="message-more-menu" role="menu" aria-label={t('메시지 작업', 'Message actions')}>
           <MessageTime at={at} locale={locale} />
           {item('arrow-bend-up-left', t('답장', 'Reply'), onReply)}
@@ -81,7 +69,6 @@ export function MessageActions({ sessionId, eventId, text, at, side, bubble, ann
         </div>}
       </div>
     </div>
-    {reactions.length > 0 && <div className="message-reactions"><ReactionBar reactions={reactions} busy={busy} locale={locale} prefs={prefs} onToggle={reaction => void react(reaction)} t={t} /></div>}
     {threads.length > 0 && <div className="message-threads" aria-label={t('이 메시지의 스레드', 'Threads on this message')}>{threads.map((thread, index) => <button type="button" key={thread.id} onClick={() => onOpenThread(thread)}><Icon name="chat-bubbles" size={12} />{t(`스레드 ${index + 1}`, `Thread ${index + 1}`)}<small>{new Date(thread.createdAt).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></button>)}</div>}
     {annotation?.replyTo && <a className="reply-link" href={`#message-${annotation.replyTo}`}><Icon name="arrow-bend-up-left" size={12} />{t('답장 대상', 'Reply to')} #{annotation.replyTo}</a>}
     {error && <p role="alert" className="feature-error">{error}</p>}
@@ -97,7 +84,7 @@ function useTray<T extends string>() {
   const [flip, setFlip] = useState(false);
   const tray = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const popup = open ? tray.current?.querySelector<HTMLElement>('.message-more-menu, .emoji-picker') : null;
+    const popup = open ? tray.current?.querySelector<HTMLElement>('.message-more-menu') : null;
     const edge = tray.current?.closest('.chat-scroll')?.getBoundingClientRect().right ?? window.innerWidth;
     setFlip(Boolean(popup && tray.current!.getBoundingClientRect().left + popup.offsetWidth > edge));
   }, [open]);
@@ -188,8 +175,8 @@ export function ComposerPickers({ sessionId, bots, draft, revision, open, onOpen
     <header><Icon name={mode === 'bots' ? 'at' : 'skills'} size={14} /><span>{mode === 'bots' ? t('이 봇에게 전달', 'Hand off to bot') : t('스킬 선택', 'Choose skill')}</span><button type="button" className="sand-icon-button" aria-label={t('닫기', 'Close')} onClick={close}><Icon name="close" size={14} /></button></header>
     {mode === 'bots' ? matchingBots.map(bot => <button data-choice type="button" key={bot.id} onClick={() => { onRecipient(bot.id); if (typed) onDraft(draft.slice(0, draft.length - typed[0].length)); close(); document.getElementById('composer')?.focus(); }}>{bot.profile.label || bot.title}</button>) : matchingSkills.map(skill => <button data-choice type="button" key={skill.id} onClick={() => { const prefix = typed ? draft.slice(0, draft.length - typed[0].length).trim() : draft.trim(); onDraft(`/${skill.name} ${prefix}`); onOpenChange(null); document.getElementById('composer')?.focus(); }}>/{skill.name}<small>{skill.instructions.split('\n', 1)[0].slice(0, 120)}</small></button>)}
     {mode === 'skills' && loading && <p role="status">{t('불러오는 중…', 'Loading…')}</p>}
-    {mode === 'skills' && !loading && !error && matchingSkills.length === 0 && <p>{t('일치하는 스킬이 없습니다. 봇 정보의 스킬 탭에서 추가하세요.', 'No matching skills. Add one in the bot’s Skills tab.')}</p>}
-    {mode === 'bots' && matchingBots.length === 0 && <p>{t('일치하는 다른 봇이 없습니다.', 'No other matching bots.')}</p>}
+    {mode === 'skills' && !loading && !error && matchingSkills.length === 0 && <p>{t('일치하는 스킬 없음 · 봇 정보 > 스킬 탭에서 추가', 'No matching skills. Add one in the bot’s Skills tab.')}</p>}
+    {mode === 'bots' && matchingBots.length === 0 && <p>{t('일치하는 다른 봇 없음', 'No other matching bots.')}</p>}
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -228,7 +215,7 @@ export function ReferenceChips({ recipient, skill, onRemoveRecipient, onRemoveSk
   if (!recipient && !skill) return null;
   return <div className="reference-chips">
     {recipient && <span className="reference-chip"><Icon name="at" size={12} /><span>{t('전달 대상', 'Hand off to')}: <strong>{recipient}</strong></span><button type="button" onClick={onRemoveRecipient} aria-label={t('전달 취소', 'Cancel handoff')}><Icon name="close" size={12} /></button></span>}
-    {skill && <span className={`reference-chip${skill.known ? '' : ' unknown'}`} title={skill.known ? t('메시지가 이 스킬의 지침으로 실행됩니다.', 'The message runs with this skill’s instructions.') : t('사용 가능한 스킬이 아니어서 일반 텍스트로 전송됩니다.', 'Not an available skill; it will be sent as plain text.')}><Icon name="skills" size={12} /><span>{t('스킬', 'Skill')}: <strong>{skill.name}</strong>{!skill.known && ` · ${t('알 수 없음', 'unknown')}`}</span><button type="button" onClick={onRemoveSkill} aria-label={t('스킬 참조 제거', 'Remove skill reference')}><Icon name="close" size={12} /></button></span>}
+    {skill && <span className={`reference-chip${skill.known ? '' : ' unknown'}`} title={skill.known ? t('메시지가 이 스킬의 지침으로 실행됩니다.', 'The message runs with this skill’s instructions.') : t('없는 스킬 → 일반 텍스트로 전송됨', 'Not an available skill; it will be sent as plain text.')}><Icon name="skills" size={12} /><span>{t('스킬', 'Skill')}: <strong>{skill.name}</strong>{!skill.known && ` · ${t('알 수 없음', 'unknown')}`}</span><button type="button" onClick={onRemoveSkill} aria-label={t('스킬 참조 제거', 'Remove skill reference')}><Icon name="close" size={12} /></button></span>}
   </div>;
 }
 
@@ -258,7 +245,7 @@ export interface FailedSend {
 export function FailedSendCards({ items, busy, recipientLabel, onResend, onEdit, onDelete, t, locale }: { items: FailedSend[]; busy: string; recipientLabel: (id: string) => string; onResend: (item: FailedSend) => void; onEdit: (item: FailedSend) => void; onDelete: (id: string) => void; t: Translate; locale: Locale }) {
   return <>{items.map(item => <article key={item.id} className="failed-send" aria-label={t('전송되지 않은 메시지', 'Message not sent')}>
     <p className="failed-send-text">{item.text}</p>
-    <header><Icon name="warning" size={14} /><strong>{t('전송되지 않음', 'Not sent')}</strong><span>{t('에이전트에게 전달되지 않았습니다. 실행 오류와 달리 아직 아무 작업도 시작되지 않았습니다.', 'It never reached the agent. Unlike an execution error, nothing has run yet.')}</span><time dateTime={item.at}>{new Date(item.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></header>
+    <header><Icon name="warning" size={14} /><strong>{t('전송되지 않음', 'Not sent')}</strong><span>{t('봇에 전달되지 않음 · 작업은 시작되지 않았음', 'It never reached the agent. Unlike an execution error, nothing has run yet.')}</span><time dateTime={item.at}>{new Date(item.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></header>
     {item.recipient && <p className="failed-send-meta">{t('전달 대상', 'Hand off to')}: {recipientLabel(item.recipient)}</p>}
     {item.replyTo && <p className="failed-send-meta">{t('답장', 'Reply')}: {item.replyTo.text.slice(0, 120)}</p>}
     {item.attachments.length > 0 && <p className="failed-send-meta">{t('첨부', 'Attachments')}: {item.attachments.join(', ')}</p>}

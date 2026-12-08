@@ -17,7 +17,6 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { synthesizeTone, type SynthesizedTone } from '../shared/notification-sounds.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
@@ -105,7 +104,6 @@ let updateRestarting = false;
 let tray: DesktopTray | null = null;
 let trayTimer: NodeJS.Timeout | undefined;
 let notificationPermission: NotificationPermission = 'unknown';
-let soundPlayer: ChildProcess | null = null;
 let capturing = false;
 const pendingLinks: string[] = [];
 let drainingLinks = false;
@@ -247,38 +245,11 @@ async function refreshPreferences(): Promise<void> {
   updateBadge();
 }
 
-/** Platforms that play the synthesized app tones: afplay on macOS, System.Media.SoundPlayer (PowerShell) on Windows. */
-const appTonePlatform = process.platform === 'darwin' || process.platform === 'win32';
-
-async function playTone(tone: SynthesizedTone): Promise<void> {
-  if (!appTonePlatform) return;
-  const directory = path.join(app.getPath('userData'), 'sounds');
-  const file = path.join(directory, `${tone}.wav`);
-  const wav = Buffer.from(synthesizeTone(tone));
-  // Regenerate when absent or changed by a newer synthesizer; content is deterministic.
-  if (!(await readFile(file).then(existing => existing.equals(wav)).catch(() => false))) {
-    await mkdir(directory, { recursive: true });
-    await writeFile(`${file}.tmp`, wav);
-    await rename(`${file}.tmp`, file);
-  }
-  soundPlayer?.kill();
-  // The path travels in the environment, never inside the PowerShell command text.
-  const player = process.platform === 'win32'
-    ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(New-Object System.Media.SoundPlayer $env:MYBOT_TONE_FILE).PlaySync()'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, MYBOT_TONE_FILE: file } })
-    : spawn('/usr/bin/afplay', [file], { stdio: 'ignore' });
-  soundPlayer = player;
-  player.on('error', () => undefined);
-  player.on('exit', () => { if (soundPlayer === player) soundPlayer = null; });
-}
-
-/** Shows one native notification with exactly one sound: OS sound for 'system', otherwise a silent notification plus the app tone. */
+/** Shows one native notification, with the OS notification sound when sound is on. */
 function showNotification(body: string, onClick?: () => void): void {
-  const tone = preferences.sound.enabled ? preferences.sound.tone : null;
-  const appTone = appTonePlatform && tone && tone !== 'system' ? tone : null;
-  const notification = new Notification({ title: 'My-bot', body, silent: !tone || !!appTone });
+  const notification = new Notification({ title: 'My-bot', body, silent: !preferences.sound.enabled });
   if (onClick) notification.on('click', onClick);
   notification.show();
-  if (appTone && notificationPermission !== 'denied') void playTone(appTone).catch(() => undefined);
 }
 
 async function notifyActivity(sessionId: string, kind: 'completed' | 'approval', turnId?: string): Promise<void> {
@@ -310,7 +281,7 @@ async function notifyUpdate(): Promise<void> {
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
   notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  showNotification(preferences.locale === 'ko' ? '업데이트가 있어요. Restart to update를 누르세요.' : 'Update available. Press Restart to update.', () => { mainWindow?.show(); mainWindow?.focus(); });
+  showNotification(preferences.locale === 'ko' ? '업데이트 있음 · 앱을 재시작하면 설치됨' : 'Update available · restart the app to install it', () => { mainWindow?.show(); mainWindow?.focus(); });
 }
 
 /** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
@@ -440,9 +411,9 @@ async function restartForUpdate(): Promise<void> {
       const ko = preferences.locale === 'ko';
       let failure: Error | undefined;
       helper.once('error', error => { failure = error; });
-      helper.once('exit', code => { failure = new Error(ko ? `업데이트 도우미(PowerShell)가 실행되지 않아 앱을 그대로 두었습니다(종료 코드 ${code}). 이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인하세요.` : `The update helper (PowerShell) did not run, so the app was left as it is (exit code ${code}). Check whether this PC blocks PowerShell scripts.`); });
+      helper.once('exit', code => { failure = new Error(ko ? `업데이트 도우미(PowerShell) 실행 실패 · 앱은 그대로 유지 (종료 코드 ${code})\n이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인` : `The update helper (PowerShell) did not run · the app was left as it is (exit code ${code})\nCheck whether this PC blocks PowerShell scripts`); });
       for (let waited = 0; !failure && !await access(ready).then(() => true, () => false); waited += 200) {
-        if (waited >= 30_000) failure = new Error(ko ? '업데이트 도우미(PowerShell)가 30초 안에 시작되지 않아 앱을 그대로 두었습니다.' : 'The update helper (PowerShell) did not start within 30 seconds, so the app was left as it is.');
+        if (waited >= 30_000) failure = new Error(ko ? '업데이트 도우미(PowerShell)가 30초 안에 시작되지 않음 · 앱은 그대로 유지' : 'The update helper (PowerShell) did not start within 30 seconds · the app was left as it is');
         else await delay(200);
       }
       if (failure) { helper.kill(); throw failure; }
@@ -506,7 +477,7 @@ async function reportFailedUpdate(): Promise<void> {
   const notes = lastSwapNotes(await readFile(updateLog, 'utf8').catch(() => ''));
   const ko = preferences.locale === 'ko';
   dialog.showErrorBox(ko ? '업데이트를 설치하지 못했습니다' : 'The update was not installed',
-    `${ko ? '이전 버전을 그대로 다시 켰습니다. Restart to update를 다시 누르면 재시도합니다.' : 'The previous version was started again. Press Restart to update to retry.'}\n\n${notes}\n\n${updateLog}`);
+    `${ko ? '이전 버전을 다시 실행함 · 앱을 재시작하면 업데이트를 다시 시도' : 'The previous version was started again · restart the app to retry the update'}\n\n${notes}\n\n${updateLog}`);
 }
 
 function scheduleTray(): void {
@@ -549,7 +520,7 @@ async function relaunch(): Promise<void> {
   const sessions: unknown = body && typeof body === 'object' && 'sessions' in body ? body.sessions : null;
   if (!Array.isArray(sessions)) throw new Error('Could not confirm that no task is running.');
   if (sessions.some((item: unknown) => item && typeof item === 'object' && 'status' in item && item.status === 'running')) {
-    throw new Error(preferences.locale === 'ko' ? '실행 중인 작업이 있어 재시작할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요.' : 'A task is running. Restart after it finishes.');
+    throw new Error(preferences.locale === 'ko' ? '실행 중인 작업이 있어 재시작 불가 · 작업이 끝난 뒤 다시 시도' : 'A task is running · restart after it finishes');
   }
   await persistState();
   app.relaunch();
@@ -627,7 +598,7 @@ async function openDeepLink(value: string): Promise<void> {
   if (url.hostname === 'session') {
     const id = url.pathname.replace(/^\//, '');
     if (url.search || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error(ko ? '올바른 대화 링크가 아닙니다.' : 'Invalid conversation link.');
-    const sessionId = await validateSession(id).catch(() => { throw new Error(ko ? '이 대화가 존재하지 않습니다. 삭제되었거나 다른 컴퓨터의 링크일 수 있습니다.' : 'This conversation does not exist. It may have been deleted or belong to another computer.'); });
+    const sessionId = await validateSession(id).catch(() => { throw new Error(ko ? '대화를 찾을 수 없음 · 삭제되었거나 다른 컴퓨터의 링크일 수 있음' : 'Conversation not found · it may have been deleted or belong to another computer'); });
     markRead(sessionId);
     handoffSession(sessionId);
     return;
@@ -636,7 +607,7 @@ async function openDeepLink(value: string): Promise<void> {
     const file = url.searchParams.get('file');
     if (!file || [...url.searchParams.keys()].some(key => key !== 'file') || !path.isAbsolute(file)) throw new Error(ko ? '템플릿 링크에는 절대 경로 file 매개변수 하나만 필요합니다.' : 'A template link needs exactly one absolute file parameter.');
     // Checked before any filesystem call: touching a UNC path makes Windows authenticate to that host (NTLM).
-    if (!isLocalPath(file)) throw new Error(ko ? '네트워크 경로의 템플릿은 가져올 수 없습니다. 이 컴퓨터의 로컬 드라이브에 있는 파일을 사용하세요.' : 'Templates on network paths cannot be imported. Use a file on a local drive of this computer.');
+    if (!isLocalPath(file)) throw new Error(ko ? '네트워크 경로의 템플릿은 가져올 수 없음 · 이 컴퓨터의 로컬 드라이브 파일 사용' : 'Templates on network paths cannot be imported · use a file on a local drive');
     if (path.extname(file).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
     const resolved = await realpath(file);
     if (!isLocalPath(resolved) || path.extname(resolved).toLowerCase() !== '.json') throw new Error(ko ? '.json 템플릿 파일만 가져올 수 있습니다.' : 'Only .json template files can be imported.');
@@ -811,7 +782,7 @@ async function systemNode(): Promise<string> {
 async function assertSameDataRoot(): Promise<void> {
   const status = await storageStatus();
   if (!status || path.resolve(status.dataRoot) !== dataRoot) {
-    throw new Error(`이전 버전 서버가 실행 중입니다 — 종료 후 다시 여세요.\n(실행 중인 서버의 데이터 폴더: ${status?.dataRoot ?? '알 수 없음'}, 이 앱의 데이터 폴더: ${dataRoot})`);
+    throw new Error(`이전 버전 서버가 실행 중 → 종료 후 다시 열기\n실행 중인 서버의 데이터 폴더: ${status?.dataRoot ?? '알 수 없음'}\n이 앱의 데이터 폴더: ${dataRoot}`);
   }
   storageResolved = true;
 }
@@ -825,7 +796,7 @@ async function prepareCabinet(): Promise<void> {
   try { await mkdir(cabinetRoot, { recursive: true }); } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'EPERM' && code !== 'EACCES') throw error;
-    dialog.showErrorBox('서류함을 만들 수 없습니다', `${cabinetRoot}에 접근할 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더에서 My-bot의 '문서' 접근을 허용한 뒤 다시 여세요.`);
+    dialog.showErrorBox('서류함을 만들 수 없음', `${cabinetRoot} 접근 권한 없음\n① 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더 ② My-bot의 '문서' 접근 허용 ③ 앱 다시 열기`);
   }
 }
 
@@ -834,7 +805,7 @@ async function ensureServer(): Promise<void> {
   await access(path.join(root, 'dist', 'server.js'));
   await prepareCabinet();
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', MYBOT_DESKTOP: '1', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
-  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_HELPERS_DIR', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
+  for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
   if (legacyDataRoot) environment.MYBOT_LEGACY_DATA_DIR = legacyDataRoot;
   // The OS certificate store, which git and the packaging step already use: on a network that inspects TLS the server's
   // own HTTPS (the GitHub CI lookup of an update, connectors) fails without it while the browser and git work.
@@ -851,8 +822,6 @@ async function ensureServer(): Promise<void> {
     await mkdir(dataRoot, { recursive: true });
     cwd = dataRoot;
   } else node = await systemNode();
-  // Native helpers (e.g. computer use) ship inside the packaged bundle; the server falls back to dist/helpers otherwise.
-  if (app.isPackaged && process.platform === 'darwin') environment.MYBOT_HELPERS_DIR = path.resolve(path.dirname(process.execPath), '..', 'Helpers');
   // Windows cannot deliver a catchable SIGTERM, so shutdown is requested over an IPC channel (see stopOwnedServer).
   const ipc = process.platform === 'win32';
   if (ipc) environment.MYBOT_IPC_SHUTDOWN = '1';
@@ -929,14 +898,9 @@ function secureWindow(window: BrowserWindow, panel: boolean): void {
   // for as clipboard-sanitized-write; reading the clipboard stays denied.
   const clipboardWrite = (permission: string, contents: Electron.WebContents | null, requestingOrigin: string) => permission === 'clipboard-sanitized-write' && trusted(contents, requestingOrigin);
   window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
-    if (clipboardWrite(permission, contents, details.requestingUrl)) { callback(true); return; }
-    if (permission !== 'media' || !trusted(contents, details.requestingUrl) || !details.isMainFrame || !('mediaTypes' in details) || !details.mediaTypes?.length || details.mediaTypes.some(type => type !== 'audio')) { callback(false); return; }
-    if (process.platform === 'darwin') void systemPreferences.askForMediaAccess('microphone').then(callback).catch(() => callback(false));
-    else callback(true);
+    callback(clipboardWrite(permission, contents, details.requestingUrl));
   });
-  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => clipboardWrite(permission, contents, requestingOrigin) ||
-    permission === 'media' && trusted(contents, requestingOrigin) && details.isMainFrame && details.mediaType === 'audio'
-      && (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted'));
+  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin) => clipboardWrite(permission, contents, requestingOrigin));
 }
 
 async function openExternal(value: string): Promise<void> {
@@ -1255,7 +1219,7 @@ async function openCabinet(request: CabinetOpenRequest): Promise<void> {
   if (process.platform === 'darwin') {
     await exec('/usr/bin/open', ['-a', 'Hancom Office HWP', real]).catch((error: Error & { stderr?: string }) => {
       const detail = (error.stderr || error.message).trim();
-      throw new Error(`한컴오피스 한글로 열지 못했습니다. 설치되어 있는지 확인하세요.${detail ? `\n${detail}` : ''}`, { cause: error });
+      throw new Error(`한컴오피스 한글로 열지 못함 · 설치 여부 확인${detail ? `\n${detail}` : ''}`, { cause: error });
     });
   }
   else { const failure = await shell.openPath(real); if (failure) throw new Error(failure); }
@@ -1461,7 +1425,6 @@ if (!app.requestSingleInstanceLock()) {
     clearTimeout(trayTimer);
     tray?.destroy();
     tray = null;
-    soundPlayer?.kill();
     if (cleanupComplete) return;
     event.preventDefault();
     if (cleanupStarted) return;

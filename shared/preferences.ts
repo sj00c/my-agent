@@ -1,11 +1,9 @@
-export const notificationTones = ['system', 'chime', 'bell', 'pop', 'marimba', 'soft'] as const;
-export type NotificationTone = typeof notificationTones[number];
 export interface Preferences {
   theme: 'system' | 'light' | 'dark';
   locale: 'ko' | 'en';
   notifications: { enabled: boolean; completed: boolean; approval: boolean; badge: boolean };
-  /** One sound per completion/approval notification: 'system' uses the OS notification sound, other tones are synthesized locally and the native notification is silent. */
-  sound: { enabled: boolean; tone: NotificationTone };
+  /** Native notifications play the OS default sound when enabled. */
+  sound: { enabled: boolean };
   quickChatShortcut: string;
   /** Global shortcut that captures a window/region into the mounted quick chat draft; blank disables. */
   captureShortcut: string;
@@ -16,20 +14,18 @@ export interface Preferences {
   hardwareAcceleration: boolean;
   /** A bot that waits for mail all day: the desktop app starts at sign-in and keeps the computer from idle sleep (the screen may still turn off). */
   standby: { openAtLogin: boolean; keepAwake: boolean };
-  speech: { enabled: boolean; autoSpeak: boolean; language: string; voice: string; rate: number };
   budget: { monthlyUsd: number | null; monthlyTokens: number | null };
 }
 export const defaultPreferences: Preferences = {
   theme: 'system', locale: 'ko',
   notifications: { enabled: true, completed: true, approval: true, badge: true },
-  sound: { enabled: true, tone: 'system' },
+  sound: { enabled: true },
   quickChatShortcut: 'CommandOrControl+Shift+Space',
   captureShortcut: 'Alt+Shift+Space',
   spellCheck: true,
   timezone: '',
   hardwareAcceleration: true,
   standby: { openAtLogin: true, keepAwake: true },
-  speech: { enabled: true, autoSpeak: false, language: 'ko-KR', voice: '', rate: 1 },
   budget: { monthlyUsd: null, monthlyTokens: null },
 };
 export const shortcutPattern = /^(?:(?:CommandOrControl|CmdOrCtrl|Command|Control|Alt|Option|Shift|Super)\+)+(?:[A-Z0-9]|Space|F(?:[1-9]|1[0-9]|2[0-4]))$/i;

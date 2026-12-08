@@ -123,12 +123,10 @@ On Windows, only an app packaged on the same PC can update in the app, because i
 desktop/   Electron app: windows, desktop panel, notifications, shortcuts, updates, local server lifecycle
 web/       React UI: chat, plugin and settings panels, approval cards
 server/    Local server (127.0.0.1:4318): SQLite, run queue, approval and tool broker,
-           MCP connections, Dooray, mail and Google, routines, cabinet
+           MCP connections, Dooray, Gmail, routines, cabinet
 runner/    Bot runtime image: Claude Agent SDK and Codex SDK stream adapters, per-turn MCP bridge
 computer/  Bot browser image (Chromium) and authenticated CDP relay
-native/    macOS app-control helper (Swift)
 shared/    Types and contracts shared by server, runner and UI
-templates/ Bundled bot templates
 ```
 
 The app starts a local server and the UI connects to it. Each bot turn runs through the SDK in a `runner` container. Tool calls go through the server's broker, which applies approval rules before running them. Design details and verification scope are in [TECHNICAL.md](TECHNICAL.md).

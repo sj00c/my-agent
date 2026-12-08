@@ -41,30 +41,30 @@ async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOpt
 test('preferences saved before desktop/sound/timezone fields existed still load and keep their values', async t => {
   const legacy = {
     theme: 'dark', locale: 'en', notifications: { enabled: false, completed: true, approval: false, badge: true },
-    quickChatShortcut: 'Alt+Shift+Q', speech: { enabled: true, autoSpeak: true, language: 'en-US', voice: '', rate: 1.2 }, budget: { monthlyUsd: 5, monthlyTokens: null },
+    quickChatShortcut: 'Alt+Shift+Q', sound: { enabled: false, tone: 'marimba' }, speech: { enabled: true, autoSpeak: true, language: 'en-US', voice: '', rate: 1.2 }, budget: { monthlyUsd: 5, monthlyTokens: null },
   };
   const { context, base, patch } = await fixture(t, legacy);
   const loaded = await (await fetch(`${base}/api/preferences`)).json();
   assert.equal(loaded.theme, 'dark');
   assert.equal(loaded.quickChatShortcut, 'Alt+Shift+Q');
-  assert.deepEqual(loaded.sound, defaultPreferences.sound);
+  assert.deepEqual(loaded.sound, { enabled: false }, 'retired tone and speech fields are dropped');
+  assert.equal('speech' in loaded, false);
   assert.equal(loaded.captureShortcut, defaultPreferences.captureShortcut);
   assert.equal(loaded.spellCheck, true);
   assert.equal(loaded.timezone, '');
   assert.equal(loaded.hardwareAcceleration, true);
-  const response = await patch({ sound: { tone: 'marimba' }, timezone: 'Asia/Seoul' });
+  const response = await patch({ sound: { enabled: true }, timezone: 'Asia/Seoul' });
   assert.equal(response.status, 200);
   const saved = readPreferences(context);
-  assert.deepEqual(saved.sound, { enabled: true, tone: 'marimba' });
+  assert.deepEqual(saved.sound, { enabled: true });
   assert.equal(saved.timezone, 'Asia/Seoul');
   assert.equal(saved.notifications.enabled, false);
-  assert.equal(saved.speech.rate, 1.2);
 });
 
-test('conflicting shortcuts, unknown tones and invalid timezones are rejected without changing saved preferences', async t => {
+test('conflicting shortcuts, malformed sound settings and invalid timezones are rejected without changing saved preferences', async t => {
   const { context, patch } = await fixture(t);
   assert.equal((await patch({ quickChatShortcut: 'CmdOrCtrl+Shift+K', captureShortcut: 'shift+CommandOrControl+k' })).status, 400);
-  assert.equal((await patch({ sound: { tone: 'siren' } })).status, 400);
+  assert.equal((await patch({ sound: { enabled: 'loud' } })).status, 400);
   assert.equal((await patch({ timezone: 'Mars/Olympus_Mons' })).status, 400);
   assert.equal((await patch({ hardwareAcceleration: 'off' })).status, 400);
   assert.deepEqual(readPreferences(context), defaultPreferences);
