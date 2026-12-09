@@ -13,7 +13,7 @@ import { credentialRedactor } from './auth.js';
 import type { AuthManager, RunCredential } from './auth.js';
 import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
 import { safeToolValue } from './approvals.js';
-import { IMAGE_VERSION, IMAGE_VERSION_FORMAT } from './setup.js';
+import { DOCKER_ENGINE_VERSION, IMAGE_VERSION, IMAGE_VERSION_FORMAT } from './setup.js';
 
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
@@ -30,15 +30,15 @@ async function docker(args: string[]): Promise<string> {
 
 export async function dockerHealth(run: (args: string[]) => Promise<string> = docker): Promise<Health['docker']> {
   try {
-    // A successful image inspect proves the engine is reachable too; it takes ~20 ms versus ~100 ms for `docker info`,
-    // which only runs to tell "engine unreachable" from "image missing". The version label tells an image built for
-    // another contract version (an update kept the old local image) from the current one.
+    // A successful image inspect proves the engine is reachable too, so the engine version only runs to tell "engine
+    // unreachable" from "image missing". The version label tells an image built for another contract version (an
+    // update kept the old local image) from the current one.
     const version = (await run(['image', 'inspect', runnerImage, '--format', IMAGE_VERSION_FORMAT])).trim();
     if (version !== IMAGE_VERSION.runner) return { available: true, imageReady: false, detail: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.' };
     return { available: true, imageReady: true, detail: 'Docker 실행 환경 준비됨' };
   } catch {
     try {
-      await run(['info', '--format', '{{.ServerVersion}}']);
+      await run(DOCKER_ENGINE_VERSION);
       return { available: true, imageReady: false, detail: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.' };
     } catch { return { available: false, imageReady: false, detail: 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.' }; }
   }

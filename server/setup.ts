@@ -135,16 +135,22 @@ function dockerDesktopApp(deps: SetupDeps): string {
   if (deps.platform === 'win32') return path.win32.join(programFiles(deps.env), 'Docker', 'Docker', 'Docker Desktop.exe');
   return deps.platform === 'darwin' ? '/Applications/Docker.app' : '';
 }
-const dockerInfo = (deps: SetupDeps, signal?: AbortSignal) => deps.run('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 10_000, signal });
+/**
+ * Engine version, or a non-zero exit when the engine is unreachable. Not `docker info`: it also runs every CLI plugin
+ * for its metadata, and Docker Desktop for Windows ships about 14 plugins, so it was measured at 7–12 s on a running
+ * engine (past this timeout: a running Docker Desktop read as stopped and was launched again). `docker version` ~1 s.
+ */
+export const DOCKER_ENGINE_VERSION = ['version', '--format', '{{.Server.Version}}'];
+const dockerEngine = (deps: SetupDeps, signal?: AbortSignal) => deps.run('docker', DOCKER_ENGINE_VERSION, { timeout: 10_000, signal });
 
 async function probeDocker(deps: SetupDeps): Promise<DockerProbe> {
-  let info = await dockerInfo(deps);
+  let info = await dockerEngine(deps);
   if (info.code === null && deps.platform === 'win32') {
     // Installed after this server started (or PATH not refreshed yet): use Docker Desktop's own CLI folder.
     const bin = path.win32.join(programFiles(deps.env), 'Docker', 'Docker', 'resources', 'bin');
     if (deps.exists(path.win32.join(bin, 'docker.exe'))) {
       deps.env.PATH = `${bin};${deps.env.PATH ?? ''}`;
-      info = await dockerInfo(deps);
+      info = await dockerEngine(deps);
     }
   }
   const app = dockerDesktopApp(deps);
@@ -189,7 +195,7 @@ async function startDocker(deps: SetupDeps, app: string, fix: FixRun): Promise<s
   for (let waited = DOCKER_POLL_MS; waited <= DOCKER_START_WAIT_MS; waited += DOCKER_POLL_MS) {
     await deps.sleep(DOCKER_POLL_MS, fix.signal);
     // The same "running" test as probeDocker: exit 0 and a server version.
-    const info = await dockerInfo(deps, fix.signal);
+    const info = await dockerEngine(deps, fix.signal);
     if (info.code === 0 && info.stdout.trim()) return 'Docker Desktop 실행됨';
     if (waited % 15_000 === 0) fix.log(`Docker 엔진을 기다리는 중… ${waited / 1000}초`);
   }
