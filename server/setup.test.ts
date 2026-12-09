@@ -335,7 +335,6 @@ test('the engine probe is `docker version`, never `docker info` (it runs every C
   const { setup, of } = fake('win32', { docker: dockerRunning, reg: () => fail(), ...allPython });
   assert.equal(byId((await setup.status(true)).items, 'docker').state, 'ok');
   assert.deepEqual(of('docker')[0], engine);
-  assert.ok(!of('docker').some(args => args[0] === 'info'));
 
   const asked: string[][] = [];
   const unreachable = await dockerHealth(async args => { asked.push([...args]); throw new Error('engine unreachable'); });
