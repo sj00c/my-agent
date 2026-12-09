@@ -360,6 +360,20 @@ export default function App() {
     };
   }, [refreshSessions, refreshHealth]);
 
+  // A check that failed (Docker Desktop still starting after a restart, a slow engine) is not final: re-check until the
+  // environment is ready. Otherwise the composer stays blocked by a stale result while bots already run. The next check
+  // waits for the previous one: a check can sit behind the browser's per-host connection limit for over 10 s, and a
+  // fixed interval would abort it every time (refreshHealth cancels the request in flight).
+  const environmentPending = Boolean(healthError || (health && !environmentReady));
+  useEffect(() => {
+    if (!environmentPending) return;
+    let active = true;
+    let timer: number | undefined;
+    const next = () => { timer = window.setTimeout(() => { void refreshHealth().finally(() => { if (active) next(); }); }, 5000); };
+    next();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [environmentPending, refreshHealth]);
+
   useEffect(() => {
     if (!desktopBridge) return;
     let active = true;
@@ -1016,7 +1030,7 @@ export default function App() {
           <AttachmentChips items={sessionAttachments} sessionId={selectedId ?? undefined} onRemove={removeAttachment} onRetry={retryAttachment} t={t} />
           {operationError && <div className="notice danger composer-notice" role="alert"><Icon name="error" size={14} /><p>{operationError}</p><button className="sand-icon-button" aria-label={t('오류 메시지 닫기', 'Dismiss error')} onClick={() => setOperationError('')}><Icon name="close" size={14} /></button></div>}
           {uploadNotice && <div className="upload-notice" role="status"><Icon name="check" size={14} /><span>{uploadNotice}</span><button className="sand-icon-button" aria-label={t('알림 닫기', 'Dismiss notice')} onClick={() => setUploadNotice('')}><Icon name="close" size={14} /></button></div>}
-          {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => botLogin ? openAccounts(botLogin) : setSetupSignal(signal => signal + 1)}><Icon name={botLogin ? 'key' : 'warning'} size={14} />{botLogin ? t(`${botLogin === 'claude' ? 'Claude' : 'Codex'} 로그인 필요`, `Sign in to ${botLogin === 'claude' ? 'Claude' : 'Codex'}`) : healthError ? t('서버 상태 확인 필요', 'Server check needed') : t('실행 환경 준비 필요', 'Environment setup needed')}</button>}
+          {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => { if (botLogin) { openAccounts(botLogin); return; } void refreshHealth(); setSetupSignal(signal => signal + 1); }}><Icon name={botLogin ? 'key' : 'warning'} size={14} />{botLogin ? t(`${botLogin === 'claude' ? 'Claude' : 'Codex'} 로그인 필요`, `Sign in to ${botLogin === 'claude' ? 'Claude' : 'Codex'}`) : healthError ? t('서버 상태 확인 필요', 'Server check needed') : t('실행 환경 준비 필요', 'Environment setup needed')}</button>}
           <form className={`composer${running ? ' is-running' : ''}${formatBar ? ' has-format' : ''}`} onSubmit={event => void sendMessage(event)}>
             <label className="sr-only" htmlFor="composer">{t('에이전트에게 보낼 메시지', 'Message to agent')}</label>
             {selectedId && <ComposerPickers sessionId={selectedId} bots={rosterBots} draft={draft} revision={featureRevision} open={picker} onOpenChange={setPicker} onDraft={setDraft} onRecipient={setRecipient} onSkills={setSkills} t={t} />}
