@@ -216,7 +216,7 @@ SDK 상태에 자격정보가 저장되므로 데이터 폴더를 소스 저장�
 로딩 구조:
 - 메인 창과 바탕화면 패널은 서로 다른 번들을 불러옵니다(`web/src/main.tsx`의 분리된 `import()` 두 개). 스타일시트는 순서가 결과를 바꾸므로 모두 `main.tsx`에서 원래 순서대로 불러오며, 새 컴포넌트 스타일시트는 그 목록에 추가해야 합니다(`server/web-styles.test.ts`가 확인).
 - 수식(KaTeX)은 수식이 들어 있을 수 있는 메시지가 처음 나올 때, PDF 미리보기(pdf.js)는 처음 열 때 불러옵니다. zod 스키마는 서버 전용(`server/automation.ts`)입니다.
-- 상태 확인(`/api/health`, 턴 시작 전 확인 포함)은 `docker image inspect`를 먼저 쓰고 실패할 때만 `docker info`로 원인을 가립니다. 실행기는 사용하는 제공자의 SDK와, 도구를 쓰는 턴에만 MCP 브리지를 불러옵니다(반영하려면 `npm run runner:build`). 실행기 이미지에는 `runner.mjs`가 import하는 패키지(esbuild 메타파일 기준, `runner/install-runtime.mjs`)와 그 잠금 파일 의존성만 설치하고, musl용 SDK 바이너리는 지웁니다.
+- 상태 확인(`/api/health`, 턴 시작 전 확인 포함)은 `docker image inspect`를 먼저 쓰고 실패할 때만 `docker version --format {{.Server.Version}}`으로 원인을 가립니다. 엔진 확인(준비 상태·Docker Desktop 시작 대기 포함)에 `docker info`는 쓰지 않습니다: 모든 CLI 플러그인을 실행해 메타데이터를 읽기 때문에 플러그인이 많은 Windows Docker Desktop에서는 7~12초 걸려, 실행 중인 엔진을 꺼진 것으로 보고 Docker Desktop을 다시 띄웠습니다. 실행기는 사용하는 제공자의 SDK와, 도구를 쓰는 턴에만 MCP 브리지를 불러옵니다(반영하려면 `npm run runner:build`). 실행기 이미지에는 `runner.mjs`가 import하는 패키지(esbuild 메타파일 기준, `runner/install-runtime.mjs`)와 그 잠금 파일 의존성만 설치하고, musl용 SDK 바이너리는 지웁니다.
 
 `npm test`는 OAuth·자격정보 경계, 모델 변경, 파일 경로·링크·원자적 복사, Office 압축 폭탄·범위 확장, 시각 문서 CSP, 승인 규칙 우선순위·만료·마스킹·편집 입력 바인딩·이미지 데이터 보존, 대기열 취소·재시작, 삭제 예약, 스레드 맥락·정리, 오류 이슈 초안의 대화 내용·비밀값 제외와 같은 오류의 댓글 처리·중복 등록 거절, 템플릿 설치·참고 자료 한도, 커넥터 자격정보 반사·OAuth 재시도, 이벤트 중복 제거, 웹 로그인·메일 마스킹과 승인 전 미해석, 브라우저 보안 키 출처 바인딩, 웹 로그인 입력란 탐지·제출·출처 불일치 거절(이 Mac에 Chrome/Chromium이 있으면 로컬 테스트 페이지에서 실제로 확인, 없으면 건너뜀), 비밀값 경쟁 조건, 등록된 모든 기본 도구의 기능 묶음 분류·꺼진 묶음의 목록 제외와 호출 거절, 스킬 목록 주입, 모델 기억 새로 시작을 확인합니다. `npm run build`는 TypeScript 검사와 프런트엔드/서버/데스크톱 빌드를 수행합니다.
 
