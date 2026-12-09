@@ -22,15 +22,15 @@ export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-ru
  * `docker` with a hard deadline: while Docker Desktop is starting the CLI outlives execFile's own timeout (health
  * calls with two 5 s timeouts were measured at 10–26 s), and the desktop app gives up on a health check after 12 s.
  */
-async function docker(args: string[]): Promise<string> {
+async function docker(args: readonly string[]): Promise<string> {
   const call = exec('docker', args, { timeout: 4000, maxBuffer: 8192 });
   call.catch(() => undefined);
   return (await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })])).stdout;
 }
 
-export async function dockerHealth(run: (args: string[]) => Promise<string> = docker): Promise<Health['docker']> {
+export async function dockerHealth(run: (args: readonly string[]) => Promise<string> = docker): Promise<Health['docker']> {
   try {
-    // A successful image inspect proves the engine is reachable too, so the engine version only runs to tell "engine
+    // A successful image inspect proves the engine is reachable too; the engine version only runs to tell "engine
     // unreachable" from "image missing". The version label tells an image built for another contract version (an
     // update kept the old local image) from the current one.
     const version = (await run(['image', 'inspect', runnerImage, '--format', IMAGE_VERSION_FORMAT])).trim();

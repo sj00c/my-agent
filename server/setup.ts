@@ -136,26 +136,25 @@ function dockerDesktopApp(deps: SetupDeps): string {
   return deps.platform === 'darwin' ? '/Applications/Docker.app' : '';
 }
 /**
- * Engine version, or a non-zero exit when the engine is unreachable. Not `docker info`: it also runs every CLI plugin
- * for its metadata, and Docker Desktop for Windows ships about 14 plugins, so it was measured at 7–12 s on a running
- * engine (past this timeout: a running Docker Desktop read as stopped and was launched again). `docker version` ~1 s.
+ * Engine version; non-zero exit when the engine is unreachable. Not `docker info`: it runs every CLI plugin for its
+ * metadata, 7–12 s with Docker Desktop for Windows' 14 plugins, past this timeout (`docker version`: ~1 s).
  */
-export const DOCKER_ENGINE_VERSION = ['version', '--format', '{{.Server.Version}}'];
+export const DOCKER_ENGINE_VERSION: readonly string[] = ['version', '--format', '{{.Server.Version}}'];
 const dockerEngine = (deps: SetupDeps, signal?: AbortSignal) => deps.run('docker', DOCKER_ENGINE_VERSION, { timeout: 10_000, signal });
 
 async function probeDocker(deps: SetupDeps): Promise<DockerProbe> {
-  let info = await dockerEngine(deps);
-  if (info.code === null && deps.platform === 'win32') {
+  let engine = await dockerEngine(deps);
+  if (engine.code === null && deps.platform === 'win32') {
     // Installed after this server started (or PATH not refreshed yet): use Docker Desktop's own CLI folder.
     const bin = path.win32.join(programFiles(deps.env), 'Docker', 'Docker', 'resources', 'bin');
     if (deps.exists(path.win32.join(bin, 'docker.exe'))) {
       deps.env.PATH = `${bin};${deps.env.PATH ?? ''}`;
-      info = await dockerEngine(deps);
+      engine = await dockerEngine(deps);
     }
   }
   const app = dockerDesktopApp(deps);
-  const version = info.stdout.trim();
-  return { cli: info.code !== null, running: info.code === 0 && Boolean(version), installed: info.code !== null || Boolean(app && deps.exists(app)), version, app };
+  const version = engine.stdout.trim();
+  return { cli: engine.code !== null, running: engine.code === 0 && Boolean(version), installed: engine.code !== null || Boolean(app && deps.exists(app)), version, app };
 }
 
 /** winget answers, also when App Installer's alias folder is missing from PATH (managed PCs sometimes drop it). */
@@ -195,8 +194,8 @@ async function startDocker(deps: SetupDeps, app: string, fix: FixRun): Promise<s
   for (let waited = DOCKER_POLL_MS; waited <= DOCKER_START_WAIT_MS; waited += DOCKER_POLL_MS) {
     await deps.sleep(DOCKER_POLL_MS, fix.signal);
     // The same "running" test as probeDocker: exit 0 and a server version.
-    const info = await dockerEngine(deps, fix.signal);
-    if (info.code === 0 && info.stdout.trim()) return 'Docker Desktop 실행됨';
+    const engine = await dockerEngine(deps, fix.signal);
+    if (engine.code === 0 && engine.stdout.trim()) return 'Docker Desktop 실행됨';
     if (waited % 15_000 === 0) fix.log(`Docker 엔진을 기다리는 중… ${waited / 1000}초`);
   }
   throw new SetupFailure('4분 안에 Docker 엔진이 준비되지 않음\nDocker Desktop 창 확인: 첫 실행이면 서비스 약관 동의·WSL 업데이트 안내가 뜰 수 있음');
