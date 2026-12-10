@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { STARTUP_MIGRATION_MAX_MS, STARTUP_QUIET_MS, startupTrack, startupWait, type StartupStatus, type StartupTrack } from '../shared/startup-wait.js';
+import { DATA_MIGRATION_LOG_PREFIX, DATA_MOVED_LOG, DATA_MOVING_LOG, STARTUP_MIGRATION_MAX_MS, STARTUP_QUIET_MS, dataMoving, startupTrack, startupWait, type StartupStatus, type StartupTrack } from '../shared/startup-wait.js';
 
 const migrating = (done: number): StartupStatus => ({ phase: 'migrating', progress: { stage: 'legacy', done, total: 100 } });
 
@@ -45,4 +45,18 @@ test('a ready status returns to the quiet window', () => {
   const result = startupWait({ phase: 'ready' }, STARTUP_QUIET_MS + 1, track);
   assert.equal(result.track.migrating, false);
   assert.equal(result.expired, true);
+});
+
+test('a data-folder move never expires the wait, even with nothing answering', () => {
+  const track = startupTrack(0);
+  assert.equal(startupWait(undefined, STARTUP_MIGRATION_MAX_MS * 3, track, { dataMoving: true }).expired, false);
+  assert.equal(startupWait(undefined, STARTUP_MIGRATION_MAX_MS * 3, track, { dataMoving: false }).expired, true);
+});
+
+test('the server output says a data move is under way only between its opening and closing lines', () => {
+  const moving = `${DATA_MIGRATION_LOG_PREFIX}${DATA_MOVING_LOG}/old -> /new\n`;
+  assert.equal(dataMoving(''), false);
+  assert.equal(dataMoving(moving), true);
+  assert.equal(dataMoving(`${moving}${DATA_MIGRATION_LOG_PREFIX}${DATA_MOVED_LOG}/old.bak\n`), false);
+  assert.equal(dataMoving(`${DATA_MOVING_LOG}/old -> /new`), false, 'a line without the migration prefix is not the server migration');
 });

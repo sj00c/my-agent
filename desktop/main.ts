@@ -3,7 +3,7 @@ import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOpti
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { access, appendFile, lstat, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
-import { constants, readFileSync } from 'node:fs';
+import { constants, createWriteStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -12,7 +12,7 @@ import type { CabinetOpenRequest } from '../shared/cabinet.js';
 import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
 import { API_COOKIE, PROOF_PATH, equalSecret, proofFor } from '../server/api-secret.js';
-import { startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
+import { dataMoving, startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
@@ -33,7 +33,6 @@ const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
 // The git checkout a Windows folder app was packaged from (resources/app/source.json): its in-app update pulls and
 // rebuilds there. The repository itself otherwise; none for a package built on another computer.
 const sourceDirectory = standalone ? readSourceCheckout() : root;
-const restartHint = standalone ? 'Start Docker Desktop, then open My-bot again.' : 'Restart with npm run desktop.';
 const origin = 'http://127.0.0.1:4318';
 /**
  * The quick panel loads the same origin in its own session partition: Chromium keeps page zoom per host and session, so
@@ -65,6 +64,10 @@ let serverFailure = '';
 /** The server's access key, set once proveServer has verified the server on port 4318 holds it. */
 let apiSecret: string | undefined;
 let serverOutput = '';
+/** Everything the server printed, kept outside the data folder (a data move replaces it): the dialogs name this file. */
+const serverLog = path.join(app.getPath('logs'), 'server.log');
+let startupWindow: BrowserWindow | null = null;
+let restartOffered = false;
 let quitting = false;
 let initialized = false;
 let cleanupStarted = false;
@@ -691,7 +694,7 @@ async function proveServer(): Promise<boolean> {
     const cause = error instanceof Error ? error.cause : undefined;
     if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
     if ((error as Error).name === 'TimeoutError') return false;
-    throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+    throw new StartupError('unreachable', `Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
   }
   const body = response.ok ? await response.json().catch(() => null) as { proof?: unknown } | null : null;
   if (!/^[0-9a-f]{64}$/.test(secret) || typeof body?.proof !== 'string' || !equalSecret(proofFor(secret, nonce), body.proof)) {
@@ -721,6 +724,61 @@ async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) |
   return body && typeof body.dataRoot === 'string' ? body as StartupStatus & { dataRoot: string } : undefined;
 }
 
+type StartupKind = 'port' | 'unreachable' | 'foreign' | 'node' | 'build' | 'dataRoot' | 'exit' | 'timeout' | 'stalled';
+/** A startup failure with a cause the dialog can explain; anything else is shown as an unexpected error. */
+class StartupError extends Error {
+  constructor(readonly kind: StartupKind, message: string, options?: ErrorOptions) { super(message, options); }
+}
+
+/** The Korean title and body for why My-bot could not start, with the server's own words and its log file. */
+function startupFailureText(error: unknown): { title: string; body: string } {
+  const detail = error instanceof Error ? error.message : String(error);
+  const tail = serverOutput.trim().split('\n').slice(-12).join('\n');
+  const where = `\n\n서버 로그: ${serverLog}${tail ? `\n${tail}` : ''}\n데이터 폴더: ${dataRoot}`;
+  if (!(error instanceof StartupError)) return { title: 'My-bot을 시작하지 못했습니다', body: detail + where };
+  const rebuild = standalone ? 'My-bot을 다시 설치하세요.' : `${root}에서 npm run build 후 npm run desktop을 실행하세요.`;
+  const [title, body] = ({
+    port: ['포트 4318을 다른 프로그램이 쓰는 중', 'My-bot 서버가 쓰는 포트 4318을 My-bot이 아닌 프로그램이 점유하고 있습니다.\n그 프로그램을 종료한 뒤 My-bot을 다시 여세요.'],
+    unreachable: ['서버에 연결할 수 없음', `${origin}에 연결하지 못했습니다.\n포트 4318을 쓰는 서비스와 방화벽·보안 프로그램을 확인한 뒤 My-bot을 다시 여세요.`],
+    foreign: ['이전 버전 서버가 실행 중', '포트 4318의 서버가 이 버전의 My-bot 서버가 아닙니다.\n실행 중인 My-bot을 모두 종료한 뒤 다시 여세요.'],
+    node: ['Node.js를 찾을 수 없음', 'Node.js 22.18 이상을 설치한 뒤 저장소에서 npm run desktop으로 다시 실행하세요.'],
+    build: ['앱 파일을 찾을 수 없음', `서버 파일(dist/server.js)이 없습니다.\n${rebuild}`],
+    dataRoot: ['이전 버전 서버가 실행 중', detail],
+    exit: ['서버가 시작 중 종료됨', `My-bot 서버가 멈췄습니다 (${detail}).\n아래 서버 출력과 로그를 확인한 뒤 다시 여세요.`],
+    timeout: ['서버가 제때 시작하지 않음', 'My-bot 서버가 60초 안에 응답하지 않았습니다.\n잠시 뒤 다시 열고, 계속되면 서버 로그를 확인하세요.'],
+    stalled: ['데이터 이동이 멈춤', '데이터 이전이 진행되지 않아 기다리기를 그만뒀습니다. 원본은 그대로입니다.\n서버 로그를 확인한 뒤 다시 여세요.'],
+  } satisfies Record<StartupKind, [string, string]>)[error.kind];
+  return { title, body: body + where };
+}
+
+function showStartupFailure(error: unknown): void {
+  const { title, body } = startupFailureText(error);
+  dialog.showErrorBox(title, body);
+}
+
+/** A small window while the server starts or moves the data folder (which can take minutes); [종료] quits. */
+function showStartupWindow(): void {
+  const ko = preferences.locale === 'ko';
+  const window = new BrowserWindow({
+    title: 'My-bot', icon: path.join(root, 'dist/web/my-bot.png'), width: 420, height: 220, resizable: false, maximizable: false, fullscreenable: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
+  });
+  window.setMenuBarVisibility(false);
+  const html = `<!doctype html><meta charset="utf-8"><style>:root{color-scheme:light dark}body{font:14px system-ui,sans-serif;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}p{margin:0;opacity:.7;max-width:340px}a{margin-top:12px;padding:6px 18px;border:1px solid currentColor;border-radius:6px;color:inherit;text-decoration:none}</style><h3 style="margin:0">${ko ? 'My-bot 시작 중…' : 'Starting My-bot…'}</h3><p>${ko ? '처음 열거나 데이터 폴더를 옮길 때는 몇 분 걸릴 수 있습니다.' : 'The first launch, or moving the data folder, can take a few minutes.'}</p><a href="mybot-startup://quit">${ko ? '종료' : 'Quit'}</a>`;
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => { event.preventDefault(); if (url.startsWith('mybot-startup://quit')) app.quit(); });
+  window.once('closed', () => { if (startupWindow === window && !quitting) app.quit(); });
+  startupWindow = window;
+  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
+function closeStartupWindow(): void {
+  const window = startupWindow;
+  startupWindow = null;
+  if (window && !window.isDestroyed()) window.destroy();
+}
+
 /**
  * `ready` once the server answers My-bot's session and health APIs. While it migrates it answers 503 on /api/sessions
  * but still serves /api/storage/status: that is "not ready yet" and carries its progress, never an occupied port.
@@ -734,14 +792,14 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
     const cause = error instanceof Error ? error.cause : undefined;
     if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return { ready: false };
     if ((error as Error).name === 'TimeoutError') return { ready: false };
-    throw new Error(`Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+    throw new StartupError('unreachable', `Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
   }
   if (response.status === 503) {
     const status = await storageStatus();
     if (status) return { ready: false, status };
   }
   const sessions = response.ok ? await response.json().catch(() => null) : null;
-  if (!Array.isArray(sessions?.sessions)) throw new Error(`Port 4318 is occupied by a service that is not My-bot. Stop that service or run My-bot on its expected port.`);
+  if (!Array.isArray(sessions?.sessions)) throw new StartupError('port', 'Port 4318 is occupied by a service that is not My-bot.');
   let healthResponse: Response;
   try {
     healthResponse = await serverFetch(`${origin}/api/health`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
@@ -753,7 +811,7 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
   const health = healthResponse.ok ? await healthResponse.json().catch(() => null) : null;
   if (typeof health?.docker?.available !== 'boolean' || typeof health?.docker?.imageReady !== 'boolean'
     || !Array.isArray(health?.providers) || !['claude', 'codex'].every(id => health.providers.some((provider: { id?: string }) => provider?.id === id))) {
-    throw new Error(`The service at ${origin} does not expose the expected My-bot health API. Restart the My-bot server.`);
+    throw new StartupError('foreign', `The service at ${origin} does not expose the expected My-bot health API.`);
   }
   return { ready: true };
 }
@@ -775,14 +833,14 @@ async function systemNode(): Promise<string> {
       if (!version.electron && (major > 22 || (major === 22 && minor >= 18))) return candidate;
     } catch { /* Try the next installed Node executable, never Electron itself. */ }
   }
-  throw new Error('Install Node.js 22.18 or newer and launch with npm run desktop from the repository.');
+  throw new StartupError('node', 'Node.js 22.18 or newer was not found.');
 }
 
 /** A server this desktop did not start must use the same data folder; an older build would hide the migrated bots. */
 async function assertSameDataRoot(): Promise<void> {
   const status = await storageStatus();
   if (!status || path.resolve(status.dataRoot) !== dataRoot) {
-    throw new Error(`이전 버전 서버가 실행 중 → 종료 후 다시 열기\n실행 중인 서버의 데이터 폴더: ${status?.dataRoot ?? '알 수 없음'}\n이 앱의 데이터 폴더: ${dataRoot}`);
+    throw new StartupError('dataRoot', `이전 버전 서버가 실행 중 → 종료 후 다시 열기\n실행 중인 서버의 데이터 폴더: ${status?.dataRoot ?? '알 수 없음'}\n이 앱의 데이터 폴더: ${dataRoot}`);
   }
   storageResolved = true;
 }
@@ -796,13 +854,16 @@ async function prepareCabinet(): Promise<void> {
   try { await mkdir(cabinetRoot, { recursive: true }); } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'EPERM' && code !== 'EACCES') throw error;
-    dialog.showErrorBox('서류함을 만들 수 없음', `${cabinetRoot} 접근 권한 없음\n① 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더 ② My-bot의 '문서' 접근 허용 ③ 앱 다시 열기`);
+    const fix = process.platform === 'darwin' ? "① 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더 ② My-bot의 '문서' 접근 허용 ③ 앱 다시 열기"
+      : process.platform === 'win32' ? '① Windows 보안 > 바이러스 및 위협 방지 > 랜섬웨어 방지 > 제어된 폴더 액세스 ② My-bot 허용(또는 기능 끄기) ③ 앱 다시 열기'
+      : "① 폴더의 소유자와 쓰기 권한 확인('ls -ld') ② 필요하면 chmod u+rwx로 권한 부여 ③ 앱 다시 열기";
+    dialog.showErrorBox('서류함을 만들 수 없음', `${cabinetRoot} 접근 권한 없음\n${fix}`);
   }
 }
 
 async function ensureServer(): Promise<void> {
   if (await serverReady()) { await assertSameDataRoot(); return; }
-  await access(path.join(root, 'dist', 'server.js'));
+  await access(path.join(root, 'dist', 'server.js')).catch(error => { throw new StartupError('build', 'dist/server.js is missing.', { cause: error }); });
   await prepareCabinet();
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', MYBOT_DESKTOP: '1', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
   for (const name of ['ELECTRON_RUN_AS_NODE', 'MYBOT_IPC_SHUTDOWN', 'MYBOT_LEGACY_DATA_DIR', 'MYBOT_SOURCE_DIR']) delete environment[name];
@@ -825,31 +886,56 @@ async function ensureServer(): Promise<void> {
   // Windows cannot deliver a catchable SIGTERM, so shutdown is requested over an IPC channel (see stopOwnedServer).
   const ipc = process.platform === 'win32';
   if (ipc) environment.MYBOT_IPC_SHUTDOWN = '1';
-  ownedServer = spawn(node, [path.join(root, 'dist', 'server.js')], { cwd, env: environment, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  ownedServer.stdout?.on('data', chunk => { serverOutput = (serverOutput + String(chunk)).slice(-16000); });
-  ownedServer.stderr?.on('data', chunk => { serverOutput = (serverOutput + String(chunk)).slice(-16000); });
-  ownedServer.on('error', error => { serverFailure = error.message; });
-  ownedServer.on('exit', (code, signal) => {
-    serverFailure = `My-bot server exited (${signal || code}).`;
-    if (!quitting && !updateRestarting && mainWindow) dialog.showErrorBox('My-bot server stopped', `${serverFailure}\n${restartHint}\n\n${serverOutput}`);
+  await mkdir(path.dirname(serverLog), { recursive: true });
+  serverOutput = '';
+  const log = createWriteStream(serverLog, { flags: 'w', mode: 0o600 });
+  log.on('error', () => undefined);
+  const capture = (chunk: unknown) => { serverOutput = (serverOutput + String(chunk)).slice(-16000); log.write(String(chunk)); };
+  const server = spawn(node, [path.join(root, 'dist', 'server.js')], { cwd, env: environment, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  ownedServer = server;
+  server.stdout?.on('data', capture);
+  server.stderr?.on('data', capture);
+  server.on('error', error => { serverFailure = error.message; });
+  server.on('exit', (code, signal) => {
+    serverFailure = `exit ${signal || code}`;
+    log.end();
+    if (initialized && !quitting && !updateRestarting) void offerServerRestart();
   });
-  // 60 s while nothing answers; up to 10 min while the server reports migration progress that keeps moving.
+  // 60 s while nothing answers; up to 10 min while the server reports migration progress that keeps moving; no limit
+  // while it moves the data folder (it has no port yet), only the process ending ends that wait.
   let track = startupTrack(Date.now());
   for (;;) {
-    if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
+    if (quitting) return;
+    if (serverFailure) throw new StartupError('exit', serverFailure);
     const state = await serverState();
     if (state.ready) {
-      if (serverFailure) throw new Error(`${serverFailure}\n${serverOutput}`);
+      if (serverFailure) throw new StartupError('exit', serverFailure);
       await assertSameDataRoot();
       return;
     }
-    const waited = startupWait(state.status, Date.now(), track);
+    const waited = startupWait(state.status, Date.now(), track, { dataMoving: dataMoving(serverOutput) });
     track = waited.track;
     if (waited.expired) break;
     await delay(200);
   }
-  const stage = track.migrating ? ' (migration stopped making progress)' : '';
-  throw new Error(`My-bot did not become ready at ${origin}${stage}. Check Docker and the server configuration.\n${serverOutput}`);
+  throw new StartupError(track.migrating ? 'stalled' : 'timeout', `My-bot did not become ready at ${origin}.`);
+}
+
+/** The server died after My-bot opened: say why and offer to start it again instead of leaving a window with no server. */
+async function offerServerRestart(): Promise<void> {
+  if (restartOffered) return;
+  restartOffered = true;
+  try {
+    const { response } = await dialog.showMessageBox({ type: 'error', title: 'My-bot', message: 'My-bot 서버가 멈췄습니다', detail: `${serverFailure}\n\n서버 로그: ${serverLog}\n${serverOutput.trim().split('\n').slice(-12).join('\n')}`, buttons: ['다시 시작', '종료'], defaultId: 0, cancelId: 1, noLink: true });
+    if (response !== 0 || quitting) { app.quit(); return; }
+    serverFailure = '';
+    ownedServer = null;
+    await ensureServer();
+    for (const window of [mainWindow, panelWindow]) if (window && !window.isDestroyed()) window.webContents.reload();
+  } catch (error) {
+    showStartupFailure(error);
+    app.quit();
+  } finally { restartOffered = false; }
 }
 
 function secureWindow(window: BrowserWindow, panel: boolean): void {
@@ -1408,6 +1494,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     const links = argv.filter(argument => argument.toLowerCase().startsWith(`${deepLinkScheme}:`));
     for (const link of links) queueDeepLink(link);
+    // Still starting: bring the startup window forward (the link waits in the queue until the server is ready).
+    if (!initialized && startupWindow && !startupWindow.isDestroyed()) { if (startupWindow.isMinimized()) startupWindow.restore(); startupWindow.show(); startupWindow.focus(); }
     if (initialized && !quitting && !links.length) showMain();
     // The helper gave up while this app was already open again.
     if (initialized && !quitting && argv.includes(UPDATE_FAILED_FLAG)) void reportFailedUpdate();
@@ -1444,6 +1532,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIPC();
     if (process.platform !== 'darwin') nativeTheme.on('updated', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitleBarOverlay(titleBarOverlay()); });
     if (app.isPackaged && !app.isDefaultProtocolClient(deepLinkScheme)) app.setAsDefaultProtocolClient(deepLinkScheme);
+    showStartupWindow();
     await ensureServer();
     if (quitting) return;
     initialized = true;
@@ -1459,6 +1548,7 @@ if (!app.requestSingleInstanceLock()) {
     }, path.join(root, process.platform === 'darwin' ? 'dist/web/my-bot-trayTemplate.png' : 'dist/web/my-bot.png'));
     updateMenu();
     showMain();
+    closeStartupWindow();
     await restoreState();
     await refreshPreferences();
     void consumeActivity();
@@ -1474,8 +1564,8 @@ if (!app.requestSingleInstanceLock()) {
     else await checkUpdateRecord();
   }).catch(error => {
     if (quitting) return;
-    const hint = standalone ? `Start Docker Desktop, then open My-bot again. Data folder: ${dataRoot}.` : `Run npm run build, then npm run desktop from ${root}. Data folder: ${dataRoot}.`;
-    dialog.showErrorBox('My-bot could not start', `${error instanceof Error ? error.message : String(error)}\n\n${hint} An already running server is never stopped by the desktop app.`);
+    closeStartupWindow();
+    showStartupFailure(error);
     app.quit();
   });
 }

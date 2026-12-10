@@ -19,6 +19,7 @@ import { AuthError, AuthManager } from './auth.js';
 import type { RunCredential } from './auth.js';
 import { modelCatalog } from './models.js';
 import { isModelInput } from '../shared/models.js';
+import { DATA_MIGRATION_LOG_PREFIX } from '../shared/startup-wait.js';
 import { FeatureError, type FeatureContext, type FeatureService } from './feature-context.js';
 import { TurnDispatcher } from './dispatcher.js';
 import { installApprovals } from './approvals.js';
@@ -61,7 +62,7 @@ let dataRootReport: DataRootReport | undefined;
 try {
   // Phase A runs before any database is opened, so a refused move never leaves a second, empty data folder behind.
   // The port is not open yet, so the desktop cannot read progress here; the lines go to stderr, which it keeps.
-  if (legacyRoot) dataRootReport = await migrateDataRoot({ legacy: legacyRoot, target: root, port, log: line => console.error(`My-bot data migration: ${line}`) });
+  if (legacyRoot) dataRootReport = await migrateDataRoot({ legacy: legacyRoot, target: root, port, log: line => console.error(`${DATA_MIGRATION_LOG_PREFIX}${line}`) });
 } catch (error) {
   if (!(error instanceof DataRootError)) throw error;
   console.error(`My-bot data error: ${error.message}`);

@@ -4,6 +4,7 @@ import { cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node
 import { connect } from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { DATA_MOVED_LOG, DATA_MOVING_LOG } from '../shared/startup-wait.js';
 import { checkKeychainIdentity, describeIdentityFailure, type CredentialProbe, type IdentityReport } from './identity-preflight.js';
 import { readInstanceFile, writeInstanceFile } from './store.js';
 
@@ -94,7 +95,7 @@ export async function migrateDataRoot({ legacy, target, port, probe, instanceKey
     const done = { ...report, archivedLegacy };
     await mkdir(path.join(target, 'migrations'), { recursive: true });
     await writeFile(path.join(target, 'migrations', `${stamp(now)}-data-root.json`), `${JSON.stringify(done, null, 2)}\n`, { mode: 0o600 });
-    log(`My-bot data: legacy folder kept as ${archivedLegacy}`);
+    log(`${DATA_MOVED_LOG}${archivedLegacy}`);
     return done;
   };
   if (instance?.migratedFrom && targetDb) {
@@ -117,7 +118,7 @@ export async function migrateDataRoot({ legacy, target, port, probe, instanceKey
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } finally { db.close(); }
 
-  log(`My-bot data: moving ${legacy} -> ${target}`);
+  log(`${DATA_MOVING_LOG}${legacy} -> ${target}`);
   const partial = `${target}.partial`;
   await rm(partial, { recursive: true, force: true });
   await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
