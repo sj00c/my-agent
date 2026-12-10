@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { startContainer, type RuntimeOptions } from './runtime.js';
+import { removeInterruptedContainers, startContainer, type RuntimeOptions } from './runtime.js';
 import type { ToolBridge } from './tool-bridge.js';
 import type { Session } from '../shared/types.js';
 
@@ -57,4 +57,16 @@ test('the absolute cap still stops a turn that never finishes', async () => {
   const result = await run(`while true; do echo '${text(0)}'; sleep 0.1; done`, { idleMs: 1000, deadlineMs: 1500 });
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /실행 제한 시간/);
+});
+
+test('a Docker failure while cleaning interrupted containers returns the names instead of throwing', async () => {
+  const sessions = [{ id: 's1', activeTurnId: 't1' }, { id: 's2' }, { id: 's3', activeTurnId: 't3' }] as Session[];
+  const calls: string[][] = [];
+  const failing = async (args: string[]) => { calls.push(args); throw new Error('Cannot connect to the Docker daemon'); };
+  assert.deepEqual(await removeInterruptedContainers(sessions, failing), ['agent-desk-s1-t1', 'agent-desk-s3-t3']);
+  assert.equal(calls.length, 2);
+  const removed: string[] = [];
+  const working = async (args: string[]) => { if (args[0] === 'rm') removed.push(args[2]!); return args[0] === 'ps' ? 'abc\n' : ''; };
+  assert.deepEqual(await removeInterruptedContainers(sessions, working), []);
+  assert.deepEqual(removed, ['agent-desk-s1-t1', 'agent-desk-s3-t3']);
 });
