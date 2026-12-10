@@ -268,11 +268,20 @@ export async function runIndependentModel(auth: AuthManager, input: { provider: 
   }
 }
 
-export async function removeInterruptedContainers(sessions: Session[]): Promise<void> {
+const dockerExec = async (args: string[], timeout: number): Promise<string> => (await exec('docker', args, { timeout, maxBuffer: 8192 })).stdout;
+
+/** Containers of interrupted turns that could not be removed at boot (Docker down); the readiness probe retries them once Docker answers. */
+export const leftoverContainers = new Set<string>();
+
+/** Removes the containers of interrupted turns. A Docker failure must not block boot, so it returns the names it could not clean. */
+export async function removeInterruptedContainers(sessions: Session[], run: (args: string[], timeout: number) => Promise<string> = dockerExec): Promise<string[]> {
+  const leftover: string[] = [];
   for (const session of sessions) {
     if (!session.activeTurnId) continue;
     const name = `agent-desk-${session.id}-${session.activeTurnId}`;
-    const result = await exec('docker', ['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], { timeout: 5000, maxBuffer: 8192 });
-    if (result.stdout.trim()) await exec('docker', ['rm', '-f', name], { timeout: 10000, maxBuffer: 8192 });
+    try {
+      if ((await run(['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], 5000)).trim()) await run(['rm', '-f', name], 10000);
+    } catch { leftover.push(name); }
   }
+  return leftover;
 }

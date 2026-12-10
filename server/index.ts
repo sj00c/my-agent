@@ -12,7 +12,7 @@ import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } 
 import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
 import { installCabinet } from './cabinet-service.js';
 import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
-import { health, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
+import { health, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
 import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthError, AuthManager } from './auth.js';
@@ -423,13 +423,17 @@ if (process.env.NODE_ENV === 'production') {
 
 server.on('error', error => { console.error(error.message); process.exit(1); });
 server.listen(port, '127.0.0.1', () => {
+  let stage = 'interrupted-containers';
   void (async () => {
     const interrupted = store.list().filter(session => session.status === 'running');
     if (interrupted.length) {
-      await removeInterruptedContainers(interrupted);
+      const leftover = await removeInterruptedContainers(interrupted);
+      for (const name of leftover) leftoverContainers.add(name);
+      if (leftover.length) console.error(`Docker를 쓸 수 없어 이전 실행 컨테이너 ${leftover.length}개를 정리하지 못했습니다(Docker가 준비되면 다시 정리): ${leftover.join(', ')}`);
       for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
     }
     // Phase B and the cabinet check run before ready, so no turn or routine sees a half-filed workspace.
+    stage = 'legacy-migration';
     startup.phase = 'migrating';
     startup.progress = { stage: 'legacy', done: 0, total: 0 };
     legacyReport = await fileLegacy(store, {
@@ -437,6 +441,7 @@ server.listen(port, '127.0.0.1', () => {
       onProgress: (done, total) => { startup.progress = { stage: 'legacy', done, total }; console.error(`My-bot migration: legacy files ${done}/${total}`); },
     });
     if (legacyReport.failed.length) console.error(`이전 작업 정리 중 ${legacyReport.failed.length}개 파일을 옮기지 못했습니다(원본 유지, 다음 시작 때 다시 시도).`);
+    stage = 'cabinet-check';
     startup.progress = { stage: 'cabinet', done: 0, total: 0 };
     cabinetCheck = await cabinet.prepare((done, total) => { startup.progress = { stage: 'cabinet', done, total }; });
     startup.progress = { stage: 'ready', done: 1, total: 1 };
@@ -447,7 +452,7 @@ server.listen(port, '127.0.0.1', () => {
     console.log(`My-bot ready at http://127.0.0.1:${port}`);
     // The desktop reads the secret from the data folder; a browser needs this address once to receive its cookie.
     if (process.env.MYBOT_DESKTOP !== '1') console.log(`브라우저 로그인 주소: http://127.0.0.1:${port}${LOGIN_PATH}?key=${apiSecret}`);
-  })().catch(error => { console.error('Cannot recover interrupted containers:', error.message); server.close(); process.exitCode = 1; });
+  })().catch(error => { console.error(`부팅 실패(${stage}):`, error.message); process.exit(1); });
 });
 
 async function shutdown(): Promise<void> {
