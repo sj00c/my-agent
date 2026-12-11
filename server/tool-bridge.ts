@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { FeatureContext, FeatureService, LocalTool, ToolContext, ToolResult } from './feature-context.js';
+import type { FeatureContext, FeatureService, LocalTool, ToolContext, ReviewResult, ToolResult } from './feature-context.js';
 import { FeatureError, listedTool, requireSession } from './feature-context.js';
 import { safeToolValue } from './approvals.js';
 import { toolGroupSettings } from './tool-groups.js';
@@ -68,6 +68,11 @@ export type BridgeRequest = z.infer<typeof bridgeRequestSchema>;
 export interface BridgeRun { capability: string; handle(request: BridgeRequest): Promise<unknown>; close(): void }
 export interface ToolBridge extends FeatureService { openRun(sessionId: string, turnId: string, signal: AbortSignal): BridgeRun }
 const textResult = (text: string, isError = false): ToolResult => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
+const REVIEW_REFUSAL: Record<Exclude<ReviewResult['status'], 'allowed'>, string> = {
+  denied: 'Permission denied by the user. No operation was performed.',
+  expired: 'The request expired after 10 minutes without an answer; the user did not deny it. No operation was performed. Ask the user whether to try again.',
+  cancelled: 'The request was cancelled before an answer. No operation was performed.',
+};
 const objectSchema = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
 const workspaceWriteRefusal = 'in/ holds read-only copies of received files, and .hwp/.hwpx files are Korean documents that become results only through office_fill, hwp_report or kordoc patch_document: workspace_write cannot write either. Fill a form with office_fill, write a report with hwp_report; to hand over any other workspace file as a result use deliver.';
 const deliverRefusal = '한글 문서는 office_fill·hwp_report·kordoc patch_document로만 결과물이 됩니다';
@@ -196,7 +201,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
         return textResult(await file.readFile('utf8'));
       } finally { await file.close(); }
     } },
-    { name: 'workspace_write', description: 'Write exact UTF-8 content to a relative workspace file. Creates parent directories. Requires approval of the entire path and content.', risk: 'write', inputSchema: objectSchema({ path: { type: 'string' }, content: { type: 'string', maxLength: 60000 } }, ['path','content']), async execute(input, scope) {
+    { name: 'workspace_write', description: 'Write exact UTF-8 content to a relative workspace file. Creates parent directories. Requires approval of the entire path and content.', risk: 'write', mailTurnAutonomous: true, inputSchema: objectSchema({ path: { type: 'string' }, content: { type: 'string', maxLength: 60000 } }, ['path','content']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       if (typeof input.content !== 'string' || Buffer.byteLength(input.content) > 60000) throw new FeatureError(400, 'Content must be text up to 60000 bytes.');
       if (typeof input.path === 'string' && (isReadOnlyInputRelative(input.path) || hasReservedExtension(input.path))) throw new FeatureError(403, workspaceWriteRefusal);
@@ -206,7 +211,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
       try { const stat = await file.stat(); if (!stat.isFile() || stat.nlink !== 1) throw new FeatureError(403, 'Refusing nonregular or multiply-linked workspace file.'); scope.signal.throwIfAborted(); await file.truncate(); await file.writeFile(input.content); } finally { await file.close(); }
       return textResult(`Wrote ${String(input.path)}.`);
     } },
-    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (a chat turn: 문서/My-bot/output/<today's date>/; a mail or other request: the ${DELIVERABLE_DIR} folder of that request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', writesDeliverable: true, inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
+    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (a chat turn: 문서/My-bot/output/<today's date>/; a mail or other request: the ${DELIVERABLE_DIR} folder of that request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', writesDeliverable: true, mailTurnAutonomous: true, inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       if (typeof input.path !== 'string' || !input.path.trim()) throw new FeatureError(400, 'path is required.');
       if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) throw new FeatureError(400, 'name must be a non-empty string.');
@@ -324,8 +329,11 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             // A turn carrying outside data (event/webhook routine payload) never acts outward on a remembered or automatic allow.
             const outbound = risk === 'external' || risk === 'host' || tool.sendsMail === true || Boolean(tool.sends?.length);
             const requireHuman = prepared.requireHuman || (outbound && context.submission(turnId)?.untrustedInput === true) || undefined;
-            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman });
-            if (!review.approved) return textResult('Permission denied, cancelled, or expired. No operation was performed.', true);
+            // An allowlist, not "everything but outbound": risk 'write' also covers connectors, cross-bot handoff, global memory and
+            // mailbox changes, which mail content must not trigger unasked. `sends` provenance is enforced by outgoing() either way.
+            const mailAutonomous = !requireHuman && risk !== 'external' && risk !== 'host' && tool.sendsMail !== true && tool.mailTurnAutonomous === true;
+            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman, mailAutonomous });
+            if (review.status !== 'allowed') return textResult(REVIEW_REFUSAL[review.status], true);
             callScope.signal.throwIfAborted();
             if (context.tools.get(tool.name) !== tool) return textResult('Tool changed during review; request it again.', true);
             // Only the exact human-approved (possibly edited) input executes; tell the model what changed.

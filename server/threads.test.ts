@@ -24,7 +24,7 @@ async function fixture(t: TestContext) {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    submit: (...args) => submit(...args), async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    submit: (...args) => submit(...args), async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const parent = store.create('codex', 'gpt-test', 'Parent bot').session;
   const service = installThreads(context);

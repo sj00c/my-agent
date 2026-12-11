@@ -67,7 +67,7 @@ test('HTTP discovery never persists reflected credentials and bot availability f
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const first = store.create('claude', undefined, 'Synthetic first bot').session;
   const second = store.create('claude', undefined, 'Synthetic second bot').session;
@@ -137,7 +137,7 @@ async function connectorFixture(t: { after(fn: () => Promise<void>): void }, dep
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   app.use(express.json());
   // Synthetic MCP service: one tool whose result reveals which bearer token (account) called it.
