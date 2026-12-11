@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { OAuthStatus, ProviderReadiness } from '../shared/types.js';
-import { blockingItems, loginNotification, setupNotification, setupStage, type SetupId, type SetupItem, type SetupRun, type SetupStatus } from '../shared/setup.js';
+import { blockerSummary, blockingItems, environmentBlocker, loginNotification, setupNotification, setupStage, type SetupId, type SetupItem, type SetupRun, type SetupStatus } from '../shared/setup.js';
 import type { FeatureContext } from './feature-context.js';
 import {
-  createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, IMAGE_VERSION, IMAGE_VERSION_FORMAT, installSetup, parseRegValues, pickSecurityModule,
+  createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, IMAGE_VERSION, IMAGE_VERSION_FORMAT, installSetup, parseRegValues, pickSecurityModule, probeImage,
   runProcess, SECURITY_MODULE_NAME, WINGET_DOCKER_ARGS, type RunOptions, type RunResult, type SetupDeps,
 } from './setup.js';
-import { dockerHealth } from './runtime.js';
+import { dockerHealth, imageProblem } from './runtime.js';
 
 type Handler = (args: readonly string[], options?: RunOptions) => RunResult | Promise<RunResult>;
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -79,14 +79,15 @@ test('fresh Windows PC: Docker/WSL missing with consent installs, bundled Python
   }, { pythons: ['C:\\My-bot\\resources\\python\\python.exe', 'python'], bundledPython: 'C:\\My-bot\\resources\\python\\python.exe', accounts: async () => signedIn(false), });
   const { items } = await setup.status(true);
   assert.deepEqual(items.map(entry => [entry.id, entry.state]), [
-    ['docker', 'missing'], ['wsl', 'missing'], ['images', 'missing'], ['python', 'ok'],
+    ['docker', 'missing'], ['wsl', 'missing'], ['images', 'missing'], ['computer', 'missing'], ['python', 'ok'],
     ['hancom', 'missing'], ['office', 'missing'], ['accounts', 'action'],
   ]);
   assert.deepEqual(byId(items, 'docker').fix, { kind: 'consent', label: 'Docker Desktop 설치 (winget)' });
   assert.equal(byId(items, 'wsl').fix?.kind, 'consent');
   assert.equal(byId(items, 'images').fix, undefined, 'images wait for Docker');
+  assert.equal(byId(items, 'computer').optional, true);
   assert.deepEqual(byId(items, 'accounts').fix, { kind: 'manual', label: '로그인 화면 열기', target: 'accounts' });
-  assert.deepEqual(blockingItems(items).map(entry => entry.id), ['docker', 'wsl', 'images', 'accounts']);
+  assert.deepEqual(blockingItems(items).map(entry => entry.id), ['docker', 'wsl', 'images', 'accounts'], 'the computer image never blocks');
 });
 
 test('Windows without winget falls back to the official Docker download guide', async () => {
@@ -201,11 +202,16 @@ test('bot images load bundled archives first, then build from bundled contexts',
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
     reg: () => fail(), ...allPython,
   }, { files: ['/res/images/agent-desk-runner.tar.gz', '/res/docker-contexts/computer/Dockerfile'] });
-  const images = byId((await setup.status(true)).items, 'images');
-  assert.equal(images.state, 'missing');
-  assert.deepEqual(images.fix, { kind: 'consent', label: '이미지 만들기' });
+  const { items } = await setup.status(true);
+  assert.equal(byId(items, 'images').state, 'missing');
+  assert.deepEqual(byId(items, 'images').fix, { kind: 'auto', label: '이미지 불러오기' });
+  assert.equal(byId(items, 'computer').state, 'missing');
+  assert.deepEqual(byId(items, 'computer').fix, { kind: 'consent', label: '이미지 만들기' });
+  assert.match(byId(items, 'computer').detail, /두레이 메일/);
   await setup.fix('images');
   assert.equal((await setup.settled('images'))?.state, 'done');
+  await setup.fix('computer');
+  assert.equal((await setup.settled('computer'))?.state, 'done');
   assert.deepEqual(of('docker').filter(args => args[0] === 'load' || args[0] === 'build'), [
     ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
     ['build', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
@@ -220,6 +226,8 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
   }, { env, files: ['/res/images/agent-desk-runner.tar.gz', '/res/docker-contexts/computer/Dockerfile'] });
   await setup.fix('images');
   await setup.settled('images');
+  await setup.fix('computer');
+  await setup.settled('computer');
   assert.deepEqual(of('docker').filter(args => args[0] === 'load' || args[0] === 'build'), [
     ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
     ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
@@ -227,8 +235,8 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
 
   const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : ok(), ...allPython },
     { env, files: ['/res/computer/Dockerfile', '/res/package.json'] });
-  await dev.setup.fix('images');
-  await dev.setup.settled('images');
+  await dev.setup.fix('computer');
+  await dev.setup.settled('computer');
   assert.deepEqual(dev.of('docker').at(-1), ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
 });
 
@@ -266,6 +274,7 @@ test('an image without the current version label is outdated: rebuilt through th
   assert.match(outdated.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 봇 실행 가능/);
   assert.doesNotMatch(outdated.detail, /컴퓨터 사용/);
   assert.deepEqual(outdated.fix, { kind: 'auto', label: '이미지 불러오기' });
+  assert.equal(outdated.optional, undefined, 'the runner image blocks bots');
   assert.ok(of('docker').filter(args => args[0] === 'image').every(args => args.at(-1) === IMAGE_VERSION_FORMAT));
   await setup.fix('images');
   assert.equal((await setup.settled('images'))?.state, 'done');
@@ -273,8 +282,11 @@ test('an image without the current version label is outdated: rebuilt through th
   assert.equal(byId((await setup.status(true)).items, 'images').state, 'ok');
 
   versions['agent-desk-computer:local'] = '1';
-  const computer = byId((await setup.status(true)).items, 'images');
+  const { items } = await setup.status(true);
+  assert.equal(byId(items, 'images').state, 'ok');
+  const computer = byId(items, 'computer');
   assert.equal(computer.state, 'action', 'only the computer image is outdated');
+  assert.equal(computer.optional, true);
   assert.equal(computer.fix?.kind, 'manual', 'no bundled source for it here');
 });
 
@@ -346,10 +358,11 @@ test('macOS development: repository Dockerfiles, Docker download page, Windows-o
   const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : ok(), ...allPython },
     { files: ['/res/computer/Dockerfile', '/res/package.json'] });
   const { items } = await dev.setup.status(true);
-  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'python', 'accounts']);
-  assert.equal(byId(items, 'images').state, 'action', 'only the computer image is missing');
-  await dev.setup.fix('images');
-  await dev.setup.settled('images');
+  assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'computer', 'python', 'accounts']);
+  assert.equal(byId(items, 'images').state, 'ok');
+  assert.equal(byId(items, 'computer').state, 'missing', 'only the computer image is missing');
+  await dev.setup.fix('computer');
+  await dev.setup.settled('computer');
   assert.deepEqual(dev.of('docker').at(-1), ['build', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
 
   const bare = fake('darwin', { ...allPython });
@@ -359,10 +372,14 @@ test('macOS development: repository Dockerfiles, Docker download page, Windows-o
   assert.equal(docker.fix?.url, 'https://www.docker.com/products/docker-desktop/');
   await assert.rejects(bare.setup.fix('docker'), /안내/);
 
-  const stopped = fake('darwin', { docker: () => fail(1), ...allPython }, { files: ['/Applications/Docker.app'] });
+  let running = false;
+  const stopped = fake('darwin', { docker: args => running ? dockerRunning(args) : fail(1), ...allPython }, { files: ['/Applications/Docker.app'], launch: command => { stopped.launched.push(command); running = true; } });
   const item = byId((await stopped.setup.status(true)).items, 'docker');
   assert.equal(item.state, 'action');
-  assert.equal(item.fix?.kind, 'manual', 'macOS is check-only');
+  assert.deepEqual(item.fix, { kind: 'auto', label: 'Docker Desktop 시작' }, 'macOS starts the installed app the same way');
+  await stopped.setup.fix('docker');
+  assert.equal((await stopped.setup.settled('docker'))?.state, 'done');
+  assert.deepEqual(stopped.launched, ['/Applications/Docker.app']);
 });
 
 test('images without any bundled source ask to reinstall instead of offering a fix', async () => {
@@ -573,7 +590,7 @@ test('runProcess streams cleaned lines, reports exit codes, and kills on cancel'
 
 /** A Windows PC whose state changes as fixes run; `reboot()` applies what WSL/Docker installs need a restart for. */
 function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stopped' | 'running'; images?: boolean; pythonMissing?: string[]; pipFails?: boolean } = {}) {
-  const pc = { wsl: start.wsl ?? 'ok', wslPending: false, docker: start.docker ?? 'running', dockerPending: false, images: start.images ?? true, pythonMissing: start.pythonMissing ?? [] };
+  const pc = { wsl: start.wsl ?? 'ok', wslPending: false, docker: start.docker ?? 'running', dockerPending: false, images: start.images ?? true, computer: start.images ?? true, pythonMissing: start.pythonMissing ?? [] };
   const order: string[] = [];
   const handlers: Record<string, Handler> = {
     wsl: args => {
@@ -587,8 +604,8 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
     },
     docker: args => {
       if (args[0] === 'version') return pc.docker === 'running' ? ok('27.0') : pc.docker === 'stopped' ? fail(1) : fail(null);
-      if (args[0] === 'image') return pc.images ? ok('2') : fail();
-      if (args[0] === 'load') { order.push(`docker load ${args[2]}`); if (args[2].includes('computer')) pc.images = true; return ok(); }
+      if (args[0] === 'image') return (args[2].includes('computer') ? pc.computer : pc.images) ? ok('2') : fail();
+      if (args[0] === 'load') { order.push(`docker load ${args[2]}`); if (args[2].includes('computer')) pc.computer = true; else pc.images = true; return ok(); }
       return fail();
     },
     reg: () => fail(),
@@ -615,14 +632,14 @@ test('한 번에 준비 runs missing steps in dependency order, skips ok items, 
   await assert.rejects(setup.fixAll(), /진행 중/);
   const run = await setup.runSettled();
   assert.equal(run?.state, 'done');
-  assert.deepEqual(run?.ran, ['docker', 'images', 'python'], 'WSL was already ok');
+  assert.deepEqual(run?.ran, ['docker', 'images', 'computer', 'python'], 'WSL was already ok');
   assert.deepEqual(order, [`launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz', 'pip']);
   assert.equal(run?.needsLogin, true);
   assert.match(run?.message ?? '', /로그인 필요/);
   const status = await setup.status();
   assert.equal(status.run?.state, 'done');
-  assert.deepEqual(status.jobs.map(job => [job.id, job.state]), [['docker', 'done'], ['images', 'done'], ['python', 'done']]);
-  for (const id of ['docker', 'images', 'python'] as const) assert.equal(byId(status.items, id).state, 'ok');
+  assert.deepEqual(status.jobs.map(job => [job.id, job.state]), [['docker', 'done'], ['images', 'done'], ['computer', 'done'], ['python', 'done']]);
+  for (const id of ['docker', 'images', 'computer', 'python'] as const) assert.equal(byId(status.items, id).state, 'ok');
 });
 
 test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and restarts again, and the app resumes by itself', async () => {
@@ -645,7 +662,7 @@ test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and
   assert.equal((await setup.autoPrepare())?.state, 'running');
   const third = await setup.runSettled();
   assert.equal(third?.state, 'done');
-  assert.deepEqual(third?.ran, ['docker', 'images'], 'WSL and the Docker install are not repeated');
+  assert.deepEqual(third?.ran, ['docker', 'images', 'computer'], 'WSL and the Docker install are not repeated');
   assert.deepEqual(order, ['wsl --install', 'winget docker', `launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz']);
 });
 
@@ -676,7 +693,7 @@ test('the closing summary re-checks a step that just finished before listing it 
   await setup.autoPrepare();
   const done = await setup.runSettled();
   assert.equal(done?.state, 'done');
-  assert.deepEqual(done?.ran, ['docker', 'images']);
+  assert.deepEqual(done?.ran, ['docker', 'images', 'computer']);
   assert.doesNotMatch(done?.message ?? '', /남은 항목/);
   assert.equal(byId((await setup.status()).items, 'docker').state, 'ok');
 
@@ -806,4 +823,78 @@ test('a run announces its ending once, and a sign-in drops the cached checklist'
   assert.equal(notified.length, before + 1, 'clients are told to reload');
   assert.equal(ended.length, 1);
   setup.close();
+});
+
+test('a missing computer image or Python never blocks; a stopped Docker does, and the summary names why', async () => {
+  const pc = fake('win32', {
+    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : fail(),
+    wsl: () => ok('WSL version: 2.3'), reg: () => fail(), ...python({ python: undefined }),
+  });
+  const status = await pc.setup.status(true);
+  assert.equal(byId(status.items, 'computer').state, 'missing');
+  assert.equal(byId(status.items, 'python').state, 'missing');
+  assert.equal(byId(status.items, 'python').optional, true);
+  assert.deepEqual(blockingItems(status.items), []);
+  assert.equal(environmentBlocker(status.items), undefined);
+  assert.equal(setupStage(status), 'ready');
+
+  const stopped = fake('win32', { docker: () => fail(1), wsl: () => ok('WSL version: 2.3'), reg: () => fail(), ...allPython }, { files: [WIN_APP] });
+  const { items } = await stopped.setup.status(true);
+  assert.equal(environmentBlocker(items)?.id, 'docker');
+  assert.match(blockerSummary(environmentBlocker(items)!), /^Docker Desktop: Docker Desktop 설치됨 · 실행 중 아님$/);
+  assert.equal(environmentBlocker(items.map(entry => entry.id === 'docker' ? { ...entry, state: 'ok' as const } : entry))?.id, 'images', 'the runner image blocks next');
+  const signedOut = items.filter(entry => entry.id === 'accounts').map(entry => ({ ...entry, state: 'action' as const }));
+  assert.equal(environmentBlocker(signedOut), undefined, 'the sign-in is judged per bot, not as the PC');
+});
+
+test('one image probe tells ready, missing, outdated and an unreachable engine apart', async () => {
+  const engine = (label: string | Error) => async (args: readonly string[]) => {
+    if (args[0] === 'version') { if (label === 'down') throw new Error('engine unreachable'); return '27.0'; }
+    if (label instanceof Error) throw label;
+    return `${label}\n`;
+  };
+  assert.equal(await probeImage('runner', 'r', engine(IMAGE_VERSION.runner)), 'ready');
+  assert.equal(await probeImage('computer', 'c', engine(IMAGE_VERSION.computer)), 'ready');
+  assert.equal(await probeImage('runner', 'r', engine('')), 'outdated');
+  assert.equal(await probeImage('runner', 'r', engine(new Error('No such image'))), 'missing');
+  assert.equal(await probeImage('runner', 'r', async () => { throw new Error('engine unreachable'); }), 'engine-down');
+
+  const run = (version: string | undefined) => async (args: readonly string[]) => { if (args[0] === 'version') return '27.0'; if (version === undefined) throw new Error('No such image'); return `${version}\n`; };
+  assert.equal(await imageProblem('computer', 'c', run(IMAGE_VERSION.computer)), null);
+  assert.match((await imageProblem('computer', 'c', run(undefined)))!, /두레이 메일을 열 컴퓨터 사용 이미지가 없습니다/);
+  assert.match((await imageProblem('computer', 'c', run('1')))!, /맞지 않아 두레이 메일을 열 수 없습니다/);
+});
+
+test('Docker on/off notifies only when it changes; coming up runs the ready hook once, and close stops the watch', async () => {
+  let running = false;
+  const probes: number[] = [];
+  const rig = fake('win32', { docker: args => { if (args[0] === 'version') probes.push(Date.now()); return running ? dockerRunning(args) : fail(1); }, wsl: () => ok('WSL version: 2.3'), reg: () => fail(), ...allPython });
+  const notified: number[] = [];
+  let ready = 0;
+  const setup = createSetup(rig.deps, () => { notified.push(Date.now()); }, undefined, { ready: () => { ready++; }, intervalMs: 20 });
+  const until = async (done: () => boolean) => { for (let wait = 0; !done() && wait < 200; wait++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(done(), 'condition reached'); };
+
+  assert.equal(byId((await setup.status(true)).items, 'docker').state, 'action');
+  await until(() => probes.length >= 5); // it keeps looking while Docker is off ...
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.deepEqual([notified.length, ready], [0, 0], '... without telling anyone: nothing changed');
+
+  running = true;
+  await until(() => ready === 1);
+  await until(() => notified.length === 1);
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.deepEqual([notified.length, ready], [1, 1], 'one change, one notice, one hook');
+  assert.equal(byId((await setup.status()).items, 'docker').state, 'ok', 'the cached checklist was dropped');
+
+  const settled = probes.length;
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(probes.length, settled, 'no more checks while Docker is on');
+
+  running = false;
+  await setup.status(true);
+  await until(() => notified.length === 2);
+  setup.close();
+  const closed = probes.length;
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(probes.length, closed, 'close stops the watch');
 });
