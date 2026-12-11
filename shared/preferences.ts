@@ -78,6 +78,8 @@ export interface LocalUpdateStatus {
   checkedAt?: string; message: string; restartRequired: boolean;
   git?: DevChannel;
 }
+/** What the update endpoints answer while a bot works; the header button and the desktop match it to wait quietly instead of showing an error. */
+export const UPDATE_BUSY_MESSAGE = '봇이 작업 중이거나 대기 중인 작업이 있어 업데이트할 수 없습니다. 모두 끝나면 이어서 진행합니다.';
 /**
  * A CI-passed commit of the followed origin branch that the running app does not run yet: one this checkout can
  * fast-forward to, or the one it already sits on cleanly when the commit landed here first (committed in this checkout,
