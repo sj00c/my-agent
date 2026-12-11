@@ -32,13 +32,14 @@ async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-secret-race-'));
   const store = new Store(root), app = express(), vault = new DeferredVault();
   const deletionReceived = Promise.withResolvers<void>();
+  const changes: string[] = [];
   app.use(express.json());
   app.use((req, _res, next) => { next(); if (req.method === 'DELETE') setImmediate(deletionReceived.resolve); });
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed: (topic, sessionId) => { changes.push(`${topic}:${sessionId ?? ''}`); }, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic secret test').session;
   const service = installSecrets(context, vault);
@@ -52,7 +53,7 @@ async function fixture(t: TestContext) {
   });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const request = (url: string, method = 'GET', body?: unknown) => fetch(base + url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  return { store, context, vault, bot, request, deletionReceived: deletionReceived.promise };
+  return { store, context, vault, bot, request, changes, deletionReceived: deletionReceived.promise };
 }
 
 test('bot cleanup waits for a pending creation and rolls back its lost ownership', async t => {
@@ -114,4 +115,45 @@ test('bot cleanup waits for request fulfillment before removing its request and 
   assert.equal(vault.values.size, 0);
   assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM feature_secrets').get()?.count, 0);
   assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM feature_secret_requests').get()?.count, 0);
+});
+
+test('every secret mutation publishes changed(secrets) for its owning bot', async t => {
+  const { context, bot, request, changes } = await fixture(t);
+  const tool = context.tools.get('request_secret')!;
+  const run = () => tool.execute({ name: '서비스 키', reason: '연동에 필요' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
+  const first = JSON.parse(((await run()).content[0] as { text: string }).text) as { requestId: string; instruction: string };
+  assert.match(first.instruction, /카드/);
+  await run();
+  assert.deepEqual(changes, [`secrets:${bot.id}`], 'a repeated pending request is not a new change');
+  assert.equal((await request(`/api/secrets/requests/${first.requestId}`, 'POST', { value: 'synthetic-value' })).status, 200);
+  const created = await (await request('/api/secrets', 'POST', { name: '공용', value: 'synthetic-value' })).json() as { id: string };
+  assert.equal((await request(`/api/secrets/${created.id}`, 'PUT', { value: 'synthetic-new' })).status, 200);
+  assert.equal((await request(`/api/secrets/${created.id}`, 'DELETE')).status, 200);
+  const another = JSON.parse(((await tool.execute({ name: '다른 키', reason: '필요' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal })).content[0] as { text: string }).text) as { requestId: string };
+  assert.equal((await request(`/api/secrets/requests/${another.requestId}`, 'POST', { dismiss: true })).status, 200);
+  assert.deepEqual(changes, [
+    `secrets:${bot.id}`, `secrets:${bot.id}`, 'secrets:', 'secrets:', 'secrets:', `secrets:${bot.id}`, `secrets:${bot.id}`,
+  ]);
+});
+
+test('a secret without a bot is available to every bot, and the unscoped list shows all secrets', async t => {
+  const { store, bot, request } = await fixture(t);
+  const other = store.create('claude', undefined, 'Synthetic other bot').session;
+  const shared = await (await request('/api/secrets', 'POST', { name: '공용 키', value: 'synthetic-shared' })).json() as { sessionId: string | null };
+  assert.equal(shared.sessionId, null);
+  await request('/api/secrets', 'POST', { name: '전용 키', value: 'synthetic-owned', sessionId: bot.id });
+  const names = async (query: string) => ((await (await request(`/api/secrets${query}`)).json()) as { secrets: { name: string }[] }).secrets.map(secret => secret.name);
+  assert.deepEqual(await names(''), ['공용 키', '전용 키']);
+  assert.deepEqual(await names(`?sessionId=${bot.id}`), ['공용 키', '전용 키']);
+  assert.deepEqual(await names(`?sessionId=${other.id}`), ['공용 키']);
+});
+
+test('secret errors are Korean', async t => {
+  const { request } = await fixture(t);
+  const error = async (response: Response) => ((await response.json()) as { error: string }).error;
+  assert.equal(await error(await request('/api/secrets', 'POST', { name: '키', value: '' })), '비밀값을 32,000자 이내로 입력해 주세요.');
+  assert.equal(await error(await request('/api/secrets', 'POST', { name: '', value: 'x' })), '필요한 내용이 비었거나 너무 깁니다.');
+  assert.equal(await error(await request('/api/secrets/missing', 'PUT', { value: 'x' })), '비밀값을 찾을 수 없습니다.');
+  assert.equal(await error(await request('/api/secrets/requests/missing', 'POST', { dismiss: true })), '대기 중인 요청을 찾을 수 없습니다.');
+  assert.equal(await error(await request('/api/secrets', 'POST', { name: '키', value: 'x', sessionId: 7 })), '봇 ID가 올바르지 않습니다.');
 });

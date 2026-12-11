@@ -34,6 +34,7 @@ import { ThreadPane, type ThreadTarget } from './ThreadPane';
 import IssueDialog, { useIssueReports } from './IssueDialog';
 import { TemplateImportConfirm } from './TemplateGallery';
 import { WebAuthnConsent } from './WebAuthnConsent';
+import { SecretRequestCards } from './SecretsPanel';
 import { Icon, type IconName } from './Icon';
 import { useShellPreferences, type Locale, type Translate } from './shell-locale';
 import './feature-shell.css';
@@ -929,6 +930,7 @@ export default function App() {
       </header>
       <div className="chat-banners">
         {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결 복구 중', 'Restoring live connection.')}</div>}
+        {selectedId && <SecretRequestCards key={selectedId} sessionId={selectedId} t={t} />}
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
       </div>
       <div className="chat-scroll" ref={chatScroll} onScroll={() => { const element = chatScroll.current; if (element) { const away = element.scrollHeight - element.scrollTop - element.clientHeight > 110; stickToBottom.current = !away; setAwayFromBottom(away); } }}>
