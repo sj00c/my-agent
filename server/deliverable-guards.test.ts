@@ -56,10 +56,13 @@ test('deliver files a workspace file as a deliverable, and refuses Korean docume
   const text = (result: Awaited<ReturnType<typeof f.run>>) => (result.content[0] as { text: string }).text;
 
   for (const [input, name] of [[{ path: 'out/memo.txt' }, 'memo.txt'], [{ path: '/workspace/out/report.pdf', name: '결과 보고서.pdf' }, '결과 보고서.pdf']] as const) {
-    const filed = JSON.parse(text(await f.run('deliver', input))) as { ref: string; name: string; folder: string };
+    const filed = JSON.parse(text(await f.run('deliver', input))) as { ref: string; name: string; folder: string; path: string; instruction: string };
     assert.equal(filed.name, name);
-    assert.match(filed.folder, /결과물$/);
+    assert.match(filed.folder, /^output[\\/]\d{4}-\d{2}-\d{2}$/, 'a chat result goes to output/<date> of the cabinet');
     const entry = registry.file(filed.ref.slice('deliverable:'.length))!;
+    assert.equal(filed.path, registry.absolute(entry.path!), 'the result carries the absolute path');
+    assert.ok(path.isAbsolute(filed.path) && filed.path.endsWith(name));
+    assert.ok(filed.instruction.includes(`[${name}](${filed.ref})`), 'the bot is told to show the link and the path');
     assert.deepEqual([entry.role, entry.tool, entry.source], ['deliverable', 'deliver', 'deliver']);
     assert.equal((await registry.resolveOutgoing(f.bot.id, filed.ref, 1_000_000)).filename, name, 'the ref is sendable');
   }

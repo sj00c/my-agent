@@ -38,7 +38,7 @@ export interface CabinetTask {
   kind: CabinetTaskKind;
   key: string;
   title: string;
-  /** Path relative to the cabinet root: `YYYY-MM/MM-DD <제목>`, `채팅/<봇>`, or `이전 작업/<봇>`. */
+  /** Path relative to the cabinet root: `YYYY-MM/MM-DD <제목>`, `output/YYYY-MM-DD`, or `이전 작업/<봇>`. */
   folder: string;
   status: CabinetStatus;
   deadline: string | null;
@@ -58,7 +58,8 @@ export interface CabinetTaskDetail { task: CabinetTask; files: CabinetFile[] }
 export const RECEIVED_DIR = '받은 파일';
 export const DELIVERABLE_DIR = '결과물';
 export const PREVIOUS_DIR = '.이전 판';
-export const CHAT_DIR = '채팅';
+/** Top-level cabinet folder of chat results: `output/YYYY-MM-DD/`. */
+export const OUTPUT_DIR = 'output';
 export const LEGACY_DIR = '이전 작업';
 /** Prefix of a bot-facing reference to one of its own deliverables (`deliverable:<fileId>`). */
 export const DELIVERABLE_REF = 'deliverable:';
@@ -88,6 +89,9 @@ export function formatDay(iso: string, timeZone: string): string {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date).map(part => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
+
+/** `YYYY-MM-DD` of `date` in the user's time zone: the day folder chat results are filed under (`output/<day>`). */
+export const outputDay = (date: Date, timeZone: string): string => formatDay(date.toISOString(), timeZone);
 
 /** `11월 12일(목) 18:00` in the given zone (time omitted at midnight). */
 export function formatDeadline(iso: string, timeZone: string): string {

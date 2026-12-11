@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { mock, type TestContext } from 'node:test';
 import { zipSync } from 'fflate';
-import { formatDeadline } from '../shared/cabinet.js';
+import { formatDeadline, outputDay } from '../shared/cabinet.js';
 import { cleanFileName, cleanTitle, previousName, removeStalePartials, requestFolder, setCabinetRuntime, sha256 } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
 import { Store } from './store.js';
@@ -43,7 +43,7 @@ test('a mail request files attachments in 받은 파일 and gives the bot a read
   const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: 'RE: RFP 서식 작성 요청', dated: new Date('2026-11-05T01:00:00Z') });
   assert.equal(task.folder, path.join('2026-11', '11-05 RFP 서식 작성 요청'));
   assert.equal(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: '다른 제목' }).id, task.id, 'same key, same request');
-  registry.bindTurn('turn-1', task.id);
+  registry.bindTurn('turn-1', task.id, bot.id);
   const file = await registry.fileReceived(bot.id, { turnId: 'turn-1', name: 'RFP 서식.hwp', bytes: HWP, source: '두레이 메일 1', tool: 'dooray_mail_read' });
   assert.equal(file.path, path.join(task.folder, '받은 파일', 'RFP 서식.hwp'));
   assert.equal(file.workspacePath, 'in/11-05 RFP 서식 작성 요청/RFP 서식.hwp');
@@ -55,10 +55,10 @@ test('a mail request files attachments in 받은 파일 and gives the bot a read
   assert.equal(registry.assertSendable(bot.id, file.workspacePath!, HWP), '받은 원본(두레이 메일 1)');
 });
 
-test('files without a request go to 채팅/<봇> and move when the turn becomes a request', async t => {
+test('files without a request go to output/<날짜> and move when the turn becomes a request', async t => {
   const { bot, registry, cabinet } = await fixture(t);
   const file = await registry.fileReceived(bot.id, { turnId: 'turn-2', name: 'memo.txt', bytes: Buffer.from('m'), source: '사용자 업로드', tool: 'upload', workspacePath: 'memo.txt' });
-  assert.equal(file.path, path.join('채팅', '두레이 봇', '받은 파일', 'memo.txt'));
+  assert.equal(file.path, path.join('output', outputDay(new Date(), 'Asia/Seoul'), '받은 파일', 'memo.txt'));
   const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:turn-2', title: '견적서 정리' });
   assert.equal(await registry.refileTurn(bot.id, 'turn-2', task), 1);
   const moved = registry.file(file.id)!;
@@ -361,4 +361,92 @@ test('Windows reconcile finds OneDrive placeholders with one PowerShell walk, wh
     assert.equal(registry.file(files[3].id)!.state, 'evicted', 'a failed walk leaves every row as it was');
     assert.ok(warnings.some(message => message.includes('OneDrive 자리표시 목록 실패')));
   } finally { failing(); }
+});
+
+test('two bots saving on the same day share one output/<날짜> row; names collide with (2), files keep their own owner', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const day = outputDay(new Date(), 'Asia/Seoul');
+  const first = await registry.saveDeliverable(bot.id, { turnId: 't1', name: '보고서.txt', bytes: Buffer.from('a'), tool: 'deliver', source: 'deliver' });
+  const other = await registry.saveDeliverable(second.id, { turnId: 't2', name: '보고서.txt', bytes: Buffer.from('b'), tool: 'deliver', source: 'deliver' });
+  assert.equal(first.path, path.join('output', day, '보고서.txt'));
+  assert.equal(other.path, path.join('output', day, '보고서 (2).txt'));
+  assert.equal(first.taskId, other.taskId, 'one row for the day');
+  assert.deepEqual([first.owner, other.owner], [bot.id, second.id]);
+  assert.equal(registry.file(first.id)!.role, 'deliverable', "the other bot's same-named file does not replace it");
+  assert.deepEqual(await readFile(path.join(cabinet, first.path!)), Buffer.from('a'));
+  assert.equal(registry.listTasks().filter(task => task.kind === 'chat').length, 1);
+  const task = registry.task(first.taskId)!;
+  assert.deepEqual([task.folder, task.title, task.owner], [path.join('output', day), `${day} 결과물`, bot.id]);
+  const again = await registry.saveDeliverable(bot.id, { turnId: 't3', name: '보고서.txt', bytes: Buffer.from('a2'), tool: 'deliver', source: 'deliver' });
+  assert.equal(registry.file(first.id)!.role, 'previous', 'the same bot replacing its own file keeps the old one');
+  assert.equal(again.path, first.path);
+  await registry.writeRequestNote(task);
+  assert.equal(existsSync(path.join(cabinet, task.folder, '요청.md')), false, 'a chat day folder gets no 요청.md');
+});
+
+test('a turn stays bound to the day it started on; uploads from before midnight are claimed by the next message', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
+  mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-10T14:59:00Z') }); // 23:59 in Seoul
+  t.after(() => mock.timers.reset());
+  const upload = await registry.fileReceived(bot.id, { name: 'late.txt', bytes: Buffer.from('l'), source: '사용자 업로드', tool: 'upload', workspacePath: 'late.txt' });
+  assert.equal(upload.path, path.join('output', '2026-12-10', '받은 파일', 'late.txt'));
+  mock.timers.setTime(new Date('2026-12-10T15:01:00Z').getTime()); // 00:01 on the 11th
+  assert.equal(registry.claimUnboundUploads(bot.id, 'turn-m'), 1);
+  assert.equal(registry.file(upload.id)!.turnId, 'turn-m');
+  const started = registry.taskFor(bot.id, 'turn-m');
+  assert.equal(started.folder, path.join('output', '2026-12-11'));
+  mock.timers.setTime(new Date('2026-12-11T15:01:00Z').getTime()); // the 12th
+  assert.equal(registry.taskFor(bot.id, 'turn-m').id, started.id, 'the turn keeps the day it started on');
+  const saved = await registry.saveDeliverable(bot.id, { turnId: 'turn-m', name: 'r.txt', bytes: Buffer.from('r'), tool: 'deliver', source: 'deliver' });
+  assert.equal(saved.path, path.join('output', '2026-12-11', 'r.txt'));
+  assert.ok(existsSync(path.join(cabinet, saved.path!)));
+  assert.equal(registry.taskFor(bot.id, 'turn-new').folder, path.join('output', '2026-12-12'));
+});
+
+test('refileTurn finds a turn\'s uploads by turn id, including rows of the old per-bot chat folder', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const old = registry.ensureTask(bot.id, { kind: 'legacy', key: 'legacy:x' });
+  store.db.prepare("UPDATE cabinet_tasks SET kind = 'chat', key = ?, folder = ? WHERE id = ?").run(`chat:${bot.id}`, path.join('채팅', '두레이 봇'), old.id);
+  const oldFile = await registry.fileReceived(bot.id, { turnId: 'turn-o', task: registry.task(old.id)!, name: 'old.txt', bytes: Buffer.from('o'), source: '사용자 업로드', tool: 'upload', workspacePath: 'old.txt' });
+  const todayFile = await registry.fileReceived(bot.id, { turnId: 'turn-o', name: 'new.txt', bytes: Buffer.from('n'), source: '사용자 업로드', tool: 'upload', workspacePath: 'new.txt' });
+  const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:turn-o', title: '정리' });
+  assert.equal(await registry.refileTurn(bot.id, 'turn-o', task), 2);
+  for (const file of [oldFile, todayFile]) {
+    const moved = registry.file(file.id)!;
+    assert.equal(moved.taskId, task.id);
+    assert.equal(path.dirname(moved.path!), path.join(task.folder, '받은 파일'));
+    assert.ok(existsSync(path.join(cabinet, moved.path!)));
+  }
+});
+
+test('shared requests: a second bot takes part through its turn or files; a bot that never took part gets 403', async t => {
+  const { store, bot, registry } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const outsider = store.create('claude', undefined, '바깥 봇').session;
+  const mail = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:9', title: 'RFP' });
+  assert.equal(registry.ensureTask(second.id, { kind: 'mail', key: 'mail:9', title: 'RFP' }).id, mail.id, 'the same mail is one request');
+  assert.equal(registry.taskByKey(second.id, 'mail:9')!.id, mail.id);
+  assert.throws(() => registry.ownedTask(second.id, mail.id), forbidden(403));
+  registry.bindTurn('turn-b', mail.id, second.id);
+  assert.equal(registry.ownedTask(second.id, mail.id)!.id, mail.id, 'a bound turn is taking part');
+  assert.equal(registry.boundTask(second.id, 'turn-b')!.id, mail.id);
+  assert.equal(registry.boundTask(bot.id, 'turn-b'), undefined, 'a turn belongs to the bot it was bound for');
+  assert.throws(() => registry.ownedTask(outsider.id, mail.id), forbidden(403));
+  await registry.fileReceived(outsider.id, { task: mail, name: 'a.txt', bytes: Buffer.from('a'), source: 's', tool: 't' });
+  assert.equal(registry.ownedTask(outsider.id, mail.id)!.id, mail.id, 'a filed file is taking part');
+  const message = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:1', title: 'x' });
+  assert.notEqual(registry.ensureTask(second.id, { kind: 'message', key: 'turn:1', title: 'x' }).id, message.id, 'message requests stay per bot');
+  assert.equal(registry.taskByKey(second.id, 'turn:1')!.owner, second.id);
+});
+
+test('with several rows on one shared key (old data) the oldest row is used', async t => {
+  const { store, bot, registry } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const early = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:z', title: '옛 요청' });
+  store.db.prepare("UPDATE cabinet_tasks SET kind = 'mail', key = 'mail:77', created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(early.id);
+  const late = registry.ensureTask(second.id, { kind: 'message', key: 'turn:y', title: '나중 요청' });
+  store.db.prepare("UPDATE cabinet_tasks SET kind = 'mail', key = 'mail:77' WHERE id = ?").run(late.id);
+  assert.equal(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:77' }).id, early.id);
+  assert.equal(registry.taskByKey(second.id, 'mail:77')!.id, early.id);
 });
