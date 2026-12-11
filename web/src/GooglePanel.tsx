@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GoogleAccountInfo, GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../../shared/google';
+import type { MailReprocessResult } from '../../shared/mail-results';
 import type { ProductBot } from '../../shared/product';
 import { openActivity } from './activity';
 import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import { CopyField } from './ConnectorsPanel';
 import { Icon } from './Icon';
+import { MailResultsNotice } from './MailResultsNotice';
 import { api, ApiError, errorMessage } from './use-session';
 import './connectors.css';
 import './google-panel.css';
@@ -407,6 +409,10 @@ export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
               {!showLogin && <button type="button" onClick={() => setAdding(true)}><Icon name="plus" size={14} />계정 추가</button>}
             </div>
             <ul className="connector-accounts">{accounts.map(account => <AccountRow key={account.id} account={account} bots={bots} sessionId={sessionId ?? null} busy={busy} act={act} login={login} />)}</ul>
+            <MailResultsNotice results={status.results} busy={busy} onReprocess={() => void act(async () => {
+              const result = await api<MailReprocessResult>('/api/google/reprocess', json('POST'));
+              if (result.held) setError(`${result.requeued}건 다시 전달 · 나머지는 대기: ${result.held}`);
+            })} />
           </>}
           <Capabilities />
           <ClientDetails status={status} busy={busy} act={act} onStatus={setStatus} />

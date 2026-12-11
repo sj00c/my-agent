@@ -17,7 +17,8 @@ import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
 import type { DoorayStatus } from '../shared/dooray.js';
-import type { Provider } from '../shared/types.js';
+import type { EventPayload, Provider, SessionEvent } from '../shared/types.js';
+import { installWebLogins } from './logins.js';
 
 const TOKEN = 'synthetic-tenant:SyntheticDoorayToken0123456789';
 const ME = '1000000000000000001', KIM = '1000000000000000002', PARK = '1000000000000000003';
@@ -216,14 +217,20 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   /** Set: the next submits fail like a full queue or a busy bot (429/409). */
   let submitFailure: string | undefined;
   let clock = Date.parse('2026-10-30T09:00:00+09:00');
+  // The dispatcher's and the approvals' tables, which the results read (the app creates them before this feature).
+  store.db.exec(`CREATE TABLE task_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT);
+    CREATE TABLE approval_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL);`);
+  const topics: string[] = [];
+  let approvals = 0;
+  const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
   // A restart gets fresh routes, so the listener forwards to whichever app the current service registered on.
   const fresh = () => express().use(express.json());
   const errors = (app: express.Express) => app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   let app = fresh();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
-    onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed: topic => { topics.push(topic); }, submission: () => undefined,
+    onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => busy,
     // Mirrors the dispatcher: a busy bot gets the turn queued rather than refused.
     async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options, queued: busy }); return { turnId: `turn-${submissions.length}`, queued: busy }; },
     async approve() { return false; }, async review(input) { return { status: 'allowed', input: input.input }; },
@@ -265,7 +272,12 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   };
   const sqlite = () => JSON.stringify(['dooray_account', 'dooray_channels', 'dooray_delivered'].map(table => store.db.prepare(`SELECT * FROM ${table}`).all()));
   return {
-    store, context, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite,
+    store, context, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite, topics,
+    /** A turn of the bot as the dispatcher records it. */
+    turn(turnId: string, state: string) { store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', '{}', ?, ?)").run(turnId, bot.id, state, new Date(clock).toISOString()); },
+    approval(turnId: string, state: string) { store.db.prepare('INSERT INTO approval_requests (id, session_id, turn_id, tool, status) VALUES (?, ?, ?, ?, ?)').run(`approval-${approvals++}`, bot.id, turnId, 'dooray_mail_send', state); },
+    /** What the server's event stream tells its features when a turn's event is published. */
+    emit(turnId: string, payload: EventPayload) { for (const observer of observers) observer(bot.id, { ...payload, id: 1, turnId, at: new Date(clock).toISOString() } as SessionEvent); },
     get service() { return service; },
     advance(ms: number) { clock += ms; },
     get clock() { return clock; },
@@ -301,7 +313,7 @@ test('large integer IDs survive JSON parsing', () => {
 test('token goes only to Keychain and never into SQLite, status, errors or tool output', async t => {
   const f = await fixture(t);
   assert.equal((await f.status()).account, null);
-  const rejected = await f.request('/api/dooray/account', 'PUT', { baseUrl: f.dooray.base, token: 'wrong-token-value-123' });
+  const rejected = await f.request('/api/dooray/account', 'PUT', { baseUrl: f.dooray.base, token: 'wrong-token-value-123', tenant: 'acme' });
   assert.equal(rejected.status, 401);
   assert.ok(!rejected.text.includes('wrong-token-value-123'));
   assert.equal((await f.request('/api/dooray/account', 'PUT', { baseUrl: 'http://example.com', token: TOKEN })).status, 400, 'plain http is refused except loopback');
@@ -1274,4 +1286,122 @@ test('messenger files (direct and forwarded) are saved into the request through 
   assert.equal((await f.call('dooray_messenger_file_save', { channelId: ROOM, fileIds: ['4300000000000000099'] })).isError, true, 'only files seen in the room');
   assert.equal((await f.call('dooray_messenger_file_save', { channelId: ROOM, fileIds: ['../x'] })).isError, true);
   assert.equal(downloads.length, calls);
+});
+
+test('results: the last day\'s turns by how they ended, a refresh when one ends, expired approvals counted apart', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverMessenger: false });
+  const now = new Date(f.clock).toISOString(), old = new Date(f.clock - 25 * 3_600_000).toISOString();
+  const delivered = (item: string, turnId: string | null, at = now) => f.store.db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(item, turnId, at);
+  delivered('mail:1', 't-done'); f.turn('t-done', 'completed');
+  delivered('mail:2', 't-failed'); f.turn('t-failed', 'failed');
+  delivered('mail:3', 't-cancelled'); f.turn('t-cancelled', 'cancelled');
+  delivered('mail:4', 't-running'); f.turn('t-running', 'running');
+  delivered('post:5', 't-task'); f.turn('t-task', 'failed');
+  delivered('mail:6', 't-expired'); f.turn('t-expired', 'completed'); f.approval('t-expired', 'expired'); f.approval('t-expired', 'expired');
+  delivered('mail:7', 't-old', old); f.turn('t-old', 'failed');
+  delivered('mail:8', null);
+  assert.deepEqual((await f.status()).account?.results, { running: 1, completed: 2, failed: 2, cancelled: 1, expired: 1, retryable: 2 }, 'a work item failing is counted, but only mail can be handed over again');
+  f.topics.length = 0;
+  f.emit('t-failed', { type: 'status', status: 'cancelled' });
+  f.emit('t-failed', { type: 'status', status: 'running' });
+  f.emit('stranger', { type: 'status', status: 'failed' });
+  f.emit('t-expired', { type: 'approval', approvalId: 'a', status: 'pending', tool: 'dooray_mail_send', risk: 'external' });
+  assert.deepEqual(f.topics, ['dooray'], 'only a turn that ended or an approval that expired, and only one of ours, refreshes the panel');
+  f.emit('t-expired', { type: 'approval', approvalId: 'a', status: 'expired', tool: 'dooray_mail_send', risk: 'external' });
+  assert.deepEqual(f.topics, ['dooray', 'dooray']);
+});
+
+test('a mail whose turn failed or was cancelled is handed over again, replacing the record; one that finished or still runs is not', async t => {
+  const MAILS = ['4400000000000000001', '4400000000000000002', '4400000000000000003', '4400000000000000004'];
+  const f = await fixture(t, { web: async <T>(_sessionId: string, target: string): Promise<T> => ({ content: { id: target, subject: '자료 요청', users: { from: { type: 'emailUser', emailUser: { name: '공성형', emailAddress: 'gong@corp.example' } } }, body: { mimeType: 'text/plain', content: '보내 주세요.' } } }) as T });
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id });
+  const at = new Date(f.clock).toISOString();
+  for (const [index, mail] of MAILS.entries()) f.store.db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(`mail:${mail}`, `old-${index}`, at);
+  f.turn('old-0', 'failed'); f.turn('old-1', 'cancelled'); f.turn('old-2', 'completed'); f.turn('old-3', 'running');
+  assert.equal((await f.status()).account?.results.retryable, 2);
+  assert.equal((await f.request(`/api/dooray/mail/${MAILS[2]}/request`, 'POST')).status, 409, 'finished work is not repeated');
+  assert.equal((await f.request(`/api/dooray/mail/${MAILS[3]}/request`, 'POST')).status, 409, 'running work is not doubled');
+  const again = await f.request(`/api/dooray/mail/${MAILS[0]}/request`, 'POST');
+  assert.equal(again.status, 202, again.text);
+  const row = (mail: string) => f.store.db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(`mail:${mail}`) as { turn_id: string };
+  assert.equal(row(MAILS[0]!).turn_id, JSON.parse(again.text).turnId, 'the record follows the new turn');
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM dooray_delivered WHERE item LIKE 'mail:%'").get()?.n, 4);
+  // The new turn is not finished yet: nothing is left to hand over but the cancelled one.
+  f.turn(row(MAILS[0]!).turn_id, 'queued');
+  const rest = await f.request('/api/dooray/mail/reprocess', 'POST');
+  assert.deepEqual(JSON.parse(rest.text), { requeued: 1, held: null });
+  assert.equal(row(MAILS[1]!).turn_id.startsWith('turn-'), true);
+  assert.equal((await f.status()).account?.results.retryable, 0);
+  assert.deepEqual(JSON.parse((await f.request('/api/dooray/mail/reprocess', 'POST')).text), { requeued: 0, held: null });
+});
+
+test('reprocessing keeps the failed record when the bot cannot take it, and says why', async t => {
+  let reason: string | null = null;
+  const MAIL = '4400000000000000009';
+  const f = await fixture(t, { readiness: async () => reason, web: async <T>(): Promise<T> => ({ content: { id: MAIL, subject: '자료 요청', body: { mimeType: 'text/plain', content: '본문' } } }) as T });
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id });
+  f.store.db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(`mail:${MAIL}`, 'old', new Date(f.clock).toISOString());
+  f.turn('old', 'failed');
+  reason = 'Docker 엔진에 연결할 수 없습니다.';
+  assert.deepEqual(JSON.parse((await f.request('/api/dooray/mail/reprocess', 'POST')).text), { requeued: 0, held: reason });
+  reason = null;
+  f.failSubmits('대기열이 가득 찼습니다.');
+  const refused = JSON.parse((await f.request('/api/dooray/mail/reprocess', 'POST')).text) as { requeued: number; held: string };
+  assert.equal(refused.requeued, 0); assert.match(refused.held, /가득/);
+  assert.equal((f.store.db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(`mail:${MAIL}`) as { turn_id: string }).turn_id, 'old', 'still failed, still retryable');
+  assert.equal((await f.status()).account?.results.retryable, 1);
+});
+
+test('the company address is required (400) and editable; changing it forgets what was learned about the old web sign-in', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.request('/api/dooray/account', 'PUT', { baseUrl: f.dooray.base, token: TOKEN })).status, 400, 'no address, no account');
+  assert.equal((await f.request('/api/dooray/account', 'PUT', { baseUrl: f.dooray.base, token: TOKEN, tenant: '  ' })).status, 400);
+  assert.equal((await f.status()).account, null);
+  await f.connect();
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { tenant: '' })).status, 400, 'the address cannot be emptied');
+  assert.equal((await f.status()).account?.webLogin, 'unknown');
+  f.store.db.prepare("UPDATE dooray_account SET login_origin = 'https://sso.corp.example', web_ok_at = ? WHERE id = 1").run(new Date(f.clock).toISOString());
+  assert.equal((await f.status()).account?.webLogin, 'ready');
+  // The same address keeps what was learned; a token replacement without an address does too.
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { tenant: 'acme' })).status, 200);
+  assert.equal((await f.request('/api/dooray/account', 'PUT', { baseUrl: f.dooray.base, token: TOKEN })).status, 200);
+  assert.equal((await f.status()).account?.webLoginOrigin, 'https://sso.corp.example');
+  const moved = await f.request('/api/dooray/settings', 'PUT', { tenant: 'https://other.dooray.com' });
+  assert.equal(moved.status, 200, moved.text);
+  const account = JSON.parse(moved.text).account as DoorayStatus['account'];
+  assert.deepEqual([account?.webUrl, account?.webLogin, account?.webLoginOrigin], ['https://other.dooray.com', 'unknown', null]);
+});
+
+test('web login is ready after a working web call, missing when the SSO page has no saved login, ready once one is saved', async t => {
+  const f = await fixture(t);
+  installWebLogins(f.context, { vault: f.vault });
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id });
+  const login = async () => (await f.status()).account!;
+  assert.deepEqual([(await login()).webLogin, (await login()).webLoginOrigin], ['unknown', null]);
+  // What the bot browser does when the web app sends it to the company sign-in page.
+  f.store.db.prepare("UPDATE dooray_account SET login_origin = 'https://sso.corp.example', web_ok_at = NULL WHERE id = 1").run();
+  assert.deepEqual([(await login()).webLogin, (await login()).webLoginOrigin], ['missing', 'https://sso.corp.example']);
+  const saved = await f.request('/api/web-logins', 'POST', { label: '회사 SSO', origins: ['https://sso.corp.example'], username: 'me', password: 'secret-value', allBots: true });
+  assert.equal(saved.status, 201, saved.text);
+  assert.equal((await login()).webLogin, 'ready');
+  await f.request(`/api/web-logins/${JSON.parse(saved.text).login.id}`, 'DELETE');
+  assert.equal((await login()).webLogin, 'missing');
+  f.store.db.prepare('UPDATE dooray_account SET web_ok_at = ? WHERE id = 1').run(new Date(f.clock).toISOString());
+  assert.equal((await login()).webLogin, 'ready', 'a web call that worked is the proof, whatever is saved');
+});
+
+test('"지금 확인" reports a failed check instead of an empty success', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMessenger: false, deliverMail: true, mailRouteSessionId: f.bot.id });
+  assert.equal((await f.request('/api/dooray/poll', 'POST')).status, 200, 'a working check answers normally');
+  f.dooray.logsFail = true;
+  const failed = await f.request('/api/dooray/poll', 'POST');
+  assert.equal(failed.status, 502, failed.text);
+  assert.match(failed.text, /확인하지 못했습니다: 메일 알림 확인 실패/);
 });

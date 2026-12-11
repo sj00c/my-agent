@@ -10,8 +10,10 @@ import {
 import { DOORAY_DEFAULT_BASE_URL, DOORAY_MESSENGER_SCOPES, type DoorayAccountInfo, type DoorayMessengerScope, type DoorayStatus, type DoorayStreamStatus } from '../shared/dooray.js';
 import { withComputerPage } from './computer.js';
 import type { Page } from 'puppeteer-core';
-import { fillSavedLogin } from './logins.js';
+import { fillSavedLogin, hasSavedLogin } from './logins.js';
 import { MAIL_RELATED_WORK } from './mail-turn.js';
+import { RESULTS_WINDOW_MS, isRetryable, mailResults, type DeliveredTurn } from './mail-results.js';
+import type { MailReprocessResult } from '../shared/mail-results.js';
 import { ensureInboxBot } from './product.js';
 import type { Provider } from '../shared/types.js';
 
@@ -70,7 +72,7 @@ interface AccountRow {
   tasks_cursor: string | null; tasks_floor: string | null; tasks_polled_at: string | null; tasks_error: string | null; tasks_delivered: number;
   messenger_cursor: string | null; messenger_floor: string | null; messenger_polled_at: string | null; messenger_error: string | null; messenger_delivered: number;
   mail_cursor: string | null; mail_floor: string | null; mail_polled_at: string | null; mail_error: string | null; mail_delivered: number;
-  messenger_scope: DoorayMessengerScope; mail_route_session_id: string | null; connected_at: string;
+  messenger_scope: DoorayMessengerScope; mail_route_session_id: string | null; login_origin: string | null; web_ok_at: string | null; connected_at: string;
 }
 type Stream = 'tasks' | 'messenger' | 'mail';
 const STREAMS: readonly Stream[] = ['tasks', 'messenger', 'mail'];
@@ -177,6 +179,13 @@ function tenantOf(value: unknown): string | null {
   return name;
 }
 
+/** The company address is where the bot browser signs in and where mail links point: an account without it cannot read or send mail. */
+function requireTenant(value: unknown): string {
+  const tenant = tenantOf(value);
+  if (!tenant) throw new FeatureError(400, '회사 두레이 주소를 입력하세요. 예: https://mycompany.dooray.com');
+  return tenant;
+}
+
 /**
  * Dooray work account (personal API token in Keychain): tools for tasks, calendar, messenger, members and wiki,
  * and a poller that hands new work (assigned/CC/mentioned tasks and comments, messenger messages, mail notices) to the routed bot;
@@ -208,7 +217,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     CREATE TABLE IF NOT EXISTS dooray_delivered (item TEXT PRIMARY KEY, turn_id TEXT, route_error TEXT, delivered_at TEXT NOT NULL);`);
   // Mail alerts (added later): on by default for existing accounts; their cursor starts at the first poll, so no backlog.
   const accountColumns = new Set((db.prepare('PRAGMA table_info(dooray_account)').all() as { name: string }[]).map(column => column.name));
-  for (const [column, type] of [['deliver_mail', 'INTEGER NOT NULL DEFAULT 1'], ['mail_cursor', 'TEXT'], ['mail_floor', 'TEXT'], ['mail_polled_at', 'TEXT'], ['mail_error', 'TEXT'], ['mail_delivered', 'INTEGER NOT NULL DEFAULT 0'], ['mail_route_session_id', 'TEXT REFERENCES sessions(id) ON DELETE SET NULL']] as const) {
+  for (const [column, type] of [['deliver_mail', 'INTEGER NOT NULL DEFAULT 1'], ['mail_cursor', 'TEXT'], ['mail_floor', 'TEXT'], ['mail_polled_at', 'TEXT'], ['mail_error', 'TEXT'], ['mail_delivered', 'INTEGER NOT NULL DEFAULT 0'], ['mail_route_session_id', 'TEXT REFERENCES sessions(id) ON DELETE SET NULL'], ['login_origin', 'TEXT'], ['web_ok_at', 'TEXT']] as const) {
     if (!accountColumns.has(column)) db.exec(`ALTER TABLE dooray_account ADD COLUMN ${column} ${type}`);
   }
   if (!(db.prepare('PRAGMA table_info(dooray_account)').all() as { name: string }[]).some(column => column.name === 'messenger_scope')) {
@@ -245,9 +254,15 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const error = row[`${stream}_error`], polled = row[`${stream}_polled_at`];
     return { state: !enabled ? 'off' : error ? 'error' : polled ? 'ok' : 'idle', lastPolledAt: polled, error, delivered: row[`${stream}_delivered`], baselined: !!row[`${stream}_cursor`] };
   };
+  /** ready: a web call worked, or the SSO page the web app sent the bot browser to has a saved login the mail bot may use; missing: that page has none. */
+  const webLoginOf = (row: AccountRow): DoorayAccountInfo['webLogin'] => {
+    const saved = !!row.login_origin && hasSavedLogin(context, targetOf(row, 'mail'), row.login_origin);
+    return row.web_ok_at || saved ? 'ready' : row.login_origin ? 'missing' : 'unknown';
+  };
+  const deliveredTurns = () => db.prepare("SELECT DISTINCT turn_id, item LIKE 'mail:%' AS mail FROM dooray_delivered WHERE turn_id IS NOT NULL AND delivered_at >= ?").all(iso(now() - RESULTS_WINDOW_MS)) as unknown as DeliveredTurn[];
   const publicAccount = (row: AccountRow): DoorayAccountInfo => ({
     baseUrl: row.base_url, webUrl: row.web_url, memberId: row.member_id, name: row.name, email: row.email, status: row.status, error: row.error,
-    routeSessionId: row.route_session_id, mailRouteSessionId: row.mail_route_session_id, deliverTasks: !!row.deliver_tasks, deliverMessenger: !!row.deliver_messenger, messengerScope: row.messenger_scope, deliverMail: !!row.deliver_mail, inboxPending: inboxPending(row), pollMinutes: row.poll_minutes,
+    routeSessionId: row.route_session_id, mailRouteSessionId: row.mail_route_session_id, deliverTasks: !!row.deliver_tasks, deliverMessenger: !!row.deliver_messenger, messengerScope: row.messenger_scope, deliverMail: !!row.deliver_mail, inboxPending: inboxPending(row), webLogin: webLoginOf(row), webLoginOrigin: row.login_origin, results: mailResults(db, deliveredTurns()), pollMinutes: row.poll_minutes,
     tasks: streamStatus(row, 'tasks'), messenger: streamStatus(row, 'messenger'), mail: streamStatus(row, 'mail'), connectedAt: row.connected_at,
   });
   const status = (): DoorayStatus => { const row = accountRow(); return { account: row ? publicAccount(row) : null, defaultBaseUrl: DOORAY_DEFAULT_BASE_URL }; };
@@ -564,6 +579,16 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     return { delivered, error: held };
   }
 
+  /** The web app answered: the sign-in works (shown once, when it first does). */
+  const webWorked = () => {
+    const first = !accountRow()?.web_ok_at;
+    db.prepare('UPDATE dooray_account SET web_ok_at = ? WHERE id = 1').run(iso(now()));
+    if (first) context.changed('dooray');
+  };
+  /** The web app sent the bot browser to its SSO page: remembers where, and that the sign-in must be done again. */
+  const webSignedOut = (loginOrigin: string) => {
+    if (db.prepare('UPDATE dooray_account SET login_origin = ?, web_ok_at = NULL WHERE id = 1 AND (login_origin IS NOT ? OR web_ok_at IS NOT NULL)').run(loginOrigin, loginOrigin).changes) context.changed('dooray');
+  };
   /**
    * Same-origin GET on the Dooray web app (unofficial `/v2/wapi`) inside the bot's own browser with its Dooray cookies.
    * Calls run from the origin's favicon document, not the mail web app (~300 MB of renderer memory per tab).
@@ -594,11 +619,12 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
         return init.envelope ? body as T : body.result;
       };
       if (new URL(page.url()).origin !== origin) await page.goto(lightPage, { waitUntil: 'load', timeout: 45_000 }).catch(() => undefined);
-      if (new URL(page.url()).origin === origin) { const first = parse(await call()); if (first !== undefined) return first; }
+      if (new URL(page.url()).origin === origin) { const first = parse(await call()); if (first !== undefined) { webWorked(); return first; } }
       // Signed out: the web app redirects to the company SSO page; fill the saved web login for that page once.
       if (new URL(page.url()).origin === origin) await page.goto(`${origin}/mail`, { waitUntil: 'networkidle2', timeout: 45_000 }).catch(() => undefined);
       const loginOrigin = new URL(page.url()).origin;
       if (loginOrigin !== origin) {
+        webSignedOut(loginOrigin);
         const filled = await fillSavedLogin(context, sessionId, page, loginOrigin);
         if (!filled) throw new FeatureError(409, `두레이 웹 로그인이 필요합니다. 설정 › 계정·비밀값 › 웹 로그인에 ${loginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요.`);
         await page.waitForFunction((expected: string) => location.origin === expected, { timeout: 45_000 }, origin)
@@ -606,6 +632,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       }
       const retried = parse(await call());
       if (retried === undefined) throw new FeatureError(502, '두레이 웹메일에 접근하지 못했습니다. 두레이 웹 화면 구조가 바뀌었을 수 있습니다(비공식 경로).');
+      webWorked();
       // Leave the heavy mail web app the sign-in needed.
       await page.goto(lightPage, { waitUntil: 'load', timeout: 45_000 }).catch(() => undefined);
       return retried;
@@ -698,6 +725,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const row = accountRow();
     if (!row || row.status === 'auth_failed') return 0;
     let delivered = 0, attempted = 0, failed = 0;
+    const problems: string[] = [];
     // A sign-in made outside the app (or a retry that never came) is noticed here too.
     if (inboxPending(row)) await ensureMailBot('unrouted');
     const streams: [Stream, string][] = [['tasks', '업무 확인 실패'], ['messenger', '메신저 읽기 실패'], ['mail', '메일 알림 확인 실패']];
@@ -724,7 +752,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
         if (signal.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);
         outcome = { delivered: 0, error: `${label}: ${message}${stream === 'messenger' && !(error instanceof FeatureError && error.status === 401) ? ' (메신저 읽기는 비공식 경로라 두레이 변경으로 막혔을 수 있습니다)' : ''}` };
-        failed++;
+        failed++; problems.push(outcome.error!);
         if (error instanceof FeatureError && error.status === 401) { record(stream, outcome); break; }
       }
       record(stream, outcome);
@@ -732,7 +760,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     }
     db.prepare('DELETE FROM dooray_delivered WHERE delivered_at < ?').run(iso(now() - DELIVERED_KEEP_MS));
     context.changed('dooray');
-    if (attempted && failed === attempted) throw new FeatureError(502, '두레이 새 항목을 확인하지 못했습니다.');
+    if (attempted && failed === attempted) throw new FeatureError(502, `두레이 새 항목을 확인하지 못했습니다: ${problems.join(' · ')}`.slice(0, 600));
     return delivered;
   }
   function record(stream: Stream, outcome: StreamOutcome): void {
@@ -777,7 +805,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const raw = typeof req.body.token === 'string' ? req.body.token.trim() : '';
     if (raw.length < 8 || raw.length > 1024 || /[\s\x00-\x1f\x7f]/.test(raw)) throw new FeatureError(400, '두레이 웹 설정 → API → 인증 토큰에서 만든 토큰을 공백 없이 붙여 넣으세요.');
     const existing = accountRow();
-    const tenant = req.body.tenant === undefined ? existing?.tenant ?? null : tenantOf(req.body.tenant);
+    const tenant = req.body.tenant === undefined && existing?.tenant ? existing.tenant : requireTenant(req.body.tenant);
     const me = (await request<DoorayMemberDetail>('common/v1/members/me', {}, lifetime.signal, { baseUrl, token: raw })).result;
     if (!me?.id) throw new FeatureError(502, '두레이 계정 정보를 확인하지 못했습니다.');
     await stopPolling();
@@ -786,7 +814,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const name = oneLine(me.name ?? '', 100) || me.id, email = me.externalEmailAddress ? oneLine(me.externalEmailAddress, 320) : null;
     const webUrl = webUrlOf(baseUrl, tenant);
     if (existing && existing.member_id === me.id) {
-      db.prepare("UPDATE dooray_account SET base_url = ?, web_url = ?, tenant = ?, name = ?, email = ?, organization_id = ?, status = 'connected', error = NULL WHERE id = 1").run(baseUrl, webUrl, tenant, name, email, me.defaultOrganization?.id ?? null);
+      // Another company address means another web sign-in: what was learned about the old one no longer applies.
+      db.prepare("UPDATE dooray_account SET base_url = ?, tenant = ?, name = ?, email = ?, organization_id = ?, status = 'connected', error = NULL, login_origin = CASE WHEN web_url IS ? THEN login_origin END, web_ok_at = CASE WHEN web_url IS ? THEN web_ok_at END, web_url = ? WHERE id = 1").run(baseUrl, tenant, name, email, me.defaultOrganization?.id ?? null, webUrl, webUrl, webUrl);
     } else {
       // A different Dooray member starts from scratch: routing and cursors belonged to the previous identity.
       db.prepare('DELETE FROM dooray_account').run(); db.prepare('DELETE FROM dooray_channels').run(); db.prepare('DELETE FROM dooray_delivered').run();
@@ -824,7 +853,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       return value as string | null | undefined;
     };
     const routeSessionId = botId('routeSessionId'), mailRouteSessionId = botId('mailRouteSessionId');
-    const tenant = body.tenant === undefined ? undefined : tenantOf(body.tenant);
+    const tenant = body.tenant === undefined ? undefined : requireTenant(body.tenant);
+    const webUrl = webUrlOf(row.base_url, tenant === undefined ? row.tenant : tenant);
     await stopPolling();
     const nextRoute = routeSessionId === undefined ? row.route_session_id : routeSessionId;
     const nextMailRoute = mailRouteSessionId === undefined ? row.mail_route_session_id : mailRouteSessionId;
@@ -834,12 +864,12 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (deliverTasks === true && !row.deliver_tasks) resetCursors(['tasks']);
     if (deliverMessenger === true && !row.deliver_messenger) resetCursors(['messenger']);
     if (deliverMail === true && !row.deliver_mail) resetCursors(['mail']);
-    db.prepare(`UPDATE dooray_account SET route_session_id = ?, mail_route_session_id = ?, deliver_tasks = ?, deliver_messenger = ?, deliver_mail = ?, messenger_scope = ?, poll_minutes = ?, tenant = ?, web_url = ? WHERE id = 1`).run(
+    db.prepare(`UPDATE dooray_account SET route_session_id = ?, mail_route_session_id = ?, deliver_tasks = ?, deliver_messenger = ?, deliver_mail = ?, messenger_scope = ?, poll_minutes = ?, tenant = ?, login_origin = CASE WHEN web_url IS ? THEN login_origin END, web_ok_at = CASE WHEN web_url IS ? THEN web_ok_at END, web_url = ? WHERE id = 1`).run(
       nextRoute, nextMailRoute,
       deliverTasks === undefined ? row.deliver_tasks : Number(deliverTasks), deliverMessenger === undefined ? row.deliver_messenger : Number(deliverMessenger),
       deliverMail === undefined ? row.deliver_mail : Number(deliverMail),
       typeof messengerScope === 'string' ? messengerScope : row.messenger_scope,
-      pollMinutes ?? row.poll_minutes, tenant === undefined ? row.tenant : tenant, webUrlOf(row.base_url, tenant === undefined ? row.tenant : tenant),
+      pollMinutes ?? row.poll_minutes, tenant === undefined ? row.tenant : tenant, webUrl, webUrl, webUrl,
     );
     // Turning mail on without naming its bot gets the dedicated one; naming one (or null: the general bot) is the user's choice.
     if (deliverMail === true && !row.deliver_mail && mailRouteSessionId === undefined) await ensureMailBot('unassigned');
@@ -847,6 +877,10 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     schedule(2000);
     context.changed('dooray');
     res.json(status());
+  }));
+  app.post('/api/dooray/mail/reprocess', route(async (_req, res) => {
+    const result = await reprocessMails(lifetime.signal);
+    res.json(result);
   }));
   app.post('/api/dooray/mail/:mailId/request', route(async (req, res) => {
     res.status(202).json(await handOverMail(String(req.params.mailId), lifetime.signal));
@@ -856,8 +890,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (!row) throw new FeatureError(404, NOT_CONNECTED);
     if (!STREAMS.some(stream => targetOf(row, stream)) && !inboxPending(row)) throw new FeatureError(409, '새 항목을 받을 봇을 먼저 고르세요.');
     if (row.status === 'auth_failed') throw new FeatureError(401, TOKEN_REJECTED);
-    const delivered = await poll().catch(() => 0);
-    schedule();
+    // Errors reach the caller (the panel shows them); the schedule continues either way.
+    const delivered = await poll().finally(() => schedule());
     res.json({ delivered, ...status() });
   }));
 
@@ -905,7 +939,9 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
     const key = `mail:${mailId}`;
     const earlier = db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(key) as { turn_id: string | null } | undefined;
-    if (earlier?.turn_id) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
+    // A turn that failed or was cancelled did not do the work: the mail is handed over again, replacing its record.
+    const again = !!earlier?.turn_id && isRetryable(db, earlier.turn_id);
+    if (earlier?.turn_id && !again) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
     const web = options.web ?? webRequest;
     const found = await web<DoorayMailDetail & { content?: DoorayMailDetail }>(sessionId, `/v2/wapi/mails/${mailId}`, signal);
     const mail: DoorayMailDetail = found.content && typeof found.content === 'object' ? found.content : found;
@@ -916,21 +952,36 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       link: row.web_url ? `${row.web_url}/mail/mails/${mailId}` : mailId, sentAt: mail.mail?.sentAt ?? mail.createdAt,
     };
     // A handover that failed earlier (no turn) may be tried again.
-    if (earlier) db.prepare('DELETE FROM dooray_delivered WHERE item = ? AND turn_id IS NULL').run(key);
-    if (!claim([key]).length) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
+    if (earlier && !again) db.prepare('DELETE FROM dooray_delivered WHERE item = ? AND turn_id IS NULL').run(key);
+    if (!again && !claim([key]).length) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
     const turn = mailTurn(alert);
     const submitted = await context.submit(sessionId, turn.text, { source: 'mail', modelInstructions: turn.modelInstructions }).catch((error: unknown) => {
       db.prepare('UPDATE dooray_delivered SET route_error = ? WHERE item = ?').run(error instanceof Error ? error.message.slice(0, 300) : '봇에 전달하지 못했습니다.', key);
       throw error;
     });
-    db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ?').run(submitted.turnId, key);
+    db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL, delivered_at = ? WHERE item = ?').run(submitted.turnId, iso(now()), key);
     context.changed('dooray');
     return { sessionId, turnId: submitted.turnId };
+  }
+  /** Hands over again the mails of the last day whose turn failed or was cancelled, oldest first; stops at the first one the bot cannot take. */
+  async function reprocessMails(signal: AbortSignal): Promise<MailReprocessResult> {
+    const row = accountRow();
+    const sessionId = row && targetOf(row, 'mail');
+    if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
+    const held = await options.readiness?.(sessionId, true) ?? null;
+    if (held) return { requeued: 0, held };
+    const failed = (db.prepare("SELECT item, turn_id FROM dooray_delivered WHERE item LIKE 'mail:%' AND turn_id IS NOT NULL AND delivered_at >= ? ORDER BY delivered_at").all(iso(now() - RESULTS_WINDOW_MS)) as { item: string; turn_id: string }[]).filter(entry => isRetryable(db, entry.turn_id));
+    let requeued = 0;
+    for (const entry of failed) {
+      try { await handOverMail(entry.item.slice('mail:'.length), signal); requeued++; }
+      catch (error) { return { requeued, held: error instanceof Error ? error.message.slice(0, 300) : '봇에 전달하지 못했습니다.' }; }
+    }
+    return { requeued, held: null };
   }
   const handOverTool: LocalTool = {
     name: 'dooray_mail_request', title: '메일을 받은 요청으로 넘기기', risk: 'write',
     available: () => !closed && !!accountRow(),
-    description: 'Hand one already-received Dooray mail (mailId or a …/mail/mails/{id} link, found with dooray_search or dooray_mail_list) to the mail-request bot (받은 요청) as if it had just arrived: that bot starts its request turn for it (reads it, does the work, saves a reply draft). Use it when your user asks to process an older mail as a request. A mail is handed over once. Returns the bot and turn.',
+    description: 'Hand one already-received Dooray mail (mailId or a …/mail/mails/{id} link, found with dooray_search or dooray_mail_list) to the mail-request bot (받은 요청) as if it had just arrived: that bot starts its request turn for it (reads it, does the work, saves a reply draft). Use it when your user asks to process an older mail as a request. A mail is handed over once (again only after its turn failed or was cancelled). Returns the bot and turn.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['mailId'], properties: { mailId: { type: 'string' } } },
     async execute(input, tool) {
       const raw = typeof input.mailId === 'string' ? input.mailId.trim() : '';
@@ -954,6 +1005,11 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     context.changed('dooray');
   };
   context.beforeDeleteSession.add(cleanup);
+  // The panel's results change when a turn that delivered a notice ends or one of its approval cards expires.
+  const unobserve = context.onEvent((_sessionId, event) => {
+    const settled = event.type === 'status' ? event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled' : event.type === 'approval' && event.status === 'expired';
+    if (settled && db.prepare('SELECT 1 FROM dooray_delivered WHERE turn_id = ?').get(event.turnId)) context.changed('dooray');
+  });
   // After every feature is installed (the roster's tables come later in startup).
   schedule(5000);
   const startup = setImmediate(() => {
@@ -992,6 +1048,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       clearTimeout(timer); timer = undefined;
       for (const tool of [...tools, alertsTool, handOverTool]) if (context.tools.get(tool.name) === tool) context.tools.delete(tool.name);
       context.beforeDeleteSession.delete(cleanup);
+      unobserve();
       await active?.catch(() => undefined);
     },
   };
