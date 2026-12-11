@@ -39,7 +39,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: turnId => Object.hasOwn(sources, turnId) ? { source: sources[turnId] } : undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   app.use(express.json());
   const secrets = installSecrets(context, vault);
@@ -607,7 +607,7 @@ test('only patch_document of the kordoc template files its Korean output as a de
   assert.ok(ref, patched);
   const filed = registry.file(ref[1]!)!;
   assert.deepEqual([filed.role, filed.tool, filed.name], ['deliverable', 'kordoc:patch_document', 'filled.hwp']);
-  assert.match(filed.path!, /\/결과물\/filled\.hwp$/);
+  assert.match(filed.path!, /^output\/\d{4}-\d{2}-\d{2}\/filled\.hwp$/, 'a chat result goes to the day folder');
   assert.equal(registered('out/filled.hwp')?.id, filed.id, 'the same bytes are sendable');
   assert.equal((await registry.resolveOutgoing(f.bot.id, `deliverable:${filed.id}`, 1_000_000)).fileId, filed.id);
   assert.equal(patched.includes(f.store.cabinetRoot), false, 'no cabinet path reaches the bot');
