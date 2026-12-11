@@ -8,11 +8,11 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { buildEnvironment, installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
+import { buildEnvironment, clearStaging, installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
 import { run, type Run } from './dev-updates.js';
 import { SOURCE_DIRECTORIES, STAMP, fingerprint, lockHash, writeStamp } from './build-fingerprint.js';
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { defaultPreferences } from '../shared/preferences.js';
+import { defaultPreferences, UPDATE_BUSY_MESSAGE } from '../shared/preferences.js';
 import { taskRegistry } from './tasks.js';
 
 async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
@@ -22,7 +22,7 @@ async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOpt
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
-    async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   if (legacy !== undefined) {
     store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
@@ -37,6 +37,23 @@ async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOpt
   const patch = (body: unknown) => fetch(`${base}/api/preferences`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return { context, base, patch };
 }
+
+test('clearing staging removes only local-update-* folders and does nothing when the staging root is missing', async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-staging-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  await clearStaging(checkout);
+  assert.deepEqual(await readdir(checkout), [], 'no .local-update is created');
+  const parent = path.join(checkout, '.local-update');
+  await mkdir(path.join(parent, 'local-update-a', 'dist'), { recursive: true });
+  await writeFile(path.join(parent, 'local-update-a', 'dist', 'big.bin'), 'x');
+  await mkdir(path.join(parent, 'local-update-b'));
+  await mkdir(path.join(parent, 'keep-me'));
+  await writeFile(path.join(parent, 'notes.txt'), 'keep');
+  await mkdir(path.join(checkout, 'dist'));
+  await clearStaging(checkout);
+  assert.deepEqual((await readdir(parent)).sort(), ['keep-me', 'notes.txt']);
+  assert.deepEqual((await readdir(checkout)).sort(), ['.local-update', 'dist']);
+});
 
 test('preferences saved before desktop/sound/timezone fields existed still load and keep their values', async t => {
   const legacy = {
@@ -112,7 +129,9 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
 
   conclusion = 'success';
   const busy = await fixture(t, undefined, { root: checkout, run: exec }, true);
-  assert.equal((await apply(busy.base)).status, 409);
+  const busyReply = await apply(busy.base);
+  assert.equal(busyReply.status, 409);
+  assert.equal((await busyReply.json()).error, UPDATE_BUSY_MESSAGE, 'the header button and the desktop match this text to wait without an error dialog');
   assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head, 'nothing is pulled while a bot is working');
 
   // CI passed and no bot is busy: fast-forward, then the (here failing) build starts.

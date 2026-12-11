@@ -14,7 +14,7 @@ import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey }
 import { API_COOKIE, PROOF_PATH, equalSecret, proofFor } from '../server/api-secret.js';
 import { dataMoving, startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
-import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
+import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
@@ -284,7 +284,7 @@ async function notifyUpdate(): Promise<void> {
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
   notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  showNotification(preferences.locale === 'ko' ? '업데이트 있음 · 앱을 재시작하면 설치됨' : 'Update available · restart the app to install it', () => { mainWindow?.show(); mainWindow?.focus(); });
+  showNotification(preferences.locale === 'ko' ? '업데이트 있음 · 머리글의 업데이트 버튼을 누르면 받아서 설치함' : 'Update available · press the header update button to download and install it', () => { mainWindow?.show(); mainWindow?.focus(); });
 }
 
 /** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
@@ -451,6 +451,8 @@ async function restartForUpdate(): Promise<void> {
     for (const item of moved.reverse()) await rename(item.to, item.from).catch(() => undefined);
     await rm(updateRecord, { force: true }).catch(() => undefined);
     updateRestarting = false;
+    // The header button retries every few seconds until the bots are idle; a dialog per retry would bury the window.
+    if (error instanceof Error && error.message === UPDATE_BUSY_MESSAGE) throw error;
     if (ownedServer?.exitCode !== null || ownedServer?.signalCode !== null) { serverFailure = ''; ownedServer = null; await ensureServer(); }
     // The window's requests failed while the server was down; the reason itself would otherwise only be a button tooltip.
     const reason = error instanceof Error ? error.message : String(error);
