@@ -34,6 +34,8 @@ export interface DoorayAccountInfo {
   messengerScope: DoorayMessengerScope;
   /** New-mail alerts read from the "Dooray! News" notification room (undocumented endpoint, no browser needed). */
   deliverMail: boolean;
+  /** 'login': mail is on but the request bot cannot be made until Claude or Codex is signed in; mail waits and nothing is lost. */
+  inboxPending: 'login' | null;
   pollMinutes: number;
   tasks: DoorayStreamStatus;
   messenger: DoorayStreamStatus;

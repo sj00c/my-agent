@@ -3,10 +3,12 @@ import express from 'express';
 import { sseOpen, sseWrite } from './sse.js';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { constants, createReadStream, fstatSync, closeSync } from 'node:fs';
 import path from 'node:path';
-import type { EventPayload, SessionEvent } from '../shared/types.js';
+import type { EventPayload, Provider, SessionEvent } from '../shared/types.js';
 import { Store } from './store.js';
 import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } from './data-root.js';
 import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
@@ -98,7 +100,14 @@ const auth = new AuthManager(root,
     instanceKey: store.instanceKey,
     // `auth`: the sign-in screens and the setup notice follow a login without polling; the checklist's accounts item is
     // re-checked only when a login ended, since each check also probes Docker and Python.
-    onChange: (_provider, change) => { changed('auth'); if (change === 'settled') setup.refresh(); },
+    onChange: (_provider, change) => {
+      changed('auth');
+      if (change === 'settled') {
+        setup.refresh();
+        // Mail held for lack of a signed-in provider is handed over now, not at the next poll.
+        dooray.retryInbox(); google.retryInbox();
+      }
+    },
   });
 let ready = false;
 let closing = false;
@@ -154,6 +163,28 @@ function changed(topic: string, sessionId?: string): void {
   if (topic === 'host' || topic === 'local-update') dispatcher.wake();
 }
 
+/** Why a bot cannot run a turn right now (runner image, its provider's sign-in, the local budget), or null. Shared by turns and the mail pollers. */
+async function runReadiness(sessionId: string): Promise<string | null> {
+  try { assertWithinLocalBudget(context); } catch (error) { if (error instanceof FeatureError) return error.message; throw error; }
+  const session = store.get(sessionId);
+  if (!session) return '대화를 찾을 수 없습니다.';
+  const readiness = await health(auth);
+  const provider = readiness.providers.find(candidate => candidate.id === session.provider);
+  if (!readiness.docker.imageReady) return readiness.docker.detail;
+  return provider?.configured ? null : provider?.detail || '인증이 필요합니다.';
+}
+// Temporary: a plain image check until the readiness probe (P4) covers the computer image too.
+async function computerImageMissing(): Promise<string | null> {
+  try { await promisify(execFile)('docker', ['image', 'inspect', computerImage], { timeout: 4000 }); return null; }
+  catch { return '두레이 메일을 열 컴퓨터 이미지가 없습니다. 설정 → 준비 상태에서 컴퓨터 이미지를 준비하세요.'; }
+}
+/** The provider the mail-request bot is made on: the first one signed in, Claude before Codex. */
+async function inboxProvider(): Promise<Provider | undefined> {
+  const providers = await auth.readiness();
+  return (['claude', 'codex'] as const).find(id => providers.some(provider => provider.id === id && provider.configured));
+}
+const mailReadiness = async (sessionId: string, mail: boolean) => await runReadiness(sessionId) ?? (mail ? await computerImageMissing() : null);
+
 const dispatcher = new TurnDispatcher({
   store, publish, changed, transforms: promptTransforms,
   toolTitle: name => {
@@ -167,9 +198,8 @@ const dispatcher = new TurnDispatcher({
     assertWithinLocalBudget(context);
     const session = store.get(job.sessionId);
     if (!session) throw new FeatureError(404, '대화를 찾을 수 없습니다.');
-    const readiness = await health(auth);
-    const provider = readiness.providers.find(candidate => candidate.id === session.provider);
-    if (!readiness.docker.imageReady || !provider?.configured) throw new FeatureError(503, !readiness.docker.imageReady ? readiness.docker.detail : provider?.detail || '인증이 필요합니다.');
+    const blockedBy = await runReadiness(session.id);
+    if (blockedBy) throw new FeatureError(503, blockedBy);
     let credential: RunCredential | undefined = await auth.resolve(session.provider);
     try {
       signal.throwIfAborted();
@@ -375,8 +405,8 @@ const approvals = installApprovals(context, { review: createActionReviewer(conte
 // A received-message turn that set a goal saves its reply only after the final goal check (goals is installed below).
 const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
 const connectors = installConnectors(context);
-const dooray = installDooray(context, { mailBot: true });
-const google = installGoogle(context);
+const dooray = installDooray(context, { inboxProvider, readiness: mailReadiness });
+const google = installGoogle(context, { inboxProvider, readiness: runReadiness });
 const cabinet = installCabinet(context);
 // Goal checks run as independent, tool-less calls on the bot's own provider and model.
 const goals = installGoalGuard(context, {
@@ -397,7 +427,7 @@ const setup = installSetup(context, { accounts: () => auth.readiness(), images: 
 const services: FeatureService[] = [
   bridge,
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
-  connectors, installProduct(context), installAutomation(context),
+  connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), installAutomation(context),
   // These depend on the automation service registered just above.
   installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),

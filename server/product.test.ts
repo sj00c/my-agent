@@ -10,13 +10,14 @@ import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions, type ToolResult } from './feature-context.js';
 import type { SessionEvent } from '../shared/types.js';
-import { installProduct } from './product.js';
+import { ensureInboxBot, findInboxBot, installProduct } from './product.js';
+import type { Provider } from '../shared/types.js';
 import { installAutomation } from './automation.js';
 import type { BuiltinSkill } from './builtin-skills.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 
-async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean; builtinSkills?: readonly BuiltinSkill[] } = {}) {
+async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionId: string) => void, options: { automation?: boolean; builtinSkills?: readonly BuiltinSkill[]; providerConfigured?: (provider: Provider) => Promise<boolean> } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-product-'));
   const store = new Store(root); const app = express(); app.use(express.json({ limit: '1mb' }));
   const busy = new Set<string>();
@@ -32,7 +33,7 @@ async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionI
   const original = store.append(a.id, 'old-turn', { type: 'user', text: 'Existing conversation body' });
   store.append(a.id, 'old-turn', { type: 'session', sdkSessionId: 'existing-sdk-session' });
   beforeMigration?.(store, a.id);
-  const service = installProduct(context);
+  const service = installProduct(context, { providerConfigured: options.providerConfigured });
   const automation = options.automation ? installAutomation(context, { builtinSkills: options.builtinSkills ?? [] }) : undefined;
   // Mirrors server/index.ts: body-parser limit errors carry their own HTTP status.
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 'status' in error && typeof error.status === 'number' ? error.status : 500).json({ error: error.message }));
@@ -498,4 +499,39 @@ test('a group attachment goes through the registry: registered files stay regist
   assert.equal((await send('other.txt')).dispatches[0].error, undefined);
   assert.equal(registry.lookup(b.id, sha256(Buffer.from('plain'))), undefined, 'a plain file gains no registration it did not have');
   assert.equal((await request(`/api/product/groups/${group.id}/messages`, 'POST', { text: '@all 확인', recipients: [b.id], attachments: [{ sessionId: a.id, path: 'missing.txt' }] })).status, 400);
+});
+
+test('the request bot cannot be deleted or hidden, is made on whichever provider is signed in, and does not exist without one', async t => {
+  const { store, request } = await fixture(t);
+  assert.equal(await ensureInboxBot(store, async () => undefined), undefined, 'nothing is made while no provider is signed in');
+  assert.equal(findInboxBot(store), undefined);
+  const id = await ensureInboxBot(store, async () => 'codex');
+  assert.equal(store.get(id!)!.provider, 'codex');
+  assert.equal(await ensureInboxBot(store, async () => 'claude'), id, 'one request bot at most');
+  const deleted = await request(`/api/product/bots/${id}`, 'DELETE', { confirm: id });
+  assert.equal(deleted.status, 409);
+  assert.equal((await deleted.json()).error, '받은 요청 봇은 들어오는 메일을 받아 처리하는 기본 봇이라 지울 수 없습니다.');
+  assert.ok(store.get(id!));
+  assert.equal((await request(`/api/product/bots/${id}`, 'PATCH', { hidden: true })).status, 409);
+});
+
+test('the request bot switches provider only when idle and the target is signed in; the conversation context resets', async t => {
+  const configured = new Set<Provider>(['codex']);
+  const { store, busy, request } = await fixture(t, undefined, { providerConfigured: async provider => configured.has(provider) });
+  const switchTo = (provider: unknown) => request('/api/product/inbox/provider', 'POST', { provider });
+  assert.equal((await switchTo('codex')).status, 404, 'no request bot yet');
+  const id = (await ensureInboxBot(store, async () => 'claude'))!;
+  store.db.prepare("UPDATE sessions SET model = 'sonnet' WHERE id = ?").run(id);
+  assert.equal((await switchTo('gemini')).status, 400);
+  busy.add(id);
+  assert.equal((await switchTo('codex')).status, 409, 'busy');
+  busy.delete(id);
+  configured.delete('codex');
+  assert.equal((await switchTo('codex')).status, 409, 'not signed in');
+  assert.equal(store.get(id)!.provider, 'claude');
+  configured.add('codex');
+  assert.equal((await switchTo('codex')).status, 200);
+  const switched = store.get(id)!;
+  assert.deepEqual([switched.provider, switched.model], ['codex', undefined]);
+  assert.ok(store.events(id).some(event => event.type === 'context-reset'), 'a divider marks the switch');
 });

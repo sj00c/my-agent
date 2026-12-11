@@ -17,6 +17,7 @@ import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 import type { SecretStorage } from './secrets.js';
 import type { DoorayStatus } from '../shared/dooray.js';
+import type { Provider } from '../shared/types.js';
 
 const TOKEN = 'synthetic-tenant:SyntheticDoorayToken0123456789';
 const ME = '1000000000000000001', KIM = '1000000000000000002', PARK = '1000000000000000003';
@@ -29,6 +30,8 @@ test('an empty API field follows the company address cloud (public vs government
   assert.equal(doorayApiForTenant('https://evil.example.com'), undefined);
 });
 const OPS = '2000000000000000001', WEB = '2000000000000000002';
+/** The roster's table (installed by the product feature in the app). */
+const PRODUCT_TABLE = 'CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)';
 /** 19-digit ID beyond Number precision, sent unquoted like the real direct-send reply. */
 const LOG_ID = '3000000000000000123';
 
@@ -210,6 +213,8 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   await dooray.listen();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions; queued: boolean }[] = [];
   let busy = false;
+  /** Set: the next submits fail like a full queue or a busy bot (429/409). */
+  let submitFailure: string | undefined;
   let clock = Date.parse('2026-10-30T09:00:00+09:00');
   // A restart gets fresh routes, so the listener forwards to whichever app the current service registered on.
   const fresh = () => express().use(express.json());
@@ -220,7 +225,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
     // Mirrors the dispatcher: a busy bot gets the turn queued rather than refused.
-    async submit(sessionId, text, options) { submissions.push({ sessionId, text, options, queued: busy }); return { turnId: `turn-${submissions.length}`, queued: busy }; },
+    async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options, queued: busy }); return { turnId: `turn-${submissions.length}`, queued: busy }; },
     async approve() { return false; }, async review(input) { return { status: 'allowed', input: input.input }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic Dooray bot').session;
@@ -265,6 +270,13 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     advance(ms: number) { clock += ms; },
     get clock() { return clock; },
     setBusy(value: boolean) { busy = value; },
+    failSubmits(message: string | undefined) { submitFailure = message; },
+    /** A new-mail card in the "Dooray! News" room. */
+    mailNotice(mailId: string, subject: string, at: number) {
+      const list = dooray.logs.get(ME) ?? [];
+      list.unshift({ id: dooray.nextId('8'), seq: list.length + 1, sender: { type: 'member' }, sentAt: new Date(at).toISOString(), text: 'Mail 김동료 <kim@example.invalid>', type: 'WEBHOOK', attachments: [{ title: subject, titleLink: `https://acme.dooray.com/mail/mails/${mailId}`, text: '' }] } as never);
+      dooray.logs.set(ME, list);
+    },
     /** Simulates an app restart: a fresh service over the same database and Keychain. */
     async restart() {
       await service.close();
@@ -321,9 +333,9 @@ test('token goes only to Keychain and never into SQLite, status, errors or tool 
 });
 
 test('mail gets its own request bot when mail alerts have none, once, and a bot the user chose stays', async t => {
-  const f = await fixture(t, { mailBot: true });
+  const f = await fixture(t, { inboxProvider: async () => 'claude' });
   // The roster's table (installed by the product feature in the app).
-  f.store.db.exec('CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)');
+  f.store.db.exec(PRODUCT_TABLE);
   const mailBots = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
   const account = () => ({ ...f.store.db.prepare('SELECT route_session_id AS route, mail_route_session_id AS mail FROM dooray_account').get() }) as { route: string | null; mail: string | null };
   await f.connect();
@@ -347,6 +359,114 @@ test('mail gets its own request bot when mail alerts have none, once, and a bot 
   assert.equal((await f.request('/api/dooray/settings', 'PUT', { deliverMail: true })).status, 200);
   assert.deepEqual(account(), { route: f.bot.id, mail: bot.id });
   assert.equal(mailBots().length, 1);
+});
+
+test('the request bot is made on the signed-in provider; with none, mail waits from its starting point and arrives once one signs in', async t => {
+  let signedIn: Provider | undefined;
+  const f = await fixture(t, { inboxProvider: async () => signedIn });
+  f.store.db.exec(PRODUCT_TABLE);
+  const inboxes = () => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
+  await f.connect();
+  assert.equal(inboxes().length, 0, 'no provider is signed in: no bot, and no failure');
+  assert.equal((await f.status()).account!.inboxPending, 'login');
+  assert.equal(await f.service.poll(), 0);
+  assert.equal((await f.status()).account!.mail.baselined, true, 'the starting point is kept while waiting');
+
+  f.advance(3 * 60_000);
+  f.mailNotice('5000000000000000021', '대기 중 도착', f.clock - 30_000);
+  assert.equal(await f.service.poll(), 0);
+  let account = (await f.status()).account!;
+  assert.deepEqual([account.mail.state, account.inboxPending], ['error', 'login']);
+  assert.match(account.mail.error ?? '', /^받은 요청 봇 대기: Claude 또는 Codex에 로그인/);
+  assert.match(account.mail.error ?? '', /놓칠 수 있습니다/, 'the limit of holding is stated');
+
+  signedIn = 'codex';
+  f.service.retryInbox();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inboxes().length, 1);
+  assert.equal(inboxes()[0]!.provider, 'codex', 'Codex alone signed in: the bot is made on it');
+  assert.equal(await f.service.poll(), 1, 'the mail that arrived while waiting is delivered');
+  assert.equal(f.submissions[0]!.sessionId, inboxes()[0]!.id);
+  account = (await f.status()).account!;
+  assert.deepEqual([account.inboxPending, account.mail.state, account.mailRouteSessionId], [null, 'ok', inboxes()[0]!.id]);
+});
+
+test('deleting the bots a work account was routed to leaves mail with the request bot', async t => {
+  const f = await fixture(t, { inboxProvider: async () => 'claude' });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.connect();
+  const inbox = f.store.list().find(session => session.title === MAIL_BOT_TITLE)!;
+  await f.route({ mailRouteSessionId: f.bot.id });
+  assert.equal((await f.status()).account!.mailRouteSessionId, f.bot.id);
+  for (const cleanup of f.context.beforeDeleteSession) await cleanup(f.bot.id);
+  const account = (await f.status()).account!;
+  assert.deepEqual([account.routeSessionId, account.mailRouteSessionId, account.deliverMail], [null, inbox.id, true]);
+  assert.equal(f.store.list().filter(session => session.title === MAIL_BOT_TITLE).length, 1);
+});
+
+test('a bot that cannot run holds items in front of the cursor; they are handed over once it can, and a refused submit retries exactly once', async t => {
+  let reason: string | null = 'Docker 엔진에 연결할 수 없습니다.';
+  const asked: [string, boolean][] = [];
+  const f = await fixture(t, { readiness: async (sessionId, mail) => { asked.push([sessionId, mail]); return reason; } });
+  f.dooray.addChannel('4100000000000000001', '', 'direct', [ME, KIM], f.clock - 600_000);
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id, messengerScope: 'all' });
+  await f.service.poll();
+  const claims = () => Number(f.store.db.prepare('SELECT COUNT(*) AS n FROM dooray_delivered').get()!.n);
+  const row = () => ({ ...f.store.db.prepare('SELECT tasks_cursor AS tasks, messenger_cursor AS messenger, mail_cursor AS mail FROM dooray_account').get() as { tasks: string; messenger: string; mail: string } });
+  const baseline = row();
+  const seqs = () => f.store.db.prepare('SELECT channel_id, last_seq FROM dooray_channels').all().map(entry => ({ ...entry }));
+
+  f.advance(3 * 60_000);
+  f.mailNotice('5000000000000000031', '메일 하나', f.clock - 30_000);
+  f.mailNotice('5000000000000000032', '메일 둘', f.clock - 20_000);
+  f.dooray.addPost(f.clock - 60_000, '대기 업무', { to: [member(ME)] });
+  f.dooray.addLog('4100000000000000001', KIM, '대기 메시지', f.clock - 40_000);
+  asked.length = 0;
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(f.submissions.length, 0);
+  assert.equal(claims(), 0, 'nothing is claimed while the bot cannot run');
+  assert.deepEqual(row(), baseline, 'no cursor moves');
+  assert.deepEqual(seqs(), [], 'the room position stays');
+  let account = (await f.status()).account!;
+  assert.match(account.mail.error ?? '', /^받은 요청 봇 대기: Docker/);
+  assert.match(account.tasks.error ?? '', /^봇 대기: Docker/);
+  assert.match(account.messenger.error ?? '', /^봇 대기: Docker/);
+  assert.deepEqual(asked, [[f.bot.id, false], [f.bot.id, true]], 'asked once per poll for tasks and messenger together, and once for mail (which also needs the computer image)');
+
+  // Docker is back, but the bot refuses the submits (queue full): the claims are dropped, the cursors stay.
+  reason = null;
+  f.failSubmits('대기열이 가득 찼습니다.');
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(claims(), 0, 'a refused submit leaves no claim behind');
+  assert.deepEqual(row(), baseline);
+  assert.deepEqual(seqs(), [], 'the room position is not moved past a message that was not handed over');
+  account = (await f.status()).account!;
+  assert.match(account.mail.error ?? '', /대기열이 가득/);
+
+  f.failSubmits(undefined);
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 4, 'two mails, one task, one room: each handed over');
+  const texts = f.submissions.map(item => item.text);
+  for (const needle of ['메일 하나', '메일 둘', '대기 업무', '대기 메시지']) assert.equal(texts.filter(text => text.includes(needle)).length, 1, needle);
+  assert.deepEqual(seqs().length, 1);
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 0, 'and never again');
+  assert.equal(f.submissions.length, 4);
+});
+
+test('mail needs the computer image; tasks do not', async t => {
+  const f = await fixture(t, { readiness: async (_sessionId, mail) => mail ? '컴퓨터 이미지가 없습니다.' : null });
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id, deliverMessenger: false });
+  await f.service.poll();
+  f.advance(3 * 60_000);
+  f.mailNotice('5000000000000000041', '컴퓨터 없이 온 메일', f.clock - 30_000);
+  f.dooray.addPost(f.clock - 20_000, '업무는 바로', { to: [member(ME)] });
+  assert.equal(await f.service.poll(), 1);
+  assert.match(f.submissions[0]!.text, /업무는 바로/);
+  assert.match((await f.status()).account!.mail.error ?? '', /^받은 요청 봇 대기: 컴퓨터 이미지/);
 });
 
 test('tasks: baseline first, then only new assigned/CC/mentioned items, deduped across restarts', async t => {
@@ -519,7 +639,7 @@ test('mail can go to its own bot: tasks stay with the routed bot, bot deletion f
   assert.deepEqual(f.submissions.map(item => [item.sessionId, item.text.includes('배정 업무') ? 'task' : item.text.includes('시장 조사 요청') ? 'mail' : '?']), [[f.bot.id, 'task'], [research.id, 'mail']]);
 
   // Deleting the mail bot hands mail back to the routed bot without re-baselining.
-  for (const cleanup of f.context.beforeDeleteSession) cleanup(research.id);
+  for (const cleanup of f.context.beforeDeleteSession) await cleanup(research.id);
   account = (await f.status()).account!;
   assert.deepEqual([account.routeSessionId, account.mailRouteSessionId, account.mail.baselined], [f.bot.id, null, true]);
   f.advance(3 * 60_000);

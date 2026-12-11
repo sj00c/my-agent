@@ -10,6 +10,7 @@ import SetupDialog from './SetupDialog';
 import { SetupNotice } from './SetupNotice';
 import InlineTool, { ToolGroup, hiddenTool } from './InlineTool';
 import ModelPicker from './ModelPicker';
+import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { MyBotIcon } from './Icons';
 import { api, errorMessage, useSession } from './use-session';
 
@@ -919,6 +920,7 @@ export default function App() {
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
         {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
+        {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
           <SetupNotice serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
           <UpdateIndicator />

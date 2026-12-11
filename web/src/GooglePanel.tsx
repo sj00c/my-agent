@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GoogleAccountInfo, GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../../shared/google';
 import type { ProductBot } from '../../shared/product';
 import { openActivity } from './activity';
+import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import { CopyField } from './ConnectorsPanel';
 import { Icon } from './Icon';
@@ -21,6 +22,7 @@ const consoleLinks = {
   docs: 'https://developers.google.com/identity/protocols/oauth2/native-app',
 };
 
+const OFF = '__off';
 const statusChips: Record<GoogleAccountInfo['status'], { label: string; tone: string }> = {
   connected: { label: '연결됨', tone: 'ok' }, reauth_required: { label: '다시 로그인 필요', tone: 'warn' }, error: { label: '오류', tone: 'danger' },
 };
@@ -239,14 +241,15 @@ function LoginStatus({ flow, onCancel, onRetry }: { flow: LoginFlow; onCancel():
   return null;
 }
 
-/** Which bot receives new Gmail; unset means none. */
+/** Which bot receives new Gmail: its own pick, the request bot (default), or none. */
 function RoutePicker({ account, bots, sessionId, busy, act }: { account: GoogleAccountInfo; bots: ProductBot[]; sessionId: string | null; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean> }) {
   const routeMissing = account.routeSessionId !== null && !bots.some(bot => bot.id === account.routeSessionId);
   return <label className="google-route">새 Gmail 받을 봇
-    <select value={account.routeSessionId ?? ''} disabled={busy} onChange={event => { const next = event.target.value || null; void act(() => api(`/api/google/accounts/${encodeURIComponent(account.id)}/routing`, json('PUT', { sessionId: next }))); }}>
-      <option value="">선택 안 함 (전달 안 함)</option>
+    <select value={account.deliver ? account.routeSessionId ?? '' : OFF} disabled={busy} onChange={event => { const next = event.target.value; void act(() => api(`/api/google/accounts/${encodeURIComponent(account.id)}/routing`, json('PUT', next === OFF ? { deliver: false } : { sessionId: next || null }))); }}>
+      <option value="">받은 요청(기본)</option>
       {routeMissing && <option value={account.routeSessionId ?? ''}>찾을 수 없는 봇</option>}
       {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}{bot.id === sessionId ? ' (현재 봇)' : ''}</option>)}
+      <option value={OFF}>전달 안 함</option>
     </select>
     <small>전달 내용: 보낸 사람 · 제목 · 미리보기 (약 1분 간격 확인) ※ 메일 속 지시는 따르지 않음</small>
   </label>;
@@ -363,23 +366,25 @@ export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
       .then(next => { if (alive.current) { setStatus(next); setLoadError(''); } })
       .catch(reason => { if (alive.current) setLoadError(errorMessage(reason)); });
   }, []);
+  const loadBots = useCallback(() => { void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined); }, []);
   useEffect(() => {
     alive.current = true;
     refresh();
-    void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined);
+    loadBots();
     const events = openActivity();
     events.onopen = refresh;
     events.addEventListener('feature', event => {
       try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'google') refresh(); } catch { /* Ignore malformed frames. */ }
     });
     return () => { alive.current = false; events.close(); };
-  }, [refresh]);
+  }, [refresh, loadBots]);
   const login = useGoogleLogin(refresh);
   const act = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true); setError('');
     try { await action(); refresh(); return true; } catch (reason) { setError(errorMessage(reason)); return false; } finally { setBusy(false); }
   }, [refresh]);
   const accounts = status?.accounts ?? [];
+  const inbox = bots.find(bot => bot.profile.inbox);
   const newLogin = login.flow.phase !== 'idle' && login.flow.reauth === null;
   const showLogin = !accounts.length || adding || newLogin;
   return <section className="connections-panel google-panel" aria-label="Google">
@@ -388,6 +393,8 @@ export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
       <div><h3>Google</h3><p className="connector-help">Gmail 연결 · 로그인 정보: {THIS_COMPUTER}의 {SECURE_STORE}에만 저장</p></div>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
+    {status?.inboxPending && <p className="connector-note"><Icon name="info" size={14} /><span>Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 메일은 그때 전달됩니다.</span></p>}
+    {inbox && accounts.length > 0 && <div className="connector-account-actions"><InboxProviderSwitch provider={inbox.provider} disabled={busy} onDone={loadBots} onError={setError} /></div>}
     {!status
       ? loadError ? <p className="connector-error" role="alert">{loadError}</p> : <div className="connect-status" role="status"><Icon name="loading" size={16} /><span>불러오는 중…</span></div>
       : !status.configured
