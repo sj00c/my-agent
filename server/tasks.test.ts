@@ -440,6 +440,64 @@ test('shared requests: a second bot takes part through its turn or files; a bot 
   assert.equal(registry.taskByKey(second.id, 'turn:1')!.owner, second.id);
 });
 
+test('two bots on one mail: one folder and row, the attachment filed once, each bot its own sandbox copy, one 요청.md', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const dated = new Date('2026-11-05T01:00:00Z');
+  const first = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:42', title: 'AI Co-Scientist 검토', dated });
+  registry.bindTurn('turn-a', first.id, bot.id);
+  const a = await registry.fileReceived(bot.id, { turnId: 'turn-a', task: first, name: '서식.hwp', bytes: HWP, source: '두레이 메일', tool: 'dooray_mail_read' });
+  const task = registry.ensureTask(second.id, { kind: 'mail', key: 'mail:42', title: 'AI Co-Scientist 검토', dated });
+  assert.equal(task.id, first.id);
+  registry.bindTurn('turn-b', task.id, second.id);
+  const b = await registry.fileReceived(second.id, { turnId: 'turn-b', task, name: '서식.hwp', bytes: HWP, source: '두레이 메일', tool: 'dooray_mail_read' });
+  assert.equal(b.owner, second.id);
+  assert.equal(b.path, null, 'no second copy in the request folder');
+  assert.ok(b.workspacePath);
+  assert.equal((await readFile(path.join(store.workspace(second.id), b.workspacePath!))).equals(HWP), true, 'the second bot reads its own copy');
+  assert.equal(a.path, path.join(task.folder, '받은 파일', '서식.hwp'));
+  assert.deepEqual(await readdir(path.join(cabinet, task.folder, '받은 파일')), ['서식.hwp']);
+  assert.deepEqual(await readdir(path.join(cabinet, '2026-11')), ['11-05 AI Co-Scientist 검토'], 'no (2) folder');
+  assert.equal((await registry.fileReceived(second.id, { turnId: 'turn-b', task, name: '서식.hwp', bytes: HWP, source: '두레이 메일', tool: 'dooray_mail_read' })).id, b.id, 'reading again is the same row');
+  await registry.saveDeliverable(second.id, { task, turnId: 'turn-b', name: '검토의견.txt', bytes: Buffer.from('의견'), tool: 'deliver', source: '봇 작성' });
+  await registry.writeRequestNote(registry.task(task.id)!);
+  const note = await readFile(path.join(cabinet, task.folder, '요청.md'), 'utf8');
+  assert.match(note, /- 봇: 두레이 봇, 둘째 봇/);
+  assert.match(note, /- 서식\.hwp \(두레이 봇\)/);
+  assert.match(note, /- 검토의견\.txt \(둘째 봇\)/);
+  assert.equal(note.match(/서식\.hwp/g)!.length, 1, 'the attachment is listed once');
+});
+
+test('the same zip on one mail for a second bot: entries go only to its sandbox', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const zip = Buffer.from(zipSync({ 'docs/a.txt': Buffer.from('a') }));
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:44', title: '묶음', dated: new Date('2026-11-05T01:00:00Z') });
+  await registry.fileReceived(bot.id, { task, name: '묶음.zip', bytes: zip, source: 's', tool: 't' });
+  const before = (await readdir(path.join(cabinet, task.folder, '받은 파일'))).sort();
+  const other = await registry.fileReceived(second.id, { task, name: '묶음.zip', bytes: zip, source: 's', tool: 't' });
+  assert.equal(other.archive?.files, 1);
+  assert.deepEqual((await readdir(path.join(cabinet, task.folder, '받은 파일'))).sort(), before, 'nothing new in the request folder');
+  const entry = registry.detail(task.id)!.files.find(file => file.owner === second.id && file.name === 'a.txt')!;
+  assert.equal(entry.path, null);
+  assert.equal((await readFile(path.join(store.workspace(second.id), entry.workspacePath!), 'utf8')), 'a');
+});
+
+test('a mail whose folder belongs to a deleted bot reuses that folder', async t => {
+  const { store, registry } = await fixture(t);
+  const gone = store.create('claude', undefined, '지운 봇').session;
+  const task = registry.ensureTask(gone.id, { kind: 'mail', key: 'mail:43', title: '평가자료', dated: new Date('2026-11-05T01:00:00Z') });
+  await registry.fileReceived(gone.id, { task, name: 'a.txt', bytes: Buffer.from('a'), source: 's', tool: 't' });
+  store.deleteIdle(gone.id);
+  const next = store.create('claude', undefined, '받은 요청').session;
+  const again = registry.ensureTask(next.id, { kind: 'mail', key: 'mail:43', title: '평가자료' });
+  assert.equal(again.id, task.id);
+  assert.equal(again.folder, task.folder);
+  const file = await registry.fileReceived(next.id, { task: again, name: 'a.txt', bytes: Buffer.from('a'), source: 's', tool: 't' });
+  assert.equal(file.path, null);
+  assert.equal(registry.ownedTask(next.id, again.id)!.id, again.id);
+});
+
 test('with several rows on one shared key (old data) the oldest row is used', async t => {
   const { store, bot, registry } = await fixture(t);
   const second = store.create('claude', undefined, '둘째 봇').session;
