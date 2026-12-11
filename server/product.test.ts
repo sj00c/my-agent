@@ -59,6 +59,19 @@ test('product migration preserves original conversations and remains additive on
   assert.deepEqual(store.events(a.id)[0], original);
 });
 
+test('a quiet run adds nothing to the unread count, an audible reply does', async t => {
+  const { store, a, request } = await fixture(t);
+  const unread = async () => ((await (await request('/api/product/bots')).json()).bots as { id: string; profile: { unreadCount: number } }[]).find(bot => bot.id === a.id)?.profile.unreadCount;
+  assert.equal(await unread(), 0);
+  store.append(a.id, 'quiet', { type: 'text', messageId: 'q', mode: 'delta', text: 'NO_REPORT' });
+  store.append(a.id, 'quiet', { type: 'status', status: 'completed', quiet: true });
+  assert.equal(await unread(), 0);
+  store.append(a.id, 'report', { type: 'text', messageId: 'm', mode: 'delta', text: 'One reply arrived.' });
+  assert.equal(await unread(), 1);
+  await request(`/api/product/bots/${a.id}/read`, 'POST', {});
+  assert.equal(await unread(), 0);
+});
+
 test('roster preview names a routine run, marks automatic turns and skips quiet runs', async t => {
   const { store, a, request } = await fixture(t);
   const preview = async () => ((await (await request('/api/product/bots')).json()).bots as { id: string; preview?: { text: string; role: string } }[]).find(bot => bot.id === a.id)?.preview;

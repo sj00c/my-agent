@@ -117,7 +117,7 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
     requireSession(context, id);
     db.prepare('INSERT OR IGNORE INTO product_profiles(session_id) VALUES (?)').run(id);
     const row = db.prepare('SELECT * FROM product_profiles WHERE session_id=?').get(id)!;
-    const unread = db.prepare("SELECT COUNT(DISTINCT turn_id) AS count FROM events WHERE session_id=? AND id>? AND json_extract(payload,'$.type')='text'").get(id, Number(row.last_read_event))!;
+    const unread = db.prepare("SELECT COUNT(DISTINCT turn_id) AS count FROM events WHERE session_id=? AND id>? AND json_extract(payload,'$.type')='text' AND NOT EXISTS (SELECT 1 FROM events quiet WHERE quiet.turn_id=events.turn_id AND json_extract(quiet.payload,'$.quiet')=1)").get(id, Number(row.last_read_event))!;
     const notification = db.prepare('SELECT enabled FROM preferences_notifications WHERE session_id=?').get(id);
     return { sessionId: id, label: String(row.label), avatar: String(row.avatar), color: String(row.color),
       avatarShape: isAvatarShape(row.avatar_shape) ? row.avatar_shape : '', avatarColor: isAvatarColor(row.avatar_color) ? row.avatar_color : '', sectionId: row.section_id as string | null,
