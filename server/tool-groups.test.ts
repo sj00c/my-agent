@@ -41,7 +41,7 @@ async function fixture(t: TestContext) {
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; },
-    async review(input) { reviews.push(input.tool); return { approved: true, input: input.input }; },
+    async review(input) { reviews.push(input.tool); return { status: 'allowed', input: input.input }; },
   };
   const bot = store.create('claude', undefined, 'Scoped bot').session;
   // Services close before the store they use.

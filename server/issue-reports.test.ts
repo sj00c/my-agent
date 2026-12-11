@@ -48,7 +48,7 @@ async function fixture(t: TestContext, options: { github?: GithubOptions; root?:
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed: topic => { changes.push(topic); }, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { return { turnId: 'turn', queued: false }; }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { return { turnId: 'turn', queued: false }; }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const service = installIssueReports(context, { root: options.root === undefined ? data : options.root, home: '/Users/tester', ...(options.github ? { github: options.github } : {}) });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));

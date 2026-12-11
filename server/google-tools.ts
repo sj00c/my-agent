@@ -197,6 +197,7 @@ interface ToolSpec {
   draft?: ToolDraft;
   sends?: string[];
   sendsMail?: true;
+  mailTurnAutonomous?: true;
   run(input: Record<string, unknown>, account: GoogleAccountRef, tool: ToolContext): Promise<ToolResult>;
 }
 
@@ -227,6 +228,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     ...(spec.draft ? { draft: spec.draft } : {}),
     ...(spec.sends ? { sends: spec.sends } : {}),
     ...(spec.sendsMail ? { sendsMail: spec.sendsMail } : {}),
+    ...(spec.mailTurnAutonomous ? { mailTurnAutonomous: spec.mailTurnAutonomous } : {}),
     get description() {
       const emails = host.accounts().map(item => item.email);
       return emails.length ? `${spec.description} Connected account${emails.length > 1 ? 's (pass "account")' : ''}: ${emails.join(', ')}.` : spec.description;
@@ -464,7 +466,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
       },
     }),
     define({
-      name: 'gmail_draft', risk: 'write', draft: mailDraft, sends: ['attachments'],
+      name: 'gmail_draft', risk: 'write', draft: mailDraft, sends: ['attachments'], mailTurnAutonomous: true,
       description: 'Save a plain-text email as a Gmail draft (it is NOT sent; the user can review and send it in Gmail). Optional replyToMessageId threads it; attachments are workspace files or deliverable:<id> references.',
       required: ['subject', 'body'],
       properties: composeProperties,

@@ -27,7 +27,7 @@ async function fixture(t: TestContext, options: { appCheckout?: string } = {}) {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('unused'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const service = installAgentHistory(context, { roots: { claude, 'claude-desktop': desktop, codex, gjc, omp }, ...options });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));

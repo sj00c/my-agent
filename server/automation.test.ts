@@ -31,7 +31,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
     async approve(request) { approvals.push(request.turnId); return true; },
-    async review() { return { approved: false, input: {} }; },
+    async review() { return { status: 'denied', input: {} }; },
   };
   const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
   app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });

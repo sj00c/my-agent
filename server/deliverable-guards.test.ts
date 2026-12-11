@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return true; },
-    async review(request) { reviewed.push(request.input); return { approved: true, input: request.input }; },
+    async review(request) { reviewed.push(request.input); return { status: 'allowed', input: request.input }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic guard test').session;
   const bridge = createToolBridge(context);

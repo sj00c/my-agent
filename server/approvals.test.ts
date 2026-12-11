@@ -8,19 +8,20 @@ import express, { type ErrorRequestHandler } from 'express';
 import { Store } from './store.js';
 import { draftEntries, installApprovals, maskToolText, normalizeReviewInstructions, safeToolValue, type ActionReviewInput, type ActionReviewer, type DraftState, type RuleProposal } from './approvals.js';
 import { createToolBridge } from './tool-bridge.js';
-import type { ApprovalInput, FeatureContext } from './feature-context.js';
+import type { ApprovalInput, FeatureContext, LocalTool, SubmitOptions } from './feature-context.js';
 import type { SessionEvent } from '../shared/types.js';
 
 async function fixture(review?: ActionReviewer) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-approval-test-'));
   const store = new Store(root), app = express(); app.use(express.json());
   const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
+  const turns: Record<string, SubmitOptions> = {};
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(),
     deletingSessions: new Set(), isReady() { return true; },
     publish(sessionId, turnId, payload) { const event = store.append(sessionId,turnId,payload); for (const listener of listeners) listener(sessionId,event); return event; },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    changed() {}, submission() { return undefined; }, isBusy() { return false; },
+    changed() {}, submission: turnId => turns[turnId], isBusy() { return false; },
     async submit() { throw new Error('Submission is outside approval tests.'); },
     async approve(input) { return approvals.approve(input); },
     async review(input) { return approvals.review(input); },
@@ -43,7 +44,7 @@ async function fixture(review?: ActionReviewer) {
   const input = (value: Record<string, unknown> = { command: 'printf hello' }): ApprovalInput => ({ sessionId, turnId: 'test-turn', tool: 'test-command', risk: 'write', input: value });
   const snapshot = async () => await (await fetch(`${base}/api/approvals?sessionId=${sessionId}`)).json() as { requests: { id: string; draft: DraftState | null; proposal: RuleProposal | null }[]; policy: { allowInstructions: string[] } };
   const card = async (id: string) => (await snapshot()).requests.find(item => item.id === id)!;
-  return { store, context, approvals, bridge, sessionId, call, pending, resolve, input, snapshot, card, async close() { await bridge.close(); await approvals.close(); await new Promise<void>(resolve => server.close(() => resolve())); store.db.close(); await rm(root, { recursive: true, force: true }); } };
+  return { store, context, approvals, bridge, sessionId, turns, call, pending, resolve, input, snapshot, card, async close() { await bridge.close(); await approvals.close(); await new Promise<void>(resolve => server.close(() => resolve())); store.db.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
 test('exact remembered rules, ask-first precedence, one-shot denial, and session isolation', async () => {
@@ -289,12 +290,12 @@ test('repeated draft requests in one turn carry revision numbers and changed fie
     const mail = (body: string, turnId = 'test-turn') => f.approvals.review({ ...f.input({ to: ['a@example.invalid'], subject: 'Plan', body }), turnId, tool: 'mail_send', risk: 'external' });
     const first = mail('First body'); const firstId = f.pending();
     assert.deepEqual((await f.card(firstId)).draft, { fields: [{ key: 'to', label: '받는 사람', kind: 'list', value: ['a@example.invalid'], editable: true }, { key: 'subject', label: '제목', kind: 'text', value: 'Plan', editable: true }, { key: 'body', label: '본문', kind: 'textarea', value: 'First body', editable: true }], revision: 1, previousId: null, changedFields: [] });
-    await f.resolve(firstId, 'deny'); assert.equal((await first).approved, false);
+    await f.resolve(firstId, 'deny'); assert.equal((await first).status, 'denied');
     const second = mail('Second body'); const secondId = f.pending();
     const draft = (await f.card(secondId)).draft;
     assert.equal(draft?.revision, 2); assert.equal(draft?.previousId, firstId); assert.deepEqual(draft?.changedFields, ['body']);
     await f.resolve(secondId, 'allow-once');
-    assert.deepEqual(await second, { approved: true, input: { to: ['a@example.invalid'], subject: 'Plan', body: 'Second body' } });
+    assert.deepEqual(await second, { status: 'allowed', input: { to: ['a@example.invalid'], subject: 'Plan', body: 'Second body' } });
     const other = mail('Second body', 'other-turn'); const otherId = f.pending();
     assert.equal((await f.card(otherId)).draft?.revision, 1);
     await f.resolve(otherId, 'deny'); await other;
@@ -316,12 +317,12 @@ test('rule proposals are suggestions saved only by a separate human action withi
     assert.equal(settled, false);
     assert.equal(f.store.db.prepare('SELECT status FROM approval_requests WHERE id=?').get(id)?.status, 'pending');
     assert.deepEqual((await f.snapshot()).policy.allowInstructions, [proposal.rule]);
-    await f.resolve(id, 'always'); assert.equal((await first).approved, true);
+    await f.resolve(id, 'always'); assert.equal((await first).status, 'allowed');
     const second = mail(['b@example.invalid']); const secondId = f.pending();
     const next = (await f.card(secondId)).proposal!;
     assert.equal(next.replaces, proposal.rule); assert(next.rule.includes('a@example.invalid') && next.rule.includes('b@example.invalid'));
     assert.equal((await save(secondId, { rule: next.rule, replaces: 'Not an existing instruction' })).status, 409);
-    await f.resolve(secondId, 'allow-once'); assert.equal((await second).approved, true);
+    await f.resolve(secondId, 'allow-once'); assert.equal((await second).status, 'allowed');
     assert.deepEqual((await f.snapshot()).policy.allowInstructions, [proposal.rule]);
     assert.equal((await save(secondId, { rule: next.rule, replaces: next.replaces })).status, 200);
     assert.deepEqual((await f.snapshot()).policy.allowInstructions, [next.rule]);
@@ -392,5 +393,86 @@ test('tool images are saved to the workspace and the result names them so the ch
     assert.deepEqual(await readFile(path.join(f.store.workspace(f.sessionId), saved)), png);
     assert.equal((note.text?.match(/mybot-image/g) ?? []).length, 1, 'SVG is not saved as a displayable image');
     assert.equal(result.content.filter(block => block.type === 'image').length, 2, 'the model still receives the original images');
+  } finally { await f.close(); }
+});
+
+test('a received-mail turn drafts and writes without asking; anything outbound, human-only or ask-first still waits for the user', async () => {
+  const f = await fixture();
+  try {
+    f.turns['mail-turn'] = { source: 'mail' }; f.turns['user-turn'] = { source: 'user' };
+    const audits = () => f.store.db.prepare("SELECT action FROM approval_audit WHERE action='mail-autonomy:allowed'").all().length;
+    const review = (extra: Partial<ApprovalInput>, turnId = 'mail-turn') => f.approvals.review({ ...f.input({ to: ['a@example.invalid'], subject: 'S', body: 'B', n: Math.random() }), turnId, mailAutonomous: true, ...extra });
+    const waits = async (promise: Promise<unknown>) => {
+      const id = f.pending(); assert.equal(f.store.db.prepare('SELECT status FROM approval_requests WHERE id=?').get(id)?.status, 'pending');
+      await f.resolve(id, 'deny'); return (await promise as { status: string }).status;
+    };
+    assert.equal((await review({ risk: 'write' })).status, 'allowed'); assert.equal(audits(), 1);
+    // Reads follow the user's read policy: with read approval turned on, a mail turn asks for reads too.
+    const policy = (value: Record<string, unknown>) => f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: false, reviewProvider: 'claude', ...value }, 'PUT');
+    assert.equal((await policy({ allowReads: false })).status, 200);
+    assert.equal(await waits(review({ risk: 'read' })), 'denied', 'allowReads off still asks');
+    assert.equal((await policy({})).status, 200);
+    assert.equal((await review({ risk: 'read' })).status, 'allowed'); assert.equal(audits(), 1, 'reads allowed by the read policy are not mail autonomy');
+    // The bridge marks only opted-in write tools mailAutonomous (never external/host/sendsMail/requireHuman); an unset flag is never trusted.
+    for (const extra of [{ risk: 'external', mailAutonomous: true }, { risk: 'host', mailAutonomous: true }, { risk: 'write', mailAutonomous: false }, { risk: 'write', requireHuman: true }, { risk: 'write', mailAutonomous: undefined }] as Partial<ApprovalInput>[]) {
+      assert.equal(await waits(review(extra)), 'denied', JSON.stringify(extra));
+    }
+    assert.equal(await waits(review({ risk: 'write' }, 'user-turn')), 'denied', 'a user turn still asks for writes');
+    assert.equal(audits(), 1);
+    // A deny rule wins; an exact ask rule and ask-first policies keep the human in the loop.
+    const exact = f.input({ to: ['x@example.invalid'] });
+    const denied = f.approvals.review({ ...exact, turnId: 'user-turn', mailAutonomous: true });
+    await f.call('/api/approvals/rules', { sessionId: f.sessionId, requestId: f.pending(), decision: 'deny' }); await f.resolve(f.pending(), 'deny'); await denied;
+    assert.equal((await f.approvals.review({ ...exact, turnId: 'mail-turn', mailAutonomous: true })).status, 'denied', 'the deny rule wins');
+    assert.equal(audits(), 1);
+    assert.equal((await policy({ askFirst: true })).status, 200);
+    assert.equal(await waits(review({ risk: 'write' })), 'denied', 'ask-first');
+    assert.equal((await policy({ askFirstInstructions: ['Ask before saving any draft'] })).status, 200);
+    assert.equal(await waits(review({ risk: 'read' })), 'denied', 'ask-first instructions');
+    assert.equal(audits(), 1);
+  } finally { await f.close(); }
+});
+
+test('through the bridge a mail turn saves attachment drafts without a card, still refuses unregistered Korean documents, and reports how a review ended', async () => {
+  const f = await fixture();
+  try {
+    f.turns['mail-turn'] = { source: 'mail' };
+    const ran: string[] = [];
+    for (const name of ['dooray_mail_draft', 'gmail_draft']) f.context.tools.set(name, { name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'write', sends: ['attachments'], mailTurnAutonomous: true, async execute() { ran.push(name); return { content: [{ type: 'text', text: 'saved' }] }; } } as LocalTool);
+    const run = f.bridge.openRun(f.sessionId, 'mail-turn', new AbortController().signal);
+    let id = 0;
+    const call = async (tool: string, input: Record<string, unknown>) => await run.handle({ type: 'bridge-request', capability: run.capability, id: `r${++id}`, method: 'call', tool, input }) as { isError?: boolean; content: { text: string }[] };
+    const workspace = f.store.workspace(f.sessionId);
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(path.join(workspace, 'out'), { recursive: true }); await writeFile(path.join(workspace, 'out', 'note.txt'), 'plain note');
+    for (const tool of ['dooray_mail_draft', 'gmail_draft']) assert.equal((await call(tool, { to: ['a@example.invalid'], subject: 'S', body: 'B', attachments: ['out/note.txt'] })).isError, undefined, tool);
+    assert.deepEqual(ran, ['dooray_mail_draft', 'gmail_draft']);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_audit WHERE action='mail-autonomy:allowed'").get()?.n, 2);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_requests WHERE status='pending'").get()?.n, 0);
+    // A write tool that did not opt in (a connectors_add / send_to_bot / remember stand-in) still shows a card in a mail turn.
+    f.context.tools.set('probe_connect', { name: 'probe_connect', description: 'x', inputSchema: { type: 'object', properties: {} }, risk: 'write', async execute() { ran.push('probe_connect'); return { content: [{ type: 'text', text: 'added' }] }; } } as LocalTool);
+    const connecting = call('probe_connect', {});
+    for (let i = 0; i < 200 && !f.store.db.prepare("SELECT 1 FROM approval_requests WHERE status='pending'").get(); i++) await setImmediate();
+    await f.resolve(f.pending(), 'deny');
+    assert.equal((await connecting).isError, true); assert.equal(ran.length, 2, 'not run without the user');
+    f.store.db.prepare("DELETE FROM approval_requests WHERE tool='probe_connect'").run();
+    // The provenance check is unchanged: a Korean document that is neither received nor a registered deliverable is refused before any approval.
+    await writeFile(path.join(workspace, 'out', 'made-up.hwp'), 'not a registered file');
+    const refused = await call('dooray_mail_draft', { to: ['a@example.invalid'], subject: 'S', body: 'B', attachments: ['out/made-up.hwp'] });
+    assert.equal(refused.isError, true); assert.equal(ran.length, 2);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_requests").get()?.n, 2);
+    // Expiry is not a denial: the model is told the user did not decline.
+    f.context.tools.set('probe_outward', { name: 'probe_outward', description: 'x', inputSchema: { type: 'object', properties: {} }, risk: 'external', async execute() { return { content: [{ type: 'text', text: 'sent' }] }; } } as LocalTool);
+    const waitFor = async () => { for (let i = 0; i < 200; i++) { const row = f.store.db.prepare("SELECT id FROM approval_requests WHERE session_id=? AND status='pending'").get(f.sessionId); if (row) return String(row.id); await setImmediate(); } throw new Error('No pending approval.'); };
+    const waiting = call('probe_outward', {});
+    f.store.db.prepare('UPDATE approval_requests SET expires_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), await waitFor());
+    assert.equal((await f.resolve(f.pending(), 'allow-once')).status, 409);
+    assert.match((await waiting).content[0]!.text, /expired after 10 minutes without an answer; the user did not deny it/);
+    const denied = call('probe_outward', {}); await waitFor(); await f.resolve(f.pending(), 'deny');
+    assert.match((await denied).content[0]!.text, /Permission denied by the user/);
+    const abort = new AbortController(); const second = f.bridge.openRun(f.sessionId, 'mail-turn', abort.signal);
+    const cancelled = second.handle({ type: 'bridge-request', capability: second.capability, id: 'c1', method: 'call', tool: 'probe_outward', input: {} }) as Promise<{ content: { text: string }[] }>;
+    await waitFor(); abort.abort();
+    assert.match((await cancelled).content[0]!.text, /cancelled before an answer/);
   } finally { await f.close(); }
 });

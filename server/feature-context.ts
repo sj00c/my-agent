@@ -28,6 +28,11 @@ export interface LocalTool {
   sends?: string[];
   /** Sends mail to people (not a draft). Not part of a turn started by a received message, whose reply ends as a draft (mail-turn.ts). */
   sendsMail?: true;
+  /**
+   * Allowed without a per-call approval in a turn started by a received mail (draft, workspace file, deliverable).
+   * An explicit opt-in: every other write tool keeps asking there, because mail content is untrusted input.
+   */
+  mailTurnAutonomous?: true;
   /** Reads the workspace files its input names. In a turn started by a received message a call counts as opening those received files (mail-turn.ts). */
   opensFiles?: true;
   /** Writes the result file of a request. In a turn started by a received message it waits until every received file was opened (mail-turn.ts). */
@@ -56,8 +61,9 @@ export interface DraftField {
   kind: 'text' | 'textarea' | 'list';
 }
 export interface ToolDraft { fields: DraftField[] }
+/** How a review ended: 'expired' (10 minutes unanswered) and 'cancelled' (the call was aborted) are not a denial by the user. */
 export interface ReviewResult {
-  approved: boolean;
+  status: 'allowed' | 'denied' | 'expired' | 'cancelled';
   /** The exact input the human approved (possibly edited). Execute ONLY this value. */
   input: Record<string, unknown>;
 }
@@ -90,6 +96,8 @@ export interface ApprovalInput {
   draft?: ToolDraft;
   /** See PreparedCall.requireHuman. */
   requireHuman?: boolean;
+  /** The call may run without asking in a received-mail turn: a write tool that opted in (LocalTool.mailTurnAutonomous), never external/host/sendsMail/requireHuman. */
+  mailAutonomous?: boolean;
 }
 export interface FeatureContext {
   app: Express;
