@@ -596,7 +596,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     requireSession(host.context, tool.sessionId);
     const registry = taskRegistry(host.context.store);
     const task = registry.ensureTask(tool.sessionId, { kind: 'mail', key: `mail:${mailId}`, title: mail.subject, dated: new Date(mail.mail?.sentAt ?? mail.createdAt ?? Date.now()) });
-    registry.bindTurn(tool.turnId, task.id);
+    registry.bindTurn(tool.turnId, task.id, tool.sessionId);
     return { registry, task };
   }
 

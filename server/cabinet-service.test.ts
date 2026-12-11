@@ -53,7 +53,7 @@ test('prepare clears partial writes and flags files changed on disk; the migrati
   await writeFile(path.join(store.workspace(bot.id), 'forms', 'a.txt'), 'old');
   await fileLegacy(store);
   const registry = taskRegistry(store);
-  const task = registry.ensureTask(bot.id, { kind: 'chat', key: 'chat:x', title: '보고서' });
+  const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:x', title: '보고서' });
   const saved = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
   await writeFile(registry.absolute(saved.path!), 'edited by hand');
   await writeFile(path.join(store.cabinetRoot, task.folder, '결과물', '.x.txt.partial'), 'torn');
@@ -173,7 +173,7 @@ test('requests_search finds earlier requests of every bot by title, mail key or 
   const first = registry.ensureTask(mailBot.id, { kind: 'mail', key: 'mail:111', title: '[과총] 정책 제안서 제출 요청' });
   await registry.saveDeliverable(mailBot.id, { task: first, name: '정책제안서_KIST.hwpx', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
   registry.updateTask(first.id, { status: 'delivered', replyDraft: 'https://dooray/draft/1' });
-  registry.ensureTask(other.id, { kind: 'chat', key: 'chat:y', title: '주간 보고' });
+  registry.ensureTask(other.id, { kind: 'message', key: 'turn:y', title: '주간 보고' });
   const search = async (input: Record<string, unknown>) => JSON.parse(((await context.tools.get('requests_search')!.execute(input, { sessionId: other.id, turnId: 't', signal: new AbortController().signal })).content[0] as { text: string }).text);
 
   const found = await search({ query: '과총 제안서' });
@@ -188,10 +188,18 @@ test('requests_search finds earlier requests of every bot by title, mail key or 
 
   // A request with a folder of examples lists names only, capped; the request this turn works on is marked.
   const current = registry.ensureTask(other.id, { kind: 'mail', key: 'mail:222', title: 'RFP 초안 요청' });
-  registry.bindTurn('t', current.id);
+  registry.bindTurn('t', current.id, other.id);
   for (let index = 0; index < 25; index++) await registry.fileReceived(other.id, { task: current, name: `예시 ${index}.hwp`, bytes: Buffer.from(`e${index}`), source: 'test', tool: 'test', workspacePath: `in/RFP 초안 요청/예시/예시 ${index}.hwp`, cabinet: false });
   const own = (await search({ query: 'mail:222' })).requests[0];
   assert.deepEqual([own.thisRequest, own.received.length, own.received[0], own.moreFiles, own.deliverables], [true, 20, '예시 0.hwp', 5, []]);
   assert.doesNotMatch(JSON.stringify(own), /workspacePath|in\/RFP/, 'no workspace paths of another bot');
   assert.equal((await search({ query: '예시 24.hwp' })).requests.length, 1, 'a name past the cap still matches');
+
+  // A shared request names every bot that filed in it, and a chat day folder is where results land, not this turn's request.
+  await registry.saveDeliverable(other.id, { task: first, name: '추가.txt', bytes: Buffer.from('x'), tool: 'deliver', source: 'deliver' });
+  assert.equal((await search({ query: 'mail:111' })).requests[0].bot, '메일 비서, 두레이');
+  assert.equal((await search({ query: '두레이 mail:111' })).requests.length, 1, 'a participating bot name matches');
+  await registry.saveDeliverable(other.id, { turnId: 't9', name: '채팅.txt', bytes: Buffer.from('c'), tool: 'deliver', source: 'deliver' });
+  const chatTurn = JSON.parse(((await context.tools.get('requests_search')!.execute({ query: '채팅.txt' }, { sessionId: other.id, turnId: 't9', signal: new AbortController().signal })).content[0] as { text: string }).text);
+  assert.deepEqual([chatTurn.requests.length, chatTurn.requests[0].thisRequest], [1, undefined]);
 });

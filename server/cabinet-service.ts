@@ -64,7 +64,7 @@ export function installCabinet(context: FeatureContext): CabinetService {
     const turnId = req.body?.turnId;
     if (!task) throw new FeatureError(404, '요청을 찾을 수 없습니다.');
     if (typeof turnId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(turnId)) throw new FeatureError(400, 'turnId가 필요합니다.');
-    registry.bindTurn(turnId, task.id);
+    registry.bindTurn(turnId, task.id, task.owner);
     await registry.refileTurn(task.owner, turnId, task);
     context.changed('cabinet');
     res.json({ task: registry.task(task.id) });
@@ -120,21 +120,26 @@ export function installCabinet(context: FeatureContext): CabinetService {
       query: { type: 'string', maxLength: 300 }, status: { enum: STATUSES }, limit: { type: 'integer', minimum: 1, maximum: 30, default: 10 },
     } },
     async execute(input, call) {
-      const current = registry.boundTask(call.sessionId, call.turnId)?.id;
+      const bound = registry.boundTask(call.sessionId, call.turnId);
+      // A chat day folder is where results land, not the request this turn works on.
+      const current = bound?.kind === 'chat' ? undefined : bound?.id;
       const terms = (typeof input.query === 'string' ? input.query : '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
       const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) ? Math.min(30, Math.max(1, input.limit)) : 10;
       const found = [];
       for (const task of registry.listTasks(5000)) {
         if (input.status !== undefined && task.status !== input.status) continue;
         const files = registry.detail(task.id)?.files ?? [];
-        const haystack = [task.title, task.summary ?? '', task.ownerTitle ?? '', task.folder, task.key, ...files.map(file => file.name)].join('\n').toLowerCase();
+        // A shared request (chat day, mail) is every bot's: name the bots whose files it holds.
+        const owners = ['chat', 'mail', 'gmail'].includes(task.kind) ? [...new Set(files.map(file => file.owner))] : [];
+        const bot = owners.length ? owners.map(id => id === task.owner ? task.ownerTitle : store.get(id)?.title).filter(Boolean).join(', ') : task.ownerTitle;
+        const haystack = [task.title, task.summary ?? '', bot ?? '', task.folder, task.key, ...files.map(file => file.name)].join('\n').toLowerCase();
         if (!terms.every(term => haystack.includes(term))) continue;
         // File names only: a workspace path means nothing outside the bot that owns it, and a request with a folder of
         // examples would otherwise fill the result with paths.
         const names = (role: CabinetRole) => files.filter(file => file.role === role).map(file => file.name);
         const received = names('received'), deliverables = names('deliverable'), more = Math.max(0, received.length - FILE_NAMES) + Math.max(0, deliverables.length - FILE_NAMES);
         found.push({
-          id: task.id, ...(task.id === current ? { thisRequest: true } : {}), kind: task.kind, key: task.key, title: task.title, bot: task.ownerTitle, status: task.status, deadline: task.deadline, summary: task.summary,
+          id: task.id, ...(task.id === current ? { thisRequest: true } : {}), kind: task.kind, key: task.key, title: task.title, bot, status: task.status, deadline: task.deadline, summary: task.summary,
           replyDraft: task.replyDraft, dated: task.dated, updatedAt: task.updatedAt, folder: registry.absolute(task.folder),
           received: received.slice(0, FILE_NAMES), deliverables: deliverables.slice(-FILE_NAMES), ...(more ? { moreFiles: more } : {}),
         });
