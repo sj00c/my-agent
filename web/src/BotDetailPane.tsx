@@ -70,7 +70,7 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
       {!sessionId ? <div className="gk-empty"><Icon name="robot" size={24} /><p>{t('봇을 선택하면 정보가 표시됩니다.', 'Select a bot to see its details.')}</p></div> : <>
         {tab === 'overview' && <Overview sessionId={sessionId} name={name} bot={bot} state={state} onTab={onTab} onRoutine={openRoutine} t={t} />}
         {tab === 'computer' && <ComputerPanel sessionId={sessionId} />}
-        {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} t={t} />}
+        {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} botName={name} t={t} />}
         {tab === 'skills' && <SkillsPanel sessionId={sessionId} t={t} />}
         {(tab === 'settings' || tab === 'memory' || tab === 'references') && <BotDetailsPanel key={sessionId} sessionId={sessionId} view={tab} onChange={onChange} />}
         {tab === 'files' && <ArtifactBrowser sessionId={sessionId} onOpen={onArtifact} />}
