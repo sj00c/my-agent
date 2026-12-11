@@ -19,6 +19,7 @@ import { sha256 } from './cabinet.js';
 import { MAIL_BOT_TITLE } from './product.js';
 import type { SecretStorage } from './secrets.js';
 import type { GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../shared/google.js';
+import type { EventPayload, SessionEvent } from '../shared/types.js';
 
 const CLIENT_ID = '1234567890-abcdefghijklmnop.apps.googleusercontent.com';
 const CLIENT_SECRET = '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e';
@@ -185,10 +186,14 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   /** Set: submits fail like a full queue or a busy bot (429/409). */
   let submitFailure: string | undefined;
   let clock = Date.now();
+  // The dispatcher's and the approvals' tables, which the results read (the app creates them before this feature).
+  store.db.exec(`CREATE TABLE task_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT);
+    CREATE TABLE approval_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL);`);
+  const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: () => undefined,
-    onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
+    onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
     async approve() { return false; }, async review(input) { return decision(input.input); },
   };
@@ -261,6 +266,11 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
       await new Promise(resolve => setImmediate(resolve));
     },
     advance(ms: number) { clock += ms; },
+    /** A turn of the bot as the dispatcher records it. */
+    turn(turnId: string, state: string) { store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', '{}', ?, ?)").run(turnId, bot.id, state, new Date(clock).toISOString()); },
+    approval(turnId: string, state: string) { store.db.prepare('INSERT INTO approval_requests (id, session_id, turn_id, tool, status) VALUES (?, ?, ?, ?, ?)').run(`approval-${turnId}-${state}`, bot.id, turnId, 'gmail_send', state); },
+    /** What the server's event stream tells its features when a turn's event is published. */
+    emit(turnId: string, payload: EventPayload) { for (const observer of observers) observer(bot.id, { ...payload, id: 1, turnId, at: new Date(clock).toISOString() } as SessionEvent); },
     review(next: typeof decision) { decision = next; },
     failSubmits(message: string | undefined) { submitFailure = message; },
   };
@@ -467,6 +477,59 @@ test('new-mail routing baselines the inbox and hands each new message to the bot
   f.google.addMessage('After bot deletion');
   assert.equal(await f.service.poll(accountId), 0, 'no request bot exists in this fixture');
   assert.equal(f.submissions.length, 2);
+});
+
+test('results: the last day\'s Gmail turns by how they ended, with a refresh when one ends', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  for (const subject of ['Done', 'Failed', 'Cancelled', 'Running', 'Expired']) f.google.addMessage(subject);
+  assert.equal(await f.service.poll(accountId), 5);
+  f.turn('turn-1', 'completed'); f.turn('turn-2', 'failed'); f.turn('turn-3', 'cancelled'); f.turn('turn-4', 'queued'); f.turn('turn-5', 'completed'); f.approval('turn-5', 'expired');
+  assert.deepEqual((await f.status()).results, { running: 1, completed: 2, failed: 1, cancelled: 1, expired: 1, retryable: 2 });
+  f.store.db.prepare('UPDATE google_routed SET routed_at = ? WHERE message_id = ?').run(new Date(Date.now() - 25 * 3_600_000).toISOString(), 'm3');
+  assert.equal((await f.status()).results.failed, 1);
+  assert.equal((await f.status()).results.cancelled, 0, 'older than a day is not counted');
+  f.changes.length = 0;
+  f.emit('turn-2', { type: 'status', status: 'running' });
+  f.emit('turn-9', { type: 'status', status: 'failed' });
+  assert.deepEqual(f.changes, []);
+  f.emit('turn-2', { type: 'status', status: 'failed' });
+  f.emit('turn-5', { type: 'approval', approvalId: 'a', status: 'expired', tool: 'gmail_send', risk: 'external' });
+  assert.deepEqual(f.changes, ['google', 'google']);
+});
+
+test('a Gmail message whose turn failed is handed over again with its record kept; a refusal leaves it failed', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { readiness: async () => reason });
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  f.google.addMessage('Please redo');
+  f.google.addMessage('Finished');
+  assert.equal(await f.service.poll(accountId), 2);
+  f.turn('turn-1', 'failed'); f.turn('turn-2', 'completed');
+  const turnOf = (message: string) => (f.store.db.prepare('SELECT turn_id FROM google_routed WHERE message_id = ?').get(message) as { turn_id: string }).turn_id;
+
+  reason = 'Docker 이미지 없음';
+  assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 0, held: `봇 대기: ${reason}` });
+  reason = null;
+  f.failSubmits('대기열이 가득 찼습니다.');
+  const refused = JSON.parse((await f.request('/api/google/reprocess', 'POST')).text) as { requeued: number; held: string };
+  assert.equal(refused.requeued, 0); assert.match(refused.held, /가득/);
+  assert.equal(turnOf('m1'), 'turn-1', 'the failed record is still there, still retryable');
+  f.failSubmits(undefined);
+
+  f.changes.length = 0;
+  assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 1, held: null });
+  assert.deepEqual(f.submissions.map(item => item.text.match(/^Subject: (.*)$/m)?.[1]), ['Please redo', 'Finished', 'Please redo']);
+  assert.equal(turnOf('m1'), 'turn-3');
+  assert.equal(turnOf('m2'), 'turn-2', 'finished work is not repeated');
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM google_routed').get()?.n, 2);
+  assert.ok(f.changes.includes('google'));
+  assert.equal((await f.status()).results.retryable, 0, 'the new turn has not failed');
+  assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 0, held: null });
 });
 
 const PRODUCT_TABLE = 'CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)';

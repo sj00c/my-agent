@@ -1,3 +1,5 @@
+import type { MailResults } from './mail-results.js';
+
 /** Dooray (NHN) work account. Metadata only: the personal API token never appears here. */
 export const DOORAY_DEFAULT_BASE_URL = 'https://api.dooray.com';
 
@@ -36,6 +38,15 @@ export interface DoorayAccountInfo {
   deliverMail: boolean;
   /** 'login': mail is on but the request bot cannot be made until Claude or Codex is signed in; mail waits and nothing is lost. */
   inboxPending: 'login' | null;
+  /**
+   * The bot browser's Dooray web sign-in (mail read, draft, send): `ready` once a web call worked or the SSO page it was sent to
+   * has a saved login the mail bot may use; `missing` when that SSO page has none; `unknown` until a mail call has shown the SSO page.
+   */
+  webLogin: 'unknown' | 'ready' | 'missing';
+  /** The SSO page the web app sent the bot browser to, when known: where the saved web login must apply. */
+  webLoginOrigin: string | null;
+  /** How the turns handed to bots in the last 24 hours ended. */
+  results: MailResults;
   pollMinutes: number;
   tasks: DoorayStreamStatus;
   messenger: DoorayStreamStatus;
