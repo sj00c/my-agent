@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
-import type { FeatureContext, SubmitOptions } from './feature-context.js';
+import type { FeatureContext, ReviewResult, SubmitOptions } from './feature-context.js';
 import type { SessionEvent } from '../shared/types.js';
 import type { Routine, RoutineRun } from '../shared/automation.js';
 import { installAutomation, type RoutineNetworkOptions } from './automation.js';
@@ -21,7 +21,9 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
   app.use(express.json());
   const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions; turnId: string }[] = [];
-  const approvals: string[] = [];
+  const approvals: string[] = [], reviewed: Record<string, unknown>[] = [];
+  // What the human answers; `rules` stands in for remembered "always allow" decisions, keyed by the exact reviewed input like the real fingerprint.
+  const review = { answer: 'allowed' as ReviewResult['status'] | 'pending', remember: false, rules: new Set<string>() };
   let eventId = 0;
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -30,8 +32,15 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
-    async approve(request) { approvals.push(request.turnId); return true; },
-    async review() { return { status: 'denied', input: {} }; },
+    async approve() { throw new Error('routines review their runs, not approve'); },
+    async review(request) {
+      approvals.push(request.turnId); reviewed.push(request.input);
+      const key = JSON.stringify({ ...request.input, routineId: undefined });
+      if (review.rules.has(key)) return { status: 'allowed', input: request.input };
+      if (review.answer === 'pending') return new Promise(resolve => request.signal?.addEventListener('abort', () => resolve({ status: 'cancelled', input: request.input })));
+      if (review.answer === 'allowed' && review.remember) review.rules.add(key);
+      return { status: review.answer, input: request.input };
+    },
   };
   const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
   app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
@@ -42,8 +51,8 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     store.close(); await rm(root, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const call = async (method: string, url: string, body?: unknown) => {
-    const response = await fetch(base + url, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const call = async (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(base + url, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };
   const bot = store.create('claude', undefined, 'Synthetic routine bot').session;
@@ -62,7 +71,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     const end = Date.now() + ms;
     while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
   };
-  return { store, call, bot, routine, runs, emit, submissions, approvals, until, automation, context };
+  return { store, call, bot, routine, runs, emit, submissions, approvals, reviewed, review, until, automation, context };
 }
 
 test('offline errors are recognized and shown in plain language with the code kept', () => {
@@ -306,4 +315,81 @@ test('a schedule missed during sleep runs once on wake, not once per missed occu
   assert.equal(f.runs(routine.id).length, 1);
   const next = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(routine.id) as { next_run_at: string }).next_run_at;
   assert.ok(Date.parse(next) > Date.now(), 'the next occurrence is in the future');
+});
+
+const makeOverdue = (f: Awaited<ReturnType<typeof fixture>>, routine: Routine) => {
+  const overdue = { ...routine, nextRunAt: new Date(Date.now() - 1000).toISOString() };
+  f.store.db.prepare('UPDATE automation_routines SET next_run_at=?, data=? WHERE id=?').run(overdue.nextRunAt, JSON.stringify(overdue), routine.id);
+};
+
+test('an always-allow given on a manual run covers the scheduled run, but a webhook run is reviewed on its own', async t => {
+  const f = await fixture(t, { online: async () => true });
+  f.review.remember = true;
+  const routine = await f.routine();
+  await f.call('POST', `/api/routines/${routine.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'manual run');
+  f.emit('turn-1', { type: 'status', status: 'completed' });
+  await f.until(() => f.runs(routine.id)[0]!.status === 'succeeded', 'manual finished');
+  assert.equal(f.reviewed[0]!.trigger, 'internal');
+  makeOverdue(f, routine);
+  await f.until(() => f.submissions.length === 2, 'scheduled run');
+  assert.equal(f.reviewed[1]!.trigger, 'internal', 'manual and schedule review the same input');
+  f.emit('turn-2', { type: 'status', status: 'completed' });
+  await f.until(() => f.runs(routine.id)[1]!.status === 'succeeded', 'schedule finished');
+
+  f.review.answer = 'pending';
+  const issued = await f.call('POST', `/api/routines/${routine.id}/token`, {});
+  const hook = await f.call('POST', `/api/routines/${routine.id}/webhook`, { event: 'ping' }, { Authorization: `Bearer ${issued.body.token}` });
+  assert.equal(hook.status, 202, JSON.stringify(hook.body));
+  await f.until(() => f.reviewed.length === 3, 'webhook reviewed');
+  assert.equal(f.reviewed[2]!.trigger, 'webhook', 'a webhook run keeps its own trigger');
+  assert.equal(f.runs(routine.id)[2]!.status, 'awaiting_approval', 'the remembered allow does not cover it');
+  assert.equal(f.submissions.length, 2);
+});
+
+test('an unanswered review is recorded as expired, a refusal as denied, a stopped one as stopped', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const routine = await f.routine();
+  const outcome = async (answer: ReviewResult['status'], index: number) => {
+    f.review.answer = answer;
+    await f.call('POST', `/api/routines/${routine.id}/run`, {});
+    await f.until(() => f.runs(routine.id)[index]?.status === 'cancelled', answer);
+    return f.runs(routine.id)[index]!.error!;
+  };
+  const expired = await outcome('expired', 0), denied = await outcome('denied', 1), cancelled = await outcome('cancelled', 2);
+  assert.match(expired, /^응답 없음\(만료\)/);
+  assert.match(denied, /거절/);
+  assert.match(cancelled, /멈췄거나 지워져/);
+  assert.equal(new Set([expired, denied, cancelled]).size, 3, 'each outcome reads differently in the history');
+  assert.equal(f.submissions.length, 0);
+});
+
+test('a one-time routine is consumed only once its run starts: a busy routine is skipped, recorded once and retried', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const once = await f.routine({ kind: 'once', at: new Date(Date.now() + 3_600_000).toISOString(), timezone: 'Asia/Seoul' });
+  await f.call('POST', `/api/routines/${once.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'manual run');
+  makeOverdue(f, once);
+  await f.until(() => f.runs(once.id).length === 2, 'skip recorded');
+  assert.equal(f.runs(once.id)[1]!.status, 'cancelled');
+  assert.match(f.runs(once.id)[1]!.error!, /건너뛰었습니다/);
+  const due = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(once.id) as { next_run_at: string | null }).next_run_at;
+  assert.notEqual(due, null, 'the occurrence is not consumed');
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  assert.equal(f.runs(once.id).length, 2, 'the retry is not logged on every tick');
+  f.emit('turn-1', { type: 'status', status: 'completed' });
+  await f.until(() => f.submissions.length === 2, 'retried once the routine is free');
+  assert.equal((f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(once.id) as { next_run_at: string | null }).next_run_at, null, 'consumed after the run was created');
+});
+
+test('a recurring routine that is busy at its time is skipped and moves on to the next occurrence', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const routine = await f.routine();
+  await f.call('POST', `/api/routines/${routine.id}/run`, {});
+  await f.until(() => f.submissions.length === 1, 'manual run');
+  makeOverdue(f, routine);
+  await f.until(() => f.runs(routine.id).length === 2, 'skip recorded');
+  assert.match(f.runs(routine.id)[1]!.error!, /건너뛰었습니다/);
+  const next = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(routine.id) as { next_run_at: string }).next_run_at;
+  assert.ok(Date.parse(next) > Date.now());
 });
