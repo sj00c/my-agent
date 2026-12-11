@@ -171,7 +171,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
   };
   const decide = async (input: ApprovalInput, editable: boolean): Promise<ReviewResult> => {
     requireSession(context, input.sessionId);
-    if (closed || input.signal?.aborted) return { approved: false, input: input.input };
+    if (closed || input.signal?.aborted) return { status: 'cancelled', input: input.input };
     input = { ...input, signal: input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal };
     if (!input.tool || !['read', 'write', 'external', 'host'].includes(input.risk)) throw new FeatureError(400, 'Invalid approval request.');
     const serialized = canonical(input.input);
@@ -197,6 +197,10 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
     let reason = status === 'pending' ? human ? 'This change runs on this Mac and needs your explicit decision' : 'Awaiting exact-input review' : rule ? 'Exact input rule' : 'Explicit read-only policy';
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = 'All actions allowed without asking (global setting)'; }
+    // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
+    // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.
+    const mailAutonomy = status === 'pending' && !human && context.submission(input.turnId)?.source === 'mail' && input.mailAutonomous === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
+    if (mailAutonomy) { status = 'allowed'; reason = 'Received-mail turn: workspace files, deliverables and drafts are allowed without asking'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
       const id = randomUUID(), abort = new AbortController();
@@ -206,7 +210,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
       audit(input.sessionId, null, `independent-review:started:${settings.reviewProvider}`);
       try { if (options.review) review = await options.review({ sessionId: input.sessionId, turnId: input.turnId, tool: input.tool, risk: input.risk, preview, provider: settings.reviewProvider, allowInstructions: settings.allowInstructions, askFirstInstructions: settings.askFirstInstructions, signal }); } catch { /* Fail to human review, never to allow. */ }
       finally { reviewing.delete(id); finishReview(); }
-      if (closed || signal.aborted) { audit(input.sessionId, null, 'independent-review:cancelled'); return { approved: false, input: input.input }; }
+      if (closed || signal.aborted) { audit(input.sessionId, null, 'independent-review:cancelled'); return { status: 'cancelled', input: input.input }; }
       const currentRule = db.prepare('SELECT decision FROM approval_rules WHERE session_id=? AND tool=? AND risk=? AND fingerprint=?').get(input.sessionId, input.tool, input.risk, fingerprint) as { decision: string } | undefined;
       const currentPolicy = policy(input.sessionId);
       if (currentRule?.decision === 'deny') { status = 'denied'; reason = 'Exact input deny rule'; }
@@ -225,7 +229,8 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const row: RequestRow = { id: randomUUID(), session_id: input.sessionId, turn_id: input.turnId, tool: input.tool, risk: input.risk, fingerprint, preview, status, reason, created_at: now.toISOString(), expires_at: new Date(now.getTime() + 10 * 60_000).toISOString(), resolved_at: status === 'pending' ? null : now.toISOString(), draft: draft && JSON.stringify(draft), edited: null, proposal: reviewerProposal };
     db.prepare('INSERT INTO approval_requests(id,session_id,turn_id,tool,risk,fingerprint,preview,status,reason,created_at,expires_at,resolved_at,draft,edited,proposal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.session_id,row.turn_id,row.tool,row.risk,row.fingerprint,row.preview,row.status,row.reason,row.created_at,row.expires_at,row.resolved_at,row.draft,row.edited,row.proposal);
     audit(row.session_id, row.id, row.status);
-    if (status !== 'pending') { publish(row); return { approved: status === 'allowed', input: input.input }; }
+    if (mailAutonomy) audit(row.session_id, row.id, 'mail-autonomy:allowed');
+    if (status !== 'pending') { publish(row); return { status: status as ReviewResult['status'], input: input.input }; }
     return new Promise<ReviewResult>(resolve => {
       const onAbort = () => entry.finish('cancelled', 'Execution cancelled');
       const timer = setTimeout(() => entry.finish('expired', 'Review deadline elapsed'), 10 * 60_000);
@@ -236,7 +241,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
         clearTimeout(timer); input.signal?.removeEventListener('abort', onAbort);
         row.status = result; row.reason = reason; row.resolved_at = new Date().toISOString();
         db.prepare('UPDATE approval_requests SET status=?,reason=?,resolved_at=? WHERE id=?').run(result, reason, row.resolved_at, row.id);
-        audit(row.session_id, row.id, result); publish(row); resolve({ approved: result === 'allowed', input: entry.input });
+        audit(row.session_id, row.id, result); publish(row); resolve({ status: result as ReviewResult['status'], input: entry.input });
       } };
       pending.set(row.id, entry);
       input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -360,5 +365,5 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     await Promise.all(activeReviews.map(active => active.finished));
   };
   context.beforeDeleteSession.add(cleanup);
-  return { approve: async input => (await decide(input, false)).approved, review: input => decide(input, true), async close() { closed = true; lifetime.abort(); off(); context.beforeDeleteSession.delete(cleanup); for (const active of pending.values()) active.finish('cancelled', 'Service stopped'); await Promise.all([...reviewing.values()].map(active => active.finished)); } };
+  return { approve: async input => (await decide(input, false)).status === 'allowed', review: input => decide(input, true), async close() { closed = true; lifetime.abort(); off(); context.beforeDeleteSession.delete(cleanup); for (const active of pending.values()) active.finish('cancelled', 'Service stopped'); await Promise.all([...reviewing.values()].map(active => active.finished)); } };
 }

@@ -221,7 +221,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
     // Mirrors the dispatcher: a busy bot gets the turn queued rather than refused.
     async submit(sessionId, text, options) { submissions.push({ sessionId, text, options, queued: busy }); return { turnId: `turn-${submissions.length}`, queued: busy }; },
-    async approve() { return false; }, async review(input) { return { approved: true, input: input.input }; },
+    async approve() { return false; }, async review(input) { return { status: 'allowed', input: input.input }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic Dooray bot').session;
   let service: DoorayService = installDooray(context, { vault, fetch, autoPoll: false, now: () => clock, ...extra });

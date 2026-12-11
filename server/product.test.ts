@@ -24,7 +24,7 @@ async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionI
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: id => busy.has(id),
-    async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   // Create sessions before migration: migration must not rewrite their state/history.
   const a = store.create('claude', 'sonnet', 'Existing bot').session;
@@ -457,7 +457,7 @@ test('a 1:1 handoff answers back in the chat it came from, as the other bot\'s r
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
     onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { submitted.push({ sessionId, text, options }); return { turnId: `turn-${submitted.length}`, queued: false }; },
-    async approve() { return false; }, async review() { return { approved: false, input: {} }; },
+    async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const asker = store.create('claude', undefined, '두레이').session, helper = store.create('claude', undefined, '쇼핑').session;
   const service = installProduct(context);

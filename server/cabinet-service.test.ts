@@ -20,7 +20,7 @@ async function fixture(t: TestContext) {
   const context = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: () => undefined, changed() {}, submission: () => undefined, onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { throw new Error('no models'); }, async approve() { return true; }, async review(request: { input: unknown }) { return { approved: true, input: request.input }; },
+    async submit() { throw new Error('no models'); }, async approve() { return true; }, async review(request: { input: unknown }) { return { status: 'allowed', input: request.input }; },
   } as unknown as FeatureContext;
   store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const cabinet = installCabinet(context);

@@ -19,7 +19,7 @@ test('a turn started by a received message ends at a draft: it has no mail-sendi
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
     changed() {}, submission: turnId => turns[turnId], isBusy: () => false, async submit() { throw new Error('unused'); },
-    async approve() { return true; }, async review(input) { return { approved: true, input: input.input }; },
+    async approve() { return true; }, async review(input) { return { status: 'allowed', input: input.input }; },
   };
   const tool = (name: string, extra: Partial<LocalTool> = {}): LocalTool => ({
     name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'external', ...extra,
@@ -58,7 +58,7 @@ test('a turn carrying an event or webhook payload needs a human for every outbou
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
     changed() {}, submission: turnId => turns[turnId], isBusy: () => false, async submit() { throw new Error('unused'); },
-    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, requireHuman: input.requireHuman }); return { approved: true, input: input.input }; },
+    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, requireHuman: input.requireHuman }); return { status: 'allowed', input: input.input }; },
   };
   const tools: LocalTool[] = [
     { name: 'probe_external', risk: 'external' }, { name: 'probe_host', risk: 'host' }, { name: 'probe_mail', risk: 'write', sendsMail: true },
@@ -90,7 +90,7 @@ test('a mail turn writes its result and saves its reply only after every receive
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
     changed() {}, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : { source: 'user' }, isBusy: () => false, async submit() { throw new Error('unused'); },
-    async approve() { return true; }, async review(input) { return { approved: true, input: input.input }; },
+    async approve() { return true; }, async review(input) { return { status: 'allowed', input: input.input }; },
   };
   // A plugin tool is registered under an opaque name (connectors.ts) and carries the flags of its own name.
   const KORDOC = 'mcp_0123456789abcdef_fedcba9876543210';
@@ -161,4 +161,38 @@ test('a plugin tool is flagged by its own name: sending mail, opening files', ()
   for (const name of ['send_email', 'reply_to_thread', 'forwardMessage']) assert.deepEqual(mailTurnFlags(name), { sendsMail: true }, name);
   for (const name of ['parse_document', 'parse_pages', 'read_document', 'extract_tables', 'convert_to_hwpx', 'readFile']) assert.deepEqual(mailTurnFlags(name), { opensFiles: true }, name);
   for (const name of ['create_draft', 'browser_click', 'patch_document', 'search_threads', 'spreadsheet_list', 'list_threads']) assert.deepEqual(mailTurnFlags(name), {}, name);
+});
+
+test('mailAutonomous: only opted-in write tools; external, host, mail-sending, human-only, plain writes and reads (read policy) are not', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-outbound-'));
+  const store = new Store(root);
+  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true } };
+  const reviews: { tool: string; mailAutonomous?: boolean }[] = [];
+  const context: FeatureContext = {
+    app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
+    changed() {}, submission: turnId => turns[turnId], isBusy: () => false, async submit() { throw new Error('unused'); },
+    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, mailAutonomous: input.mailAutonomous }); return { status: 'allowed', input: input.input }; },
+  };
+  const tools = [
+    { name: 'probe_external', risk: 'external' }, { name: 'probe_host', risk: 'host' }, { name: 'probe_mail', risk: 'write', sendsMail: true },
+    { name: 'probe_human', risk: 'write', prepare: async (input: Record<string, unknown>) => ({ input, requireHuman: true }) },
+    { name: 'probe_files', risk: 'write', sends: ['attachments'], mailTurnAutonomous: true }, { name: 'probe_write', risk: 'write' }, { name: 'probe_read', risk: 'read' },
+  ].map(entry => ({ description: entry.name, inputSchema: { type: 'object', properties: {} }, ...entry, async execute() { return { content: [{ type: 'text' as const, text: 'ok' }] }; } }) as LocalTool);
+  for (const entry of tools) context.tools.set(entry.name, entry);
+  const bridge = createToolBridge(context);
+  const sessionId = store.create('claude').session.id;
+  try {
+    let id = 0;
+    const call = async (turnId: string, tool: string) => {
+      const run = bridge.openRun(sessionId, turnId, new AbortController().signal);
+      try { await run.handle({ type: 'bridge-request', capability: run.capability, id: `r${++id}`, method: 'call', tool, input: {} }); } finally { run.close(); }
+    };
+    for (const entry of tools) await call('mail', entry.name);
+    // probe_mail never reaches review in a mail turn (mailTurnBlocks): sending is refused outright there.
+    assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_external', false], ['probe_host', false], ['probe_human', false], ['probe_files', true], ['probe_write', false], ['probe_read', false]], 'a write tool that did not opt in (connectors, handoff, memory) keeps asking');
+    reviews.length = 0;
+    await call('payload', 'probe_mail'); await call('payload', 'probe_files');
+    assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_mail', false], ['probe_files', false]], 'an untrusted-payload turn makes every `sends` call human-only, never autonomous');
+  } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });

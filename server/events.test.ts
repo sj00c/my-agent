@@ -33,7 +33,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void })
     isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
     async approve() { return true; },
-    async review() { return { approved: false, input: {} }; },
+    async review() { return { status: 'denied', input: {} }; },
   };
   const emit = (sessionId: string, turnId: string, payload: Record<string, unknown>) => {
     const event = { ...payload, id: ++eventId, turnId, at: new Date().toISOString() } as SessionEvent;

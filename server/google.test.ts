@@ -178,7 +178,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   await google.listen();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
   const changes: string[] = [];
-  let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ approved: true, input: value });
+  let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ status: 'allowed', input: value });
   let clock = Date.now();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -385,12 +385,12 @@ test('gmail_send encodes Korean headers, threads replies, and sends only the app
   const original = f.google.addMessage('Meeting', { messageId: '<orig-1@example.com>', threadId: 'thread-1' });
   await writeFile(path.join(f.store.workspace(f.bot.id), '보고서.txt'), '첨부 내용');
   const input = { to: ['carol@example.com'], subject: 'Re: 회의 일정 안내', body: '안녕하세요.\n내일 뵙겠습니다.', replyToMessageId: original.id, attachments: ['보고서.txt'] };
-  f.review(() => ({ approved: false, input: {} }));
+  f.review(() => ({ status: 'denied', input: {} }));
   assert.match(await f.call('gmail_send', input), /Permission denied/);
   assert.equal(f.google.sent.length, 0);
   const edited = 'Re: 회의 일정 안내 — 장소 변경 안내드립니다 (아주 긴 제목이라 여러 encoded-word로 나뉘어야 합니다)';
   let shown: Record<string, unknown> | undefined;
-  f.review(value => { shown = value; return { approved: true, input: { ...value, subject: edited } }; });
+  f.review(value => { shown = value; return { status: 'allowed', input: { ...value, subject: edited } }; });
   const result = await f.call('gmail_send', input);
   assert.deepEqual(shown?.attachmentSources, [{ name: '보고서.txt', source: '일반 파일' }], 'the approval card says where each attachment came from');
   assert.match(result, /"sent":true/);

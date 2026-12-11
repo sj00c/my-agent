@@ -38,7 +38,7 @@ async function fixture(t: TestContext) {
   const store = new Store(root), app = express(), vault = new MemoryVault();
   const fills: LoginFillRequest[] = [];
   const reviews: string[] = [];
-  let decision: (input: Record<string, unknown>) => ReviewResult = () => ({ approved: false, input: {} });
+  let decision: (input: Record<string, unknown>) => ReviewResult = () => ({ status: 'denied', input: {} });
   app.use(express.json());
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -96,7 +96,7 @@ test('login values stay in secure storage: never in API, tool results, approval 
   assert.equal(login.usernameHint, 'sy•••••');
   assert.deepEqual(f.vault.values.get(`login-${login.id}`), { username: USERNAME, password: PASSWORD });
   const listed = await f.request('/api/web-logins');
-  f.review(input => ({ approved: true, input }));
+  f.review(input => ({ status: 'allowed', input }));
   const tool = await f.call('list_saved_logins', {});
   const filled = await f.call('login_fill', { loginId: login.id, login: 'KIST 통합로그인', targetOrigin: ORIGIN, submit: true });
   assert.deepEqual(JSON.parse(JSON.parse(filled).content[0].text), { filled: ['username', 'password'], submitted: true });
@@ -125,7 +125,7 @@ test('login fill needs approval, the exact label and an exact saved https origin
   const before = f.vault.reads;
   assert.match(await f.call('login_fill', input), /Permission denied/);
   assert.equal(f.vault.reads, before, 'secure storage read before approval');
-  f.review(value => ({ approved: true, input: value }));
+  f.review(value => ({ status: 'allowed', input: value }));
   assert.match(await f.call('login_fill', { ...input, login: 'Other' }), /로그인 이름/);
   assert.match(await f.call('login_fill', { ...input, targetOrigin: 'https://evil.example' }), /저장되지 않았습니다/);
   assert.match(await f.call('login_fill', { ...input, targetOrigin: 'https://sso.kist.re.kr' }), /저장되지 않았습니다/);
@@ -143,7 +143,7 @@ test('saved login limited to one bot is invisible and unusable for other bots', 
   assert.equal((await f.request('/api/web-logins', 'POST', { label: 'Bad', origins: [ORIGIN], username: 'u', password: 'p', botIds: ['missing-bot'] })).status, 404);
   const login = JSON.parse((await f.request('/api/web-logins', 'POST', { label: 'KIST', origins: [ORIGIN], username: USERNAME, password: PASSWORD, botIds: [f.bot.id] })).text).login;
   assert.deepEqual(login.botIds, [f.bot.id]);
-  f.review(value => ({ approved: true, input: value }));
+  f.review(value => ({ status: 'allowed', input: value }));
   assert.ok((await f.listed(f.bot.id)).includes('login_fill'));
   assert.equal((await f.listed(f.other.id)).includes('login_fill'), false, 'login_fill offered without visible logins');
   assert.ok((await f.listed(f.other.id)).includes('list_saved_logins'), 'list stays available so the bot can guide the user');
