@@ -278,8 +278,12 @@ export function taskRegistry(store: Store): TaskRegistry {
     async fileReceived(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
       const sha = sha256(input.bytes);
-      const same = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND sha256 = ? AND role = 'received' LIMIT 1").get(task.id, sha) as unknown as FileRow | undefined;
-      if (same && (input.cabinet === false || same.path) && (input.workspacePath === undefined || same.workspace_path === input.workspacePath)) return toFile(same);
+      const mine = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND sha256 = ? AND role = 'received' LIMIT 1").get(task.id, owner, sha) as unknown as FileRow | undefined;
+      const inCabinet = db.prepare("SELECT 1 FROM cabinet_files WHERE task_id = ? AND sha256 = ? AND role = 'received' AND path IS NOT NULL LIMIT 1").get(task.id, sha);
+      if (mine && (input.cabinet === false || inCabinet) && (input.workspacePath === undefined || mine.workspace_path === input.workspacePath)) return toFile(mine);
+      // The original is already in this request's folder (another bot on the same mail filed it): no second copy
+      // there; this bot only gets its own sandbox copy and a row of its own.
+      const filedAlready = input.cabinet !== false && !!inCabinet;
       let archive: ReturnType<typeof extractArchive> = null;
       let unreadable: string | undefined;
       // A broken or unsupported archive is still a received original: it is filed whole and the reason is reported.
@@ -290,7 +294,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       const workspace = store.workspace(owner);
       const cleanup: string[] = [];
       try {
-        const cabinetPath = input.cabinet === false ? null : await place(task, RECEIVED_DIR, input.name, input.bytes, true);
+        const cabinetPath = input.cabinet === false || filedAlready ? null : await place(task, RECEIVED_DIR, input.name, input.bytes, true);
         if (cabinetPath) cleanup.push(absolute(cabinetPath));
         const workspacePath = input.workspacePath ?? (input.cabinet === false ? null : await workspaceCopy(owner, task, input.name, input.bytes));
         if (workspacePath && input.workspacePath === undefined) cleanup.push(path.join(workspace, workspacePath));
@@ -299,17 +303,17 @@ export function taskRegistry(store: Store): TaskRegistry {
         if (unreadable) return { ...insertFile(owner, task, 'received', own), archive: { files: 0, skipped: [{ path: own.name, reason: unreadable }] } };
         if (!archive) return insertFile(owner, task, 'received', own);
         // Every file inside a zip/tar is filed as a received original of its own, under 받은 파일/<archive name>/<path>.
-        const stem = withSuffix(cleanFileName(archive.stem), fileTaken(await taskDir(task, RECEIVED_DIR)));
-        cleanup.push(absolute(path.join(task.folder, RECEIVED_DIR, stem)));
+        const stem = filedAlready ? cleanFileName(archive.stem) : withSuffix(cleanFileName(archive.stem), fileTaken(await taskDir(task, RECEIVED_DIR)));
+        if (!filedAlready) cleanup.push(absolute(path.join(task.folder, RECEIVED_DIR, stem)));
         const filed: typeof own[] = [];
         for (const entry of archive.entries) {
           const parts = entry.path.split('/').map(part => cleanFileName(part));
           const leaf = parts.pop()!;
           const sub = path.join(RECEIVED_DIR, stem, ...parts);
-          const entryPath = await place(task, sub, leaf, entry.bytes, true);
+          const entryPath = filedAlready ? null : await place(task, sub, leaf, entry.bytes, true);
           const entryWorkspace = await workspaceCopy(owner, task, leaf, entry.bytes, path.posix.join(stem, ...parts));
           cleanup.push(path.join(workspace, entryWorkspace));
-          filed.push({ name: path.basename(entryPath), path: entryPath, workspacePath: entryWorkspace, sha: sha256(entry.bytes), size: entry.bytes.length, source: `${input.name} 안의 파일`, ...base });
+          filed.push({ name: entryPath ? path.basename(entryPath) : leaf, path: entryPath, workspacePath: entryWorkspace, sha: sha256(entry.bytes), size: entry.bytes.length, source: `${input.name} 안의 파일`, ...base });
         }
         db.exec('BEGIN IMMEDIATE');
         try {
