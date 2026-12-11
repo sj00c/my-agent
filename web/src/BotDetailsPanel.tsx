@@ -123,6 +123,7 @@ function BotFeaturesSection({ base, sessionId, onError, onNotice }: { base: stri
   </section>;
 }
 export type BotDetailsView = 'settings' | 'memory' | 'references';
+const INBOX_KEPT = '받은 요청 봇은 들어오는 메일을 받아 처리하는 기본 봇이라 지울 수 없습니다.';
 const profileToggles = [
   { key: 'notifications', name: '알림', hint: '작업을 마치거나 승인이 필요할 때 알려 줍니다' },
   { key: 'pinned', name: '고정', hint: '봇 목록 맨 위에 둡니다' },
@@ -182,7 +183,7 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         <label>이름<input maxLength={120} value={bot.title} onChange={event => setBot({ ...bot, title: event.target.value })} required /></label>
         <label>표시 라벨<input maxLength={120} value={bot.profile.label} onChange={event => editProfile({ label: event.target.value })} /></label>
         <label>섹션<select value={bot.profile.sectionId ?? ''} onChange={event => editProfile({ sectionId: event.target.value || null })}><option value="">없음</option>{sections.map(section => <option key={section.id} value={section.id}>{section.name}</option>)}</select></label>
-        <div className="gk-card product-toggles">{profileToggles.map(({ key, name, hint }) => <label key={key}><span><strong>{name}</strong><small>{hint}</small></span><input type="checkbox" checked={bot.profile[key]} onChange={event => editProfile({ [key]: event.target.checked })} /></label>)}</div>
+        <div className="gk-card product-toggles">{profileToggles.map(({ key, name, hint }) => <label key={key}><span><strong>{name}</strong><small>{hint}</small></span><input type="checkbox" checked={bot.profile[key]} disabled={key === 'hidden' && bot.profile.inbox} onChange={event => editProfile({ [key]: event.target.checked })} /></label>)}</div>
         <button disabled={busy} type="submit"><Icon name="save" size={14} />설정 저장</button>
       </form>
       <BotFeaturesSection base={base} sessionId={sessionId} onError={setError} onNotice={setNotice} />
@@ -195,7 +196,7 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         {sections.map(section => <div key={section.id} className="product-section-row"><input aria-label="섹션 이름" value={section.name} maxLength={80} onChange={event => setSections(sections.map(item => item.id === section.id ? { ...item, name: event.target.value } : item))} /><button disabled={busy} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'PATCH', { name: section.name }); await load(); })}>저장</button><button disabled={busy} aria-label={`${section.name} 섹션 삭제`} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'DELETE'); await load(); })}><Icon name="trash" size={14} /></button></div>)}
       </section>
       <section><h3>봇 간 전달 기록</h3>{!handoffs.length ? <p className="product-hint">전달 기록이 없습니다.</p> : <ul className="product-list">{handoffs.map(item => <li key={item.turnId}><small>{item.sourceSessionId} → {item.sessionId}</small><p>{item.state} · 깊이 {item.depth}</p><code>{item.turnId}</code></li>)}</ul>}</section>
-      <section className="product-delete"><h3>봇 삭제</h3><p>삭제 전 실행·대기 작업 중지<br />영구 삭제: 대화·설정·봇 메모리</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 폴더의 작업 파일·참고 자료·모델 세션 상태도 삭제</label><p className="product-hint">미선택 시 작업 파일·참고 자료 보존<br />서류함 폴더는 항상 보존</p><label>확인: 아래 봇 ID 입력<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || confirmation !== sessionId} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setBot(null); setDeleted(true); setNotice(result.warning || '봇을 삭제했습니다.'); })}><Icon name="trash" size={14} />영구 삭제</button></section>
+      <section className="product-delete"><h3>봇 삭제</h3><p>삭제 전 실행·대기 작업 중지<br />영구 삭제: 대화·설정·봇 메모리</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 폴더의 작업 파일·참고 자료·모델 세션 상태도 삭제</label><p className="product-hint">미선택 시 작업 파일·참고 자료 보존<br />서류함 폴더는 항상 보존</p><label>확인: 아래 봇 ID 입력<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || bot.profile.inbox || confirmation !== sessionId} title={bot.profile.inbox ? INBOX_KEPT : undefined} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setBot(null); setDeleted(true); setNotice(result.warning || '봇을 삭제했습니다.'); })}><Icon name="trash" size={14} />영구 삭제</button>{bot.profile.inbox && <p className="product-hint">{INBOX_KEPT}</p>}</section>
       </>}
       {view === 'memory' && <>
       <section><h3>명시적 메모리</h3><p className="product-hint">직접 등록한 항목만 기억 (대화 자동 기억 아님)<br />프로필: 지속되는 선호·사실 / 로그: 날짜·상황별 기록<br />새 요청에는 프로필 우선, 최근 로그 순으로 약 60,000자까지 전달 (나머지는 봇이 검색해 조회)<br />사용자 공통: 이 컴퓨터의 모든 봇에 적용 (팀 공유 아님)</p>

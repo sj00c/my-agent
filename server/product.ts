@@ -3,7 +3,7 @@ import { lstat, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { avatarColors, avatarShapes, toolGroupIds, type AvatarColor, type AvatarShape, type BotPreview, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
 import { messagePreviewText } from '../shared/attachments.js';
-import type { SessionEvent } from '../shared/types.js';
+import type { Provider, SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { listFiles, uploadFile } from './files.js';
 import { sha256 } from './cabinet.js';
@@ -51,14 +51,30 @@ function markInbox(db: FeatureContext['store']['db'], sessionId: string): void {
   db.prepare('INSERT OR IGNORE INTO product_profiles(session_id) VALUES (?)').run(sessionId);
   db.prepare('UPDATE product_profiles SET inbox = 1, hidden = 0 WHERE session_id = ?').run(sessionId);
 }
-/** The mail-request bot that new mail (Dooray, Gmail) goes to by default, made the first time it is needed. */
-export function ensureInboxBot(store: FeatureContext['store']): string {
-  let id = inboxBot(store.db);
-  if (!id) { id = store.create('claude', undefined, MAIL_BOT_TITLE).session.id; markInbox(store.db, id); }
+/** The mail-request bot, when it exists (it is made the first time mail needs it, and never deleted). */
+export const findInboxBot = (store: FeatureContext['store']): string | undefined => inboxBot(store.db);
+/**
+ * The mail-request bot that new mail (Dooray, Gmail) goes to by default, made the first time it is needed on the provider
+ * `pick` names (the first one signed in). Undefined while no provider is signed in: mail then waits instead of failing.
+ */
+export async function ensureInboxBot(store: FeatureContext['store'], pick: () => Promise<Provider | undefined>): Promise<string | undefined> {
+  const existing = inboxBot(store.db);
+  if (existing) return existing;
+  const provider = await pick();
+  // Another caller may have made it while this one waited for the sign-in check.
+  const raced = inboxBot(store.db);
+  if (raced || !provider) return raced;
+  const id = store.create(provider, undefined, MAIL_BOT_TITLE).session.id;
+  markInbox(store.db, id);
   return id;
 }
 
-export function installProduct(context: FeatureContext): FeatureService {
+export interface ProductOptions {
+  /** Whether a provider is signed in (the inbox bot can only move to one that is). */
+  providerConfigured?: (provider: Provider) => Promise<boolean>;
+}
+
+export function installProduct(context: FeatureContext, options: ProductOptions = {}): FeatureService {
   const { app, store } = context;
   const db = store.db;
   db.exec(`
@@ -122,6 +138,7 @@ export function installProduct(context: FeatureContext): FeatureService {
     }
     for (const key of ['pinned', 'hidden', 'notifications'] as const) if (input[key] !== undefined) {
       if (typeof input[key] !== 'boolean') throw new FeatureError(400, `Invalid ${key}.`);
+      if (key === 'hidden' && input[key] && current.inbox) throw new FeatureError(409, '받은 요청 봇은 들어오는 메일을 받아 처리하는 기본 봇이라 숨길 수 없습니다.');
       current[key] = input[key] as boolean;
     }
     if (title !== undefined) store.rename(id, title);
@@ -464,6 +481,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
   app.get('/api/product/bots/:id/handoffs', route((req, res) => { const id = String(req.params.id); requireSession(context, id); res.json({ handoffs: db.prepare('SELECT turn_id AS turnId,root_id AS rootId,session_id AS sessionId,source_session_id AS sourceSessionId,group_id AS groupId,parent_id AS parentId,depth,state,created_at AS createdAt FROM product_handoffs WHERE session_id=? OR source_session_id=? ORDER BY created_at DESC LIMIT 100').all(id, id) }); }));
   app.delete('/api/product/bots/:id', route(async (req, res) => {
     const id = String(req.params.id); requireSession(context, id);
+    if (profile(id).inbox) throw new FeatureError(409, '받은 요청 봇은 들어오는 메일을 받아 처리하는 기본 봇이라 지울 수 없습니다.');
     if (req.body?.confirm !== id) throw new FeatureError(400, 'Explicit confirmation must equal the bot ID.');
     if (context.isBusy(id) || store.get(id)!.status === 'running') throw new FeatureError(409, 'Stop all active and queued work before deleting.');
     if (db.prepare(`SELECT turn_id FROM product_handoffs WHERE state='pending' AND
@@ -527,6 +545,23 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     if (context.isBusy(id) || store.get(id)!.status === 'running') throw new FeatureError(409, '실행·대기 중인 작업이 끝난 뒤 새 맥락으로 시작할 수 있습니다.');
     const event = context.publish(id, randomUUID(), { type: 'context-reset' });
     changed(id); res.json({ session: store.get(id), event });
+  }));
+
+  /** Moves the mail-request bot to another signed-in provider; its id, routes and transcript stay, the model's own memory starts fresh. */
+  app.post('/api/product/inbox/provider', route(async (req, res) => {
+    const provider: unknown = req.body?.provider;
+    if (provider !== 'claude' && provider !== 'codex') throw new FeatureError(400, 'Claude 또는 Codex를 선택하세요.');
+    const id = inboxBot(db);
+    if (!id) throw new FeatureError(404, '받은 요청 봇이 아직 없습니다.');
+    requireSession(context, id);
+    if (context.isBusy(id) || store.get(id)!.status === 'running') throw new FeatureError(409, '받은 요청 봇이 일하는 중이거나 대기 중인 작업이 있습니다. 끝난 뒤 바꿀 수 있습니다.');
+    if (!await options.providerConfigured?.(provider)) throw new FeatureError(409, `${provider === 'claude' ? 'Claude' : 'Codex'}에 로그인하지 않았습니다. 설정 → 계정에서 먼저 로그인하세요.`);
+    // Checked again: the sign-in check above waited.
+    if (context.isBusy(id) || store.get(id)!.status === 'running') throw new FeatureError(409, '받은 요청 봇이 일하는 중이거나 대기 중인 작업이 있습니다. 끝난 뒤 바꿀 수 있습니다.');
+    // The model name and the SDK conversation belong to the old provider.
+    db.prepare('UPDATE sessions SET provider = ?, model = NULL, resolved_model = NULL WHERE id = ?').run(provider, id);
+    context.publish(id, randomUUID(), { type: 'context-reset' });
+    changed(id); res.json({ session: store.get(id) });
   }));
 
   const toolNames = ['remember', 'forget_memory', 'list_memories', 'list_bots', 'send_to_bot'];

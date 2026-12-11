@@ -5,6 +5,7 @@ import type { ProductBot } from '../../shared/product';
 import { openActivity } from './activity';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import { Icon } from './Icon';
+import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { api, errorMessage } from './use-session';
 import './connectors.css';
 import './google-panel.css';
@@ -89,12 +90,13 @@ function StreamLine({ label, stream }: { label: string; stream: DoorayStreamStat
   </li>;
 }
 
-function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { account: DoorayAccountInfo; bots: ProductBot[]; sessionId: string | null; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onStatus(status: DoorayStatus): void }) {
+function AccountCard({ account, bots, sessionId, busy, act, onStatus, onBots, onError }: { account: DoorayAccountInfo; bots: ProductBot[]; sessionId: string | null; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onStatus(status: DoorayStatus): void; onBots(): void; onError(message: string): void }) {
   const [replacing, setReplacing] = useState(account.status === 'auth_failed');
   const chip = statusChips[account.status];
   const routeMissing = account.routeSessionId !== null && !bots.some(bot => bot.id === account.routeSessionId);
   const mailRouteMissing = account.mailRouteSessionId !== null && !bots.some(bot => bot.id === account.mailRouteSessionId);
-  const routed = !!(account.routeSessionId ?? account.mailRouteSessionId);
+  const inbox = bots.find(bot => bot.profile.inbox);
+  const routed = !!(account.routeSessionId ?? account.mailRouteSessionId) || account.inboxPending !== null;
   const settings = (body: Record<string, unknown>) => act(() => api('/api/dooray/settings', json('PUT', body)));
   const disconnect = () => {
     if (!window.confirm(`두레이 연결 해제\n- ${SECURE_STORE}의 인증 토큰과 확인 기록 삭제\n- 봇의 두레이 사용 중단`)) return;
@@ -118,6 +120,8 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
       </select>
       <small>첫 확인은 기준점만 설정 → 이후 생긴 항목만 전달 ※ 두레이 내용 속 지시는 따르지 않음</small>
     </label>
+    {account.inboxPending && <p className="connector-note"><Icon name="info" size={14} /><span>Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 메일은 그때 전달됩니다.</span></p>}
+    {inbox && <div className="connector-account-actions"><InboxProviderSwitch provider={inbox.provider} disabled={busy} onDone={onBots} onError={onError} /></div>}
     <fieldset className="dooray-toggles" disabled={busy}>
       <div className="dooray-alert-bar" role="group" aria-label="두레이 알림">
         <span className="dooray-alert-title">두레이 알림</span>
@@ -128,7 +132,7 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus }: { accoun
       </div>
       {account.deliverMail && <label className="dooray-interval">메일 받을 봇
         <select value={account.mailRouteSessionId ?? ''} onChange={event => void settings({ mailRouteSessionId: event.target.value || null })}>
-          <option value="">{account.routeSessionId ? '업무·메시지 봇과 동일' : '전달 안 함'}</option>
+          <option value="">{account.routeSessionId ? '업무·메시지 봇과 동일' : '받은 요청(기본)'}</option>
           {mailRouteMissing && <option value={account.mailRouteSessionId ?? ''}>찾을 수 없는 봇</option>}
           {bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}{bot.id === sessionId ? ' (현재 봇)' : ''}</option>)}
         </select>
@@ -209,10 +213,11 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
       .catch(reason => { if (alive.current) setLoadError(errorMessage(reason)); });
     void api<{ logins: WebLoginInfo[] }>('/api/web-logins').then(result => { if (alive.current) setLogins(result.logins); }).catch(() => undefined);
   }, []);
+  const loadBots = useCallback(() => { void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined); }, []);
   useEffect(() => {
     alive.current = true;
     refresh();
-    void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined);
+    loadBots();
     const events = openActivity();
     events.onopen = refresh;
     events.addEventListener('feature', event => {
@@ -220,7 +225,7 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
     });
     window.addEventListener('focus', refresh);
     return () => { alive.current = false; events.close(); window.removeEventListener('focus', refresh); };
-  }, [refresh]);
+  }, [refresh, loadBots]);
   const act = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true); setError('');
     try { await action(); refresh(); return true; } catch (reason) { setError(errorMessage(reason)); return false; } finally { setBusy(false); }
@@ -235,7 +240,7 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
     {!status
       ? loadError ? <p className="connector-error" role="alert">{loadError}</p> : <div className="connect-status" role="status"><Icon name="loading" size={16} /><span>불러오는 중…</span></div>
       : status.account
-        ? <AccountCard key={status.account.memberId} account={status.account} bots={bots} sessionId={sessionId ?? null} busy={busy} act={act} onStatus={setStatus} />
+        ? <AccountCard key={status.account.memberId} account={status.account} bots={bots} sessionId={sessionId ?? null} busy={busy} act={act} onStatus={setStatus} onBots={loadBots} onError={setError} />
         : <ConnectCard onSaved={setStatus} />}
     <Capabilities />
   </section>;
