@@ -1,3 +1,5 @@
+import type { MailResults } from './mail-results.js';
+
 /** Google sign-in (Gmail). Metadata only: the client secret and OAuth tokens never appear here. */
 
 export interface GoogleAccountInfo {
@@ -26,6 +28,8 @@ export interface GoogleStatus {
   accounts: GoogleAccountInfo[];
   /** 'login': mail goes to the request bot, which cannot be made until Claude or Codex is signed in; mail waits and nothing is lost. */
   inboxPending: 'login' | null;
+  /** How the turns handed to bots in the last 24 hours ended, over every account. */
+  results: MailResults;
 }
 /** Body of `POST /api/google/login`. `accountId` re-signs an existing account (sent to Google as `login_hint`). */
 export interface GoogleLoginRequest { accountId?: string }

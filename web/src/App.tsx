@@ -25,6 +25,7 @@ import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
 import { useEscapeLayer } from './escapeStack';
 import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
+import { InboxMailNotice } from './InboxMailNotice';
 import PluginsDialog, { usePluginCount, type PluginsPage } from './PluginsDialog';
 import SettingsDialog, { settingsPages, type SettingsPage } from './SettingsDialog';
 import { AttachmentChips, ComposerPickers, FailedSendCards, ErrorActions, FormatToolbar, InlineApprovals, MessageActions, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
@@ -936,6 +937,7 @@ export default function App() {
         </div>
       </header>
       <div className="chat-banners">
+        {summary?.profile.inbox && <InboxMailNotice t={t} onOpen={page => setPlugins({ page })} />}
         {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결 복구 중', 'Restoring live connection.')}</div>}
         {selectedId && <SecretRequestCards key={selectedId} sessionId={selectedId} t={t} />}
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}

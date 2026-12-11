@@ -10,7 +10,7 @@ import express from 'express';
 import puppeteer, { type Browser } from 'puppeteer-core';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult } from './feature-context.js';
-import { fillLoginPage, installWebLogins, type LoginFillRequest } from './logins.js';
+import { fillLoginPage, hasSavedLogin, installWebLogins, type LoginFillRequest } from './logins.js';
 import { secretsInPage } from './computer-fill.js';
 import { createToolBridge, type BridgeRun } from './tool-bridge.js';
 import type { SecretStorage } from './secrets.js';
@@ -81,7 +81,7 @@ async function fixture(t: TestContext) {
   };
   const dump = () => JSON.stringify((store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
     .map(({ name }) => store.db.prepare(`SELECT * FROM "${name}"`).all()));
-  return { store, bot, other, vault, fills, reviews, request, call, listed, dump, review(next: typeof decision) { decision = next; } };
+  return { store, context, bot, other, vault, fills, reviews, request, call, listed, dump, review(next: typeof decision) { decision = next; } };
 }
 
 test('login values stay in secure storage: never in API, tool results, approval previews, SQLite or logs', async t => {
@@ -161,6 +161,21 @@ test('saved login limited to one bot is invisible and unusable for other bots', 
 
 const CHROME = process.env.CHROME_PATH ?? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(candidate => existsSync(candidate));
 const trace = `<script>window.events = []; for (const type of ['input', 'change']) document.addEventListener(type, event => events.push(type + ':' + (event.target.name || event.target.id)), true);</script>`;
+test('hasSavedLogin tells whether a login for an origin is visible to a bot, without reading the Keychain', async t => {
+  const f = await fixture(t);
+  const reads = t.mock.method(f.vault, 'get');
+  assert.equal(hasSavedLogin(f.context, f.bot.id, ORIGIN), false, 'nothing saved');
+  const all = JSON.parse((await f.request('/api/web-logins', 'POST', { label: 'KIST', origins: [ORIGIN], username: USERNAME, password: PASSWORD })).text).login;
+  assert.equal(hasSavedLogin(f.context, f.bot.id, ORIGIN), true);
+  assert.equal(hasSavedLogin(f.context, null, ORIGIN), true, 'a login every bot may use is visible without a bot');
+  assert.equal(hasSavedLogin(f.context, f.bot.id, 'https://other.kist.re.kr'), false, 'exact origins only');
+  assert.equal((await f.request(`/api/web-logins/${all.id}`, 'PUT', { botIds: [f.other.id] })).status, 200);
+  assert.equal(hasSavedLogin(f.context, f.bot.id, ORIGIN), false, 'limited to another bot');
+  assert.equal(hasSavedLogin(f.context, f.other.id, ORIGIN), true);
+  assert.equal(hasSavedLogin(f.context, null, ORIGIN), false);
+  assert.equal(reads.mock.callCount(), 0, 'the check never reads the Keychain');
+});
+
 const pages: Record<string, string> = {
   form: `<form method="post" action="/submitted"><input name="q" placeholder="search"><label>아이디 <input name="userId"></label><label>비밀번호 <input type="password" name="userPw"></label><button type="button">비밀번호 보기</button><button type="submit">로그인</button></form>${trace}`,
   noform: `<div><input id="search" type="text"></div><div class="login"><input type="text" id="j_username"><input type="password" id="j_password"><a href="#" id="btnLogin" onclick="document.title = 'clicked:' + document.getElementById('j_username').value.length; return false;"><img alt="로그인" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="20"></a></div>${trace}`,

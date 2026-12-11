@@ -124,6 +124,14 @@ export async function fillLoginPage(page: Page, request: LoginFillRequest): Prom
 const defaultFiller: LoginFiller = (context, sessionId, signal, request) => withComputerPage(context, sessionId, signal, page => fillLoginPage(page, request));
 type SavedLoginFill = (sessionId: string, page: Page, origin: string) => Promise<LoginFillResult | null>;
 const savedLoginFills = new WeakMap<FeatureContext, SavedLoginFill>();
+const savedLoginChecks = new WeakMap<FeatureContext, (sessionId: string | null, origin: string) => boolean>();
+/**
+ * Whether a saved login visible to `sessionId` (null: only those every bot may use) lists `origin`. Reads the login list only,
+ * never the Keychain, so status polling stays free of Keychain access. False when the login store is not running.
+ */
+export function hasSavedLogin(context: FeatureContext, sessionId: string | null, origin: string): boolean {
+  return savedLoginChecks.get(context)?.(sessionId, origin) ?? false;
+}
 /**
  * Internal sign-in for features that call a site on the user's behalf in the bot's own browser (e.g. Dooray mail):
  * fills and submits the first saved login visible to `sessionId` whose saved origins include `origin`, into `page`
@@ -156,6 +164,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
   };
   const getRow = (id: string) => db.prepare('SELECT * FROM feature_web_logins WHERE id = ?').get(id) as unknown as LoginRow | undefined;
   const visible = (sessionId: string) => db.prepare(`SELECT * FROM feature_web_logins l WHERE l.all_bots = 1 OR EXISTS (SELECT 1 FROM feature_web_login_bots b WHERE b.login_id = l.id AND b.session_id = ?) ORDER BY label`).all(sessionId) as unknown as LoginRow[];
+  const allBotLogins = () => db.prepare('SELECT * FROM feature_web_logins WHERE all_bots = 1').all() as unknown as LoginRow[];
   const originsOf = (row: LoginRow) => JSON.parse(row.origins) as string[];
   const botList = (value: unknown): string[] => {
     if (value === undefined || value === null) return [];
@@ -285,6 +294,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
     },
   };
   for (const tool of [listTool, fillTool]) { if (context.tools.has(tool.name)) throw new Error(`Duplicate tool ${tool.name}`); context.tools.set(tool.name, tool); }
+  savedLoginChecks.set(context, (sessionId, origin) => (sessionId ? visible(sessionId) : allBotLogins()).some(entry => originsOf(entry).includes(origin)));
   savedLoginFills.set(context, async (sessionId, page, origin) => {
     if (closing) return null;
     const row = visible(sessionId).find(entry => originsOf(entry).includes(origin));
@@ -293,7 +303,7 @@ export function installWebLogins(context: FeatureContext, options: WebLoginOptio
     return fillLoginPage(page, { origin, username: stored.username, password: stored.password, submit: true });
   });
   return { async close() {
-    closing = true; savedLoginFills.delete(context);
+    closing = true; savedLoginFills.delete(context); savedLoginChecks.delete(context);
     for (const tool of [listTool, fillTool]) if (context.tools.get(tool.name) === tool) context.tools.delete(tool.name);
     await pending;
   } };

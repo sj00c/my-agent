@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DOORAY_MESSENGER_SCOPES, type DoorayAccountInfo, type DoorayStatus, type DoorayStreamStatus } from '../../shared/dooray';
-import type { WebLoginInfo } from '../../shared/credentials';
+import type { MailReprocessResult } from '../../shared/mail-results';
 import type { ProductBot } from '../../shared/product';
 import { openActivity } from './activity';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import { Icon } from './Icon';
 import { InboxProviderSwitch } from './InboxProviderSwitch';
+import { MailResultsNotice } from './MailResultsNotice';
 import { api, errorMessage } from './use-session';
 import './connectors.css';
 import './google-panel.css';
@@ -27,7 +28,7 @@ const when = (value: string | null) => value ? new Date(value).toLocaleString() 
 /** Base URL + optional tenant + masked token; the token goes straight to the server (Keychain). */
 function TokenForm({ initial, onSaved, onCancel }: { initial?: DoorayAccountInfo; onSaved(status: DoorayStatus): void; onCancel?(): void }) {
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
-  const [tenant, setTenant] = useState(initial?.webUrl ? new URL(initial.webUrl).hostname.split('.')[0] ?? '' : '');
+  const [tenant, setTenant] = useState(initial?.webUrl ?? '');
   const [token, setToken] = useState('');
   const [visible, setVisible] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -41,10 +42,10 @@ function TokenForm({ initial, onSaved, onCancel }: { initial?: DoorayAccountInfo
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setSaving(false); }
   };
-  return <form className="google-client-form" onSubmit={event => { event.preventDefault(); if (token.trim() && !saving) void save(); }}>
-    <label>회사 두레이 주소
+  return <form className="google-client-form" onSubmit={event => { event.preventDefault(); if (token.trim() && tenant.trim() && !saving) void save(); }}>
+    <label>회사 두레이 주소 (필수)
       <input value={tenant} onChange={event => setTenant(event.target.value)} placeholder="https://mycompany.dooray.com" autoComplete="off" spellCheck={false} />
-      <small className="connect-hint">브라우저의 두레이 주소 그대로 입력 (예: https://kist.gov-dooray.com)</small>
+      <small className="connect-hint">브라우저의 두레이 주소 그대로 입력 (예: https://kist.gov-dooray.com) → 메일 읽기·로그인에 사용</small>
     </label>
     <label className="connect-token">인증 토큰
       <span className="connect-token-field">
@@ -60,7 +61,7 @@ function TokenForm({ initial, onSaved, onCancel }: { initial?: DoorayAccountInfo
     </details>
     {error && <p className="connector-error" role="alert">{error}</p>}
     <div className="connector-actions">
-      <button type="submit" className="gk-primary" disabled={!token.trim() || saving}>{saving ? <><Icon name="loading" size={14} />확인하는 중…</> : '확인 후 연결'}</button>
+      <button type="submit" className="gk-primary" disabled={!token.trim() || !tenant.trim() || saving}>{saving ? <><Icon name="loading" size={14} />확인하는 중…</> : '확인 후 연결'}</button>
       {onCancel && <button type="button" onClick={onCancel} disabled={saving}>취소</button>}
     </div>
     <p className="connector-note"><Icon name="lock" size={14} /><span>저장 위치: {THIS_COMPUTER}의 {SECURE_STORE} (다시 표시되지 않음)</span></p>
@@ -92,12 +93,19 @@ function StreamLine({ label, stream }: { label: string; stream: DoorayStreamStat
 
 function AccountCard({ account, bots, sessionId, busy, act, onStatus, onBots, onError }: { account: DoorayAccountInfo; bots: ProductBot[]; sessionId: string | null; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onStatus(status: DoorayStatus): void; onBots(): void; onError(message: string): void }) {
   const [replacing, setReplacing] = useState(account.status === 'auth_failed');
+  const [editingAddress, setEditingAddress] = useState(!account.webUrl);
+  const [address, setAddress] = useState(account.webUrl ?? '');
   const chip = statusChips[account.status];
   const routeMissing = account.routeSessionId !== null && !bots.some(bot => bot.id === account.routeSessionId);
   const mailRouteMissing = account.mailRouteSessionId !== null && !bots.some(bot => bot.id === account.mailRouteSessionId);
   const inbox = bots.find(bot => bot.profile.inbox);
   const routed = !!(account.routeSessionId ?? account.mailRouteSessionId) || account.inboxPending !== null;
   const settings = (body: Record<string, unknown>) => act(() => api('/api/dooray/settings', json('PUT', body)));
+  const saveAddress = async () => { if (await settings({ tenant: address.trim() })) setEditingAddress(false); };
+  const reprocess = () => void act(async () => {
+    const result = await api<MailReprocessResult>('/api/dooray/mail/reprocess', json('POST'));
+    if (result.held) onError(`${result.requeued}건 다시 전달 · 나머지는 대기: ${result.held}`);
+  });
   const disconnect = () => {
     if (!window.confirm(`두레이 연결 해제\n- ${SECURE_STORE}의 인증 토큰과 확인 기록 삭제\n- 봇의 두레이 사용 중단`)) return;
     void act(() => api('/api/dooray/account', json('DELETE')));
@@ -107,10 +115,20 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus, onBots, on
       <span className="google-avatar" aria-hidden>{account.name.slice(0, 1)}</span>
       <div className="connector-account-text">
         <strong>{account.name}{account.email && <small> · {account.email}</small>}</strong>
-        <small>{account.webUrl ?? account.baseUrl}</small>
+        <small>{account.webUrl ?? account.baseUrl}{!editingAddress && <> · <button type="button" className="link-button" disabled={busy} onClick={() => setEditingAddress(true)}>주소 변경</button></>}</small>
       </div>
       <span className={`gk-badge connector-chip ${chip.tone}`}>{chip.label}</span>
     </div>
+    {editingAddress && <form className="google-client-form" onSubmit={event => { event.preventDefault(); if (address.trim() && !busy) void saveAddress(); }}>
+      <label>회사 두레이 주소 (필수)
+        <input value={address} onChange={event => setAddress(event.target.value)} placeholder="https://mycompany.dooray.com" autoComplete="off" spellCheck={false} />
+        <small className="connect-hint">{account.webUrl ? '주소를 바꾸면 웹 로그인 상태를 다시 확인' : '회사 주소가 없어 메일을 읽을 수 없습니다 → 브라우저의 두레이 주소 그대로 입력'}</small>
+      </label>
+      <div className="connector-actions">
+        <button type="submit" className="gk-primary" disabled={!address.trim() || busy}>주소 저장</button>
+        {account.webUrl && <button type="button" onClick={() => { setEditingAddress(false); setAddress(account.webUrl ?? ''); }} disabled={busy}>취소</button>}
+      </div>
+    </form>}
     {account.error && <p className="connector-note google-account-problem"><Icon name="warning" size={14} /><span>{account.error}</span></p>}
     <label className="google-route">새 업무·메시지 받을 봇
       <select value={account.routeSessionId ?? ''} disabled={busy} onChange={event => void settings({ routeSessionId: event.target.value || null })}>
@@ -154,6 +172,7 @@ function AccountCard({ account, bots, sessionId, busy, act, onStatus, onBots, on
         </select>
       </label>
     </fieldset>
+    <MailResultsNotice results={account.results} busy={busy} onReprocess={reprocess} />
     {routed && <ul className="dooray-streams" aria-label="마지막 확인 상태">
       <StreamLine label="업무" stream={account.tasks} />
       <StreamLine label="메신저" stream={account.messenger} />
@@ -181,19 +200,28 @@ function Capabilities() {
   </section>;
 }
 
-/** The three things Dooray needs, each with its own state: API token, web login (mail), receiving bot. */
-function ConnectionSteps({ account, bots, logins }: { account: DoorayAccountInfo | null; bots: ProductBot[]; logins: WebLoginInfo[] | null }) {
-  const botId = account?.routeSessionId ?? account?.mailRouteSessionId ?? null;
-  const bot = botId ? bots.find(item => item.id === botId) : undefined;
+/** What Dooray needs, split by what it enables: API token and bot for work and messenger; web login and bot for mail. */
+function ConnectionSteps({ account, bots }: { account: DoorayAccountInfo | null; bots: ProductBot[] }) {
+  const botName = (id: string | null) => { const bot = id ? bots.find(item => item.id === id) : undefined; return bot ? bot.profile.label || bot.title : '찾을 수 없는 봇 → 다시 선택'; };
+  const connected = account?.status === 'connected';
+  const workBot = account?.routeSessionId ?? null;
+  const mailBot = account ? account.mailRouteSessionId ?? workBot : null;
+  const mailReady = !!account?.deliverMail && connected && !!mailBot;
+  const mailNotes = !account ? ['토큰 연결 후 설정'] : [
+    account.deliverMail ? null : '메일 알림 꺼짐',
+    mailBot ? `받을 봇: ${botName(mailBot)}` : account.inboxPending ? '받은 요청 봇은 Claude 또는 Codex 로그인 후 만들어짐' : account.deliverMail ? '아래에서 봇 선택' : null,
+    account.webLogin === 'ready' ? '웹 로그인 사용 가능' : account.webLogin === 'missing' ? `${account.webLoginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요 → 설정 › 계정·비밀값 › 웹 로그인` : '웹 로그인은 첫 메일 읽기 때 확인 (읽기 · 초안 · 보내기에 필요)',
+  ].filter((note): note is string => !!note);
   const steps = [
-    { title: 'API 토큰', done: account?.status === 'connected', note: !account ? '아래에서 인증 토큰 입력' : account.status === 'connected' ? '업무 · 메신저 · 캘린더 · 위키 사용 가능' : '토큰 다시 등록 필요' },
-    { title: '웹 로그인 (SSO)', done: !!logins?.length, note: logins?.length ? `저장됨: ${logins.map(login => login.label).slice(0, 3).join(', ')}` : '메일 읽기 · 초안 · 보내기에 필요 → 설정 › 계정·비밀값 › 웹 로그인에 회사 로그인 저장' },
-    { title: '받을 봇', done: !!botId, note: bot ? `${bot.profile.label || bot.title}` : botId ? '찾을 수 없는 봇 → 다시 선택' : account ? '아래에서 봇 선택' : '토큰 연결 후 선택' },
-  ];
+    { title: 'API 토큰', state: connected ? 'ok' : 'warn', notes: [!account ? '아래에서 인증 토큰 입력' : connected ? '업무 · 메신저 · 캘린더 · 위키 사용 가능' : '토큰 다시 등록 필요'] },
+    { title: '업무·메신저 받을 봇', state: connected && workBot ? 'ok' : 'warn', notes: [workBot ? botName(workBot) : account ? '아래에서 봇 선택' : '토큰 연결 후 선택'] },
+    { title: '메일', state: mailReady && account?.webLogin === 'ready' ? 'ok' : mailReady && account?.webLogin === 'unknown' ? 'pending' : 'warn', notes: mailNotes },
+  ] as const;
+  const badge = { ok: '완료', pending: '확인 전', warn: '미완료' } as const;
   return <ol className="connect-steps google-steps dooray-steps" aria-label="연결 단계">
-    {steps.map((step, index) => <li key={step.title}>
-      <span className="connect-step-title">{step.title} <span className={`gk-badge connector-chip ${step.done ? 'ok' : 'warn'}`}>{step.done ? '완료' : '미완료'}</span></span>
-      <ul><li>{step.note}</li></ul>
+    {steps.map(step => <li key={step.title}>
+      <span className="connect-step-title">{step.title} <span className={`gk-badge connector-chip ${step.state === 'ok' ? 'ok' : 'warn'}`}>{badge[step.state]}</span></span>
+      <ul>{step.notes.map(note => <li key={note}>{note}</li>)}</ul>
     </li>)}
   </ol>;
 }
@@ -202,7 +230,6 @@ function ConnectionSteps({ account, bots, logins }: { account: DoorayAccountInfo
 export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
   const [status, setStatus] = useState<DoorayStatus | null>(null);
   const [bots, setBots] = useState<ProductBot[]>([]);
-  const [logins, setLogins] = useState<WebLoginInfo[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -211,7 +238,6 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
     void api<DoorayStatus>('/api/dooray/status')
       .then(next => { if (alive.current) { setStatus(next); setLoadError(''); } })
       .catch(reason => { if (alive.current) setLoadError(errorMessage(reason)); });
-    void api<{ logins: WebLoginInfo[] }>('/api/web-logins').then(result => { if (alive.current) setLogins(result.logins); }).catch(() => undefined);
   }, []);
   const loadBots = useCallback(() => { void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined); }, []);
   useEffect(() => {
@@ -221,7 +247,7 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
     const events = openActivity();
     events.onopen = refresh;
     events.addEventListener('feature', event => {
-      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'dooray') refresh(); } catch { /* Ignore malformed frames. */ }
+      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && (data.topic === 'dooray' || data.topic === 'web-logins')) refresh(); } catch { /* Ignore malformed frames. */ }
     });
     window.addEventListener('focus', refresh);
     return () => { alive.current = false; events.close(); window.removeEventListener('focus', refresh); };
@@ -236,7 +262,7 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
       <div><h3>두레이</h3><p className="connector-help">업무 · 메신저 · 캘린더를 봇에 연결<br />새 업무·메시지를 고른 봇에 전달 (앱 실행 중에만 확인)</p></div>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {status && <ConnectionSteps account={status.account} bots={bots} logins={logins} />}
+    {status && <ConnectionSteps account={status.account} bots={bots} />}
     {!status
       ? loadError ? <p className="connector-error" role="alert">{loadError}</p> : <div className="connect-status" role="status"><Icon name="loading" size={16} /><span>불러오는 중…</span></div>
       : status.account
