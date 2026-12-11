@@ -29,7 +29,8 @@ export function useConversationFeatures(sessionId: string | null, cursor: number
           api<{ annotations: MessageAnnotation[] }>(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations`, { signal: controller.signal }),
         ]);
         if (!controller.signal.aborted) {
-          setApprovals(approval.requests.filter(item => item.status === 'pending'));
+          // One card per request id: a repeated id (same request listed twice) keeps its latest state.
+          setApprovals([...new Map(approval.requests.filter(item => item.status === 'pending').map(item => [item.id, item])).values()]);
           setApprovalContext({ botName: approval.botName, autoReview: approval.policy?.autoReview });
           setAnnotations(annotation.annotations); setError('');
         }
@@ -194,7 +195,8 @@ export function QueueStatus({ sessionId, revision, t }: { sessionId: string; rev
     load(); const timer = window.setInterval(load, 2500);
     return () => { controller.abort(); clearInterval(timer); };
   }, [sessionId, revision, refresh]);
-  return <div className="queue-status" aria-live="polite">{jobs.filter(job => job.status === 'queued').map(job => <div key={job.turnId}><Icon name="hourglass" size={14} /><span>{job.options.mode === 'interrupt' ? t('현재 실행 중단 후 전달', 'Waiting to interrupt') : t('대기 중', 'Queued')}: {job.text}</span><button type="button" className="sand-icon-button" disabled={Boolean(cancelling)} aria-label={t('대기 메시지 취소', 'Cancel queued message')} title={t('대기 메시지 취소', 'Cancel queued message')} onClick={() => { setCancelling(job.turnId); void api(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(job.turnId)}`, { method: 'DELETE' }).then(() => setRefresh(value => value + 1)).catch(cause => setError(errorMessage(cause))).finally(() => setCancelling('')); }}><Icon name={cancelling === job.turnId ? 'loading' : 'close'} size={14} /></button></div>)}{error && <p role="alert">{error}</p>}</div>;
+  const running = jobs.some(job => job.status === 'running');
+  return <div className="queue-status" aria-live="polite">{jobs.filter(job => job.status === 'queued').map(job => <div key={job.turnId}><Icon name="hourglass" size={14} /><span>{job.options.mode === 'interrupt' ? t('현재 실행을 중단한 뒤 전달', 'Waiting to interrupt') : running ? t('현재 실행이 끝나면 전달', 'Sent when the current run ends') : t('실행 순서를 기다리는 중', 'Waiting for a free slot')}: {job.text}</span><button type="button" className="sand-icon-button" disabled={Boolean(cancelling)} aria-label={t('대기 메시지 취소', 'Cancel queued message')} title={t('대기 메시지 취소', 'Cancel queued message')} onClick={() => { setCancelling(job.turnId); void api(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(job.turnId)}`, { method: 'DELETE' }).then(() => setRefresh(value => value + 1)).catch(cause => setError(errorMessage(cause))).finally(() => setCancelling('')); }}><Icon name={cancelling === job.turnId ? 'loading' : 'close'} size={14} /></button></div>)}{error && <p role="alert">{error}</p>}</div>;
 }
 
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';

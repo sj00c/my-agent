@@ -489,7 +489,7 @@ server.listen(port, '127.0.0.1', () => {
 async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
-  await dispatcher.close();
+  await dispatcher.close('서버가 종료되어 작업이 중단되었습니다. 다시 시작한 뒤 다시 요청하세요.');
   await auth.close();
   for (const service of services.toReversed()) await service.close();
   for (const subscribers of listeners.values()) for (const response of subscribers) response.end();

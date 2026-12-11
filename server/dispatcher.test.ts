@@ -34,7 +34,7 @@ async function fixture(t: TestContext, blocked: () => boolean = () => false) {
   };
   let dispatcher = new TurnDispatcher(options);
   dispatcher.start();
-  t.after(async () => { await dispatcher.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await dispatcher.close('test teardown'); store.close(); await rm(root, { recursive: true, force: true }); });
   return {
     store, options,
     get dispatcher() { return dispatcher; },
@@ -150,6 +150,20 @@ test('active cancellation is bound to both session and turn and does not cancel 
   assert.ok(f.store.events(a).some(event => event.turnId === first.turnId && event.type === 'status' && event.status === 'cancelled'));
 });
 
+test('closing the dispatcher states why a running turn stopped, while a user stop carries no reason', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const a = f.create(), b = f.create();
+  const stopped = await f.dispatcher.submit(a, 'Stopped by the user');
+  await f.next();
+  await f.dispatcher.cancelTurn(a, stopped.turnId);
+  const closing = await f.dispatcher.submit(b, 'Running at shutdown');
+  await f.next();
+  await f.dispatcher.close('서버가 종료되었습니다.');
+  const status = (id: string, turnId: string) => f.store.events(id).find(event => event.turnId === turnId && event.type === 'status' && event.status === 'cancelled');
+  const reason = (id: string, turnId: string) => { const event = status(id, turnId); return event?.type === 'status' ? event.message : 'missing'; };
+  assert.equal(reason(a, stopped.turnId), undefined);
+  assert.equal(reason(b, closing.turnId), '서버가 종료되었습니다.');
+});
+
 test('accepted queued work and separate model instructions survive dispatcher restart', { timeout: 5000 }, async t => {
   let blocked = true;
   const f = await fixture(t, () => blocked); const id = f.create();
@@ -157,7 +171,7 @@ test('accepted queued work and separate model instructions survive dispatcher re
     source: 'user', memoryImportId: 'owned-import', modelInstructions: 'Review and deduplicate the imported facts before proposing saves.',
   });
   assert.equal(accepted.queued, true);
-  await f.dispatcher.close();
+  await f.dispatcher.close('shutdown');
   blocked = false; f.restart();
   const execution = await f.next();
   assert.equal(execution.job.turnId, accepted.turnId);
