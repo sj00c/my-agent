@@ -135,9 +135,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     CREATE TABLE IF NOT EXISTS approval_rules(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,tool TEXT NOT NULL,risk TEXT NOT NULL,fingerprint TEXT NOT NULL,preview TEXT NOT NULL,decision TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(session_id,tool,risk,fingerprint));
     CREATE TABLE IF NOT EXISTS approval_policy(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,ask_first INTEGER NOT NULL DEFAULT 0,allow_reads INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS approval_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,request_id TEXT,action TEXT NOT NULL,at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS approval_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-    INSERT INTO approval_audit(session_id,request_id,action,at) SELECT session_id,id,'cancelled:server-restart',datetime('now') FROM approval_requests WHERE status='pending';
-    UPDATE approval_requests SET status='cancelled',reason='Server restarted',resolved_at=datetime('now') WHERE status='pending';`);
+    CREATE TABLE IF NOT EXISTS approval_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);`);
   const columns = db.prepare('PRAGMA table_info(approval_policy)').all() as { name: string }[];
   if (!columns.some(column => column.name === 'auto_review')) db.exec('ALTER TABLE approval_policy ADD COLUMN auto_review INTEGER NOT NULL DEFAULT 0');
   if (!columns.some(column => column.name === 'review_provider')) db.exec("ALTER TABLE approval_policy ADD COLUMN review_provider TEXT NOT NULL DEFAULT 'claude'");
@@ -161,6 +159,12 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     context.changed('approvals', row.session_id);
   };
   const get = (id: string) => db.prepare('SELECT * FROM approval_requests WHERE id=?').get(id) as unknown as RequestRow | undefined;
+  // Requests left pending by a previous process can never be answered: close them and publish it so clients drop the stale card.
+  for (const row of db.prepare("SELECT * FROM approval_requests WHERE status='pending'").all() as unknown as RequestRow[]) {
+    row.status = 'cancelled'; row.reason = '서버가 다시 시작되어 취소되었습니다'; row.resolved_at = new Date().toISOString();
+    db.prepare('UPDATE approval_requests SET status=?,reason=?,resolved_at=? WHERE id=?').run(row.status, row.reason, row.resolved_at, row.id);
+    audit(row.session_id, row.id, 'cancelled:server-restart'); publish(row);
+  }
   const publicRequest = (row: RequestRow, allowInstructions: string[]) => {
     const stored = row.proposal ? JSON.parse(row.proposal) as { rule: string; replaces?: string } : undefined;
     // Reviewer text is only a suggestion; a replacement target must still be an exact current human instruction.
@@ -195,12 +199,12 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     // requireHuman calls are never allowed by remembered rules, read autopermission, or the automatic reviewer.
     const human = input.requireHuman === true;
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
-    let reason = status === 'pending' ? human ? 'This change runs on this Mac and needs your explicit decision' : 'Awaiting exact-input review' : rule ? 'Exact input rule' : 'Explicit read-only policy';
-    if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = 'All actions allowed without asking (global setting)'; }
+    let reason = status === 'pending' ? human ? '이 PC에서 실행되는 작업이라 직접 결정이 필요합니다' : '입력 내용 검토를 기다리는 중입니다' : rule ? '저장된 규칙(같은 입력)' : '읽기 전용 허용 정책';
+    if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
     // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
     // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.
     const mailAutonomy = status === 'pending' && !human && context.submission(input.turnId)?.source === 'mail' && input.mailAutonomous === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
-    if (mailAutonomy) { status = 'allowed'; reason = 'Received-mail turn: workspace files, deliverables and drafts are allowed without asking'; }
+    if (mailAutonomy) { status = 'allowed'; reason = '받은 메일 처리 중: 작업 파일·산출물·초안은 묻지 않고 허용'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
       const id = randomUUID(), abort = new AbortController();
@@ -213,13 +217,13 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
       if (closed || signal.aborted) { audit(input.sessionId, null, 'independent-review:cancelled'); return { status: 'cancelled', input: input.input }; }
       const currentRule = db.prepare('SELECT decision FROM approval_rules WHERE session_id=? AND tool=? AND risk=? AND fingerprint=?').get(input.sessionId, input.tool, input.risk, fingerprint) as { decision: string } | undefined;
       const currentPolicy = policy(input.sessionId);
-      if (currentRule?.decision === 'deny') { status = 'denied'; reason = 'Exact input deny rule'; }
+      if (currentRule?.decision === 'deny') { status = 'denied'; reason = '저장된 거절 규칙(같은 입력)'; }
       else if (!currentPolicy.askFirst && currentPolicy.autoReview && currentRule?.decision !== 'ask' && canonical(currentPolicy) === canonical(settings) && ['allow','ask','deny'].includes(review.decision)) {
         // Ask-first instructions request a human decision, not a final rejection.
         const humanRequired = review.matchedAskFirst === true || settings.askFirstInstructions.length > 0 && review.matchedAskFirst !== false;
         const incomplete = [preview, ...settings.allowInstructions, ...settings.askFirstInstructions].some(value => value.includes('[REDACTED]'));
         status = humanRequired ? 'pending' : review.decision === 'deny' ? 'denied' : review.decision === 'allow' && !incomplete ? 'allowed' : 'pending';
-        reason = humanRequired ? 'Human ask-first instruction requires your decision.' : `Independent ${settings.reviewProvider} review: ${String(safeToolValue(review.reason)).slice(0, 1200)}`;
+        reason = humanRequired ? '먼저 묻기 지침에 해당해 직접 결정이 필요합니다.' : `독립 검토(${settings.reviewProvider}): ${String(safeToolValue(review.reason)).slice(0, 1200)}`;
         const proposedRule = typeof review.proposedRule === 'string' ? normalizeReviewInstructions([review.proposedRule.replace(/\s+/g, ' ')])[0] : undefined;
         if (proposedRule) reviewerProposal = JSON.stringify({ rule: proposedRule, ...(typeof review.replacesRule === 'string' ? { replaces: maskToolText(review.replacesRule.slice(0, 1000)) } : {}) });
       }
@@ -232,8 +236,8 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     if (mailAutonomy) audit(row.session_id, row.id, 'mail-autonomy:allowed');
     if (status !== 'pending') { publish(row); return { status: status as ReviewResult['status'], input: input.input }; }
     return new Promise<ReviewResult>(resolve => {
-      const onAbort = () => entry.finish('cancelled', 'Execution cancelled');
-      const timer = setTimeout(() => entry.finish('expired', 'Review deadline elapsed'), 10 * 60_000);
+      const onAbort = () => entry.finish('cancelled', '실행이 취소되었습니다');
+      const timer = setTimeout(() => entry.finish('expired', '응답 시간이 지났습니다'), 10 * 60_000);
       timer.unref();
       // entry.input becomes the human-edited input when the resolver applies draft edits.
       const entry: PendingRequest = { input: input.input, fields, finish(result, reason) {
@@ -271,7 +275,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     if (!['allow-once', 'deny', 'always'].includes(decision)) throw new FeatureError(400, 'Invalid decision.');
     const active = pending.get(row.id);
     if (row.status !== 'pending' || !active) throw new FeatureError(409, 'Approval is no longer pending.');
-    if (Date.parse(row.expires_at) <= Date.now()) { active.finish('expired', 'Review deadline elapsed'); throw new FeatureError(409, 'Approval expired.'); }
+    if (Date.parse(row.expires_at) <= Date.now()) { active.finish('expired', '응답 시간이 지났습니다'); throw new FeatureError(409, 'Approval expired.'); }
     let { fingerprint, preview } = row;
     if (req.body?.input !== undefined) {
       if (decision === 'deny') throw new FeatureError(400, 'Edited input cannot be submitted with a denial.');
@@ -290,12 +294,12 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
       }
     }
     const currentRule = db.prepare('SELECT decision FROM approval_rules WHERE session_id=? AND tool=? AND risk=? AND fingerprint=?').get(sessionId, row.tool, row.risk, fingerprint) as { decision: string } | undefined;
-    if (decision !== 'deny' && currentRule?.decision === 'deny') { active.finish('denied', 'Exact input deny rule'); throw new FeatureError(409, 'An exact deny rule now blocks this request.'); }
+    if (decision !== 'deny' && currentRule?.decision === 'deny') { active.finish('denied', '저장된 거절 규칙(같은 입력)'); throw new FeatureError(409, 'An exact deny rule now blocks this request.'); }
     if (decision === 'always') {
       db.prepare('INSERT INTO approval_rules VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id,tool,risk,fingerprint) DO UPDATE SET decision=excluded.decision,preview=excluded.preview').run(randomUUID(), sessionId, row.tool, row.risk, fingerprint, preview, 'allow', new Date().toISOString());
       audit(sessionId, row.id, 'exact-rule:allow');
     }
-    active.finish(decision === 'deny' ? 'denied' : 'allowed', decision);
+    active.finish(decision === 'deny' ? 'denied' : 'allowed', decision === 'deny' ? '직접 거절' : decision === 'always' ? '직접 허용 (이 입력은 항상 허용)' : '직접 한 번 허용');
     res.json({ request: publicRequest(get(row.id)!, policy(sessionId).allowInstructions) });
   }));
   // Saving a suggested rule is a separate human action; it never resolves an approval, and approving never saves policy.
@@ -355,15 +359,15 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
   const off = context.onEvent((sessionId, event) => {
     if (event.type === 'status' && event.status !== 'running') for (const active of reviewing.values()) if (active.sessionId === sessionId && active.turnId === event.turnId) active.abort.abort();
     if (event.type === 'status' && event.status !== 'running') for (const [id, active] of pending) {
-      const row = get(id); if (row?.session_id === sessionId && row.turn_id === event.turnId) active.finish('cancelled', 'Turn ended');
+      const row = get(id); if (row?.session_id === sessionId && row.turn_id === event.turnId) active.finish('cancelled', '대화 실행이 끝났습니다');
     }
   });
   const cleanup = async (sessionId: string) => {
-    for (const [id, active] of pending) if (get(id)?.session_id === sessionId) active.finish('cancelled', 'Session deleted');
+    for (const [id, active] of pending) if (get(id)?.session_id === sessionId) active.finish('cancelled', '봇이 삭제되었습니다');
     const activeReviews = [...reviewing.values()].filter(active => active.sessionId === sessionId);
     for (const active of activeReviews) active.abort.abort();
     await Promise.all(activeReviews.map(active => active.finished));
   };
   context.beforeDeleteSession.add(cleanup);
-  return { approve: async input => (await decide(input, false)).status === 'allowed', review: input => decide(input, true), async close() { closed = true; lifetime.abort(); off(); context.beforeDeleteSession.delete(cleanup); for (const active of pending.values()) active.finish('cancelled', 'Service stopped'); await Promise.all([...reviewing.values()].map(active => active.finished)); } };
+  return { approve: async input => (await decide(input, false)).status === 'allowed', review: input => decide(input, true), async close() { closed = true; lifetime.abort(); off(); context.beforeDeleteSession.delete(cleanup); for (const active of pending.values()) active.finish('cancelled', '서비스가 중지되었습니다'); await Promise.all([...reviewing.values()].map(active => active.finished)); } };
 }
