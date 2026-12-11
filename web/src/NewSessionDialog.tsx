@@ -19,13 +19,17 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
-  const [provider, setProvider] = useState<Provider>(() => health?.providers.find(item => item.configured)?.id ?? 'claude');
+  const signedIn = health?.providers.find(item => item.configured)?.id;
+  const [provider, setProvider] = useState<Provider>(signedIn ?? 'claude');
+  const [chosen, setChosen] = useState(false);
   const [model, setModel] = useState<string | undefined>();
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const readiness = health?.providers.find(item => item.id === provider);
   useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
+  // Health may arrive after the dialog opened: until the user picks one, the default follows the account that is signed in.
+  useEffect(() => { if (!chosen && signedIn) { setProvider(signedIn); setModel(undefined); } }, [chosen, signedIn]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -72,7 +76,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
           <legend>{t('에이전트', 'Agent')}</legend>
           {(['claude', 'codex'] as const).map(id => (
             <label className={`provider-option ${provider === id ? 'selected' : ''}`} key={id}>
-              <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setProvider(id); setModel(undefined); }} autoFocus={id === provider} />
+              <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setChosen(true); setProvider(id); setModel(undefined); }} autoFocus={id === provider} />
               <ProviderIcon provider={id} size={38} />
               <span><strong>{id === 'claude' ? 'Claude Agent' : 'Codex'}</strong><small>{id === 'claude' ? 'Anthropic Agent SDK' : 'OpenAI Codex SDK'}</small></span>
               {provider === id && <Check size={17} className="provider-check" />}

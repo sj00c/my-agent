@@ -3,8 +3,6 @@ import express from 'express';
 import { sseOpen, sseWrite } from './sse.js';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { constants, createReadStream, fstatSync, closeSync } from 'node:fs';
 import path from 'node:path';
@@ -14,7 +12,7 @@ import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } 
 import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
 import { installCabinet } from './cabinet-service.js';
 import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
-import { health, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
+import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
 import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthError, AuthManager } from './auth.js';
@@ -173,17 +171,13 @@ async function runReadiness(sessionId: string): Promise<string | null> {
   if (!readiness.docker.imageReady) return readiness.docker.detail;
   return provider?.configured ? null : provider?.detail || '인증이 필요합니다.';
 }
-// Temporary: a plain image check until the readiness probe (P4) covers the computer image too.
-async function computerImageMissing(): Promise<string | null> {
-  try { await promisify(execFile)('docker', ['image', 'inspect', computerImage], { timeout: 4000 }); return null; }
-  catch { return '두레이 메일을 열 컴퓨터 이미지가 없습니다. 설정 → 준비 상태에서 컴퓨터 이미지를 준비하세요.'; }
-}
 /** The provider the mail-request bot is made on: the first one signed in, Claude before Codex. */
 async function inboxProvider(): Promise<Provider | undefined> {
   const providers = await auth.readiness();
   return (['claude', 'codex'] as const).find(id => providers.some(provider => provider.id === id && provider.configured));
 }
-const mailReadiness = async (sessionId: string, mail: boolean) => await runReadiness(sessionId) ?? (mail ? await computerImageMissing() : null);
+/** Dooray mail is opened on the computer image, which no other turn needs: the checklist keeps it optional, the mail waits for it. */
+const mailReadiness = async (sessionId: string, mail: boolean) => await runReadiness(sessionId) ?? (mail ? await imageProblem('computer', computerImage) : null);
 
 const dispatcher = new TurnDispatcher({
   store, publish, changed, transforms: promptTransforms,
@@ -423,6 +417,8 @@ const goals = installGoalGuard(context, {
   gmailTurns: sessionId => google.mailTurns(sessionId),
 });
 const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
+  // Docker answers: containers left from an interrupted run are removed now, and mail held for the missing images is handed over.
+  onDockerReady: () => { void cleanLeftoverContainers().catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); },
   cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
   bridge,

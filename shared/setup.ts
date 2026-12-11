@@ -1,15 +1,15 @@
 import type { OAuthStatus } from './types.js';
 
 /** Readiness checklist of the PC My-bot runs on (Settings → 준비 상태, and the setup notice in the chat header). */
-export const SETUP_IDS = ['docker', 'wsl', 'images', 'python', 'cabinet', 'hancom', 'hancom-security', 'office', 'accounts'] as const;
+export const SETUP_IDS = ['docker', 'wsl', 'images', 'computer', 'python', 'cabinet', 'hancom', 'hancom-security', 'office', 'accounts'] as const;
 export type SetupId = typeof SETUP_IDS[number];
 /** "한 번에 준비" order: each step needs the ones before it (Docker needs WSL, images need Docker). */
-export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'python'] as const satisfies readonly SetupId[];
+export const FIX_ALL_ORDER = ['wsl', 'docker', 'images', 'computer', 'python'] as const satisfies readonly SetupId[];
 /**
  * Steps the app runs by itself when it starts, if their fix is `auto`: starting Docker Desktop, loading the bundled bot
  * images. None of them shows an administrator prompt.
  */
-export const AUTO_PREPARE_ORDER = ['docker', 'images'] as const satisfies readonly SetupId[];
+export const AUTO_PREPARE_ORDER = ['docker', 'images', 'computer'] as const satisfies readonly SetupId[];
 export type SetupState = 'ok' | 'missing' | 'action';
 
 /**
@@ -79,6 +79,14 @@ export function fixAllSteps(items: readonly SetupItem[]): SetupItem[] {
 export function blockingItems(items: readonly SetupItem[]): SetupItem[] {
   return items.filter(item => !item.optional && (item.state === 'missing' || item.state === 'action'));
 }
+
+/** The first required item other than the sign-in that keeps bots from running (the PC's own readiness), or undefined when this PC is ready. */
+export function environmentBlocker(items: readonly SetupItem[]): SetupItem | undefined {
+  return blockingItems(items).find(item => item.id !== 'accounts');
+}
+
+/** One line saying which item blocks and why (the first line of its detail). */
+export const blockerSummary = (item: SetupItem): string => `${item.label}: ${item.detail.split('\n')[0]}`;
 
 /**
  * Where first-run setup stands, in the order the app walks the user through it: the PC first (`environment`, or

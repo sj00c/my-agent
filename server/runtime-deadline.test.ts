@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { removeInterruptedContainers, startContainer, type RuntimeOptions } from './runtime.js';
+import { cleanLeftoverContainers, leftoverContainers, removeInterruptedContainers, startContainer, type RuntimeOptions } from './runtime.js';
 import type { ToolBridge } from './tool-bridge.js';
 import type { Session } from '../shared/types.js';
 
@@ -69,4 +69,20 @@ test('a Docker failure while cleaning interrupted containers returns the names i
   const working = async (args: string[]) => { if (args[0] === 'rm') removed.push(args[2]!); return args[0] === 'ps' ? 'abc\n' : ''; };
   assert.deepEqual(await removeInterruptedContainers(sessions, working), []);
   assert.deepEqual(removed, ['agent-desk-s1-t1', 'agent-desk-s3-t3']);
+});
+
+test('once Docker answers, the containers kept in leftoverContainers are removed; the ones it still cannot reach stay', async () => {
+  leftoverContainers.clear();
+  for (const name of ['agent-desk-s1-t1', 'agent-desk-s2-t2']) leftoverContainers.add(name);
+  const removed: string[] = [];
+  const reachable = async (args: string[]) => {
+    if (args[0] === 'ps' && args.some(arg => arg.includes('s2-t2'))) throw new Error('Cannot connect to the Docker daemon');
+    if (args[0] === 'rm') removed.push(args[2]!);
+    return args[0] === 'ps' ? 'abc\n' : '';
+  };
+  await cleanLeftoverContainers(reachable);
+  assert.deepEqual(removed, ['agent-desk-s1-t1']);
+  assert.deepEqual([...leftoverContainers], ['agent-desk-s2-t2'], 'retried at the next Docker-ready');
+  await cleanLeftoverContainers(async () => '');
+  assert.equal(leftoverContainers.size, 0, 'a container that is already gone counts as cleaned');
 });

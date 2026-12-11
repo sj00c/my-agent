@@ -13,7 +13,7 @@ import { credentialRedactor } from './auth.js';
 import type { AuthManager, RunCredential } from './auth.js';
 import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
 import { safeToolValue } from './approvals.js';
-import { DOCKER_ENGINE_VERSION, IMAGE_VERSION, IMAGE_VERSION_FORMAT } from './setup.js';
+import { probeImage, type ImageKind, type ImageProbe } from './setup.js';
 
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
@@ -28,20 +28,28 @@ async function docker(args: readonly string[]): Promise<string> {
   return (await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })])).stdout;
 }
 
+const IMAGE_PROBLEMS: Record<ImageKind, Record<Exclude<ImageProbe, 'ready'>, string>> = {
+  runner: {
+    outdated: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.',
+    missing: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.',
+    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.',
+  },
+  computer: {
+    outdated: '컴퓨터 사용 이미지가 이 버전의 My-bot과 맞지 않아 두레이 메일을 열 수 없습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.',
+    missing: '두레이 메일을 열 컴퓨터 사용 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.',
+    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.',
+  },
+};
+
+/** Why the image cannot be used, or null when it is ready: one probe (setup.ts) for the health endpoint and the mail readiness. */
+export async function imageProblem(kind: ImageKind, image: string, run: (args: readonly string[]) => Promise<string> = docker): Promise<string | null> {
+  const probe = await probeImage(kind, image, run);
+  return probe === 'ready' ? null : IMAGE_PROBLEMS[kind][probe];
+}
+
 export async function dockerHealth(run: (args: readonly string[]) => Promise<string> = docker): Promise<Health['docker']> {
-  try {
-    // A successful image inspect proves the engine is reachable too; the engine version only runs to tell "engine
-    // unreachable" from "image missing". The version label tells an image built for another contract version (an
-    // update kept the old local image) from the current one.
-    const version = (await run(['image', 'inspect', runnerImage, '--format', IMAGE_VERSION_FORMAT])).trim();
-    if (version !== IMAGE_VERSION.runner) return { available: true, imageReady: false, detail: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.' };
-    return { available: true, imageReady: true, detail: 'Docker 실행 환경 준비됨' };
-  } catch {
-    try {
-      await run(DOCKER_ENGINE_VERSION);
-      return { available: true, imageReady: false, detail: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.' };
-    } catch { return { available: false, imageReady: false, detail: 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.' }; }
-  }
+  const probe = await probeImage('runner', runnerImage, run);
+  return { available: probe !== 'engine-down', imageReady: probe === 'ready', detail: probe === 'ready' ? 'Docker 실행 환경 준비됨' : IMAGE_PROBLEMS.runner[probe] };
 }
 
 export async function health(auth: AuthManager): Promise<Health> {
@@ -270,18 +278,31 @@ export async function runIndependentModel(auth: AuthManager, input: { provider: 
 
 const dockerExec = async (args: string[], timeout: number): Promise<string> => (await exec('docker', args, { timeout, maxBuffer: 8192 })).stdout;
 
-/** Containers of interrupted turns that could not be removed at boot (Docker down); the readiness probe retries them once Docker answers. */
+/** Containers of interrupted turns that could not be removed at boot (Docker down); cleaned again once Docker answers. */
 export const leftoverContainers = new Set<string>();
 
+type DockerExec = (args: string[], timeout: number) => Promise<string>;
+
+/** Removes one agent-desk container if it exists; false when Docker could not be asked. */
+async function removeContainer(name: string, run: DockerExec): Promise<boolean> {
+  try {
+    if ((await run(['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], 5000)).trim()) await run(['rm', '-f', name], 10000);
+    return true;
+  } catch { return false; }
+}
+
 /** Removes the containers of interrupted turns. A Docker failure must not block boot, so it returns the names it could not clean. */
-export async function removeInterruptedContainers(sessions: Session[], run: (args: string[], timeout: number) => Promise<string> = dockerExec): Promise<string[]> {
+export async function removeInterruptedContainers(sessions: Session[], run: DockerExec = dockerExec): Promise<string[]> {
   const leftover: string[] = [];
   for (const session of sessions) {
     if (!session.activeTurnId) continue;
     const name = `agent-desk-${session.id}-${session.activeTurnId}`;
-    try {
-      if ((await run(['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], 5000)).trim()) await run(['rm', '-f', name], 10000);
-    } catch { leftover.push(name); }
+    if (!await removeContainer(name, run)) leftover.push(name);
   }
   return leftover;
+}
+
+/** Docker answers again: removes the containers `leftoverContainers` kept; those it still cannot reach stay for the next time. */
+export async function cleanLeftoverContainers(run: DockerExec = dockerExec): Promise<void> {
+  for (const name of [...leftoverContainers]) if (await removeContainer(name, run)) leftoverContainers.delete(name);
 }

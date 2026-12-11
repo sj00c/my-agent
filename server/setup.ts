@@ -172,7 +172,7 @@ function checkDocker(deps: SetupDeps, docker: DockerProbe, winget: () => Promise
   if (docker.running) return { item: item('docker', label, 'ok', `Docker 엔진 ${docker.version} 실행 중`) };
   const windows = deps.platform === 'win32';
   if (docker.installed) {
-    if (windows && deps.exists(docker.app)) return {
+    if ((windows || deps.platform === 'darwin') && deps.exists(docker.app)) return {
       item: item('docker', label, 'action', 'Docker Desktop 설치됨 · 실행 중 아님', { fix: { kind: 'auto', label: 'Docker Desktop 시작' } }),
       plan: { run: fix => startDocker(deps, docker.app, fix) },
     };
@@ -261,61 +261,70 @@ export function imageSource(deps: Pick<SetupDeps, 'env' | 'exists' | 'resources'
   return undefined;
 }
 
+/** What one probe of a bot image found: `outdated` is an image built for another contract version (or before the label existed). */
+export type ImageProbe = 'ready' | 'missing' | 'outdated' | 'engine-down';
+
 /**
- * The contract version an image was built with (its my-bot.image-version label); undefined when the image does not
- * exist, '' for an image built before the label existed.
+ * The one image check: the health endpoint, the checklist and the mail readiness all ask it. A successful inspect proves
+ * the engine is reachable too; the engine version only runs to tell "engine unreachable" from "image missing".
  */
-async function imageVersion(deps: SetupDeps, kind: ImageKind): Promise<string | undefined> {
-  const result = await deps.run('docker', ['image', 'inspect', deps.images[kind], '--format', IMAGE_VERSION_FORMAT], { timeout: 10_000 });
-  return result.code === 0 ? result.stdout.trim() : undefined;
+export async function probeImage(kind: ImageKind, image: string, run: (args: readonly string[]) => Promise<string>): Promise<ImageProbe> {
+  try {
+    return (await run(['image', 'inspect', image, '--format', IMAGE_VERSION_FORMAT])).trim() === IMAGE_VERSION[kind] ? 'ready' : 'outdated';
+  } catch {
+    try { await run(DOCKER_ENGINE_VERSION); return 'missing'; } catch { return 'engine-down'; }
+  }
+}
+
+async function dockerOutput(deps: SetupDeps, args: readonly string[]): Promise<string> {
+  const result = await deps.run('docker', args, { timeout: 10_000 });
+  if (result.code !== 0) throw new Error(result.stderr);
+  return result.stdout;
 }
 
 /** Bundled archives that still carried an outdated image after loading: not offered again in this process. */
 const staleArchives = new WeakMap<SetupDeps, Set<string>>();
 
-async function checkImages(deps: SetupDeps, docker: DockerProbe): Promise<Checked> {
-  const label = '봇 실행 이미지';
-  if (!docker.running) return { item: item('images', label, 'missing', 'Docker Desktop이 실행된 뒤에 확인합니다.') };
-  const kinds: ImageKind[] = ['runner', 'computer'];
-  const versions = await Promise.all(kinds.map(kind => imageVersion(deps, kind)));
-  const absent = kinds.filter((_, index) => versions[index] === undefined);
-  const outdated = kinds.filter((kind, index) => versions[index] !== undefined && versions[index] !== IMAGE_VERSION[kind]);
-  const missing = kinds.filter(kind => absent.includes(kind) || outdated.includes(kind));
-  if (!missing.length) return { item: item('images', label, 'ok', `${kinds.map(kind => deps.images[kind]).join(', ')} 준비됨`) };
-  const state = missing.includes('runner') ? 'missing' : 'action';
-  const describe = (list: ImageKind[]) => list.map(kind => IMAGE_NAMES[kind]).join(', ');
-  const names = [absent.length ? `${describe(absent)} 이미지 없음` : '', outdated.length ? `${describe(outdated)} 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 봇 실행 가능` : ''].filter(Boolean).join('\n');
-  const sources = missing.map(kind => ({ kind, source: imageSource(deps, kind) }));
-  const stale = staleArchives.get(deps);
-  if (sources.some(entry => entry.source?.kind === 'load' && stale?.has(entry.source.archive))) {
-    return { item: item('images', label, state, `${names}\n앱에 포함된 이미지도 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
+/** Each image has its own checklist item: the runner image blocks every bot, the computer image only what opens Dooray mail and uses the computer. */
+const IMAGE_ITEMS = { runner: { id: 'images', label: '봇 실행 이미지' }, computer: { id: 'computer', label: '컴퓨터 사용 이미지' } } as const satisfies Record<ImageKind, { id: SetupId; label: string }>;
+const COMPUTER_IMAGE_NOTE = '두레이 메일 처리(받은 요청 봇)와 컴퓨터 사용 도구에 필요\n없으면 두레이 메일은 이 이미지가 준비될 때까지 대기';
+
+async function checkImage(deps: SetupDeps, docker: DockerProbe, kind: ImageKind): Promise<Checked> {
+  const { id, label } = IMAGE_ITEMS[kind];
+  const image = deps.images[kind];
+  const make = (state: SetupItem['state'], detail: string, fix?: SetupFix) => item(id, label, state, kind === 'computer' ? `${detail}\n${COMPUTER_IMAGE_NOTE}` : detail, { ...kind === 'computer' ? { optional: true as const } : {}, ...fix ? { fix } : {} });
+  if (!docker.running) return { item: make('missing', 'Docker Desktop이 실행된 뒤에 확인합니다.') };
+  const probe = await probeImage(kind, image, args => dockerOutput(deps, args));
+  if (probe === 'ready') return { item: make('ok', `${image} 준비됨`) };
+  if (probe === 'engine-down') return { item: make('missing', 'Docker Desktop이 실행된 뒤에 확인합니다.') };
+  const outdated = probe === 'outdated';
+  const state = kind === 'runner' || !outdated ? 'missing' : 'action';
+  const names = outdated ? `${IMAGE_NAMES[kind]} 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 ${kind === 'runner' ? '봇 실행' : '컴퓨터 사용'} 가능` : `${IMAGE_NAMES[kind]} 이미지 없음`;
+  const source = imageSource(deps, kind);
+  if (source?.kind === 'load' && staleArchives.get(deps)?.has(source.archive)) {
+    return { item: make(state, `${names}\n앱에 포함된 이미지도 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
   }
-  if (sources.some(entry => !entry.source)) {
-    return { item: item('images', label, state, `${names}\n앱에 이미지 원본이 없음\n※ 최신 My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
-  }
-  const builds = sources.some(entry => entry.source!.kind === 'build');
+  if (!source) return { item: make(state, `${names}\n앱에 이미지 원본이 없음\n※ 최신 My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
+  const builds = source.kind === 'build';
+  const verb = builds ? '만들기' : '불러오기';
   return {
-    item: item('images', label, state, `${names}\n${builds ? '인터넷에서 기반 이미지를 받아 이 컴퓨터에서 만듦 (10~30분, 디스크 약 4GB)' : '앱에 포함된 이미지를 Docker로 불러옴 (몇 분, 디스크 약 4GB)'}`,
-      { fix: { kind: builds ? 'consent' : 'auto', label: builds ? '이미지 만들기' : '이미지 불러오기' } }),
+    item: make(state, `${names}\n${builds ? '인터넷에서 기반 이미지를 받아 이 컴퓨터에서 만듦 (10~30분, 디스크 약 4GB)' : '앱에 포함된 이미지를 Docker로 불러옴 (몇 분, 디스크 약 4GB)'}`, { kind: builds ? 'consent' : 'auto', label: `이미지 ${verb}` }),
     plan: {
       run: async fix => {
-        for (const { kind, source } of sources) {
-          const image = deps.images[kind];
-          fix.log(`${IMAGE_NAMES[kind]} 이미지(${image}) ${source!.kind === 'load' ? '불러오기' : '만들기'}`);
-          const args = source!.kind === 'load' ? ['load', '-i', source!.archive] : source!.args;
-          const result = await deps.run('docker', args, { signal: fix.signal, onLine: fix.log, timeout: (source!.kind === 'load' ? 30 : 90) * 60_000 });
-          fix.signal.throwIfAborted();
-          if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 ${source!.kind === 'load' ? '불러오기' : '만들기'} 실패 (코드 ${result.code ?? '중단'})\n디스크 공간·Docker Desktop 상태 확인`);
-          if (source!.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
-            const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
-            if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지의 이름을 ${image}(으)로 바꾸지 못함`);
-          }
-          if (outdated.includes(kind) && await imageVersion(deps, kind) !== IMAGE_VERSION[kind]) {
-            if (source!.kind === 'load') (staleArchives.get(deps) ?? staleArchives.set(deps, new Set()).get(deps)!).add(source!.archive);
-            throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${source!.kind === 'load' ? '불러왔지만' : '만들었지만'} 여전히 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`);
-          }
+        fix.log(`${IMAGE_NAMES[kind]} 이미지(${image}) ${verb}`);
+        const args = source.kind === 'load' ? ['load', '-i', source.archive] : source.args;
+        const result = await deps.run('docker', args, { signal: fix.signal, onLine: fix.log, timeout: (builds ? 90 : 30) * 60_000 });
+        fix.signal.throwIfAborted();
+        if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 ${verb} 실패 (코드 ${result.code ?? '중단'})\n디스크 공간·Docker Desktop 상태 확인`);
+        if (source.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
+          const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
+          if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지의 이름을 ${image}(으)로 바꾸지 못함`);
         }
-        return '봇 실행 이미지가 준비되었습니다.';
+        if (outdated && await probeImage(kind, image, args => dockerOutput(deps, args)) !== 'ready') {
+          if (source.kind === 'load') (staleArchives.get(deps) ?? staleArchives.set(deps, new Set()).get(deps)!).add(source.archive);
+          throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${builds ? '만들었지만' : '불러왔지만'} 여전히 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`);
+        }
+        return `${IMAGE_NAMES[kind]} 이미지가 준비되었습니다.`;
       },
     },
   };
@@ -348,18 +357,20 @@ async function checkPython(deps: SetupDeps): Promise<Checked> {
     fallback ??= probe;
   }
   const found = chosen ?? fallback;
+  // Only the document tools need it: bots run without it, so it never blocks.
+  const make = (state: SetupItem['state'], detail: string, fix?: SetupFix) => item('python', label, state, detail, { optional: true, ...fix ? { fix } : {} });
   if (!found) {
-    return { item: item('python', label, 'missing', `문서(한글·PowerPoint·Excel) 작성에 필요한 Python 3을 찾지 못함\n확인한 경로: ${deps.pythons.join(', ')}${deps.bundledPython ? '\n※ 앱에 포함된 Python이 없거나 실행되지 않으면 My-bot 다시 설치' : ''}`,
-      { fix: { kind: 'manual', label: 'Python 설치 페이지 열기', url: PYTHON_URL } }) };
+    return { item: make('missing', `문서(한글·PowerPoint·Excel) 작성에 필요한 Python 3을 찾지 못함\n확인한 경로: ${deps.pythons.join(', ')}${deps.bundledPython ? '\n※ 앱에 포함된 Python이 없거나 실행되지 않으면 My-bot 다시 설치' : ''}`,
+      { kind: 'manual', label: 'Python 설치 페이지 열기', url: PYTHON_URL }) };
   }
-  if (!found.missing.length) return { item: item('python', label, 'ok', `Python ${found.version} · 엔진 패키지 모두 준비됨 (${found.exe})`) };
+  if (!found.missing.length) return { item: make('ok', `Python ${found.version} · 엔진 패키지 모두 준비됨 (${found.exe})`) };
   const packages = modules.filter(entry => found.missing.includes(entry.module)).map(entry => entry.pip);
   const detail = `Python ${found.version} · 빠진 패키지: ${packages.join(', ')}`;
   if (deps.bundledPython && samePath(found.exe, deps.bundledPython, deps.platform)) {
-    return { item: item('python', label, 'action', `${detail}\n앱에 포함된 Python이 손상됨\n※ My-bot 다시 설치 필요`, { fix: { kind: 'manual', label: '앱 다시 설치' } }) };
+    return { item: make('action', `${detail}\n앱에 포함된 Python이 손상됨\n※ My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
   }
   return {
-    item: item('python', label, 'action', `${detail}\n이 사용자 계정에만 설치\n※ pyhwp는 AGPL 라이선스`, { fix: { kind: 'auto', label: '패키지 설치 (pip)' } }),
+    item: make('action', `${detail}\n이 사용자 계정에만 설치\n※ pyhwp는 AGPL 라이선스`, { kind: 'auto', label: '패키지 설치 (pip)' }),
     plan: {
       run: async fix => {
         fix.log(`pip 설치: ${packages.join(' ')}`);
@@ -480,20 +491,21 @@ async function checkAccounts(deps: SetupDeps): Promise<Checked> {
 export async function evaluateSetup(deps: SetupDeps, only?: ReadonlySet<SetupId>): Promise<Evaluated> {
   const want = (id: SetupId) => !only || only.has(id);
   const windows = deps.platform === 'win32';
-  const docker = want('docker') || want('wsl') || want('images') ? await probeDocker(deps) : undefined;
+  const docker = want('docker') || want('wsl') || want('images') || want('computer') ? await probeDocker(deps) : undefined;
   let wingetProbe: Promise<boolean> | undefined;
   const winget = () => wingetProbe ??= probeWinget(deps);
   const cabinet = want('cabinet') && deps.cabinet ? checkCabinet(deps, deps.cabinet()) : undefined;
-  const [dockerItem, wsl, images, python, hancom, office, accounts] = await Promise.all([
+  const [dockerItem, wsl, images, computer, python, hancom, office, accounts] = await Promise.all([
     want('docker') ? checkDocker(deps, docker!, winget) : undefined,
     want('wsl') && windows ? checkWsl(deps, docker!) : undefined,
-    want('images') ? checkImages(deps, docker!) : undefined,
+    want('images') ? checkImage(deps, docker!, 'runner') : undefined,
+    want('computer') ? checkImage(deps, docker!, 'computer') : undefined,
     want('python') ? checkPython(deps) : undefined,
     want('hancom') || want('hancom-security') ? checkHancom(deps) : undefined,
     want('office') ? checkOffice(deps) : undefined,
     want('accounts') ? checkAccounts(deps) : undefined,
   ]);
-  const checked = [dockerItem, wsl, images, python, cabinet, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, accounts]
+  const checked = [dockerItem, wsl, images, computer, python, cabinet, want('hancom') ? hancom?.hancom : undefined, want('hancom-security') ? hancom?.security : undefined, office, accounts]
     .filter((entry): entry is Checked => Boolean(entry));
   return { items: checked.map(entry => entry.item), plans: Object.fromEntries(checked.flatMap(entry => entry.plan ? [[entry.item.id, entry.plan]] : [])) };
 }
@@ -523,7 +535,7 @@ const cloneJob = (job: SetupJob): SetupJob => ({ ...job, log: [...job.log] });
 const cloneRun = (run: SetupRun): SetupRun => ({ ...run, ran: [...run.ran] });
 const isProgress = (line: string) => /^[\s\-\\|/█▓▒░■□=>#.]*$|\d+(?:\.\d+)?\s*%/.test(line);
 /** Steps that need a running Docker engine, so they wait for the restart an earlier install asked for. */
-const ENGINE_STEPS: Partial<Record<SetupId, true>> = { docker: true, images: true };
+const ENGINE_STEPS: Partial<Record<SetupId, true>> = { docker: true, images: true, computer: true };
 
 /** The closing message of a run that went through every step: what is still left for the user. */
 function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { message: string; needsLogin: boolean } {
@@ -537,8 +549,20 @@ function runSummary(items: readonly SetupItem[], ran: readonly SetupId[]): { mes
   return { message: parts.join('\n'), needsLogin };
 }
 
-/** `notify`: the checklist, a job or a run changed. `runEnded`: a run reached its final state (not while it works). */
-export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () => void = () => undefined): SetupController {
+/** While the Docker engine is off it is looked at again this often, so a Docker Desktop the user starts by hand is noticed. */
+const ENGINE_WATCH_MS = 15_000;
+
+export interface EngineWatch {
+  /** Docker answers again (or answered at the first check): work that waited for it is retried. */
+  ready?: () => void;
+  intervalMs?: number;
+}
+
+/**
+ * `notify`: the checklist, a job or a run changed. `runEnded`: a run reached its final state (not while it works).
+ * `engine`: clients are told when the Docker engine goes on or off (not on every check), and `ready` runs when it comes up.
+ */
+export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () => void = () => undefined, engine: EngineWatch = {}): SetupController {
   type JobEntry = { job: SetupJob; controller: AbortController; done: Promise<SetupJob> };
   const jobs = new Map<SetupId, JobEntry>();
   let run: { state: SetupRun; controller: AbortController; done: Promise<SetupRun> } | undefined;
@@ -552,10 +576,37 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
     timer = setTimeout(() => { timer = undefined; notify(); }, 400);
     timer.unref?.();
   };
+  let engineUp: boolean | undefined;
+  let watchTimer: NodeJS.Timeout | undefined;
+  /** Only a change of the engine's state tells clients; Docker coming up is what held work (mail, leftover containers) waits for. */
+  const observeEngine = (running: boolean) => {
+    if (closed || running === engineUp) return;
+    const first = engineUp === undefined;
+    engineUp = running;
+    if (!first) notifySoon();
+    if (running) engine.ready?.();
+    else watchEngine();
+  };
+  const watchEngine = () => {
+    if (watchTimer || closed) return;
+    watchTimer = setTimeout(async () => {
+      watchTimer = undefined;
+      const { running } = await probeDocker(deps);
+      if (running !== engineUp) cache = undefined;
+      observeEngine(running);
+      if (!running) watchEngine();
+    }, engine.intervalMs ?? ENGINE_WATCH_MS);
+    watchTimer.unref?.();
+  };
   const evaluated = async (fresh: boolean): Promise<Evaluated> => {
     if (!fresh && cache && Date.now() - cache.at < STATUS_TTL_MS) return cache.value;
     if (pending) return pending;
-    pending = evaluateSetup(deps).then(value => { cache = { at: Date.now(), value }; return value; }).finally(() => { pending = undefined; });
+    pending = evaluateSetup(deps).then(value => {
+      cache = { at: Date.now(), value };
+      const dockerItem = value.items.find(entry => entry.id === 'docker');
+      if (dockerItem) observeEngine(dockerItem.state === 'ok');
+      return value;
+    }).finally(() => { pending = undefined; });
     return pending;
   };
   const assertIdle = () => {
@@ -700,6 +751,7 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
     close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(watchTimer);
       run?.controller.abort();
       for (const entry of jobs.values()) entry.controller.abort();
     },
@@ -777,8 +829,9 @@ export function runProcess(command: string, args: readonly string[], options: Ru
  */
 function launchDetached(command: string): void {
   try {
-    const child = process.platform === 'win32'
-      ? spawn('explorer.exe', [command], { detached: true, stdio: 'ignore' })
+    // macOS: `open -a` is the double-click; the .app is a folder and cannot be spawned itself.
+    const child = process.platform === 'win32' ? spawn('explorer.exe', [command], { detached: true, stdio: 'ignore' })
+      : process.platform === 'darwin' ? spawn('open', ['-a', command], { detached: true, stdio: 'ignore' })
       : spawn(command, [], { detached: true, stdio: 'ignore' });
     child.on('error', () => undefined);
     child.unref();
@@ -819,6 +872,8 @@ export interface SetupOptions {
   deps?: Partial<SetupDeps>;
   /** Run the no-prompt steps (AUTO_PREPARE_ORDER) right away: the app server sets it, tests do not. */
   autoPrepare?: boolean;
+  /** The Docker engine answers (again): the app server cleans up what could not be cleaned while it was off and retries held mail. */
+  onDockerReady?: () => void;
 }
 
 export function systemSetupDeps(options: SetupOptions): SetupDeps {
@@ -845,7 +900,7 @@ function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
  * when a run ends, which is what the desktop app turns into a native notification.
  */
 export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService & Pick<SetupController, 'refresh'> {
-  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'));
+  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'), { ready: options.onDockerReady });
   if (options.autoPrepare) setup.autoPrepare().catch(error => console.warn(`Automatic setup did not start: ${(error as Error).message}`));
   context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
   context.app.post('/api/setup/fix', route(async (req, res) => {
