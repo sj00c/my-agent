@@ -1,7 +1,7 @@
-import { readFile, lstat, mkdir, mkdtemp, cp, symlink, rm } from 'node:fs/promises';
+import { readFile, readdir, lstat, mkdir, mkdtemp, cp, symlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { defaultPreferences, isValidTimezone, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel } from '../shared/preferences.js';
+import { defaultPreferences, isValidTimezone, shortcutKey, shortcutPattern, type Preferences, type LocalUpdateStatus, type DevChannel, UPDATE_BUSY_MESSAGE } from '../shared/preferences.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
@@ -24,6 +24,13 @@ const BUILD_OUTPUT_KEEP = 64 * 1024;
 const BUILD_ENV = /^(PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|SystemDrive|windir|ComSpec|APPDATA|LOCALAPPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|npm_config_\w+|ELECTRON_MIRROR|ELECTRON_GET_USE_PROXY|MYBOT_BUILD_PYTHON|MYBOT_BUILD_CACHE|AGENT_DESK_APT_MIRROR)$/i;
 export function buildEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && BUILD_ENV.test(key)));
+}
+
+/** Earlier builds' staging folders pile up (hundreds of MB each); only `<checkout>/.local-update/local-update-*` goes, and nothing when that folder does not exist. */
+export async function clearStaging(root: string): Promise<void> {
+  const parent = path.join(root, '.local-update');
+  const names = await readdir(parent).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
+  for (const name of names) if (name.startsWith('local-update-')) await rm(path.join(parent, name), { recursive: true, force: true });
 }
 
 /** npm is npm.cmd on Windows, which Node runs only through a shell (CVE-2024-27980); arguments with spaces are quoted. */
@@ -206,7 +213,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   context.app.post('/api/preferences/update/check', route(async (_req, res) => res.json(await check())));
   context.app.post('/api/preferences/update/restart-lock', route(async (_req, res) => {
     if (status.state !== 'ready' || !stagedDirectory) throw new FeatureError(409, '먼저 빌드해야 함');
-    if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all tasks to finish before restarting.');
+    if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, UPDATE_BUSY_MESSAGE);
     updating.add(context);
     try {
       if (await fingerprint(false) !== status.sourceFingerprint) throw new FeatureError(409, '빌드 후 소스가 바뀜 → 다시 빌드한 뒤 재시작');
@@ -219,7 +226,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   context.app.post('/api/preferences/update/apply', route(async (req, res) => {
     if (req.body?.confirm !== true) throw new FeatureError(400, '빌드 확인이 필요함');
     if (!root) throw new FeatureError(409, packagedMessage);
-    if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, 'Wait for all running and queued tasks to finish.');
+    if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, UPDATE_BUSY_MESSAGE);
     updating.add(context);
     // Incoming dev commits are fast-forwarded first, and only when their CI passed.
     let git: DevChannel | null = null;
@@ -243,8 +250,8 @@ export function installPreferences(context: FeatureContext, options: Preferences
       const saved = await running;
       const install = Boolean(saved?.lock) && saved?.lock !== lock;
       // Staged builds live in the checkout, not in the data folder: they are build output, not user data.
+      await clearStaging(root);
       await mkdir(path.join(root, '.local-update'), { recursive: true });
-      if (stagedDirectory) await rm(stagedDirectory, { recursive: true, force: true });
       const staging = stagedDirectory = await mkdtemp(path.join(root, '.local-update', 'local-update-'));
       for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(staging, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
       // A junction needs no Developer Mode or admin rights on Windows, unlike a directory symlink.

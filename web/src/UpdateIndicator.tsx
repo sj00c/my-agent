@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { updateHeldBack, upstreamUpdate, type LocalUpdateStatus } from '../../shared/preferences';
+import { UPDATE_BUSY_MESSAGE, updateHeldBack, upstreamUpdate, type LocalUpdateStatus } from '../../shared/preferences';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
 import { api, errorMessage } from './use-session';
@@ -57,7 +57,7 @@ export function UpdateIndicator() {
         if (cancelled) return;
         const message = errorMessage(cause);
         // Pulling, building and restarting all refuse while a bot works; try again until they are idle.
-        if (/Wait for all/.test(message)) {
+        if (message.includes(UPDATE_BUSY_MESSAGE)) {
           setWaiting(true);
           window.setTimeout(() => { void load().catch(() => undefined).finally(() => setAttempt(value => value + 1)); }, 5000);
         } else { setError(message); setWaiting(false); setUpdating(false); started.current = false; }
@@ -74,6 +74,6 @@ export function UpdateIndicator() {
   const title = waiting ? '봇 작업이 끝나면 이어서 진행해요.' : working ? '업데이트 중이에요. 끝나면 자동으로 재시작해요.' : problem || '받기·빌드·재시작을 한 번에 합니다. 대화와 설정은 그대로입니다.';
   return <button type="button" className={`update-button${problem ? ' failed' : ''}`} disabled={working} title={title}
     onClick={() => { setError(''); setUpdating(true); }}>
-    <Icon name={working ? 'loading' : held ? 'warning' : 'arrow-up'} size={12} />{working ? 'Updating…' : held ? 'Update blocked' : 'Restart to update'}
+    <Icon name={working ? 'loading' : held ? 'warning' : 'arrow-up'} size={12} />{working ? '업데이트 중…' : held ? '업데이트 보류' : '업데이트'}
   </button>;
 }
