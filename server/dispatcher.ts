@@ -36,6 +36,7 @@ export class TurnDispatcher {
   private readonly active = new Map<string, ActiveJob>();
   private enabled = false;
   private closed = false;
+  private closeReason = '';
   private scheduled = false;
 
   constructor(private readonly options: DispatcherOptions) {
@@ -194,13 +195,15 @@ export class TurnDispatcher {
     }
   }
 
-  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message?: string, quiet = false): void {
+  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message = status === 'cancelled' && this.closed ? this.closeReason : undefined, quiet = false): void {
     this.options.store.db.prepare('UPDATE task_queue SET status=?,prompt=\'\',finished_at=? WHERE turn_id=?').run(status, new Date().toISOString(), job.turnId);
     this.options.publish(job.sessionId, job.turnId, { type: 'status', status, ...(message ? { message } : {}), ...(quiet ? { quiet: true as const } : {}) });
   }
 
-  async close(): Promise<void> {
+  /** `reason` is shown on the turns this stops ("stopped · reason"); without it a shutdown looks like the user pressed stop. */
+  async close(reason: string): Promise<void> {
     this.closed = true;
+    this.closeReason = reason;
     await Promise.all([...this.active.values()].map(async active => {
       active.cancelled = true;
       active.abort.abort();

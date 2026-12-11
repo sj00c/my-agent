@@ -685,6 +685,7 @@ export default function App() {
   function addFiles(files: File[]) {
     if (!files.length) return;
     if (!selectedId || !session) { setOperationError(t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')); return; }
+    if (running) { setOperationError(t('실행 중에는 파일을 첨부할 수 없습니다. 실행이 끝나거나 중지한 뒤 첨부하세요.', 'Files cannot be attached while a run is in progress. Attach after it finishes or is stopped.')); return; }
     const id = selectedId;
     const items = files.map((file): AttachmentRef => {
       const item: AttachmentRef = { id: crypto.randomUUID(), name: attachmentName(file), size: file.size, status: 'pending' };
@@ -915,7 +916,7 @@ export default function App() {
     </aside>
 
     <main className="main-pane" onDragEnter={event => { if (hasFiles(event)) { event.preventDefault(); setDragging(true); } }} onDragOver={event => { if (hasFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = session ? 'copy' : 'none'; } }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false); }} onDrop={dropFiles}>
-      {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')}</p></div>}
+      {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? running ? t('실행 중에는 파일을 첨부할 수 없습니다', 'Files cannot be attached while a run is in progress.') : t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')}</p></div>}
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
@@ -1006,7 +1007,7 @@ export default function App() {
             {selectedId && <ConnectorChatCards key={`connectors:${selectedId}`} sessionId={selectedId} />}
             <FailedSendCards items={sessionFailures} busy={resending} recipientLabel={id => sessions.find(item => item.id === id)?.profile.label || sessions.find(item => item.id === id)?.title || id} onResend={item => void resendFailed(item)} onEdit={editFailed} onDelete={id => setFailedSends(current => current.filter(item => item.id !== id))} t={t} locale={locale} />
             {running && <div className="turn-status running" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span><span>{stopping ? t('중지 중', 'Stopping execution') : state.statusMessage || t('응답 중', 'Responding')}</span></div>}
-            {session && !running && (session.status === 'failed' || session.status === 'cancelled') && <div className={`turn-status ${session.status}`} role="status"><Icon name={session.status === 'failed' ? 'error' : 'stop'} size={14} /><span>{statusLabels[session.status]}{state.statusMessage ? ` · ${state.statusMessage}` : ''}</span></div>}
+            {session && !running && (session.status === 'failed' || session.status === 'cancelled') && <div className={`turn-status ${session.status}`} role="status"><Icon name={session.status === 'failed' ? 'error' : 'stop'} size={14} /><span>{statusLabels[session.status]}{state.statusMessage && !state.messages.some(message => message.role === 'error' && message.text === state.statusMessage) ? ` · ${state.statusMessage}` : ''}</span></div>}
           </div>
         </>}
       </div>
