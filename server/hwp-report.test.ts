@@ -145,7 +145,7 @@ test('builds HWPX and HWP that round-trip the title, 개조식 bullets, table ce
     const entry = f.registry.file(file.fileId)!;
     assert.equal(entry.role, 'deliverable');
     assert.equal(entry.tool, 'hwp_report');
-    assert.match(entry.path!, /\/결과물\/physical-ai-대응\.hwpx?$/);
+    assert.match(entry.path!, /^output\/\d{4}-\d{2}-\d{2}\/physical-ai-대응\.hwpx?$/);
     assert.equal(f.registry.lookup(f.bot.id, entry.sha256)?.id, file.fileId, 'registered, so it can be sent');
     assert.equal((await f.registry.resolveOutgoing(f.bot.id, file.ref, 10_000_000)).filename, file.name);
   }
