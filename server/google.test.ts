@@ -16,6 +16,7 @@ import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
+import { MAIL_BOT_TITLE } from './product.js';
 import type { SecretStorage } from './secrets.js';
 import type { GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../shared/google.js';
 
@@ -54,6 +55,8 @@ class FakeGoogle {
   messages = new Map<string, FakeMessage>();
   sent: { query: Record<string, unknown>; metadata: { threadId?: string }; raw: string }[] = [];
   labelsFailure: 'disabled' | 'scope' | null = null;
+  /** Gmail answers 401 even to a freshly refreshed token (the login itself is still valid). */
+  refuseGmail = false;
   private counter = 0;
 
   get endpoints(): GoogleEndpoints {
@@ -123,7 +126,7 @@ class FakeGoogle {
     });
     app.use((req, res, next) => {
       const grant = this.accessTokens.get(String(req.headers.authorization).replace(/^Bearer /, ''));
-      if (!grant) { res.status(401).json({ error: { code: 401, message: 'Request had invalid authentication credentials.', status: 'UNAUTHENTICATED' } }); return; }
+      if (!grant || this.refuseGmail && req.path.startsWith('/gmail/')) { res.status(401).json({ error: { code: 401, message: 'Request had invalid authentication credentials.', status: 'UNAUTHENTICATED' } }); return; }
       res.locals.user = grant.user;
       next();
     });
@@ -179,12 +182,14 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   const submissions: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
   const changes: string[] = [];
   let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ status: 'allowed', input: value });
+  /** Set: submits fail like a full queue or a busy bot (429/409). */
+  let submitFailure: string | undefined;
   let clock = Date.now();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit(sessionId, text, options) { submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
+    async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
     async approve() { return false; }, async review(input) { return decision(input.input); },
   };
   const bot = store.create('claude', undefined, 'Synthetic Google bot').session;
@@ -257,6 +262,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
     },
     advance(ms: number) { clock += ms; },
     review(next: typeof decision) { decision = next; },
+    failSubmits(message: string | undefined) { submitFailure = message; },
   };
 }
 
@@ -427,8 +433,8 @@ test('gmail_send encodes Korean headers, threads replies, and sends only the app
 test('new-mail routing baselines the inbox and hands each new message to the bot once', async t => {
   const f = await fixture(t);
   await f.configure();
-  const { accountId } = await f.login();
   f.google.addMessage('Old mail');
+  const { accountId } = await f.login();
   assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: 'missing-bot' })).status, 404);
   const routed = await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
   assert.equal(routed.status, 200, routed.text);
@@ -457,40 +463,116 @@ test('new-mail routing baselines the inbox and hands each new message to the bot
   assert.deepEqual(f.submissions.map(item => item.text.match(/^Subject: (.*)$/m)?.[1]), ['First new', 'Fresh']);
 
   for (const hook of f.context.beforeDeleteSession) await hook(f.bot.id);
-  assert.equal((await f.status()).accounts[0]!.routeSessionId, null, 'deleting the bot clears routing');
+  assert.equal((await f.status()).accounts[0]!.routeSessionId, null, 'deleting the bot hands the account back to the request bot');
   f.google.addMessage('After bot deletion');
-  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(await f.service.poll(accountId), 0, 'no request bot exists in this fixture');
   assert.equal(f.submissions.length, 2);
 });
 
-test('a connected account stays unrouted until the user picks a bot; the choice survives restarts', async t => {
+const PRODUCT_TABLE = 'CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)';
+const inboxesOf = (f: Awaited<ReturnType<typeof fixture>>) => f.store.list().filter(session => session.title === MAIL_BOT_TITLE);
+
+test('a refused Gmail request is an error to retry, not a lost login', async t => {
   const f = await fixture(t);
+  await f.configure();
+  await f.login();
+  f.google.refuseGmail = true;
+  f.advance(2 * 60 * 60_000);
+  assert.match(await f.call('gmail_labels', {}), /Gmail이 요청을 거부함/);
+  assert.equal((await f.status()).accounts[0]!.status, 'error', 'not reauth_required: only invalid_grant needs a new login');
+  f.google.refuseGmail = false;
+  assert.match(await f.call('gmail_labels', {}), /Receipts/);
+  assert.equal((await f.status()).accounts[0]!.status, 'connected');
+});
+
+test('mail waits while no bot can run it and is delivered exactly once afterwards', async t => {
+  let reason: string | null = 'Docker 이미지 없음';
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  const account = async () => (await f.status()).accounts[0]!;
+  f.google.addMessage('Gated');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(f.submissions.length, 0);
+  assert.match((await account()).error ?? '', /^받은 요청 봇 대기: Docker 이미지 없음.*일주일/);
+  assert.equal((await account()).status, 'error');
+
+  reason = null;
+  f.failSubmits('대기열이 가득 찼습니다.');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.match((await account()).error ?? '', /넘기지 못했습니다: 대기열이 가득 찼습니다\./);
+  f.failSubmits(undefined);
+  f.google.addMessage('Behind it');
+  assert.equal(await f.service.poll(accountId), 2, 'held mail, then the newer one, in order');
+  assert.deepEqual(f.submissions.map(item => item.text.match(/^Subject: (.*)$/m)?.[1]), ['Gated', 'Behind it']);
+  assert.equal((await account()).status, 'connected');
+  assert.equal(await f.service.poll(accountId), 0, 'nothing is handed over twice');
+});
+
+test('with no login to make a request bot, mail waits and the starting point is kept until retryInbox', async t => {
+  let provider: 'claude' | undefined;
+  const f = await fixture(t, { inboxProvider: async () => provider });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  await f.login();
+  const accountId = (await f.status()).accounts[0]!.id;
+  f.google.addMessage('Before any bot');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal((await f.status()).inboxPending, 'login');
+  assert.match((await f.status()).accounts[0]!.error ?? '', /Claude 또는 Codex에 로그인/);
+  assert.equal(inboxesOf(f).length, 0);
+  provider = 'claude';
+  f.service.retryInbox();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await f.service.poll(accountId), 1);
+  assert.equal((await f.status()).inboxPending, null);
+  assert.equal(f.submissions[0]!.sessionId, inboxesOf(f)[0]!.id);
+});
+
+test('an account without a bot of its own delivers to the request bot; a picked bot, or none, survives restarts and sign-ins', async t => {
+  const f = await fixture(t, { inboxProvider: async () => 'claude' });
+  f.store.db.exec(PRODUCT_TABLE);
   const route = async () => (await f.status()).accounts[0]!.routeSessionId;
+  const routing = (body: Record<string, unknown>, accountId: string) => f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', body);
   await f.configure();
   f.google.addMessage('Arrived before connecting');
   const { accountId } = await f.login();
-  assert.equal(await route(), null, 'no default bot');
+  assert.deepEqual([await route(), (await f.status()).accounts[0]!.deliver], [null, true], 'the default is the request bot');
   await f.restart();
-  assert.equal(await route(), null);
-  assert.equal(f.store.list().length, 1, 'no request bot is created');
-  assert.equal(await f.service.poll(accountId), 0);
-  assert.equal(f.submissions.length, 0);
-
-  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
   assert.equal(await f.service.poll(accountId), 0, 'older mail is not replayed');
+  const [inbox] = inboxesOf(f);
+  assert.ok(inbox, 'the request bot is made when mail first needs it');
   f.google.addMessage('First request');
   assert.equal(await f.service.poll(accountId), 1);
-  assert.equal(f.submissions[0]!.sessionId, f.bot.id);
+  assert.equal(f.submissions[0]!.sessionId, inbox.id);
   assert.match(f.submissions[0]!.options?.modelInstructions ?? '', /goal_set \(gmailMessageId "m2"\)[\s\S]*gmail_draft \(replyToMessageId "m2"/, 'the alert names the Gmail goal and reply tools');
+
+  // A bot the user picks: the mailbox position stays, so mail that came meanwhile is neither skipped nor replayed.
+  f.google.addMessage('Between');
+  assert.equal((await routing({ sessionId: f.bot.id }, accountId)).status, 200);
+  assert.equal(await f.service.poll(accountId), 1);
+  assert.equal(f.submissions.at(-1)!.sessionId, f.bot.id);
   await f.restart();
   assert.equal(await route(), f.bot.id);
-  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
+
+  // Off: mail that arrives meanwhile is not delivered when delivery is turned on again. Null is the request bot again.
+  assert.equal((await routing({ deliver: false }, accountId)).status, 200);
+  assert.equal((await f.status()).accounts[0]!.deliver, false);
+  f.google.addMessage('While off');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal((await routing({ sessionId: null }, accountId)).status, 200);
+  assert.equal(await f.service.poll(accountId), 0, 'not replayed');
+  f.google.addMessage('After on');
+  assert.equal(await f.service.poll(accountId), 1);
+  assert.equal(f.submissions.at(-1)!.sessionId, inbox.id);
   await f.login();
-  assert.equal(await route(), null, 'signing in again keeps "none"');
+  assert.deepEqual([await route(), (await f.status()).accounts[0]!.deliver], [null, true], 'signing in again keeps the choice');
+  assert.equal(inboxesOf(f).length, 1, 'never a second request bot');
 
   assert.deepEqual([...f.service.mailTurns(f.bot.id)], [], 'only a turn this bot actually has counts');
-  f.store.append(f.bot.id, 'turn-1', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
-  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['m2', 'turn-1']]);
+  f.store.append(f.bot.id, 'turn-2', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['m3', 'turn-2']]);
   assert.match(await f.service.readMail('m2', new AbortController().signal), /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
   await assert.rejects(f.service.readMail('m999', new AbortController().signal), /Gmail 메일 없음/);
 });

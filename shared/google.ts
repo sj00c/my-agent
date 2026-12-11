@@ -10,7 +10,10 @@ export interface GoogleAccountInfo {
   status: 'connected' | 'reauth_required' | 'error';
   error: string | null;
   /** Bot that receives new Gmail messages, or null. */
+  /** Bot that receives this account's new mail; null = the request bot (default). */
   routeSessionId: string | null;
+  /** False: new mail is not handed to any bot. */
+  deliver: boolean;
   connectedAt: string;
 }
 export interface GoogleStatus {
@@ -21,6 +24,8 @@ export interface GoogleStatus {
   /** Loopback redirect used for sign-in. Desktop-app clients need no registration; shown for transparency. */
   redirectUri: string;
   accounts: GoogleAccountInfo[];
+  /** 'login': mail goes to the request bot, which cannot be made until Claude or Codex is signed in; mail waits and nothing is lost. */
+  inboxPending: 'login' | null;
 }
 /** Body of `POST /api/google/login`. `accountId` re-signs an existing account (sent to Google as `login_hint`). */
 export interface GoogleLoginRequest { accountId?: string }
