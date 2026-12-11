@@ -476,3 +476,39 @@ test('through the bridge a mail turn saves attachment drafts without a card, sti
     assert.match((await cancelled).content[0]!.text, /cancelled before an answer/);
   } finally { await f.close(); }
 });
+
+test('approvals left pending by a previous process are cancelled and published on restart, with Korean reasons', async () => {
+  const f = await fixture();
+  try {
+    const id = 'stale-approval';
+    f.store.db.prepare("INSERT INTO approval_requests(id,session_id,turn_id,tool,risk,fingerprint,preview,status,reason,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id, f.sessionId, 'old-turn', 'test-command', 'write', 'fp', '{}', 'pending', '입력 내용 검토를 기다리는 중입니다', new Date().toISOString(), new Date(Date.now() + 600_000).toISOString());
+    const events: SessionEvent[] = [];
+    const restarted = installApprovals({ ...f.context, publish: (sessionId, turnId, payload) => { const event = f.context.publish(sessionId, turnId, payload); events.push(event); return event; } });
+    try {
+      const row = f.store.db.prepare('SELECT status,reason,resolved_at FROM approval_requests WHERE id=?').get(id);
+      assert.equal(row?.status, 'cancelled'); assert.match(String(row?.reason), /다시 시작/); assert(row?.resolved_at);
+      assert.deepEqual(events.map(event => event.type === 'approval' ? [event.approvalId, event.status] : null), [[id, 'cancelled']]);
+      assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_audit WHERE request_id=? AND action='cancelled:server-restart'").get(id)?.n, 1);
+    } finally { await restarted.close(); }
+  } finally { await f.close(); }
+});
+
+test('user-visible approval reasons are Korean', async () => {
+  const f = await fixture();
+  try {
+    const reasonOf = (id: string) => String(f.store.db.prepare('SELECT reason FROM approval_requests WHERE id=?').get(id)?.reason);
+    const waiting = f.approvals.approve(f.input({ command: 'one' })); const id = f.pending();
+    assert.match(reasonOf(id), /검토를 기다리는 중/);
+    await f.resolve(id, 'allow-once'); await waiting;
+    assert.equal(reasonOf(id), '직접 한 번 허용');
+    const abort = new AbortController();
+    const cancelled = f.approvals.approve({ ...f.input({ command: 'two' }), signal: abort.signal }); const second = f.pending();
+    abort.abort(); await cancelled;
+    assert.equal(reasonOf(second), '실행이 취소되었습니다');
+    const read = await f.approvals.approve({ ...f.input({ command: 'ls' }), risk: 'read' }); assert.equal(read, true);
+    assert.equal(String(f.store.db.prepare('SELECT reason FROM approval_requests ORDER BY rowid DESC LIMIT 1').get()?.reason), '읽기 전용 허용 정책');
+    await f.call('/api/approvals/global', { sessionId: f.sessionId, allowAll: true }, 'PUT');
+    await f.approvals.approve(f.input({ command: 'three' }));
+    assert.match(String(f.store.db.prepare('SELECT reason FROM approval_requests ORDER BY rowid DESC LIMIT 1').get()?.reason), /묻지 않고 모두 허용/);
+  } finally { await f.close(); }
+});

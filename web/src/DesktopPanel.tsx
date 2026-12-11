@@ -162,8 +162,7 @@ export default function DesktopPanel() {
   const hasDraft = Boolean(draft.trim()) || pendingCaptures.length > 0;
   const running = session?.status === 'running';
   const currentBusy = id ? busy[id] : undefined;
-  // Approvals block a running turn; outside one, a stale 'pending' event can only be history.
-  const approvalKey = running ? state.pendingApprovals.join(',') : '';
+  const approvalKey = state.pendingApprovals.join(',');
   const unread = native.unread;
   const readiness = health?.providers.find(provider => provider.id === session?.provider);
   const blocker = healthError ? `${t('서버에 연결할 수 없습니다', 'Cannot connect to server')}: ${healthError}` : !health ? t('실행 환경 확인 중…', 'Checking environment…') : !health.docker.available || !health.docker.imageReady ? health.docker.detail : session && !readiness?.configured ? readiness?.detail || t('메인 창에서 계정을 연결하세요.', 'Connect your account in the main window.') : '';
