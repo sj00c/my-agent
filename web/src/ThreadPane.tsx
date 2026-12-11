@@ -9,6 +9,7 @@ import InlineTool, { hiddenTool } from './InlineTool';
 import MessageMarkdown from './MessageMarkdown';
 import type { Locale, Translate } from './shell-locale';
 import { api, errorMessage, useSession } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 
 export type ThreadTarget = { kind: 'new'; rootEventId: number; rootText: string; rootRole: 'user' | 'assistant' } | { kind: 'open'; thread: ThreadBranch };
 const maxPromptLength = 32000;
@@ -42,6 +43,8 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
   useEffect(() => { if (!running) setStopping(false); }, [running]);
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [state.messages, state.tools]);
 
+  useEscapeLayer(true, onClose, 'thread');
+
   async function send() {
     const text = draft;
     if (!text.trim() || lock.current) return;
@@ -71,7 +74,6 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
 
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void send(); }
-    if (event.key === 'Escape') { event.preventDefault(); onClose(); }
   }
 
   return <aside className="thread-pane" aria-label={t('스레드', 'Thread')}>

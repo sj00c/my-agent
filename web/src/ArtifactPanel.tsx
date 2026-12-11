@@ -10,6 +10,7 @@ import { FindBar, FindEditor, findInText, useDomFind } from './ArtifactFind';
 import { JsonTree, SheetGrid, VisualFrame } from './ArtifactViews';
 import { CodeBlock, languageForPath } from './CodeBlock';
 import MessageMarkdown from './MessageMarkdown';
+import { useEscapeLayer } from './escapeStack';
 import './artifact-panel.css';
 
 /** pdf.js is large and only needed once a PDF preview opens, so it stays out of the startup bundle. */
@@ -158,15 +159,15 @@ export default function ArtifactPanel({ sessionId, path, onClose, leaveGuard }: 
     window.requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
   };
   const close = () => { if (!dirty || window.confirm('저장하지 않은 편집 내용을 버리고 닫을까요?')) onClose(); };
+  // Opened in this order, the stack closes them find -> enlarged view -> panel.
+  useEscapeLayer(true, close, 'artifact');
+  useEscapeLayer(expanded, () => setExpanded(false), 'artifact');
+  useEscapeLayer(findOpen && findable, () => setFindOpen(false), 'artifact');
   const content = preview ? artifactContentUrl(sessionId, path, preview.version) : '';
   const editor = <FindEditor value={draft} onChange={value => { setDraft(value); setSaved(false); }} disabled={saving} matches={editorMatches} length={query.length} current={editorCurrent} />;
   return <section className={`artifact-panel${expanded ? ' is-expanded' : ''}`} role="dialog" aria-label={`${path} 미리보기`}
     onKeyDown={event => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f' && findable) { event.preventDefault(); event.stopPropagation(); openFind(); }
-      else if (event.key === 'Escape' && !event.defaultPrevented) {
-        if (findOpen) { event.preventDefault(); setFindOpen(false); }
-        else if (expanded) { event.preventDefault(); setExpanded(false); }
-      }
     }}>
     <header className="artifact-heading"><h2 title={path}>{path}</h2><span className="artifact-heading-actions">
       <button className="icon-button" aria-pressed={expanded} aria-label={expanded ? '기본 크기로 보기 (Esc)' : '크게 보기'} title={expanded ? '기본 크기로 보기 (Esc)' : '크게 보기'} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button>

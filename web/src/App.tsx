@@ -20,6 +20,7 @@ import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
 import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
+import { useEscapeLayer } from './escapeStack';
 import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
 import PluginsDialog, { usePluginCount, type PluginsPage } from './PluginsDialog';
 import SettingsDialog, { settingsPages, type SettingsPage } from './SettingsDialog';
@@ -134,14 +135,14 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem(sidebar.widthKey, String(sidebarWidth)); localStorage.setItem(sidebar.collapsedKey, String(collapsed)); localStorage.setItem(detail.widthKey, String(detailWidth)); localStorage.setItem(formatBarKey, String(formatBar)); } catch { /* Layout preferences stay in memory when storage is unavailable. */ } }, [sidebarWidth, collapsed, detailWidth, formatBar]);
   useEffect(() => {
     if (!accountMenu && !plusMenu) return;
-    const close = (event: Event) => {
-      if (event instanceof globalThis.KeyboardEvent ? event.key !== 'Escape' : event.target instanceof Element && event.target.closest('.account-anchor, .composer-plus-anchor')) return;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.account-anchor, .composer-plus-anchor')) return;
       setAccountMenu(false); setPlusMenu(false);
     };
     document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', close);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close); };
+    return () => document.removeEventListener('pointerdown', close);
   }, [accountMenu, plusMenu]);
+  useEscapeLayer(accountMenu || plusMenu, () => { setAccountMenu(false); setPlusMenu(false); }, 'menu');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [artifact, setArtifactState] = useState<{ sessionId: string; path: string } | null>(null);
   const artifactRef = useRef(artifact);
@@ -421,17 +422,14 @@ export default function App() {
   }, [running]);
 
   useEffect(() => {
-    // Overlay panes (sidebar drawer, narrow-window detail pane) trap focus and close on Escape.
+    // Overlay panes (sidebar drawer, narrow-window detail pane) trap focus; Escape is handled by the escape stack.
     if (!sidebarOpen && !detailOverlay) return;
     const pane = document.querySelector<HTMLElement>(sidebarOpen ? '.sidebar' : '.detail-pane');
     const previousFocus = document.activeElement;
     pane?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
     const handleKey = (event: globalThis.KeyboardEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        if (sidebarOpen) setSidebarOpen(false); else setDetailTab(null);
-      } else if (event.key === 'Tab') {
+      if (event.key === 'Tab') {
         const controls = Array.from(pane?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex="0"]') ?? []).filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0);
         if (!controls.length) return;
         const first = controls[0];
@@ -446,6 +444,8 @@ export default function App() {
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
   }, [sidebarOpen, detailOverlay]);
+  useEscapeLayer(sidebarOpen, () => setSidebarOpen(false), 'detail');
+  useEscapeLayer(detailOverlay, () => setDetailTab(null), 'detail');
 
 
   useEffect(() => {

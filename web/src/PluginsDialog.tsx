@@ -9,6 +9,7 @@ import { Icon, type IconName } from './Icon';
 import { TemplateGallery } from './TemplateGallery';
 import type { Translate } from './shell-locale';
 import { api } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import './grok-panels.css';
 
 export type PluginsPage = ConnectorView | 'google' | 'dooray' | 'templates' | 'cabinet';
@@ -49,6 +50,7 @@ export default function PluginsDialog({ open, onClose, initialPage = 'dooray', s
 function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { onClose: () => void; initialPage: PluginsPage; sessionId: string | null; onBotCreated: (botId: string) => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<PluginsPage>(initialPage);
+  useEscapeLayer(true, onClose, 'dialog');
   useEffect(() => {
     const element = dialog.current;
     const previous = document.activeElement;
@@ -58,7 +60,7 @@ function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { on
     return () => { element?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
   const connectorView = page === 'catalog' || page === 'installed' || page === 'advanced' ? page : null;
-  return <dialog ref={dialog} className="gk gk-modal plugins-dialog" aria-labelledby="plugins-dialog-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return <dialog ref={dialog} className="gk gk-modal plugins-dialog" aria-labelledby="plugins-dialog-title" onCancel={event => event.preventDefault()} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <button type="button" className="gk-icon-button gk-modal-close" onClick={onClose} aria-label={t('닫기', 'Close')} title={t('닫기', 'Close')}><Icon name="close" size={18} /></button>
     <div className="plugins-dialog-scroll">
       <h1 id="plugins-dialog-title" tabIndex={-1}>{t('플러그인', 'Plugins')}</h1>

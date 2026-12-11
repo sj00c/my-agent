@@ -4,6 +4,7 @@ import { issueLimits, type IssueDraft, type IssueReport } from '../../shared/iss
 import { Icon } from './Icon';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 
 /** Error messages of a conversation that already became GitHub issues, keyed by their event. */
 export function useIssueReports(sessionId: string | null, revision: number) {
@@ -47,6 +48,8 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
     };
   }, [sessionId, eventId]);
 
+  useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
+
   async function post(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current || !draft) return;
@@ -71,7 +74,7 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
 
   const existing = draft?.existing;
   return (
-    <dialog ref={dialog} className="modal issue-modal" aria-labelledby="issue-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <dialog ref={dialog} className="modal issue-modal" aria-labelledby="issue-title" onCancel={event => event.preventDefault()}>
       <div className="modal-heading">
         <div><h2 id="issue-title">{t('GitHub 이슈로 등록', 'Report as GitHub issue')}</h2></div>
         <button className="icon-button" type="button" aria-label={t('이슈 등록 창 닫기', 'Close issue report')} onClick={onClose} disabled={busy}><Icon name="close" size={18} /></button>
