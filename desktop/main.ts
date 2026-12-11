@@ -680,6 +680,14 @@ async function validateSession(value: unknown): Promise<string> {
  */
 const SERVER_REPLY_MS = 15_000;
 
+/** A refused connection or a reply that timed out: nothing is serving yet, which is "not ready", not a failure. */
+function notListening(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (!!cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') || (error as Error).name === 'TimeoutError';
+}
+
+const unreachable = (cause: unknown): StartupError => new StartupError('unreachable', `${origin}에 연결하지 못했습니다. 포트 4318을 쓰는 서비스를 확인하세요.`, { cause });
+
 /**
  * The access key lives in `<data folder>/api-secret` (0600), written by the server. Before any cookie is sent, whatever
  * answers on the port must prove it holds that key (HMAC of a fresh nonce), so a server another user started on the
@@ -693,14 +701,12 @@ async function proveServer(): Promise<boolean> {
   try {
     response = await fetch(`${origin}${PROOF_PATH}?nonce=${nonce}`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
-    const cause = error instanceof Error ? error.cause : undefined;
-    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return false;
-    if ((error as Error).name === 'TimeoutError') return false;
-    throw new StartupError('unreachable', `Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+    if (notListening(error)) return false;
+    throw unreachable(error);
   }
   const body = response.ok ? await response.json().catch(() => null) as { proof?: unknown } | null : null;
   if (!/^[0-9a-f]{64}$/.test(secret) || typeof body?.proof !== 'string' || !equalSecret(proofFor(secret, nonce), body.proof)) {
-    throw new Error(`Port 4318 is used by a server that does not hold this app's access key (an older My-bot server, one started by another user, or another program). Stop it and open My-bot again. Data folder: ${dataRoot}.`);
+    throw new StartupError('foreign', `포트 4318의 서버가 이 앱의 접근 키를 갖고 있지 않습니다. 데이터 폴더: ${dataRoot}`);
   }
   if (apiSecret !== secret) {
     apiSecret = secret;
@@ -791,10 +797,8 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
   try {
     response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
-    const cause = error instanceof Error ? error.cause : undefined;
-    if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') return { ready: false };
-    if ((error as Error).name === 'TimeoutError') return { ready: false };
-    throw new StartupError('unreachable', `Cannot reach ${origin}. Check the service using port 4318.`, { cause: error });
+    if (notListening(error)) return { ready: false };
+    throw unreachable(error);
   }
   if (response.status === 503) {
     const status = await storageStatus();

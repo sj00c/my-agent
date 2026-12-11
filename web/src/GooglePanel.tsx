@@ -368,7 +368,7 @@ export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
       .then(next => { if (alive.current) { setStatus(next); setLoadError(''); } })
       .catch(reason => { if (alive.current) setLoadError(errorMessage(reason)); });
   }, []);
-  const loadBots = useCallback(() => { void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(() => undefined); }, []);
+  const loadBots = useCallback(() => { void api<{ bots: ProductBot[] }>('/api/product/bots').then(result => { if (alive.current) setBots(result.bots); }).catch(reason => { if (alive.current) setLoadError(errorMessage(reason)); }); }, []);
   useEffect(() => {
     alive.current = true;
     refresh();

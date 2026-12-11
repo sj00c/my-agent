@@ -275,7 +275,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     if (!['allow-once', 'deny', 'always'].includes(decision)) throw new FeatureError(400, 'Invalid decision.');
     const active = pending.get(row.id);
     if (row.status !== 'pending' || !active) throw new FeatureError(409, 'Approval is no longer pending.');
-    if (Date.parse(row.expires_at) <= Date.now()) { active.finish('expired', '응답 시간이 지났습니다'); throw new FeatureError(409, 'Approval expired.'); }
+    if (Date.parse(row.expires_at) <= Date.now()) { active.finish('expired', '응답 시간이 지났습니다'); throw new FeatureError(409, '승인 응답 시간이 지났습니다.'); }
     let { fingerprint, preview } = row;
     if (req.body?.input !== undefined) {
       if (decision === 'deny') throw new FeatureError(400, 'Edited input cannot be submitted with a denial.');
@@ -294,7 +294,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
       }
     }
     const currentRule = db.prepare('SELECT decision FROM approval_rules WHERE session_id=? AND tool=? AND risk=? AND fingerprint=?').get(sessionId, row.tool, row.risk, fingerprint) as { decision: string } | undefined;
-    if (decision !== 'deny' && currentRule?.decision === 'deny') { active.finish('denied', '저장된 거절 규칙(같은 입력)'); throw new FeatureError(409, 'An exact deny rule now blocks this request.'); }
+    if (decision !== 'deny' && currentRule?.decision === 'deny') { active.finish('denied', '저장된 거절 규칙(같은 입력)'); throw new FeatureError(409, '같은 입력을 거절하는 저장된 규칙이 있어 허용할 수 없습니다.'); }
     if (decision === 'always') {
       db.prepare('INSERT INTO approval_rules VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id,tool,risk,fingerprint) DO UPDATE SET decision=excluded.decision,preview=excluded.preview').run(randomUUID(), sessionId, row.tool, row.risk, fingerprint, preview, 'allow', new Date().toISOString());
       audit(sessionId, row.id, 'exact-rule:allow');
