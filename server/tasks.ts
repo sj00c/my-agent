@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { CHAT_DIR, DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDeadline,
+import { DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDeadline, outputDay,
   type CabinetFile, type CabinetRole, type CabinetStatus, type CabinetTask, type CabinetTaskDetail, type CabinetTaskKind, type FileState } from '../shared/cabinet.js';
 import { resolveTimezone } from '../shared/preferences.js';
 import { extractArchive } from './archive-extract.js';
@@ -55,18 +55,20 @@ export interface TaskRegistry {
   readonly cabinetRoot: string;
   setTimeZone(zone: () => string): void;
   ensureTask(owner: string, input: TaskInput): CabinetTask;
-  bindTurn(turnId: string, taskId: string): void;
-  /** The turn's request, else the bot's `채팅` folder. */
+  /** Ties `owner`'s turn to a request (on a shared request this is how a bot takes part). */
+  bindTurn(turnId: string, taskId: string, owner: string): void;
+  /** The turn's request, else today's `output/<날짜>` chat folder (shared by every bot; the turn is bound to it). */
   taskFor(owner: string, turnId: string | undefined): CabinetTask;
   /** The request this turn is bound to, if any (creates nothing). */
   boundTask(owner: string, turnId: string): CabinetTask | undefined;
   task(id: string): CabinetTask | undefined;
-  /** The request named by a tool's optional `task` input; it must belong to `owner` (400 bad id, 404 unknown, 403 another bot's). */
+  /** The request named by a tool's optional `task` input; it must belong to `owner` or be a shared request `owner` takes part in (400 bad id, 404 unknown, 403 another bot's). */
   ownedTask(owner: string, value: unknown): CabinetTask | undefined;
+  /** A `chat:`, `mail:` or `gmail:` key names the one shared request (the oldest row); any other key is `owner`'s own. */
   taskByKey(owner: string, key: string): CabinetTask | undefined;
-  /** Moves this turn's files filed under `채팅` into `task` (a request was recognised after they arrived). */
+  /** Moves this turn's files filed in a chat folder into `task` (a request was recognised after they arrived). */
   refileTurn(owner: string, turnId: string, task: CabinetTask): Promise<number>;
-  /** Binds this bot's chat-folder uploads that came in without a turn to `turnId` (a user message started it); returns how many. */
+  /** Binds this bot's chat uploads (any day) that came in without a turn to `turnId` (a user message started it); returns how many. */
   claimUnboundUploads(owner: string, turnId: string): number;
   fileReceived(owner: string, input: ReceivedInput): Promise<ReceivedFile>;
   saveDeliverable(owner: string, input: DeliverableInput): Promise<CabinetFile>;
@@ -89,6 +91,9 @@ export interface TaskRegistry {
 }
 
 const registries = new WeakMap<Store, TaskRegistry>();
+/** Shared requests: one folder (and one row) for every bot, whichever bot got there first. */
+const sharedKinds = new Set<CabinetTaskKind>(['chat', 'mail', 'gmail']);
+const sharedKey = (key: string) => /^(?:chat|mail|gmail):/.test(key);
 const leafOf = (folder: string) => path.basename(folder);
 const stripMount = (value: string) => value === workspaceMount ? '' : value.startsWith(`${workspaceMount}/`) ? value.slice(workspaceMount.length + 1) : value;
 
@@ -113,6 +118,9 @@ function migrate(store: Store): void {
   // Reconcile hashes a file only when its size or modification time differs from what was registered.
   const columns = db.prepare('PRAGMA table_info(cabinet_files)').all() as unknown as { name: string }[];
   if (!columns.some(column => column.name === 'mtime_ms')) db.exec('ALTER TABLE cabinet_files ADD COLUMN mtime_ms REAL');
+  // The bot a turn belongs to: shared requests (chat day, mail, gmail) have one row for every bot, so the row's owner is not enough.
+  const turnColumns = db.prepare('PRAGMA table_info(cabinet_turns)').all() as unknown as { name: string }[];
+  if (!turnColumns.some(column => column.name === 'owner')) db.exec('ALTER TABLE cabinet_turns ADD COLUMN owner TEXT');
 }
 
 export function taskRegistry(store: Store): TaskRegistry {
@@ -147,13 +155,16 @@ export function taskRegistry(store: Store): TaskRegistry {
   }
 
   function ensureTask(owner: string, input: TaskInput): CabinetTask {
-    const found = db.prepare(`${taskSelect} WHERE t.owner = ? AND t.key = ?`).get(owner, input.key) as unknown as TaskRow | undefined;
+    const found = (sharedKinds.has(input.kind)
+      ? db.prepare(`${taskSelect} WHERE t.kind = ? AND t.key = ? ORDER BY t.created_at LIMIT 1`).get(input.kind, input.key)
+      : db.prepare(`${taskSelect} WHERE t.owner = ? AND t.key = ?`).get(owner, input.key)) as unknown as TaskRow | undefined;
     if (found) return toTask(found);
     const dated = input.dated && !Number.isNaN(input.dated.getTime()) ? input.dated : new Date();
     const ownerTitle = botName(owner);
-    const title = input.kind === 'chat' ? `${ownerTitle} 채팅` : input.kind === 'legacy' ? `${ownerTitle} 이전 작업` : cleanTitle(input.title);
-    const base = input.kind === 'chat' ? path.join(CHAT_DIR, ownerTitle) : input.kind === 'legacy' ? path.join(LEGACY_DIR, ownerTitle) : requestFolder(dated, title, zone());
-    const folder = withSuffix(base, folderTaken);
+    const day = outputDay(dated, zone());
+    const title = input.kind === 'chat' ? `${day} 결과물` : input.kind === 'legacy' ? `${ownerTitle} 이전 작업` : cleanTitle(input.title);
+    const base = input.kind === 'chat' ? path.join(OUTPUT_DIR, day) : input.kind === 'legacy' ? path.join(LEGACY_DIR, ownerTitle) : requestFolder(dated, title, zone());
+    const folder = input.kind === 'chat' ? base : withSuffix(base, folderTaken);
     const id = randomUUID(), at = now();
     db.prepare(`INSERT INTO cabinet_tasks(id, owner, session_id, kind, key, title, folder, status, dated, created_at, updated_at, owner_title)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, sessionRef(owner), input.kind, input.key, title, folder, 'received', dated.toISOString(), at, at, ownerTitle);
@@ -161,12 +172,27 @@ export function taskRegistry(store: Store): TaskRegistry {
   }
 
   function boundTask(owner: string, turnId: string): CabinetTask | undefined {
-    const bound = db.prepare(`${taskSelect} JOIN cabinet_turns b ON b.task_id = t.id WHERE b.turn_id = ? AND t.owner = ?`).get(turnId, owner) as unknown as TaskRow | undefined;
+    // Rows bound before turns recorded their bot (owner NULL) belong to the request's own bot.
+    const bound = db.prepare(`${taskSelect} JOIN cabinet_turns b ON b.task_id = t.id WHERE b.turn_id = ? AND (b.owner = ? OR (b.owner IS NULL AND t.owner = ?))`).get(turnId, owner, owner) as unknown as TaskRow | undefined;
     return bound ? toTask(bound) : undefined;
   }
-  function taskFor(owner: string, turnId: string | undefined): CabinetTask {
-    return (turnId ? boundTask(owner, turnId) : undefined) ?? ensureTask(owner, { kind: 'chat', key: `chat:${owner}` });
+  const chatKey = (date: Date) => `chat:${outputDay(date, zone())}`;
+  function bindTurn(turnId: string, taskId: string, owner: string): void {
+    db.prepare('INSERT INTO cabinet_turns(turn_id, task_id, owner) VALUES (?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET task_id = excluded.task_id, owner = excluded.owner').run(turnId, taskId, owner);
   }
+  function taskFor(owner: string, turnId: string | undefined): CabinetTask {
+    const bound = turnId ? boundTask(owner, turnId) : undefined;
+    if (bound) return bound;
+    const at = new Date();
+    const chat = ensureTask(owner, { kind: 'chat', key: chatKey(at), dated: at });
+    // Bound on first use, so a turn that runs past midnight keeps filing under the day it started.
+    if (turnId) bindTurn(turnId, chat.id, owner);
+    return chat;
+  }
+  /** A bot takes part in a shared request through a turn bound to it or a file it filed there. */
+  const participates = (owner: string, taskId: string) => !!db.prepare('SELECT 1 FROM cabinet_turns WHERE owner = ? AND task_id = ? UNION ALL SELECT 1 FROM cabinet_files WHERE owner = ? AND task_id = ? LIMIT 1').get(owner, taskId, owner, taskId);
+  /** Where deliverables go inside a request folder: chat days hold them directly. */
+  const deliverableSub = (task: CabinetTask) => task.kind === 'chat' ? '' : DELIVERABLE_DIR;
 
   /** Writes a file into `<task>/<sub>/`, choosing a free name. */
   async function place(task: CabinetTask, sub: string, name: string, bytes: Uint8Array, received: boolean): Promise<string> {
@@ -210,22 +236,23 @@ export function taskRegistry(store: Store): TaskRegistry {
     cabinetRoot: root,
     setTimeZone(value) { zone = value; },
     ensureTask,
-    bindTurn(turnId, taskId) { db.prepare('INSERT INTO cabinet_turns(turn_id, task_id) VALUES (?, ?) ON CONFLICT(turn_id) DO UPDATE SET task_id = excluded.task_id').run(turnId, taskId); },
+    bindTurn,
     taskFor,
     boundTask,
     task: getTask,
-    taskByKey(owner, key) { const row = db.prepare(`${taskSelect} WHERE t.owner = ? AND t.key = ?`).get(owner, key) as unknown as TaskRow | undefined; return row && toTask(row); },
+    taskByKey(owner, key) {
+      const row = (sharedKey(key)
+        ? db.prepare(`${taskSelect} WHERE t.key = ? ORDER BY t.created_at LIMIT 1`).get(key)
+        : db.prepare(`${taskSelect} WHERE t.owner = ? AND t.key = ?`).get(owner, key)) as unknown as TaskRow | undefined;
+      return row && toTask(row);
+    },
     claimUnboundUploads(owner, turnId) {
-      const chat = registry.taskByKey(owner, `chat:${owner}`);
-      if (!chat) return 0;
-      return Number(db.prepare("UPDATE cabinet_files SET turn_id = ? WHERE task_id = ? AND owner = ? AND role = 'received' AND tool = 'upload' AND turn_id IS NULL").run(turnId, chat.id, owner).changes);
+      return Number(db.prepare("UPDATE cabinet_files SET turn_id = ? WHERE owner = ? AND role = 'received' AND tool = 'upload' AND turn_id IS NULL AND task_id IN (SELECT id FROM cabinet_tasks WHERE kind = 'chat')").run(turnId, owner).changes);
     },
     async refileTurn(owner, turnId, task) {
-      const chat = registry.taskByKey(owner, `chat:${owner}`);
-      if (!chat || chat.id === task.id) return 0;
-      const rows = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND turn_id = ? AND role = 'received'").all(chat.id, turnId) as unknown as FileRow[];
-      const chatReceived = path.join(chat.folder, RECEIVED_DIR);
+      const rows = db.prepare("SELECT f.*, t.folder AS chat_folder FROM cabinet_files f JOIN cabinet_tasks t ON t.id = f.task_id WHERE t.kind = 'chat' AND f.owner = ? AND f.turn_id = ? AND f.role = 'received' AND f.task_id <> ?").all(owner, turnId, task.id) as unknown as (FileRow & { chat_folder: string })[];
       for (const row of rows) {
+        const chatReceived = path.join(row.chat_folder, RECEIVED_DIR);
         let moved: string | null = row.path;
         if (row.path) {
           // Files extracted from an archive keep their sub-folders (`<stem>/<path>`).
@@ -245,7 +272,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       if (typeof value !== 'string' || !value.trim()) throw new FeatureError(400, 'task는 서류함 요청 ID여야 합니다.');
       const found = getTask(value.trim());
       if (!found) throw new FeatureError(404, '요청을 찾을 수 없습니다.');
-      if (found.owner !== owner) throw new FeatureError(403, '이 봇의 요청이 아닙니다.');
+      if (found.owner !== owner && !(sharedKinds.has(found.kind) && participates(owner, found.id))) throw new FeatureError(403, '이 봇의 요청이 아닙니다.');
       return found;
     },
     async fileReceived(owner, input) {
@@ -300,10 +327,11 @@ export function taskRegistry(store: Store): TaskRegistry {
     async saveDeliverable(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
       const name = cleanFileName(input.name);
-      const dir = await taskDir(task, DELIVERABLE_DIR);
+      const sub = deliverableSub(task);
+      const dir = await taskDir(task, sub);
       // The new file is written and verified under a hidden name first; older versions move only after that succeeded.
       const staged = await stageAtomic(dir, name, input.bytes);
-      const current = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND role = 'deliverable' AND name = ? AND path IS NOT NULL").all(task.id, name) as unknown as FileRow[];
+      const current = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable' AND name = ? AND path IS NOT NULL").all(task.id, owner, name) as unknown as FileRow[];
       const moves: { row: FileRow; from: string; to: string; toRel: string; sha: string; size: number; mtime: number }[] = [];
       const absent: FileRow[] = [];
       let target: string | null = null;
@@ -325,7 +353,7 @@ export function taskRegistry(store: Store): TaskRegistry {
         try {
           for (const move of moves) db.prepare("UPDATE cabinet_files SET role = 'previous', path = ?, state = 'ok', sha256 = ?, size = ?, mtime_ms = ? WHERE id = ?").run(move.toRel, move.sha, move.size, move.mtime, move.row.id);
           for (const row of absent) db.prepare("UPDATE cabinet_files SET role = 'previous', path = NULL, state = 'missing' WHERE id = ?").run(row.id);
-          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, DELIVERABLE_DIR, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, ...(input.turnId ? { turnId: input.turnId } : {}) });
+          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, sub, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, ...(input.turnId ? { turnId: input.turnId } : {}) });
           if (task.status === 'received') db.prepare("UPDATE cabinet_tasks SET status = 'in_progress' WHERE id = ?").run(task.id);
           db.exec('COMMIT');
           return file;
@@ -457,13 +485,19 @@ export function taskRegistry(store: Store): TaskRegistry {
     },
     absolute,
     async writeRequestNote(task) {
+      // A chat day folder is only a place for results: no 요청.md next to them.
+      if (task.kind === 'chat') return;
       const detail = registry.detail(task.id)!;
-      const lines = ['자동 생성 — 직접 고치지 마세요', '', `# ${task.title}`, '', `- 봇: ${task.ownerTitle ?? task.owner}`, `- 상태: ${({ received: '받음', in_progress: '작업 중', delivered: '전달함', done: '완료' } as const)[task.status]}`];
+      const rowBot = task.ownerTitle ?? task.owner;
+      const botOf = (owner: string) => owner === task.owner ? rowBot : botName(owner);
+      const fileOwners = [...new Set(detail.files.map(file => file.owner))];
+      const bots = [...new Set([rowBot, ...fileOwners.map(botOf)])];
+      const lines = ['자동 생성 — 직접 고치지 마세요', '', `# ${task.title}`, '', `- 봇: ${bots.join(', ')}`, `- 상태: ${({ received: '받음', in_progress: '작업 중', delivered: '전달함', done: '완료' } as const)[task.status]}`];
       if (task.deadline) lines.push(`- 마감: ${formatDeadline(task.deadline, zone())}`);
       if (task.summary) lines.push('', '## 요청', '', task.summary);
       if (task.proposed.length) lines.push('', '## 제안값', '', ...task.proposed.map(item => `- ${item}`));
       if (task.confirm.length) lines.push('', '## 확인 필요', '', ...task.confirm.map(item => `- ${item}`));
-      const list = (role: CabinetRole, sub: string) => detail.files.filter(file => file.role === role && file.path).map(file => `- ${path.relative(path.join(task.folder, sub), file.path!).split(path.sep).join('/')}`);
+      const list = (role: CabinetRole, sub: string) => detail.files.filter(file => file.role === role && file.path).map(file => `- ${path.relative(path.join(task.folder, sub), file.path!).split(path.sep).join('/')}${fileOwners.length > 1 ? ` (${botOf(file.owner)})` : ''}`);
       const received = list('received', RECEIVED_DIR), delivered = list('deliverable', DELIVERABLE_DIR);
       if (received.length) lines.push('', `## ${RECEIVED_DIR}`, '', ...received);
       if (delivered.length) lines.push('', `## ${DELIVERABLE_DIR}`, '', ...delivered);

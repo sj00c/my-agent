@@ -292,7 +292,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     const attachments: Record<string, unknown>[] = [];
     const registry = taskRegistry(context.store);
     const task = save && parsed.attachments.length ? registry.ensureTask(save.sessionId, { kind: 'gmail', key: `gmail:${message.id}`, title: parsed.subject, dated: parsed.date ?? (message.internalDate ? new Date(Number(message.internalDate)) : undefined) }) : undefined;
-    if (save && task) registry.bindTurn(save.turnId, task.id);
+    if (save && task) registry.bindTurn(save.turnId, task.id, save.sessionId);
     for (const [index, item] of parsed.attachments.entries()) {
       const name = safeFilename(item.filename, `attachment-${index + 1}`);
       const info: Record<string, unknown> = { name, size: item.size, contentType: item.contentType.slice(0, 100) };

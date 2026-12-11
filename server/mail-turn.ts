@@ -52,9 +52,10 @@ export function inputStrings(value: unknown, found: string[] = []): string[] {
 export function unopenedReceived(context: FeatureContext, sessionId: string, turnId: string, opened: readonly string[]): string[] {
   const registry = taskRegistry(context.store);
   const task = registry.boundTask(sessionId, turnId);
-  const files = task ? registry.detail(task.id)?.files ?? [] : [];
+  // A shared request lists every bot's files: only this bot's workspace paths can be opened here. A chat day folder is no request.
+  const files = task && task.kind !== 'chat' ? registry.detail(task.id)?.files ?? [] : [];
   return files.flatMap(file => {
-    if (file.role !== 'received' || !file.workspacePath || isArchiveName(file.name)) return [];
+    if (file.owner !== sessionId || file.role !== 'received' || !file.workspacePath || isArchiveName(file.name)) return [];
     const target = file.workspacePath.normalize('NFC');
     return opened.some(input => input === target || input.endsWith(`/${target}`)) ? [] : [file.workspacePath];
   });

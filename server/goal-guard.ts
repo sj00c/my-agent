@@ -226,7 +226,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
     const bound = chosen ? undefined : registry.taskFor(goal.sessionId, goal.turnId);
     const task = chosen ?? registry.taskByKey(goal.sessionId, goal.key) ?? (bound!.kind === 'chat' ? undefined : bound)
       ?? registry.ensureTask(goal.sessionId, { kind: goal.source.kind, key: goal.key, title: title || goal.request.replace(/\s+/g, ' ').slice(0, 40) });
-    registry.bindTurn(goal.turnId, task.id);
+    registry.bindTurn(goal.turnId, task.id, goal.sessionId);
     try {
       await registry.refileTurn(goal.sessionId, goal.turnId, task);
       const updated = registry.updateTask(task.id, { status: task.status === 'received' ? 'in_progress' : task.status, summary: goal.request, goalId: goal.id, ...(deadline ? { deadline: deadline.toISOString() } : {}) });

@@ -108,7 +108,9 @@ test('a mail turn writes its result and saves its reply only after every receive
   try {
     const registry = taskRegistry(store);
     const task = registry.ensureTask(sessionId, { kind: 'mail', key: 'mail:1', title: 'RFP' });
-    registry.bindTurn('mail-turn', task.id);
+    registry.bindTurn('mail-turn', task.id, sessionId);
+    const partner = store.create('claude').session.id;
+    await registry.fileReceived(partner, { task, name: 'partner.hwp', bytes: Buffer.from('partner'), source: 'test', tool: 'test', workspacePath: 'in/req/partner.hwp', cabinet: false });
     for (const name of ['in/req/form.hwp', 'in/req/examples/a.hwp', 'in/req/examples/b.hwp', 'in/req/examples/한글 예시.hwp', 'in/req/examples.zip']) {
       await registry.fileReceived(sessionId, { task, name: path.basename(name), bytes: Buffer.from(name), source: 'test', tool: 'test', workspacePath: name, cabinet: false });
     }
@@ -128,6 +130,7 @@ test('a mail turn writes its result and saves its reply only after every receive
     const refused = await call('dooray_mail_draft', {});
     assert.equal(refused.isError, true);
     assert.match(refused.content[0]!.text, /^The reply draft was not saved: 1 received file\(s\)[^:]*: in\/req\/examples\/b\.hwp\. /, 'listing in the shell and opening a longer name that starts the same do not count');
+    assert.doesNotMatch(refused.content[0]!.text, /partner/, "another bot's files of the shared request are not this bot's to open");
     assert.doesNotMatch(refused.content[0]!.text, /form\.hwp|a\.hwp|예시|examples\.zip/, 'opened files (under the mount, in a nested input, in NFD) and the archive itself are not asked for');
     assert.deepEqual(preconditions, [], 'unopened files are reported first');
     await call(KORDOC, { file_path: '/workspace/in/req/examples/b.hwp' });
