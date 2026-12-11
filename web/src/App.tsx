@@ -8,6 +8,8 @@ import type { ThreadBranch } from '../../shared/threads';
 import NewSessionDialog from './NewSessionDialog';
 import SetupDialog from './SetupDialog';
 import { SetupNotice } from './SetupNotice';
+import { useSetupStatus } from './SetupPanel';
+import { blockerSummary, environmentBlocker } from '../../shared/setup';
 import InlineTool, { ToolGroup, hiddenTool } from './InlineTool';
 import ModelPicker from './ModelPicker';
 import { InboxProviderSwitch } from './InboxProviderSwitch';
@@ -347,11 +349,13 @@ export default function App() {
   const summary = sessions.find(item => item.id === selectedId);
   const running = session?.status === 'running';
   const readiness = health?.providers.find(item => item.id === session?.provider);
-  const environmentReady = Boolean(health?.docker.available && health.docker.imageReady);
+  const setup = useSetupStatus(false);
+  const environmentBlock = setup.status ? environmentBlocker(setup.status.items) : undefined;
+  const environmentReady = Boolean(setup.status && !environmentBlock);
   const authMissing = Boolean(session && readiness && !readiness.configured);
   // The setup notice walks the PC setup and the first sign-in; this covers a ready PC whose selected bot uses the other, signed-out account.
   const botLogin = !healthError && health && environmentReady && authMissing && session ? session.provider : null;
-  const sendBlocker = healthError ? `${t('서버 상태 확인 실패', 'Server status unavailable')}: ${healthError}` : !health ? t('실행 환경 확인 중', 'Checking environment.') : !health.docker.available || !health.docker.imageReady ? health.docker.detail : session && !readiness?.configured ? readiness?.detail || t('선택한 에이전트의 인증이 필요합니다.', 'Authenticate the selected agent.') : '';
+  const sendBlocker = healthError ? `${t('서버 상태 확인 실패', 'Server status unavailable')}: ${healthError}` : !health || !setup.status ? t('실행 환경 확인 중', 'Checking environment.') : environmentBlock ? blockerSummary(environmentBlock) : session && !readiness?.configured ? readiness?.detail || t('선택한 에이전트의 인증이 필요합니다.', 'Authenticate the selected agent.') : '';
 
   useEffect(() => {
     void refreshSessions();
@@ -923,7 +927,7 @@ export default function App() {
         {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
         {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
-          <SetupNotice serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
+          <SetupNotice setup={setup} serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
           <UpdateIndicator />
           {desktopBridge && selectedId && <button className="sand-icon-button" aria-label={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} title={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} aria-pressed={desktopState?.sessionId === selectedId} disabled={desktopBusy} onClick={() => void toggleDesktopMount()}><Icon name="app-window" size={16} /></button>}
           {/* The open detail pane carries its own header actions (settings, close), as in Grok Bot. */}
@@ -1059,7 +1063,7 @@ export default function App() {
     {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
-    {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
+    {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} setup={setup.status} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />
     <WebAuthnConsent />
   </div>;

@@ -44,6 +44,7 @@ export function useSetupStatus(fresh: boolean) {
   }, [running, load]);
   return { status, error, checking, running, load };
 }
+export type SetupHook = ReturnType<typeof useSetupStatus>;
 
 const STATE_BADGE: Record<SetupItem['state'], { ko: string; en: string; tone: string }> = {
   ok: { ko: '준비됨', en: 'Ready', tone: ' ok' },
@@ -109,7 +110,7 @@ export function SetupPanel({ t, onAccounts }: { t: Translate; onAccounts: () => 
             </div>
           </form>}
           {confirming === item.id && fix && <div className="setup-confirm" role="alertdialog" aria-label={fix.label}>
-            <p>{item.id === 'images'
+            <p>{item.id === 'images' || item.id === 'computer'
               ? t('봇 이미지 저장: 몇 분~수십 분 소요, 디스크 몇 GB 사용. 계속합니까?', 'Stores bot images: minutes to tens of minutes, several GB of disk. Continue?')
               : t('프로그램 설치·시스템 설정 변경. 관리자 확인 창이 뜨면 "예" 선택. 계속합니까?', 'Installs software or changes system settings. If asked for administrator permission, choose Yes. Continue?')}</p>
             <div className="gk-row">
@@ -162,7 +163,7 @@ export function FixAll({ status, running, onChanged, onAccounts, compact = false
   const offer = Boolean(status) && !running && run?.state !== 'restart' && steps.length > 0;
   const consents = steps.filter(step => (step.id === 'wsl' || step.id === 'docker') && step.fix?.kind === 'consent');
   const installs = consents.length > 0;
-  const images = steps.some(step => step.id === 'images');
+  const images = steps.some(step => step.id === 'images' || step.id === 'computer');
   return <div className={`setup-fix-all${compact ? ' compact' : ''}`}>
     {offer && <button type="button" className="gk-primary" disabled={busy} onClick={() => void post('/api/setup/fix-all')}>
       <Icon name={busy ? 'loading' : 'wrench'} size={14} />{run?.state === 'failed' || run?.state === 'cancelled' ? t('다시 시도', 'Try again') : t('한 번에 준비', 'Set up everything')}

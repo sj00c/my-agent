@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { openActivity } from './activity';
+import { blockerSummary, environmentBlocker, type SetupStatus } from '../../shared/setup';
 import type { Health, OAuthStatus, Provider } from '../../shared/types';
 import { api, errorMessage } from './use-session';
 import { useEscapeLayer } from './escapeStack';
@@ -9,6 +10,8 @@ import type { Translate } from './shell-locale';
 
 interface Props {
   health: Health | null; loading: boolean; error: string;
+  /** The readiness checklist: the same judgment as the setup notice and the composer. */
+  setup: SetupStatus | null;
   /** The account this was opened for (setup notice, composer): its row is highlighted and takes focus. */
   focus?: Provider;
   onRefresh: () => void; onReadiness: () => void; onClose: () => void; t: Translate;
@@ -27,7 +30,7 @@ function loginUrl(value?: string) {
   }
 }
 
-export default function SetupDialog({ health, loading, error, focus, onRefresh, onReadiness, onClose, t }: Props) {
+export default function SetupDialog({ health, setup, loading, error, focus, onRefresh, onReadiness, onClose, t }: Props) {
   const stateLabels: Record<OAuthStatus['state'], string> = {
     idle: t('로그인 필요', 'Sign in required'), starting: t('로그인 시작 중', 'Starting sign in'), waiting: t('사용자 승인 대기 중', 'Waiting for authorization'),
     connected: t('연결됨', 'Connected'), failed: t('로그인 실패', 'Sign in failed'), cancelled: t('로그인 취소됨', 'Sign in cancelled'),
@@ -182,16 +185,17 @@ export default function SetupDialog({ health, loading, error, focus, onRefresh, 
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
   }, []);
-  const dockerReady = Boolean(health?.docker.available && health.docker.imageReady);
+  const environmentBlock = setup ? environmentBlocker(setup.items) : undefined;
+  const dockerReady = Boolean(setup && !environmentBlock);
   const connected = statuses.filter(status => status.configured).length;
   return <dialog ref={dialog} className="modal setup-modal" aria-labelledby="setup-title" onCancel={event => event.preventDefault()}>
     <p className="modal-eyebrow">My-bot</p>
     <div className="modal-heading"><h2 id="setup-title">{t('설정 및 계정', 'Environment & accounts')}</h2><button className="icon-button" aria-label={t('환경 설정 창 닫기', 'Close setup')} onClick={close}><X size={19} /></button></div>
     <p className="modal-description">{t('Claude와 Codex를 모두 지원합니다. 하나만 로그인해도 바로 시작할 수 있고, 로그인은 공식 CLI와 시스템 브라우저에서 진행됩니다.', 'Claude and Codex are both supported. One sign-in is enough to start; it runs through the official CLI and your system browser.')}</p>
     <ol className="setup-progress" aria-label={t('시작 준비 순서', 'Setup steps')}>
-      <li data-state={!health ? 'unknown' : dockerReady ? 'done' : 'todo'}>
+      <li data-state={!setup ? 'unknown' : dockerReady ? 'done' : 'todo'}>
         <span className="setup-progress-mark">{dockerReady ? <Check size={12} /> : '1'}</span>
-        <div><strong>{t('이 PC 준비', 'Prepare this PC')}</strong><small>{!health ? t('확인 중', 'Checking') : dockerReady ? t('준비됨', 'Ready') : t('준비 필요', 'Setup needed')}</small></div>
+        <div><strong>{t('이 PC 준비', 'Prepare this PC')}</strong><small>{!setup ? t('확인 중', 'Checking') : dockerReady ? t('준비됨', 'Ready') : t('준비 필요', 'Setup needed')}</small></div>
       </li>
       <li data-state={connected ? 'done' : authLoading && !statuses.length ? 'unknown' : 'todo'}>
         <span className="setup-progress-mark">{connected ? <Check size={12} /> : '2'}</span>
@@ -199,7 +203,7 @@ export default function SetupDialog({ health, loading, error, focus, onRefresh, 
       </li>
     </ol>
     {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}
-    {health && !dockerReady && <div className="notice warning"><CircleAlert size={16} /><p>{health.docker.detail} {t('로그인은 지금 해 두어도 됩니다.', 'You can still sign in now.')}</p><button className="button secondary" onClick={onReadiness}>{t('준비 상태 열기', 'Open readiness')}</button></div>}
+    {environmentBlock && <div className="notice warning"><CircleAlert size={16} /><p>{blockerSummary(environmentBlock)} {t('로그인은 지금 해 두어도 됩니다.', 'You can still sign in now.')}</p><button className="button secondary" onClick={onReadiness}>{t('준비 상태 열기', 'Open readiness')}</button></div>}
     <section className="setup-section">
       <div className="setup-section-title"><KeyRound size={18} /><h3>{t('에이전트 계정', 'Agent accounts')}</h3><span className="setup-state">{t('공식 OAuth', 'Official OAuth')}</span></div>
       {authError && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{t('인증 상태를 확인하지 못했습니다.', 'Could not check authentication.')} {authError}</p></div>}
@@ -250,7 +254,7 @@ export default function SetupDialog({ health, loading, error, focus, onRefresh, 
           </form>}
           <details className="auth-more">
             <summary>{t('연결 방식과 유의 사항', 'How this connection works')}</summary>
-            {id === 'claude' ? <small>{t('공식 CLI의 장기 OAuth 토큰은 1년 후 만료되어 다시 로그인해야 합니다. 개인·로컬 사용을 위한 CLI 연결이며 Anthropic 승인 제3자 OAuth 제품 통합이 아닙니다. 제3자 제품 배포에는 Anthropic의 사전 승인이 필요합니다.', 'The official CLI long-lived OAuth token expires after one year. This is a personal, local CLI connection, not an Anthropic-approved third-party OAuth integration. Third-party distribution requires Anthropic approval.')} <a href="https://code.claude.com/docs/en/authentication" target="_blank" rel="noopener noreferrer">{t('인증 안내', 'Authentication')}</a> · <a href="https://platform.claude.com/docs/en/agent-sdk/overview" target="_blank" rel="noopener noreferrer">{t('Agent SDK 정책', 'Agent SDK policy')}</a></small> : <small>{t('기존 호스트 Codex / ChatGPT 로그인도 인식합니다. 새 로그인은 앱 전용으로 저장되며, 앱 연결 해제는 호스트 CLI를 로그아웃하지 않습니다.', 'Existing host Codex / ChatGPT sign ins are recognized. New sign ins are app-specific; disconnecting the app does not sign out the host CLI.')}</small>}
+            {id === 'claude' ? <small>{t('공식 CLI의 장기 OAuth 토큰은 1년 후 만료되어 다시 로그인해야 합니다. 개인·로컬 사용을 위한 CLI 연결이며 Anthropic 승인 제3자 OAuth 제품 통합이 아닙니다. 제3자 제품 배포에는 Anthropic의 사전 승인이 필요합니다.', 'The official CLI long-lived OAuth token expires after one year. This is a personal, local CLI connection, not an Anthropic-approved third-party OAuth integration. Third-party distribution requires Anthropic approval.')} <a href="https://code.claude.com/docs/en/authentication" target="_blank" rel="noopener noreferrer">{t('인증 안내', 'Authentication')}</a> · <a href="https://platform.claude.com/docs/en/agent-sdk/overview" target="_blank" rel="noopener noreferrer">{t('Agent SDK 정책', 'Agent SDK policy')}</a></small> : <small>{t('이 PC에 이미 있는 Codex 로그인은 쓰지 않습니다. 여기서 새로 로그인하세요. 로그인은 앱 전용으로 저장되며, 앱 연결 해제는 이 PC의 Codex CLI를 로그아웃하지 않습니다.', 'An existing Codex sign in on this PC is not used; sign in here. The sign in is stored for this app only, and disconnecting does not sign out the Codex CLI on this PC.')}</small>}
           </details>
         </div>;
       })}

@@ -3,7 +3,7 @@ import { blockingItems, fixAllSteps, setupStage, type SetupStage } from '../../s
 import type { Provider } from '../../shared/types';
 import { Icon, type IconName } from './Icon';
 import { ProviderIcon } from './Icons';
-import { FixAll, lines, useSetupStatus } from './SetupPanel';
+import { FixAll, lines, type SetupHook } from './SetupPanel';
 import { THIS_COMPUTER } from './platform';
 import { useEscapeLayer } from './escapeStack';
 import type { Translate } from './shell-locale';
@@ -27,6 +27,8 @@ const DONE_MS = 6000;
 const providerLabel = (provider: Provider) => provider === 'claude' ? 'Claude' : 'Codex';
 
 interface Props {
+  /** The checklist, shared with the caller so every screen judges readiness from the same items. */
+  setup: SetupHook;
   /** Why `/api/health` failed, if it did. */
   serverError: string;
   /** The selected bot's provider when only that sign-in is missing. */
@@ -46,8 +48,8 @@ interface Props {
  * a card under it that opens by itself once per situation. It walks the PC setup first and the Claude/Codex sign-in
  * next, so finishing one step announces the following one.
  */
-export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAccounts, onRetry, onSettled, t }: Props) {
-  const { status, running, load } = useSetupStatus(false);
+export function SetupNotice({ setup, serverError, botLogin, openSignal, onDetails, onAccounts, onRetry, onSettled, t }: Props) {
+  const { status, running, checking, load } = setup;
   const [open, setOpen] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
   const card = useRef<HTMLElement>(null);
@@ -127,7 +129,7 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
     : view === 'failed' ? t('아래 내용 확인 후 다시 시도', 'Check the message below, then try again')
     : view === 'environment' ? (steps.length
       ? t('버튼 1회로 아래 항목을 순서대로 준비', 'One click prepares the items below in order')
-      : t('남은 항목은 직접 설치 필요 · [자세히]에서 항목별 안내 확인', 'Remaining items need a manual install · see Details for each item'))
+      : t('남은 항목은 직접 조치 필요 · [자세히]에서 항목별 안내 확인', 'Remaining items need manual action · see Details for each item'))
     : view === 'accounts' ? t(`${THIS_COMPUTER} 준비 완료 · Claude 또는 Codex 중 하나만 로그인하면 시작`, 'This computer is ready · sign in to Claude or Codex to start')
     : view === 'bot-login' ? t(`이 봇은 ${providerLabel(botLogin!)} 계정으로 실행 · 로그인 후 요청 가능`, `This bot runs on your ${providerLabel(botLogin!)} account · sign in to send requests`)
     : t('봇에게 요청 가능', 'You can send requests to your bots now');
@@ -166,6 +168,7 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
           <ProviderIcon provider={provider} size={20} />{t(`${providerLabel(provider)} 로그인`, `Sign in to ${providerLabel(provider)}`)}
         </button>)}
         {view === 'bot-login' && <button type="button" className="gk-primary" onClick={() => accounts(botLogin!)}><Icon name="key" size={14} />{t(`${providerLabel(botLogin!)} 로그인`, `Sign in to ${providerLabel(botLogin!)}`)}</button>}
+        {(view === 'environment' || view === 'failed' || view === 'restart') && <button type="button" className="gk-ghost" disabled={checking} onClick={() => void load(true)}><Icon name={checking ? 'loading' : 'refresh'} size={14} />{t('다시 확인', 'Check again')}</button>}
         {view !== 'server' && view !== 'bot-login' && view !== 'done' && <button type="button" className="gk-ghost" onClick={details}>{t('자세히', 'Details')}<Icon name="arrow-right" size={12} /></button>}
       </div>
     </section>}
