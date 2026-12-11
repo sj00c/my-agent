@@ -4,6 +4,7 @@ import { Check, ChevronDown, CircleAlert, LoaderCircle, X } from 'lucide-react';
 import type { ModelCatalog, Provider } from '../../shared/types';
 import { isModelInput } from '../../shared/models';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import './model-picker.css';
 import { ProviderIcon } from './Icons';
 
@@ -62,6 +63,8 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
     if (value !== model) onChange(value);
   }
 
+  useEscapeLayer(open && !disabled, () => { setOpen(false); trigger.current?.focus(); }, 'menu');
+
   function applyCustom() {
     const value = custom.trim();
     if (!value || !isModelInput(value)) { setCustomError('제어 문자 없이 1~150자의 모델 ID를 입력하세요.'); return; }
@@ -91,10 +94,7 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
         <span className={`model-picker-provider ${provider}`}><ProviderIcon provider={provider} size={22} />{providerName}</span>
         <span className="model-picker-current">{label}</span><ChevronDown size={14} />
       </button>
-      {open && !disabled && <div ref={panel} id={`${id}-panel`} className="model-picker-panel" role="dialog" aria-label={`${providerName} 모델 선택`}
-        onKeyDown={event => {
-          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
-        }}>
+      {open && !disabled && <div ref={panel} id={`${id}-panel`} className="model-picker-panel" role="dialog" aria-label={`${providerName} 모델 선택`}>
         <div className="model-picker-heading"><div><strong>모델 선택</strong><small>{providerName} · 다음 메시지부터 적용</small></div>
           <button type="button" className="model-picker-close" aria-label="모델 선택 닫기" onClick={() => { setOpen(false); trigger.current?.focus(); }}><X size={16} /></button>
         </div>

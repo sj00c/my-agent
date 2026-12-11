@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { ArrowRight, Check, CircleAlert, LoaderCircle, X } from 'lucide-react';
 import type { Health, Provider, SessionDetail } from '../../shared/types';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import ModelPicker from './ModelPicker';
 import { ProviderIcon } from './Icons';
 import type { Translate } from './shell-locale';
@@ -24,6 +25,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const readiness = health?.providers.find(item => item.id === provider);
+  useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
 
   useEffect(() => {
     const element = dialog.current;
@@ -59,7 +61,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   }
 
   return (
-    <dialog ref={dialog} className="modal new-bot-modal" aria-labelledby="new-bot-title" onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <dialog ref={dialog} className="modal new-bot-modal" aria-labelledby="new-bot-title" onCancel={event => event.preventDefault()}>
       <div className="modal-heading">
         <div><h2 id="new-bot-title">{t('새 대화', 'New conversation')}</h2></div>
         <button className="icon-button" type="button" aria-label={t('새 대화 창 닫기', 'Close new conversation')} onClick={onClose} disabled={busy}><X size={19} /></button>

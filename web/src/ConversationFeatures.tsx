@@ -9,6 +9,7 @@ import { artifactContentUrl } from '../../shared/artifacts';
 import { isImageName } from '../../shared/attachments';
 import type { Locale, Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 
 export function useConversationFeatures(sessionId: string | null, cursor: number) {
@@ -91,10 +92,10 @@ function useTray<T extends string>() {
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (event.target instanceof Node && !tray.current?.contains(event.target)) setOpen(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(null); };
-    window.addEventListener('pointerdown', outside); window.addEventListener('keydown', escape);
-    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); };
+    window.addEventListener('pointerdown', outside);
+    return () => window.removeEventListener('pointerdown', outside);
   }, [open]);
+  useEscapeLayer(open !== null, () => setOpen(null), 'menu');
   return { open, setOpen, tray, flip };
 }
 
@@ -155,10 +156,10 @@ export function ComposerPickers({ sessionId, bots, draft, revision, open, onOpen
   const matchingBots = bots.filter(bot => bot.id !== sessionId && `${bot.title} ${bot.profile.label}`.toLowerCase().includes(query));
   const matchingSkills = skills.filter(skill => skill.name.includes(query));
   const close = () => { onOpenChange(null); setDismissed(draft); };
+  useEscapeLayer(Boolean(mode), () => { close(); document.getElementById('composer')?.focus(); }, 'menu', false);
   useEffect(() => {
     if (!mode) return;
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); close(); document.getElementById('composer')?.focus(); }
       if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && (document.activeElement?.id === 'composer' || menu.current?.contains(document.activeElement))) {
         const buttons = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[data-choice]') ?? []);
         if (!buttons.length) return;
