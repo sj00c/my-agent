@@ -48,19 +48,19 @@ export class KeychainSecrets implements SecretStorage {
     if (result.code === 44) return undefined;
     if (result.code !== 0) throw new FeatureError(503, 'Keychain access denied. Unlock Keychain and retry.');
     try { return JSON.parse(Buffer.from(result.value.trim(), 'base64').toString('utf8')) as T; }
-    catch { throw new FeatureError(503, 'Stored credential could not be decoded. Replace it in secure settings.'); }
+    catch { throw new FeatureError(503, '저장된 값을 읽을 수 없습니다. 비밀값을 다시 입력해 주세요.'); }
   }
   async set(id: string, value: unknown): Promise<void> {
     const encoded = Buffer.from(JSON.stringify(value)).toString('base64');
-    if (encoded.length > 100000) throw new FeatureError(400, 'Credential is too large.');
+    if (encoded.length > 100000) throw new FeatureError(400, '값이 너무 큽니다.');
     const result = await keychainCommand(['-i'], `add-generic-password -U -s ${this.service} -a ${credentialId(id)} -w ${encoded}\n`);
-    if (result.code !== 0) throw new FeatureError(503, 'Could not save to Keychain. Unlock Keychain and retry.');
+    if (result.code !== 0) throw new FeatureError(503, '키체인에 저장하지 못했습니다. 키체인 잠금을 풀고 다시 시도해 주세요.');
     const saved = await keychainCommand(['find-generic-password', '-s', this.service, '-a', credentialId(id), '-w']);
-    if (saved.code !== 0 || saved.value.trim() !== encoded) throw new FeatureError(503, 'Keychain did not confirm the saved value. Unlock Keychain and retry.');
+    if (saved.code !== 0 || saved.value.trim() !== encoded) throw new FeatureError(503, '키체인에 저장된 값을 확인하지 못했습니다. 키체인 잠금을 풀고 다시 시도해 주세요.');
   }
   async delete(id: string): Promise<void> {
     const result = await keychainCommand(['delete-generic-password', '-s', this.service, '-a', credentialId(id)]);
-    if (result.code !== 0 && result.code !== 44) throw new FeatureError(503, 'Could not delete Keychain credential. Unlock Keychain and retry.');
+    if (result.code !== 0 && result.code !== 44) throw new FeatureError(503, '키체인에서 값을 지우지 못했습니다. 키체인 잠금을 풀고 다시 시도해 주세요.');
   }
 }
 
@@ -190,12 +190,12 @@ export async function resolveSecret(context: FeatureContext, id: string, session
   requireSession(context, sessionId);
   for (const [prefix, resolver] of resolvers.get(context) ?? []) if (id.startsWith(prefix)) return resolver(id, sessionId);
   const row = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
-  if (!row || (row.session_id && row.session_id !== sessionId)) throw new FeatureError(404, 'Secret is not available to this bot.');
+  if (!row || (row.session_id && row.session_id !== sessionId)) throw new FeatureError(404, '이 봇이 사용할 수 없는 비밀값입니다.');
   const value = await platformSecrets(context.store).get<string>(`vault-${id}`);
   requireSession(context, sessionId);
   const current = context.store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
-  if (!current || current.session_id !== row.session_id) throw new FeatureError(404, 'Secret is no longer available to this bot.');
-  if (typeof value !== 'string') throw new FeatureError(409, 'Secret must be entered again in secure settings.');
+  if (!current || current.session_id !== row.session_id) throw new FeatureError(404, '이 봇이 더 이상 사용할 수 없는 비밀값입니다.');
+  if (typeof value !== 'string') throw new FeatureError(409, '보관소에서 값을 찾을 수 없습니다. 비밀값을 다시 입력해 주세요.');
   return value;
 }
 
@@ -207,14 +207,14 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
   const deleting = new Set<string>();
   const fulfilling = new Set<string>();
   function mutate<T>(operation: () => Promise<T>): Promise<T> {
-    if (closing) return Promise.reject(new FeatureError(503, 'Secure storage is closing.'));
+    if (closing) return Promise.reject(new FeatureError(503, '보관소를 닫는 중입니다.'));
     const result = pending.then(operation);
     pending = result.catch(() => {});
     return result;
   }
   function requireOwner(sessionId: string | null): void {
     if (sessionId === null) return;
-    if (retiring.has(sessionId)) throw new FeatureError(409, 'This bot is being deleted.');
+    if (retiring.has(sessionId)) throw new FeatureError(409, '삭제 중인 봇입니다.');
     requireSession(context, sessionId);
   }
   async function saveOwned(id: string, value: string, commit: () => void): Promise<void> {
@@ -234,26 +234,28 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
   );`);
   app.use('/api/secrets', route((req, _res, next) => {
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'A JSON object is required.');
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     next();
   }));
   const session = (value: unknown): string | null => {
     if (value === undefined || value === null || value === '') return null;
-    if (typeof value !== 'string') throw new FeatureError(400, 'Invalid bot ID.');
+    if (typeof value !== 'string') throw new FeatureError(400, '봇 ID가 올바르지 않습니다.');
     requireOwner(value); return value;
   };
+  /** Panels and the chat's request card reload on this; `sessionId` is the owning bot, absent for all bots. */
+  const changed = (sessionId: string | null) => context.changed('secrets', sessionId ?? undefined);
   const text = (value: unknown, limit: number): string => {
-    if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new FeatureError(400, 'Required text is missing or too long.');
+    if (typeof value !== 'string' || !value.trim() || value.length > limit) throw new FeatureError(400, '필요한 내용이 비었거나 너무 깁니다.');
     return value.trim();
   };
   app.get('/api/secrets', route((req, res) => {
     const id = session(req.query.sessionId);
-    const rows = store.db.prepare(`SELECT id, name, session_id AS sessionId, updated_at AS updatedAt FROM feature_secrets WHERE session_id IS NULL OR session_id = ? ORDER BY name`).all(id) as unknown as SecretInfo[];
+    const rows = store.db.prepare(`SELECT id, name, session_id AS sessionId, updated_at AS updatedAt FROM feature_secrets WHERE ? IS NULL OR session_id IS NULL OR session_id = ? ORDER BY name`).all(id, id) as unknown as SecretInfo[];
     res.set('Cache-Control', 'no-store').json({ secrets: rows, supported: secureStorageSupported() });
   }));
   app.post('/api/secrets', route(async (req, res) => {
     const name = text(req.body.name, 120), sessionId = session(req.body.sessionId);
-    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, '비밀값을 32,000자 이내로 입력해 주세요.');
     const id = randomUUID(), at = new Date().toISOString();
     await mutate(async () => {
       requireOwner(sessionId);
@@ -262,33 +264,38 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
         store.db.prepare('INSERT INTO feature_secrets VALUES (?, ?, ?, ?)').run(id, name, sessionId, at);
       });
     });
+    changed(sessionId);
     res.status(201).json({ id, name, sessionId, updatedAt: at });
   }));
   app.put('/api/secrets/:id', route(async (req, res) => {
     const id = String(req.params.id);
-    if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
-    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
-    await mutate(async () => {
+    if (deleting.has(id)) throw new FeatureError(409, '삭제 중인 비밀값입니다.');
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, '비밀값을 32,000자 이내로 입력해 주세요.');
+    const owner = await mutate(async () => {
       const owner = store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
-      if (!owner || deleting.has(id)) throw new FeatureError(404, 'Secret not found.');
+      if (!owner || deleting.has(id)) throw new FeatureError(404, '비밀값을 찾을 수 없습니다.');
       requireOwner(owner.session_id);
       await saveOwned(id, req.body.value, () => {
         requireOwner(owner.session_id);
-        if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
+        if (deleting.has(id)) throw new FeatureError(409, '삭제 중인 비밀값입니다.');
         const result = store.db.prepare('UPDATE feature_secrets SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), id);
-        if (result.changes !== 1) throw new FeatureError(409, 'Secret ownership changed.');
+        if (result.changes !== 1) throw new FeatureError(409, '비밀값의 소유 봇이 바뀌었습니다.');
       });
+      return owner.session_id;
     });
+    changed(owner);
     res.json({ updated: true });
   }));
   app.delete('/api/secrets/:id', route(async (req, res) => {
     const id = String(req.params.id);
-    if (deleting.has(id)) throw new FeatureError(409, 'Secret is being deleted.');
+    if (deleting.has(id)) throw new FeatureError(409, '삭제 중인 비밀값입니다.');
     deleting.add(id);
     try {
       await mutate(async () => {
+        const owner = store.db.prepare('SELECT session_id FROM feature_secrets WHERE id = ?').get(id) as { session_id: string | null } | undefined;
         await vault.delete(`vault-${id}`);
         store.db.prepare('DELETE FROM feature_secrets WHERE id = ?').run(id);
+        changed(owner?.session_id ?? null);
       });
     } finally { deleting.delete(id); }
     res.json({ removed: true });
@@ -301,44 +308,49 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
   app.post('/api/secrets/requests/:id', route(async (req, res) => {
     const id = String(req.params.id);
     const request = store.db.prepare("SELECT name, session_id FROM feature_secret_requests WHERE id = ? AND status = 'pending'").get(id) as { name: string; session_id: string } | undefined;
-    if (!request) throw new FeatureError(404, 'Pending request not found.');
+    if (!request) throw new FeatureError(404, '대기 중인 요청을 찾을 수 없습니다.');
     requireOwner(request.session_id);
     if (req.body.dismiss === true) {
       store.db.prepare("UPDATE feature_secret_requests SET status = 'dismissed' WHERE id = ? AND status = 'pending'").run(id);
+      changed(request.session_id);
       res.json({ dismissed: true }); return;
     }
-    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, 'Enter a secret of at most 32,000 characters.');
-    if (fulfilling.has(id)) throw new FeatureError(409, 'Request fulfillment is already in progress.');
+    if (typeof req.body.value !== 'string' || !req.body.value || req.body.value.length > 32000) throw new FeatureError(400, '비밀값을 32,000자 이내로 입력해 주세요.');
+    if (fulfilling.has(id)) throw new FeatureError(409, '이미 요청을 처리하는 중입니다.');
     fulfilling.add(id);
     const secretId = randomUUID();
     try {
       await mutate(async () => {
         requireOwner(request.session_id);
-        if (!store.db.prepare("SELECT id FROM feature_secret_requests WHERE id = ? AND status = 'pending'").get(id)) throw new FeatureError(409, 'Request is no longer pending.');
+        if (!store.db.prepare("SELECT id FROM feature_secret_requests WHERE id = ? AND status = 'pending'").get(id)) throw new FeatureError(409, '더 이상 대기 중인 요청이 아닙니다.');
         await saveOwned(secretId, req.body.value, () => {
           requireOwner(request.session_id);
           store.db.exec('BEGIN IMMEDIATE');
           try {
             const result = store.db.prepare("UPDATE feature_secret_requests SET status = 'fulfilled' WHERE id = ? AND session_id = ? AND status = 'pending'").run(id, request.session_id);
-            if (result.changes !== 1) throw new FeatureError(409, 'Request is no longer pending.');
+            if (result.changes !== 1) throw new FeatureError(409, '더 이상 대기 중인 요청이 아닙니다.');
             store.db.prepare('INSERT INTO feature_secrets VALUES (?, ?, ?, ?)').run(secretId, request.name, request.session_id, new Date().toISOString());
             store.db.exec('COMMIT');
           } catch (error) { store.db.exec('ROLLBACK'); throw error; }
         });
       });
     } finally { fulfilling.delete(id); }
+    changed(request.session_id);
     res.json({ id: secretId, fulfilled: true });
   }));
   context.tools.set('request_secret', {
-    name: 'request_secret', description: 'Ask the user to enter a credential securely in the Secrets panel. Never ask them to paste it into chat. Returns only a request ID; secret values are never exposed to the model.', risk: 'write',
+    name: 'request_secret', description: 'Ask the user to enter a credential securely in a card shown in the chat (also listed in the Secrets panel). Never ask them to paste it into chat. Returns only a request ID; secret values are never exposed to the model.', risk: 'write',
     inputSchema: { type: 'object', properties: { name: { type: 'string' }, reason: { type: 'string' } }, required: ['name', 'reason'], additionalProperties: false },
     async execute(input, toolContext) {
       requireOwner(toolContext.sessionId);
       const name = text(input.name, 120), reason = text(input.reason, 1000);
       const existing = store.db.prepare("SELECT id FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'pending'").get(toolContext.sessionId, name) as { id: string } | undefined;
       const id = existing?.id ?? randomUUID();
-      if (!existing) store.db.prepare('INSERT INTO feature_secret_requests (id, name, reason, session_id, created_at) VALUES (?, ?, ?, ?, ?)').run(id, name, reason, toolContext.sessionId, new Date().toISOString());
-      return { content: [{ type: 'text', text: JSON.stringify({ requestId: id, status: 'pending', instruction: 'Enter the credential in the Secrets panel, not in chat.' }) }] };
+      if (!existing) {
+        store.db.prepare('INSERT INTO feature_secret_requests (id, name, reason, session_id, created_at) VALUES (?, ?, ?, ?, ?)').run(id, name, reason, toolContext.sessionId, new Date().toISOString());
+        changed(toolContext.sessionId);
+      }
+      return { content: [{ type: 'text', text: JSON.stringify({ requestId: id, status: 'pending', instruction: '사용자가 대화창에 표시된 비밀값 입력 카드(또는 설정의 비밀값 화면)에 직접 입력해야 합니다. 대화에 값을 붙여 넣게 하지 말고, 입력 후 이어서 진행한다고 안내하세요.' }) }] };
     },
   });
   context.tools.set('list_secret_references', {
@@ -358,6 +370,7 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
         for (const secret of secrets) await vault.delete(`vault-${secret.id}`);
         store.db.prepare('DELETE FROM feature_secrets WHERE session_id = ?').run(sessionId);
         store.db.prepare('DELETE FROM feature_secret_requests WHERE session_id = ?').run(sessionId);
+        changed(sessionId);
       });
     } finally { retiring.delete(sessionId); }
   };
