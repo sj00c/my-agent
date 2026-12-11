@@ -11,6 +11,7 @@ import { isWindows } from './platform';
 import { SetupPanel } from './SetupPanel';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import './grok-panels.css';
 
 export type SettingsPage = 'general' | 'setup' | 'credentials' | 'notifications' | 'host' | 'history' | 'usage';
@@ -41,6 +42,7 @@ function SettingsSheet({ onClose, initialPage, sessionId, health, onAccounts, on
   const [bots, setBots] = useState<ProductBot[]>([]);
   const [botId, setBotId] = useState(sessionId ?? '');
   const [botsError, setBotsError] = useState('');
+  useEscapeLayer(true, onClose, 'dialog');
   useEffect(() => {
     const element = dialog.current;
     const previous = document.activeElement;
@@ -59,7 +61,7 @@ function SettingsSheet({ onClose, initialPage, sessionId, health, onAccounts, on
     return () => { alive = false; };
   }, []);
   const current = settingsPages.find(item => item.id === page)!;
-  return <dialog ref={dialog} className="gk gk-modal settings-dialog" aria-labelledby="settings-dialog-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return <dialog ref={dialog} className="gk gk-modal settings-dialog" aria-labelledby="settings-dialog-title" onCancel={event => event.preventDefault()} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <nav className="settings-nav" aria-label={t('설정 페이지', 'Settings pages')}>
       <h1 tabIndex={-1}>{t('설정', 'Settings')}</h1>
       {settingsPages.map(item => <button key={item.id} type="button" aria-current={page === item.id ? 'page' : undefined} onClick={() => setPage(item.id)}><Icon name={item.icon} size={16} />{t(item.ko, item.en)}</button>)}

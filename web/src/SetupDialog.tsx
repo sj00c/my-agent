@@ -3,6 +3,7 @@ import { Check, CircleAlert, ExternalLink, KeyRound, LoaderCircle, RefreshCw, Sh
 import { openActivity } from './activity';
 import type { Health, OAuthStatus, Provider } from '../../shared/types';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 import { ProviderIcon } from './Icons';
 import type { Translate } from './shell-locale';
 
@@ -171,6 +172,7 @@ export default function SetupDialog({ health, loading, error, focus, onRefresh, 
     setCodes({ claude: '', codex: '' });
     onClose();
   };
+  useEscapeLayer(true, close, 'dialog');
   useEffect(() => {
     const element = dialog.current;
     const previousFocus = document.activeElement;
@@ -182,7 +184,7 @@ export default function SetupDialog({ health, loading, error, focus, onRefresh, 
   }, []);
   const dockerReady = Boolean(health?.docker.available && health.docker.imageReady);
   const connected = statuses.filter(status => status.configured).length;
-  return <dialog ref={dialog} className="modal setup-modal" aria-labelledby="setup-title" onCancel={event => { event.preventDefault(); close(); }}>
+  return <dialog ref={dialog} className="modal setup-modal" aria-labelledby="setup-title" onCancel={event => event.preventDefault()}>
     <p className="modal-eyebrow">My-bot</p>
     <div className="modal-heading"><h2 id="setup-title">{t('설정 및 계정', 'Environment & accounts')}</h2><button className="icon-button" aria-label={t('환경 설정 창 닫기', 'Close setup')} onClick={close}><X size={19} /></button></div>
     <p className="modal-description">{t('Claude와 Codex를 모두 지원합니다. 하나만 로그인해도 바로 시작할 수 있고, 로그인은 공식 CLI와 시스템 브라우저에서 진행됩니다.', 'Claude and Codex are both supported. One sign-in is enough to start; it runs through the official CLI and your system browser.')}</p>

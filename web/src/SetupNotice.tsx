@@ -5,6 +5,7 @@ import { Icon, type IconName } from './Icon';
 import { ProviderIcon } from './Icons';
 import { FixAll, lines, useSetupStatus } from './SetupPanel';
 import { THIS_COMPUTER } from './platform';
+import { useEscapeLayer } from './escapeStack';
 import type { Translate } from './shell-locale';
 
 /** `server`: the app server did not answer. `bot-login`: the PC and one account are ready, but not the selected bot's. `done`: setup just finished. */
@@ -91,18 +92,17 @@ export function SetupNotice({ serverError, botLogin, openSignal, onDetails, onAc
   const shown = open && Boolean(view);
   useEffect(() => {
     if (!shown) return;
-    // A modal dialog above the card (sign-in) owns its own clicks and Escape.
+    // A modal dialog above the card (sign-in) owns its own clicks.
     const modal = () => Boolean(document.querySelector('dialog[open]'));
     const pointer = (event: PointerEvent) => {
       const target = event.target;
       if (modal() || !(target instanceof Node) || card.current?.contains(target) || button.current?.contains(target)) return;
       dismissRef.current();
     };
-    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !modal()) { dismissRef.current(); button.current?.focus(); } };
     document.addEventListener('pointerdown', pointer);
-    document.addEventListener('keydown', keydown);
-    return () => { document.removeEventListener('pointerdown', pointer); document.removeEventListener('keydown', keydown); };
+    return () => document.removeEventListener('pointerdown', pointer);
   }, [shown]);
+  useEscapeLayer(shown, () => { dismissRef.current(); button.current?.focus(); }, 'menu');
 
   if (!view) return null;
   const pill = PILL[view];

@@ -5,6 +5,7 @@ import { panelTargets, type PanelTarget } from './BotDetailPane';
 import { Icon, type IconName } from './Icon';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
+import { useEscapeLayer } from './escapeStack';
 
 const resultIcons: Record<SearchResult['kind'], IconName> = { message: 'comment', file: 'file', link: 'link' };
 
@@ -16,6 +17,7 @@ export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onTo
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  useEscapeLayer(true, onClose, 'dialog');
   useEffect(() => {
     const element = dialog.current;
     const previous = document.activeElement;
@@ -41,7 +43,7 @@ export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onTo
   const surfaceLabel = { plugins: t('플러그인', 'Plugins'), settings: t('설정', 'Settings'), bot: t('봇 정보', 'Bot details') };
   const pages = panelTargets.filter(page => matches(`${page.ko} ${page.en} ${surfaceLabel[page.target.surface]}`));
   const botMatches = bots.filter(bot => matches(`${bot.title} ${bot.profile.label}`));
-  return <dialog className="command-palette" ref={dialog} aria-label={t('검색 및 명령', 'Search and commands')} onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={event => {
+  return <dialog className="command-palette" ref={dialog} aria-label={t('검색 및 명령', 'Search and commands')} onCancel={event => event.preventDefault()} onClick={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button[data-command]'));
     const position = controls.indexOf(document.activeElement as HTMLElement);
