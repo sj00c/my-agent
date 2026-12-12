@@ -23,6 +23,7 @@ async function fixture(t: TestContext) {
     async submit() { throw new Error('no models'); }, async approve() { return true; }, async review(request: { input: unknown }) { return { status: 'allowed', input: request.input }; },
   } as unknown as FeatureContext;
   store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  (context.app as express.Express).use(express.json());
   const cabinet = installCabinet(context);
   t.after(async () => { await cabinet.close(); store.close(); await rm(base, { recursive: true, force: true }); });
   return { store, context, cabinet };
@@ -112,6 +113,22 @@ test('preview returns text-like files as their first 64 KiB, images and PDFs as 
   assert.equal((await get('00000000-0000-0000-0000-000000000000')).status, 404);
   await rm(registry.absolute(note.path!));
   assert.equal((await get(note.id)).status, 404, 'a file removed from the cabinet is reported, not invented');
+});
+
+test('bind ties the turn to the posting bot, and refuses a bot that takes no part in the request', async t => {
+  const { store, base } = await served(t);
+  const owner = store.create('claude', undefined, '첫 봇').session;
+  const other = store.create('claude', undefined, '둘째 봇').session;
+  const outsider = store.create('claude', undefined, '외부 봇').session;
+  const registry = taskRegistry(store);
+  const task = registry.ensureTask(owner.id, { kind: 'mail', key: 'mail:9', title: '공유 요청' });
+  registry.ensureTask(other.id, { kind: 'mail', key: 'mail:9', title: '공유 요청' });
+  registry.bindTurn('seed', task.id, other.id);
+  const post = (body: object) => fetch(`${base}/api/cabinet/tasks/${task.id}/bind`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await post({ turnId: 'turn-1' })).status, 400, 'sessionId is required');
+  assert.equal((await post({ turnId: 'turn-1', sessionId: outsider.id })).status, 403);
+  assert.equal((await post({ turnId: 'turn-1', sessionId: other.id })).status, 200);
+  assert.equal(store.db.prepare('SELECT owner FROM cabinet_turns WHERE turn_id = ?').get('turn-1')!.owner, other.id);
 });
 
 test('a successful send of a registered file marks its request delivered with the sent text; failed sends and closed requests are left alone', async t => {

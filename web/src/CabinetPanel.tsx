@@ -87,7 +87,7 @@ function FilePreview({ file }: { file: CabinetFile }) {
 
 /** "이 요청으로 작업": ties the bot's latest user message (its turn) to this request, so its files and results are filed here. */
 function BindLatestTurn({ task, onBound }: { task: CabinetTask; onBound: () => void }) {
-  const [latest, setLatest] = useState<{ turnId: string; text: string } | null>(null);
+  const [latest, setLatest] = useState<{ sessionId: string; turnId: string; text: string } | null>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -97,14 +97,14 @@ function BindLatestTurn({ task, onBound }: { task: CabinetTask; onBound: () => v
       const detail = await api<SessionDetail>(`/api/sessions/${encodeURIComponent(task.owner)}`);
       const user = detail.events.findLast(event => event.type === 'user' && (event.source === undefined || event.source === 'user' || event.source === 'voice'));
       if (!user || user.type !== 'user') throw new Error('이 봇에 사용자 메시지 없음');
-      setLatest({ turnId: user.turnId, text: user.text });
+      setLatest({ sessionId: task.owner, turnId: user.turnId, text: user.text });
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   };
   const bind = async () => {
     if (!latest) return;
     setBusy(true); setError('');
     try {
-      await api<{ task: CabinetTask }>(`/api/cabinet/tasks/${encodeURIComponent(task.id)}/bind`, json('POST', { turnId: latest.turnId }));
+      await api<{ task: CabinetTask }>(`/api/cabinet/tasks/${encodeURIComponent(task.id)}/bind`, json('POST', { turnId: latest.turnId, sessionId: latest.sessionId }));
       setMessage('연결됨: 이 메시지로 받은 파일 → 이 요청 폴더로 이동 · 이후 결과물도 여기에 저장');
       setLatest(null); onBound();
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }

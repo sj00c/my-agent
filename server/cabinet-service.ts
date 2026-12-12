@@ -64,8 +64,11 @@ export function installCabinet(context: FeatureContext): CabinetService {
     const turnId = req.body?.turnId;
     if (!task) throw new FeatureError(404, '요청을 찾을 수 없습니다.');
     if (typeof turnId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(turnId)) throw new FeatureError(400, 'turnId가 필요합니다.');
-    registry.bindTurn(turnId, task.id, task.owner);
-    await registry.refileTurn(task.owner, turnId, task);
+    const sessionId = req.body?.sessionId;
+    if (typeof sessionId !== 'string' || !sessionId) throw new FeatureError(400, 'sessionId가 필요합니다.');
+    registry.ownedTask(sessionId, task.id);
+    registry.bindTurn(turnId, task.id, sessionId);
+    await registry.refileTurn(sessionId, turnId, task);
     context.changed('cabinet');
     res.json({ task: registry.task(task.id) });
   }));

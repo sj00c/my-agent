@@ -118,6 +118,8 @@ function migrate(store: Store): void {
   // Reconcile hashes a file only when its size or modification time differs from what was registered.
   const columns = db.prepare('PRAGMA table_info(cabinet_files)').all() as unknown as { name: string }[];
   if (!columns.some(column => column.name === 'mtime_ms')) db.exec('ALTER TABLE cabinet_files ADD COLUMN mtime_ms REAL');
+  // The name a deliverable was saved under before any " (2)" suffix: a later save of that name replaces this bot's own file.
+  if (!columns.some(column => column.name === 'requested_name')) db.exec('ALTER TABLE cabinet_files ADD COLUMN requested_name TEXT');
   // The bot a turn belongs to: shared requests (chat day, mail, gmail) have one row for every bot, so the row's owner is not enough.
   const turnColumns = db.prepare('PRAGMA table_info(cabinet_turns)').all() as unknown as { name: string }[];
   if (!turnColumns.some(column => column.name === 'owner')) db.exec('ALTER TABLE cabinet_turns ADD COLUMN owner TEXT');
@@ -217,11 +219,11 @@ export function taskRegistry(store: Store): TaskRegistry {
     throw new FeatureError(409, '같은 이름 파일이 너무 많습니다.');
   }
 
-  function insertFile(owner: string, task: CabinetTask, role: CabinetRole, fields: { name: string; path: string | null; workspacePath: string | null; sha: string; size: number; tool: string; source: string; turnId?: string }): CabinetFile {
+  function insertFile(owner: string, task: CabinetTask, role: CabinetRole, fields: { name: string; path: string | null; workspacePath: string | null; sha: string; size: number; tool: string; source: string; turnId?: string; requestedName?: string }): CabinetFile {
     const id = randomUUID();
     const mtime = fields.path ? statSync(absolute(fields.path)).mtimeMs : null;
-    db.prepare(`INSERT INTO cabinet_files(id, task_id, owner, session_id, role, name, path, workspace_path, sha256, size, mtime_ms, tool, source, turn_id, state, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?)`).run(id, task.id, owner, sessionRef(owner), role, fields.name, fields.path, fields.workspacePath, fields.sha, fields.size, mtime, fields.tool, fields.source, fields.turnId ?? null, now());
+    db.prepare(`INSERT INTO cabinet_files(id, task_id, owner, session_id, role, name, path, workspace_path, sha256, size, mtime_ms, tool, source, turn_id, requested_name, state, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?)`).run(id, task.id, owner, sessionRef(owner), role, fields.name, fields.path, fields.workspacePath, fields.sha, fields.size, mtime, fields.tool, fields.source, fields.turnId ?? null, fields.requestedName ?? null, now());
     db.prepare('UPDATE cabinet_tasks SET updated_at = ? WHERE id = ?').run(now(), task.id);
     return getFile(id)!;
   }
@@ -231,6 +233,59 @@ export function taskRegistry(store: Store): TaskRegistry {
     return row && toFile(row);
   };
   const sourceLabel = (file: CabinetFile) => file.role === 'received' ? `받은 원본(${file.source})` : `등록된 결과물(${file.source})`;
+
+  const receivedLocks = new Map<string, Promise<void>>();
+  async function fileReceivedLocked(owner: string, input: ReceivedInput, task: CabinetTask, sha: string): Promise<ReceivedFile> {
+      const mine = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND sha256 = ? AND role = 'received' LIMIT 1").get(task.id, owner, sha) as unknown as FileRow | undefined;
+    const inCabinet = db.prepare("SELECT 1 FROM cabinet_files WHERE task_id = ? AND sha256 = ? AND role = 'received' AND path IS NOT NULL LIMIT 1").get(task.id, sha);
+    if (mine && (input.cabinet === false || inCabinet) && (input.workspacePath === undefined || mine.workspace_path === input.workspacePath)) return toFile(mine);
+    // The original is already in this request's folder (another bot on the same mail filed it): no second copy
+    // there; this bot only gets its own sandbox copy and a row of its own.
+    const filedAlready = input.cabinet !== false && !!inCabinet;
+    let archive: ReturnType<typeof extractArchive> = null;
+    let unreadable: string | undefined;
+    // A broken or unsupported archive is still a received original: it is filed whole and the reason is reported.
+    if (input.cabinet !== false) {
+      try { archive = extractArchive(input.name, input.bytes); }
+      catch (error) { unreadable = `압축을 풀 수 없어 파일 그대로 보관했습니다: ${(error as Error).message}`; }
+    }
+    const workspace = store.workspace(owner);
+    const cleanup: string[] = [];
+    try {
+      const cabinetPath = input.cabinet === false || filedAlready ? null : await place(task, RECEIVED_DIR, input.name, input.bytes, true);
+      if (cabinetPath) cleanup.push(absolute(cabinetPath));
+      const workspacePath = input.workspacePath ?? (input.cabinet === false ? null : await workspaceCopy(owner, task, input.name, input.bytes));
+      if (workspacePath && input.workspacePath === undefined) cleanup.push(path.join(workspace, workspacePath));
+      const base = { tool: input.tool, ...(input.turnId ? { turnId: input.turnId } : {}) };
+      const own = { name: cleanFileName(input.name), path: cabinetPath, workspacePath, sha, size: input.bytes.length, source: input.source, ...base };
+      if (unreadable) return { ...insertFile(owner, task, 'received', own), archive: { files: 0, skipped: [{ path: own.name, reason: unreadable }] } };
+      if (!archive) return insertFile(owner, task, 'received', own);
+      // Every file inside a zip/tar is filed as a received original of its own, under 받은 파일/<archive name>/<path>.
+      const stem = filedAlready ? cleanFileName(archive.stem) : withSuffix(cleanFileName(archive.stem), fileTaken(await taskDir(task, RECEIVED_DIR)));
+      if (!filedAlready) cleanup.push(absolute(path.join(task.folder, RECEIVED_DIR, stem)));
+      const filed: typeof own[] = [];
+      for (const entry of archive.entries) {
+        const parts = entry.path.split('/').map(part => cleanFileName(part));
+        const leaf = parts.pop()!;
+        const sub = path.join(RECEIVED_DIR, stem, ...parts);
+        const entryPath = filedAlready ? null : await place(task, sub, leaf, entry.bytes, true);
+        const entryWorkspace = await workspaceCopy(owner, task, leaf, entry.bytes, path.posix.join(stem, ...parts));
+        cleanup.push(path.join(workspace, entryWorkspace));
+        filed.push({ name: entryPath ? path.basename(entryPath) : leaf, path: entryPath, workspacePath: entryWorkspace, sha: sha256(entry.bytes), size: entry.bytes.length, source: `${input.name} 안의 파일`, ...base });
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const file = insertFile(owner, task, 'received', own);
+        for (const entry of filed) insertFile(owner, task, 'received', entry);
+        db.exec('COMMIT');
+        return { ...file, archive: { files: filed.length, skipped: archive.skipped } };
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    } catch (error) {
+      // Nothing half-filed stays behind: the registry has no row for these files, so a retry starts clean.
+      for (const full of cleanup.reverse()) await rm(full, { recursive: true, force: true }).catch(cause => cabinetWarn(`실패한 저장의 파일을 지우지 못했습니다: ${full}`, cause));
+      throw error;
+    }
+  }
 
   const registry: TaskRegistry = {
     cabinetRoot: root,
@@ -278,55 +333,14 @@ export function taskRegistry(store: Store): TaskRegistry {
     async fileReceived(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
       const sha = sha256(input.bytes);
-      const mine = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND sha256 = ? AND role = 'received' LIMIT 1").get(task.id, owner, sha) as unknown as FileRow | undefined;
-      const inCabinet = db.prepare("SELECT 1 FROM cabinet_files WHERE task_id = ? AND sha256 = ? AND role = 'received' AND path IS NOT NULL LIMIT 1").get(task.id, sha);
-      if (mine && (input.cabinet === false || inCabinet) && (input.workspacePath === undefined || mine.workspace_path === input.workspacePath)) return toFile(mine);
-      // The original is already in this request's folder (another bot on the same mail filed it): no second copy
-      // there; this bot only gets its own sandbox copy and a row of its own.
-      const filedAlready = input.cabinet !== false && !!inCabinet;
-      let archive: ReturnType<typeof extractArchive> = null;
-      let unreadable: string | undefined;
-      // A broken or unsupported archive is still a received original: it is filed whole and the reason is reported.
-      if (input.cabinet !== false) {
-        try { archive = extractArchive(input.name, input.bytes); }
-        catch (error) { unreadable = `압축을 풀 수 없어 파일 그대로 보관했습니다: ${(error as Error).message}`; }
-      }
-      const workspace = store.workspace(owner);
-      const cleanup: string[] = [];
-      try {
-        const cabinetPath = input.cabinet === false || filedAlready ? null : await place(task, RECEIVED_DIR, input.name, input.bytes, true);
-        if (cabinetPath) cleanup.push(absolute(cabinetPath));
-        const workspacePath = input.workspacePath ?? (input.cabinet === false ? null : await workspaceCopy(owner, task, input.name, input.bytes));
-        if (workspacePath && input.workspacePath === undefined) cleanup.push(path.join(workspace, workspacePath));
-        const base = { tool: input.tool, ...(input.turnId ? { turnId: input.turnId } : {}) };
-        const own = { name: cleanFileName(input.name), path: cabinetPath, workspacePath, sha, size: input.bytes.length, source: input.source, ...base };
-        if (unreadable) return { ...insertFile(owner, task, 'received', own), archive: { files: 0, skipped: [{ path: own.name, reason: unreadable }] } };
-        if (!archive) return insertFile(owner, task, 'received', own);
-        // Every file inside a zip/tar is filed as a received original of its own, under 받은 파일/<archive name>/<path>.
-        const stem = filedAlready ? cleanFileName(archive.stem) : withSuffix(cleanFileName(archive.stem), fileTaken(await taskDir(task, RECEIVED_DIR)));
-        if (!filedAlready) cleanup.push(absolute(path.join(task.folder, RECEIVED_DIR, stem)));
-        const filed: typeof own[] = [];
-        for (const entry of archive.entries) {
-          const parts = entry.path.split('/').map(part => cleanFileName(part));
-          const leaf = parts.pop()!;
-          const sub = path.join(RECEIVED_DIR, stem, ...parts);
-          const entryPath = filedAlready ? null : await place(task, sub, leaf, entry.bytes, true);
-          const entryWorkspace = await workspaceCopy(owner, task, leaf, entry.bytes, path.posix.join(stem, ...parts));
-          cleanup.push(path.join(workspace, entryWorkspace));
-          filed.push({ name: entryPath ? path.basename(entryPath) : leaf, path: entryPath, workspacePath: entryWorkspace, sha: sha256(entry.bytes), size: entry.bytes.length, source: `${input.name} 안의 파일`, ...base });
-        }
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const file = insertFile(owner, task, 'received', own);
-          for (const entry of filed) insertFile(owner, task, 'received', entry);
-          db.exec('COMMIT');
-          return { ...file, archive: { files: filed.length, skipped: archive.skipped } };
-        } catch (error) { db.exec('ROLLBACK'); throw error; }
-      } catch (error) {
-        // Nothing half-filed stays behind: the registry has no row for these files, so a retry starts clean.
-        for (const full of cleanup.reverse()) await rm(full, { recursive: true, force: true }).catch(cause => cabinetWarn(`실패한 저장의 파일을 지우지 못했습니다: ${full}`, cause));
-        throw error;
-      }
+      // Two bots filing the same attachment at once must see each other's row: one copy in the cabinet.
+      const key = `${task.id}:${sha}`;
+      const previous = receivedLocks.get(key) ?? Promise.resolve();
+      const run = previous.then(() => fileReceivedLocked(owner, input, task, sha));
+      const tail = run.then(() => undefined, () => undefined);
+      receivedLocks.set(key, tail);
+      void tail.then(() => { if (receivedLocks.get(key) === tail) receivedLocks.delete(key); });
+      return run;
     },
     async saveDeliverable(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
@@ -335,7 +349,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       const dir = await taskDir(task, sub);
       // The new file is written and verified under a hidden name first; older versions move only after that succeeded.
       const staged = await stageAtomic(dir, name, input.bytes);
-      const current = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable' AND name = ? AND path IS NOT NULL").all(task.id, owner, name) as unknown as FileRow[];
+      const current = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable' AND COALESCE(requested_name, name) = ? AND path IS NOT NULL").all(task.id, owner, name) as unknown as FileRow[];
       const moves: { row: FileRow; from: string; to: string; toRel: string; sha: string; size: number; mtime: number }[] = [];
       const absent: FileRow[] = [];
       let target: string | null = null;
@@ -357,7 +371,7 @@ export function taskRegistry(store: Store): TaskRegistry {
         try {
           for (const move of moves) db.prepare("UPDATE cabinet_files SET role = 'previous', path = ?, state = 'ok', sha256 = ?, size = ?, mtime_ms = ? WHERE id = ?").run(move.toRel, move.sha, move.size, move.mtime, move.row.id);
           for (const row of absent) db.prepare("UPDATE cabinet_files SET role = 'previous', path = NULL, state = 'missing' WHERE id = ?").run(row.id);
-          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, sub, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, ...(input.turnId ? { turnId: input.turnId } : {}) });
+          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, sub, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, requestedName: name, ...(input.turnId ? { turnId: input.turnId } : {}) });
           if (task.status === 'received') db.prepare("UPDATE cabinet_tasks SET status = 'in_progress' WHERE id = ?").run(task.id);
           db.exec('COMMIT');
           return file;
