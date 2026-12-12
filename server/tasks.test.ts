@@ -508,3 +508,26 @@ test('with several rows on one shared key (old data) the oldest row is used', as
   assert.equal(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:77' }).id, early.id);
   assert.equal(registry.taskByKey(second.id, 'mail:77')!.id, early.id);
 });
+
+test('a non-first bot whose file was suffixed (2) replaces its own file on a second save instead of creating (3)', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const save = (owner: string, turnId: string, text: string) => registry.saveDeliverable(owner, { turnId, name: '보고서.txt', bytes: Buffer.from(text), tool: 'deliver', source: 'deliver' });
+  const first = await save(bot.id, 't1', 'a');
+  const mine = await save(second.id, 't2', 'b');
+  assert.equal(path.basename(mine.path!), '보고서 (2).txt');
+  const again = await save(second.id, 't3', 'b2');
+  assert.equal(path.basename(again.path!), '보고서 (2).txt', 'no (3)');
+  assert.equal(registry.file(mine.id)!.role, 'previous');
+  assert.equal(registry.file(first.id)!.role, 'deliverable', "the first bot's file is untouched");
+  assert.deepEqual(await readFile(path.join(cabinet, again.path!)), Buffer.from('b2'));
+});
+
+test('two bots filing the same attachment concurrently leave one copy in the cabinet', async t => {
+  const { store, bot, registry, cabinet } = await fixture(t);
+  const second = store.create('claude', undefined, '둘째 봇').session;
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:77', title: '동시 첨부', dated: new Date('2026-11-05T01:00:00Z') });
+  const [a, b] = await Promise.all([bot.id, second.id].map(owner => registry.fileReceived(owner, { task, name: '서식.hwp', bytes: HWP, source: 's', tool: 't' })));
+  assert.deepEqual(await readdir(path.join(cabinet, task.folder, '받은 파일')), ['서식.hwp']);
+  assert.equal([a, b].filter(file => file.path).length, 1);
+});
