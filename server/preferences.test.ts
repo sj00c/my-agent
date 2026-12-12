@@ -11,7 +11,7 @@ import { FeatureError, type FeatureContext } from './feature-context.js';
 import { buildEnvironment, clearStaging, installPreferences, readPreferences, type PreferencesOptions } from './preferences.js';
 import { run, type Run } from './dev-updates.js';
 import { SOURCE_DIRECTORIES, STAMP, fingerprint, lockHash, writeStamp } from './build-fingerprint.js';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { defaultPreferences, UPDATE_BUSY_MESSAGE } from '../shared/preferences.js';
 import { taskRegistry } from './tasks.js';
 
@@ -53,6 +53,23 @@ test('clearing staging removes only local-update-* folders and does nothing when
   await clearStaging(checkout);
   assert.deepEqual((await readdir(parent)).sort(), ['keep-me', 'notes.txt']);
   assert.deepEqual((await readdir(checkout)).sort(), ['.local-update', 'dist']);
+});
+
+test('a staging folder that cannot be removed is warned about and skipped; the others are still cleared', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-staging-'));
+  const parent = path.join(checkout, '.local-update');
+  const locked = path.join(parent, 'local-update-a');
+  t.after(async () => { await chmod(locked, 0o700).catch(() => undefined); await rm(checkout, { recursive: true, force: true }); });
+  await mkdir(locked, { recursive: true });
+  await writeFile(path.join(locked, 'x.bin'), 'x');
+  await mkdir(path.join(parent, 'local-update-b'));
+  await chmod(locked, 0o500); // children cannot be unlinked
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (message: string) => { warnings.push(message); });
+  await clearStaging(checkout);
+  assert.deepEqual((await readdir(parent)).sort(), ['local-update-a'], 'the removable folder is gone, the locked one stays');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /local-update-a/);
 });
 
 test('preferences saved before desktop/sound/timezone fields existed still load and keep their values', async t => {

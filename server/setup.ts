@@ -555,6 +555,8 @@ const ENGINE_WATCH_MS = 15_000;
 export interface EngineWatch {
   /** Docker answers again (or answered at the first check): work that waited for it is retried. */
   ready?: () => void;
+  /** A docker/images/computer setup job ended 'done': mail held for a missing image can be retried without waiting for the engine to change state. */
+  imagesReady?: () => void;
   intervalMs?: number;
 }
 
@@ -638,6 +640,7 @@ export function createSetup(deps: SetupDeps, notify: () => void, runEnded: () =>
         cache = undefined;
         notify();
       }
+      if (job.state === 'done' && ENGINE_STEPS[target.id] && !closed) engine.imagesReady?.();
       return cloneJob(job);
     })();
     const entry = { job, controller, done };
@@ -874,6 +877,8 @@ export interface SetupOptions {
   autoPrepare?: boolean;
   /** The Docker engine answers (again): the app server cleans up what could not be cleaned while it was off and retries held mail. */
   onDockerReady?: () => void;
+  /** A docker/images/computer setup job finished: held mail is retried because the missing image may now exist. */
+  onImagesReady?: () => void;
 }
 
 export function systemSetupDeps(options: SetupOptions): SetupDeps {
@@ -900,7 +905,7 @@ function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
  * when a run ends, which is what the desktop app turns into a native notification.
  */
 export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService & Pick<SetupController, 'refresh'> {
-  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'), { ready: options.onDockerReady });
+  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'), { ready: options.onDockerReady, imagesReady: options.onImagesReady });
   if (options.autoPrepare) setup.autoPrepare().catch(error => console.warn(`Automatic setup did not start: ${(error as Error).message}`));
   context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
   context.app.post('/api/setup/fix', route(async (req, res) => {

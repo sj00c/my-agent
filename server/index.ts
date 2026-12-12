@@ -418,7 +418,9 @@ const goals = installGoalGuard(context, {
 });
 const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
   // Docker answers: containers left from an interrupted run are removed now, and mail held for the missing images is handed over.
+  // A docker/images/computer setup job that ended 'done' hands held mail over too: the image may be built while the engine was already up.
   onDockerReady: () => { void cleanLeftoverContainers().catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); },
+  onImagesReady: () => { dooray.retryInbox(); google.retryInbox(); },
   cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
   bridge,
