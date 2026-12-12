@@ -52,6 +52,8 @@ class FakeGoogle {
   refreshSeen = Promise.withResolvers<void>();
   historyId = 100;
   oldestHistory = 1;
+  /** Records per history page (0: all at once); a full page carries nextPageToken. */
+  historyPageSize = 0;
   history: { id: number; message: FakeMessage }[] = [];
   messages = new Map<string, FakeMessage>();
   sent: { query: Record<string, unknown>; metadata: { threadId?: string }; raw: string }[] = [];
@@ -142,7 +144,10 @@ class FakeGoogle {
     app.get(`${gmail}/history`, (req, res) => {
       const start = Number(req.query.startHistoryId);
       if (start < this.oldestHistory) { res.status(404).json({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } }); return; }
-      res.json({ historyId: String(this.historyId), history: this.history.filter(item => item.id > start).map(item => ({ id: String(item.id), messagesAdded: [{ message: { id: item.message.id, threadId: item.message.threadId, labelIds: item.message.labelIds } }] })) });
+      const all = this.history.filter(item => item.id > start);
+      const offset = Number(req.query.pageToken ?? 0), size = this.historyPageSize || all.length;
+      const slice = all.slice(offset, offset + size);
+      res.json({ historyId: String(this.historyId), history: slice.map(item => ({ id: String(item.id), messagesAdded: [{ message: { id: item.message.id, threadId: item.message.threadId, labelIds: item.message.labelIds } }] })), ...(offset + size < all.length ? { nextPageToken: String(offset + size) } : {}) });
     });
     app.get(`${gmail}/messages/:id`, (req, res) => {
       const message = this.messages.get(req.params.id);
@@ -530,6 +535,37 @@ test('a Gmail message whose turn failed is handed over again with its record kep
   assert.ok(f.changes.includes('google'));
   assert.equal((await f.status()).results.retryable, 0, 'the new turn has not failed');
   assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 0, held: null });
+});
+
+test('overlapping reprocess calls resend a failed Gmail message once', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  f.google.addMessage('Please redo');
+  assert.equal(await f.service.poll(accountId), 1);
+  f.turn('turn-1', 'failed');
+  const replies = await Promise.all([f.request('/api/google/reprocess', 'POST'), f.request('/api/google/reprocess', 'POST')]);
+  const requeued = replies.map(reply => (JSON.parse(reply.text) as { requeued: number }).requeued).sort();
+  assert.deepEqual(requeued, [0, 1]);
+  assert.equal(f.submissions.length, 2, 'one first delivery and one resend');
+  assert.equal((f.store.db.prepare('SELECT turn_id FROM google_routed WHERE message_id = ?').get('m1') as { turn_id: string }).turn_id, 'turn-2');
+});
+
+test('a history walk cut off at the page cap moves the cursor only to the last record it read', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  assert.equal(await f.service.poll(accountId), 0);
+  const cursor = () => (f.store.db.prepare('SELECT history_id FROM google_accounts WHERE id = ?').get(accountId) as { history_id: string }).history_id;
+  const start = f.google.historyId;
+  f.google.historyPageSize = 1;
+  for (let index = 0; index < 12; index++) f.google.addMessage(`Mail ${index}`);
+  assert.equal(await f.service.poll(accountId), 10);
+  assert.equal(cursor(), String(start + 10), 'not the mailbox newest change');
+  assert.equal(await f.service.poll(accountId), 2, 'the unread rest is picked up next');
+  assert.equal(cursor(), String(f.google.historyId));
 });
 
 const PRODUCT_TABLE = 'CREATE TABLE product_profiles(session_id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, inbox INTEGER NOT NULL DEFAULT 0)';
