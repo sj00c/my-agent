@@ -865,6 +865,29 @@ test('one image probe tells ready, missing, outdated and an unreachable engine a
   assert.match((await imageProblem('computer', 'c', run('1')))!, /맞지 않아 두레이 메일을 열 수 없습니다/);
 });
 
+test('the images-ready hook fires when an images/computer job ends done, not when it fails or for other items', async () => {
+  const hooks: string[] = [];
+  const pc = windowsPc({ images: false, pythonMissing: ['lxml'] });
+  const setup = createSetup(pc.deps, () => undefined, undefined, { imagesReady: () => { hooks.push('ready'); } });
+  await setup.fix('images');
+  assert.equal((await setup.settled('images'))?.state, 'done');
+  assert.deepEqual(hooks, ['ready'], 'after the runner image was loaded');
+  await setup.fix('computer');
+  assert.equal((await setup.settled('computer'))?.state, 'done');
+  assert.deepEqual(hooks, ['ready', 'ready']);
+  await setup.fix('python');
+  await setup.settled('python');
+  assert.equal(hooks.length, 2, 'Python is not an image');
+  setup.close();
+
+  const broken = windowsPc({ images: false });
+  const failing = createSetup({ ...broken.deps, run: async (command, args, options) => command === 'docker' && args[0] === 'load' ? fail(1, 'disk full') : broken.deps.run(command, args, options) }, () => undefined, undefined, { imagesReady: () => { hooks.push('bad'); } });
+  await failing.fix('images');
+  assert.equal((await failing.settled('images'))?.state, 'failed');
+  assert.deepEqual(hooks, ['ready', 'ready'], 'a failed job hands nothing over');
+  failing.close();
+});
+
 test('Docker on/off notifies only when it changes; coming up runs the ready hook once, and close stops the watch', async () => {
   let running = false;
   const probes: number[] = [];
