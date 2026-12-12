@@ -372,7 +372,8 @@ test('a one-time routine is consumed only once its run starts: a busy routine is
   makeOverdue(f, once);
   await f.until(() => f.runs(once.id).length === 2, 'skip recorded');
   assert.equal(f.runs(once.id)[1]!.status, 'cancelled');
-  assert.match(f.runs(once.id)[1]!.error!, /건너뛰었습니다/);
+  assert.match(f.runs(once.id)[1]!.error!, /미뤘습니다.*다시 실행합니다/);
+  assert.doesNotMatch(f.runs(once.id)[1]!.error!, /건너뛰었습니다/, 'a retried one-time occurrence is deferred, not skipped');
   const due = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(once.id) as { next_run_at: string | null }).next_run_at;
   assert.notEqual(due, null, 'the occurrence is not consumed');
   await new Promise(resolve => setTimeout(resolve, 2500));

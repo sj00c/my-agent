@@ -48,6 +48,7 @@ const APPROVAL_DENIED = '승인이 거절돼 실행하지 않았습니다.';
 const ROUTINE_STOPPED = '루틴이 멈췄거나 지워져 실행하지 않았습니다.';
 const ROUTINE_PAUSED = '루틴이 일시 중지돼 실행하지 않았습니다.';
 const RUN_SKIPPED = '이전 실행이 아직 끝나지 않아 이번 실행을 건너뛰었습니다.';
+const RUN_DEFERRED = '이전 실행이 아직 끝나지 않아 미뤘습니다. 이전 실행이 끝나면 다시 실행합니다.';
 const OFFLINE_PARTIAL = '실행 중에 인터넷 연결이 끊겨 멈췄습니다. 일부 단계가 이미 실행돼 자동으로 다시 하지 않습니다. 대화에서 "계속"이라고 보내면 이어서 진행합니다.';
 const OFFLINE_RESTARTED = '실행 중에 인터넷 연결이 끊겨 멈췄습니다. 앱이 다시 시작된 뒤라 승인받은 지시를 다시 보내지 않았습니다. 연결된 뒤 지금 실행으로 다시 돌리세요.';
 const OFFLINE_REPEATED = '연결된 뒤 다시 실행했지만 AI 서버 연결이 계속 끊겨 멈췄습니다. 네트워크(프록시·VPN 포함)를 확인한 뒤 지금 실행으로 다시 돌리세요.';
@@ -649,7 +650,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
         if (once && retrying.get(routine.id) === due) continue;
         if (once) retrying.set(routine.id, due);
         const run = newRun(routine, 'schedule');
-        if (error instanceof FeatureError && error.status === 409) finish(run.id, 'cancelled', RUN_SKIPPED);
+        if (error instanceof FeatureError && error.status === 409) finish(run.id, 'cancelled', once ? RUN_DEFERRED : RUN_SKIPPED);
         else finish(run.id, 'failed', error instanceof Error ? error.message : String(error));
       }
     }

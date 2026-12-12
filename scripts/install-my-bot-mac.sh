@@ -36,6 +36,12 @@ if [ ! -x /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 ]; then
   rm -rf "$pkgdir"
 fi
 
+# 실행 중인 My-bot이 있으면 저장소를 갱신하고 의존성을 바꾸기 전에 종료합니다. 앱 번들도 다시 만들어야 합니다.
+step '실행 중인 My-bot 종료'
+osascript -e 'tell application "My-bot" to quit' >/dev/null 2>&1 || true
+for _ in $(seq 20); do pgrep -x My-bot >/dev/null || break; sleep 1; done
+! pgrep -x My-bot >/dev/null || { echo 'My-bot이 종료되지 않았습니다. 앱을 직접 종료한 뒤 다시 실행하세요.'; exit 1; }
+
 repo="$HOME/my-agent"
 if [ -d "$repo/.git" ]; then
   step "$repo 갱신"
@@ -63,16 +69,10 @@ step '봇 이미지 빌드 (처음에는 10~30분 걸립니다)'
 npm run runner:build
 npm run computer:build
 
-# 실행 중인 My-bot이 있으면 먼저 종료해야 앱 번들을 다시 만들 수 있습니다.
-step '실행 중인 My-bot 종료'
-osascript -e 'tell application "My-bot" to quit' >/dev/null 2>&1 || true
-for _ in $(seq 20); do pgrep -x My-bot >/dev/null || break; sleep 1; done
-! pgrep -x My-bot >/dev/null || { echo 'My-bot이 종료되지 않았습니다. 앱을 직접 종료한 뒤 다시 실행하세요.'; exit 1; }
-
 step 'My-bot 빌드'
 npm run desktop:package
 
 step 'My-bot 시작'
 # 설치 스크립트가 끝나도 앱이 남도록 터미널과 분리해 엽니다.
-open "dist/native/My-bot-darwin-$(uname -m | sed 's/x86_64/x64/')/My-bot.app"
+open "dist/native/My-bot-darwin-$(node -p process.arch)/My-bot.app"
 printf '\n\033[32m설치가 끝났습니다. My-bot 앱이 열립니다.\033[0m\n'

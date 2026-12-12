@@ -30,7 +30,12 @@ export function buildEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 export async function clearStaging(root: string): Promise<void> {
   const parent = path.join(root, '.local-update');
   const names = await readdir(parent).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
-  for (const name of names) if (name.startsWith('local-update-')) await rm(path.join(parent, name), { recursive: true, force: true });
+  for (const name of names) {
+    if (!name.startsWith('local-update-')) continue;
+    // A folder that stays locked (Windows antivirus, an open handle) only costs disk: warn and go on instead of failing the update.
+    await rm(path.join(parent, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      .catch((error: Error) => console.warn(`Could not remove old update folder ${name}: ${error.message}`));
+  }
 }
 
 /** npm is npm.cmd on Windows, which Node runs only through a shell (CVE-2024-27980); arguments with spaces are quoted. */
