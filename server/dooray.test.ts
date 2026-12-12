@@ -1338,6 +1338,54 @@ test('a mail whose turn failed or was cancelled is handed over again, replacing 
   assert.deepEqual(JSON.parse((await f.request('/api/dooray/mail/reprocess', 'POST')).text), { requeued: 0, held: null });
 });
 
+test('overlapping handovers of a failed mail submit it once', async t => {
+  const MAIL = '4400000000000000011';
+  const f = await fixture(t, { web: async <T>(): Promise<T> => ({ content: { id: MAIL, subject: '자료 요청', body: { mimeType: 'text/plain', content: '본문' } } }) as T });
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id });
+  f.store.db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(`mail:${MAIL}`, 'old', new Date(f.clock).toISOString());
+  f.turn('old', 'failed');
+  const replies = await Promise.all([f.request(`/api/dooray/mail/${MAIL}/request`, 'POST'), f.request(`/api/dooray/mail/${MAIL}/request`, 'POST')]);
+  assert.deepEqual(replies.map(reply => reply.status).sort(), [202, 409]);
+  assert.equal(f.submissions.length, 1);
+  assert.equal((f.store.db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(`mail:${MAIL}`) as { turn_id: string }).turn_id, 'turn-1');
+});
+
+test('a mail claimed by another handover while the poll waited on the bot is not delivered twice', async t => {
+  const MAIL = '5000000000000000071';
+  let race: (() => void) | null = null;
+  const f = await fixture(t, { readiness: async (_sessionId, mail) => { if (mail) race?.(); return null; } });
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMessenger: false });
+  assert.equal(await f.service.poll(), 0, 'baseline');
+  f.advance(3 * 60_000);
+  f.mailNotice(MAIL, '동시에 넘긴 메일', f.clock - 30_000);
+  race = () => { f.store.db.prepare('INSERT OR IGNORE INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, NULL, NULL, ?)').run(`mail:${MAIL}`, new Date(f.clock).toISOString()); };
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(f.submissions.length, 0, 'the other claimant owns the delivery');
+  race = null;
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 0, 'the notice is behind the cursor');
+  assert.equal(f.submissions.length, 0);
+});
+
+test('more updated posts than one poll can read keep the tasks cursor in front of the rest', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  assert.equal((await f.request('/api/dooray/settings', 'PUT', { tenant: 'https://acme.dooray.com', deliverMessenger: false })).status, 200);
+  await f.route();
+  assert.equal(await f.service.poll(), 0);
+  const cursor = () => (f.store.db.prepare('SELECT tasks_cursor AS c FROM dooray_account').get() as { c: string }).c;
+  const baseline = cursor();
+  f.advance(3 * 60_000);
+  for (let index = 0; index < 61; index++) f.dooray.addPost(f.clock - 60_000 + index, `업무 ${index}`, { to: [member(ME)] });
+  assert.equal(await f.service.poll(), 60);
+  assert.equal(cursor(), baseline, 'the unread post is still ahead of the cursor');
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 1, 'the next poll reads the rest');
+  assert.notEqual(cursor(), baseline);
+});
+
 test('reprocessing keeps the failed record when the bot cannot take it, and says why', async t => {
   let reason: string | null = null;
   const MAIL = '4400000000000000009';

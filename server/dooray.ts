@@ -420,10 +420,12 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       }
     }
     // Involved posts first, so a busy project cannot crowd out the user's own work within the per-poll budget.
-    const posts = [...updated.values()].sort((a, b) => Number(!!involvement(b, me)) - Number(!!involvement(a, me)) || Date.parse(a.updatedAt ?? '') - Date.parse(b.updatedAt ?? '')).slice(0, MAX_POSTS_PER_POLL);
+    const ordered = [...updated.values()].sort((a, b) => Number(!!involvement(b, me)) - Number(!!involvement(a, me)) || Date.parse(a.updatedAt ?? '') - Date.parse(b.updatedAt ?? ''));
     let delivered = 0;
-    for (const listed of posts) {
+    for (const listed of ordered) {
       signal.throwIfAborted();
+      // Posts beyond the per-poll budget are unread: the cursor stays in front of them; the claimed ones are skipped on the next read.
+      if (delivered >= MAX_POSTS_PER_POLL) { blocked = true; break; }
       const projectId = listed.project!.id!;
       const role = involvement(listed, me);
       const fromMe = listed.users?.from?.member?.organizationMemberId === me;
@@ -568,7 +570,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
         const reason = await gate();
         if (reason) { held = waiting('mail', reason); break; }
         const turn = mailTurn(alert);
-        claim([`mail:${alert.mailId}`]);
+        if (!claim([`mail:${alert.mailId}`]).length) { done = log.seq!; continue; }
         const failed = await deliver(sessionId, [`mail:${alert.mailId}`], turn.text, turn.modelInstructions);
         if (failed) { held = `봇에 넘기지 못했습니다: ${failed}`; break; }
         delivered++;
@@ -954,8 +956,12 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     // A handover that failed earlier (no turn) may be tried again.
     if (earlier && !again) db.prepare('DELETE FROM dooray_delivered WHERE item = ? AND turn_id IS NULL').run(key);
     if (!again && !claim([key]).length) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
+    // The old turn is swapped for a pending marker before submitting: an overlapping call finds it gone and does not hand the mail over twice.
+    const marker = `pending:${randomUUID()}`;
+    if (again && db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(marker, key, earlier!.turn_id).changes !== 1) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
     const turn = mailTurn(alert);
     const submitted = await context.submit(sessionId, turn.text, { source: 'mail', modelInstructions: turn.modelInstructions }).catch((error: unknown) => {
+      if (again) db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(earlier!.turn_id, key, marker);
       db.prepare('UPDATE dooray_delivered SET route_error = ? WHERE item = ?').run(error instanceof Error ? error.message.slice(0, 300) : '봇에 전달하지 못했습니다.', key);
       throw error;
     });
