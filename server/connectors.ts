@@ -149,6 +149,13 @@ export function describeConnectorFailure(error: unknown): ConnectorErrorKind {
   if ((error instanceof TypeError && /fetch failed/i.test(error.message)) || (typeof cause === 'string' && /^(ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_)/.test(cause))) return 'network';
   return 'unknown';
 }
+/**
+ * The server no longer knows this connection's session (Streamable HTTP: 404 by the spec, 400 "invalid session" on
+ * GitHub's server) and refused the request before running it, so the call can be sent again on a new connection.
+ */
+export function sessionLost(error: unknown): boolean {
+  return error instanceof StreamableHTTPError && (error.code === 404 || (error.code === 400 && /session/i.test(error.message)));
+}
 /** Account labels My-bot generated itself; these are replaced by the detected account name. */
 const generatedLabel = /^(기본 계정|계정 \d+)$/;
 
@@ -670,9 +677,21 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           try {
             // Placed inputs are removed again after the call so that collecting results never copies them back as new files.
             const placed = staging && refs?.files.size ? await placeDeliverables(staging.arguments, refs.files, checkInput) : [];
-            const result = await connection.client.callTool({ name: tool.name, arguments: staging?.arguments ?? input }, undefined, { signal: AbortSignal.any([connection.controller.signal, toolContext.signal]), timeout: 120000 })
-              .then(value => { current(accountId, connection); return value; })
-              .catch(() => { throw new FeatureError(502, 'MCP tool call failed or was cancelled. Check connector status and account permissions.'); });
+            const call = (active: Connection) => active.client.callTool({ name: tool.name, arguments: staging?.arguments ?? input }, undefined, { signal: AbortSignal.any([active.controller.signal, toolContext.signal]), timeout: 120000 })
+              .then(value => { current(accountId, active); return value; });
+            let result: Awaited<ReturnType<typeof call>>;
+            try { result = await call(connection); } catch (error) {
+              if (toolContext.signal.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
+              // The server dropped this connection's session (it expires on remote servers) and refused the call before running it:
+              // reconnect once with the same account and send the call again.
+              if (!sessionLost(error)) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
+              await connect(row(item.id), account(item.id, accountId), connection.callbackUrl);
+              const renewed = connections.get(accountId);
+              if (!renewed || renewed.status !== 'connected') throw new FeatureError(502, `연결이 끊겨 다시 연결했지만 실패했습니다: ${renewed?.message ?? '연결 없음'} 플러그인에서 이 연결을 확인하세요.`);
+              try { result = await call(renewed); } catch (retry) {
+                throw new FeatureError(502, `연결 도구 호출 실패(다시 연결한 뒤): ${redactSecrets(retry instanceof Error ? retry.message : String(retry), credentialsValues(renewed.credentials, renewed.secretValues)).slice(0, 500)}`);
+              }
+            }
             await Promise.all(placed.map(file => rm(file, { force: true })));
             const files = await staging?.collect();
             const filed = patching && files ? await fileKordocOutputs(registry, store.workspace(toolContext.sessionId), toolContext, files.saved) : undefined;
