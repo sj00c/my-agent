@@ -431,10 +431,21 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     context.changed('routines', run.sessionId);
     void dispatch(routine, run, undefined, { ...submission, delayMs: network.firstDelayMs * 2 ** (attempt - 1) });
   };
+  // Turn → routine run (null: not a routine turn), so a stream of text deltas costs no SQL. Dropped when the turn ends.
+  const turnRuns = new Map<string, string | null>();
   const unsubscribe = context.onEvent((_sessionId, event) => {
-    const stored = db.prepare('SELECT id FROM automation_runs WHERE turn_id=?').get(event.turnId);
-    const id = context.submission(event.turnId)?.routineRunId ?? (typeof stored?.id === 'string' ? stored.id : undefined);
-    if (!id || !db.prepare('SELECT id FROM automation_runs WHERE id=?').get(id)) return;
+    // The rest of this observer reacts only to these; text, usage and model events never change a run.
+    if (event.type !== 'queue' && event.type !== 'error' && event.type !== 'tool' && event.type !== 'status' && event.type !== 'done') return;
+    const ended = event.type === 'status' && ['failed', 'cancelled', 'completed'].includes(event.status) || event.type === 'queue' && event.action === 'cancelled';
+    let id = turnRuns.get(event.turnId);
+    if (id === undefined) {
+      const stored = db.prepare('SELECT id FROM automation_runs WHERE turn_id=?').get(event.turnId);
+      const found = context.submission(event.turnId)?.routineRunId ?? (typeof stored?.id === 'string' ? stored.id : undefined);
+      id = found && db.prepare('SELECT id FROM automation_runs WHERE id=?').get(found) ? found : null;
+      if (!ended) turnRuns.set(event.turnId, id);
+    }
+    if (ended) turnRuns.delete(event.turnId);
+    if (!id) return;
     db.prepare('UPDATE automation_runs SET turn_id=? WHERE id=? AND turn_id IS NULL').run(event.turnId, id);
     // After an offline retry the run belongs to its new turn; late or repeated events of the earlier turn change nothing.
     // While a retry waits for the network no turn of the run is live, so nothing may finish it.

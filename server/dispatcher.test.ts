@@ -198,3 +198,15 @@ test('queue runs at most two sessions and never overlaps turns of one session', 
   assert.equal(f.dispatcher.pending(c)[0].turnId, third.turnId);
   assert.equal(f.dispatcher.pending(c)[0].status, 'queued');
 });
+
+test('a final prompt over the runner limit fails with a Korean error before any runner starts', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  f.options.transforms.add((_id, prompt) => `${'기억 '.repeat(45_000)}\n${prompt}`);
+  const { turnId } = await f.dispatcher.submit(id, 'Short question');
+  for (let attempt = 0; attempt < 50 && f.store.get(id)?.status !== 'failed'; attempt++) await nextTick();
+  const events = f.store.events(id).filter(event => event.turnId === turnId);
+  const error = events.find(event => event.type === 'error');
+  assert.match(error?.type === 'error' ? error.message : '', /한도\(128,000자\)를 넘었습니다/);
+  assert.equal(f.store.get(id)?.status, 'failed');
+  assert.ok(!(await Promise.race([f.next(), nextTick().then(() => 'none')]) as unknown as { job?: unknown }).job, 'execute was never called');
+});

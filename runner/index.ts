@@ -19,12 +19,15 @@ const secrets = new Set<string>();
 let orderedSecrets: string[] = [];
 const pendingText = new Map<string, string>();
 let authStamp = '';
+/** Only Codex runs keep a refreshable auth file under /state; Claude runs skip the stat. */
+let watchCodexAuth = false;
 let mcpEndpoint: { url: string; token: string; close(): Promise<void> } | undefined;
 
 function refreshSecrets(): void {
   const previousSize = secrets.size;
   const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (token) secrets.add(token);
+  if (!watchCodexAuth) { if (secrets.size !== previousSize) orderedSecrets = [...secrets].sort((a, b) => b.length - a.length); return; }
   let fd: number | undefined;
   try {
     const file = `${STATE}/codex/auth.json`;
@@ -47,14 +50,16 @@ function refreshSecrets(): void {
   }
 }
 
+/** Callers that run outside emit() see the secrets as of the last emit; emit() refreshes once per event. */
 function redact(text: string): string {
-  refreshSecrets();
   for (const secret of orderedSecrets) text = text.replaceAll(secret, '[REDACTED]');
   return text.replace(/sk-ant-oat01-[A-Za-z0-9_-]+/g, '[REDACTED]');
 }
 
 function bounded(value: unknown): string {
   const text = redact(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
+  // UTF-8 takes at most 3 bytes per UTF-16 unit: short text needs no byte count.
+  if (text.length * 3 <= OUTPUT_LIMIT) return text;
   const bytes = Buffer.from(text);
   if (bytes.length <= OUTPUT_LIMIT) return text;
   const suffix = '\n[output truncated]';
@@ -122,7 +127,7 @@ async function readInput(): Promise<RunnerInput> {
   const onData = (chunk: string) => {
     const newline = chunk.indexOf('\n');
     buffer += newline < 0 ? chunk : chunk.slice(0, newline);
-    if (buffer.length > 256_000) {
+    if (buffer.length > 1_048_576) {
       onError(new Error('Runner input exceeds the size limit.'));
     } else if (newline >= 0) {
       finish(buffer);
@@ -140,7 +145,8 @@ async function readInput(): Promise<RunnerInput> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid runner input.');
   const input = value as Record<string, unknown>;
   if (input.provider !== 'claude' && input.provider !== 'codex') throw new Error('Unknown provider.');
-  const promptLimit = input.reviewOnly === true ? 128_000 : 32_000;
+  // The server (dispatcher.ts MAX_PROMPT_CHARS) rejects a longer final prompt, preamble included, before this container starts.
+  const promptLimit = 128_000;
   if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > promptLimit) {
     throw new Error(`Prompt must contain between 1 and ${promptLimit} characters.`);
   }
@@ -160,6 +166,7 @@ async function readInput(): Promise<RunnerInput> {
   }
   if (typeof input.bridgeCapability === 'string') secrets.add(input.bridgeCapability);
   orderedSecrets = [...secrets].sort((a, b) => b.length - a.length);
+  watchCodexAuth = input.provider === 'codex';
   return { provider: input.provider, prompt: input.prompt, model: input.model as string | undefined, sdkSessionId: reviewOnly ? undefined : input.sdkSessionId as string | undefined, bridgeCapability: typeof input.bridgeCapability === 'string' ? input.bridgeCapability : undefined, reviewOnly };
 }
 
@@ -362,7 +369,7 @@ async function runClaude(input: RunnerInput): Promise<void> {
   const streamedMessages = new Set<string>();
   const completedBlocks = new Set<string>();
   const tools = new Map<string, { name: string; status: ToolEvent['status'] }>();
-  let sdkSessionId: string | undefined;
+  let sdkSessionId = input.sdkSessionId;
   let resolvedModel: string | undefined;
   let succeeded = false;
   let emittedText = false;
@@ -427,11 +434,6 @@ async function runClaude(input: RunnerInput): Promise<void> {
         tools.set(block.tool_use_id, { name, status });
         tool({ toolId: block.tool_use_id, name, status, output: bounded(block.content ?? message.tool_use_result ?? '') });
       }
-    } else if (message.type === 'tool_progress') {
-      // Heartbeats arrive as `<tool_use_id>-heartbeat-N`; they belong to the announced tool, never a new card.
-      const id = message.tool_use_id.replace(/-heartbeat-\d+$/, '');
-      const known = tools.get(id);
-      if (known && known.status !== 'completed' && known.status !== 'failed') tool({ toolId: id, name: known.name, status: 'running' });
     } else if (message.type === 'result') {
       emit({ type: 'usage', inputTokens: message.usage.input_tokens + message.usage.cache_read_input_tokens + message.usage.cache_creation_input_tokens, outputTokens: message.usage.output_tokens, costUsd: message.total_cost_usd });
       if (message.subtype !== 'success') throw new Error(message.errors.join('\n') || message.subtype);
@@ -528,7 +530,7 @@ async function runCodex(input: RunnerInput): Promise<void> {
     abortController.signal.throwIfAborted();
     switch (event.type) {
       case 'thread.started':
-        emit({ type: 'session', sdkSessionId: event.thread_id });
+        if (event.thread_id !== input.sdkSessionId) emit({ type: 'session', sdkSessionId: event.thread_id });
         break;
       case 'item.started':
       case 'item.updated':

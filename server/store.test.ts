@@ -106,3 +106,21 @@ test('a finished turn keeps one event per message and tool, anchored at the firs
   assert.deepEqual(tools.map(event => event.type === 'tool' && [event.status, event.input, event.output]), [['completed', '{"q":1}', 'ok']]);
   store.db.close();
 });
+
+test('the database syncs with NORMAL under WAL, and iterateEvents streams the same rows as events', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  t.after(() => store.close());
+  assert.equal(store.db.prepare('PRAGMA synchronous').get()?.synchronous, 1);
+  assert.equal(store.db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+  const id = store.create('claude').session.id;
+  for (const text of ['a', 'b', 'c']) store.append(id, 'turn', { type: 'text', messageId: 'm', text, mode: 'delta' });
+  store.append(id, 'turn', { type: 'status', status: 'completed' });
+  const streamed: unknown[] = [];
+  for (const event of store.iterateEvents(id, 0)) { streamed.push(event); if (streamed.length === 2) break; }
+  assert.deepEqual(streamed, store.events(id).slice(0, 2));
+  assert.equal(store.events(id).length, 2, 'the finished turn is compacted: one text row and the status');
+  const first = store.events(id)[0];
+  assert.equal(first?.type === 'text' ? first.text : '', 'abc');
+});
