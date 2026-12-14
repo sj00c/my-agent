@@ -132,6 +132,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
   const db = context.store.db;
   db.exec(`CREATE TABLE IF NOT EXISTS approval_requests(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, turn_id TEXT NOT NULL, tool TEXT NOT NULL, risk TEXT NOT NULL, fingerprint TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, resolved_at TEXT);
     CREATE INDEX IF NOT EXISTS approval_requests_session ON approval_requests(session_id,created_at);
+    CREATE INDEX IF NOT EXISTS approval_requests_turn ON approval_requests(turn_id);
     CREATE TABLE IF NOT EXISTS approval_rules(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,tool TEXT NOT NULL,risk TEXT NOT NULL,fingerprint TEXT NOT NULL,preview TEXT NOT NULL,decision TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(session_id,tool,risk,fingerprint));
     CREATE TABLE IF NOT EXISTS approval_policy(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,ask_first INTEGER NOT NULL DEFAULT 0,allow_reads INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS approval_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,request_id TEXT,action TEXT NOT NULL,at TEXT NOT NULL);
@@ -165,10 +166,13 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     db.prepare('UPDATE approval_requests SET status=?,reason=?,resolved_at=? WHERE id=?').run(row.status, row.reason, row.resolved_at, row.id);
     audit(row.session_id, row.id, 'cancelled:server-restart'); publish(row);
   }
+  // Only the 200 most recent requests of a bot are ever listed (GET below); older resolved ones are dropped. The audit log stays.
+  db.prepare("DELETE FROM approval_requests WHERE status!='pending' AND id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at DESC) AS position FROM approval_requests) WHERE position>200)").run();
   const publicRequest = (row: RequestRow, allowInstructions: string[]) => {
     const stored = row.proposal ? JSON.parse(row.proposal) as { rule: string; replaces?: string } : undefined;
-    // Reviewer text is only a suggestion; a replacement target must still be an exact current human instruction.
-    const proposal: RuleProposal | undefined = !stored ? proposeAllowRule(row.tool, JSON.parse(row.preview), allowInstructions)
+    // Only a pending card offers to save a rule. Reviewer text is only a suggestion; a replacement target must still be an exact current human instruction.
+    const proposal: RuleProposal | undefined = row.status !== 'pending' ? undefined
+      : !stored ? proposeAllowRule(row.tool, JSON.parse(row.preview), allowInstructions)
       : allowInstructions.includes(stored.rule) ? undefined
       : { rule: stored.rule, ...(stored.replaces !== undefined && allowInstructions.includes(stored.replaces) ? { replaces: stored.replaces } : {}), source: 'reviewer' };
     return { id: row.id, turnId: row.turn_id, tool: row.tool, title: context.tools.get(row.tool)?.title ?? null, risk: row.risk, preview: row.preview, status: row.status, reason: row.reason, createdAt: row.created_at, expiresAt: row.expires_at, resolvedAt: row.resolved_at, draft: row.draft ? JSON.parse(row.draft) as DraftState : null, edited: row.edited ? JSON.parse(row.edited) as string[] : [], proposal: proposal ?? null };
@@ -211,9 +215,10 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
       const { promise: finished, resolve: finishReview } = Promise.withResolvers<void>();
       const signal = AbortSignal.any([input.signal!, abort.signal]);
       reviewing.set(id, { sessionId: input.sessionId, turnId: input.turnId, tool: input.tool, provider: settings.reviewProvider, abort, finished });
+      context.changed('approvals', input.sessionId);
       audit(input.sessionId, null, `independent-review:started:${settings.reviewProvider}`);
       try { if (options.review) review = await options.review({ sessionId: input.sessionId, turnId: input.turnId, tool: input.tool, risk: input.risk, preview, provider: settings.reviewProvider, allowInstructions: settings.allowInstructions, askFirstInstructions: settings.askFirstInstructions, signal }); } catch { /* Fail to human review, never to allow. */ }
-      finally { reviewing.delete(id); finishReview(); }
+      finally { reviewing.delete(id); finishReview(); context.changed('approvals', input.sessionId); }
       if (closed || signal.aborted) { audit(input.sessionId, null, 'independent-review:cancelled'); return { status: 'cancelled', input: input.input }; }
       const currentRule = db.prepare('SELECT decision FROM approval_rules WHERE session_id=? AND tool=? AND risk=? AND fingerprint=?').get(input.sessionId, input.tool, input.risk, fingerprint) as { decision: string } | undefined;
       const currentPolicy = policy(input.sessionId);

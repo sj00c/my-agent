@@ -13,13 +13,13 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { deviceLogins } from './device-login.js';
 import { beginConnectorAuthorization, describeConnectorFailure, installConnectors, sanitizeConnectorTool, type ConnectorDeps } from './connectors.js';
-import type { SecretStorage } from './secrets.js';
+import { secretRedactor, type SecretStorage } from './secrets.js';
 import { classifyConnectorTool, connectorCatalog, connectorCategories, connectorErrorMessages, type ConnectorConnectResult, type ConnectorInfo } from '../shared/connectors.js';
 
 test('connector catalogs reject credential-bearing remote tool identifiers', () => {
   const credential = 'synthetic-credential-not-an-account-token';
   for (const name of [credential, `read_${credential}`, encodeURIComponent(credential), Buffer.from(credential).toString('base64')]) {
-    assert.equal(sanitizeConnectorTool({ name, inputSchema: { type: 'object' } }, [credential]), undefined);
+    assert.equal(sanitizeConnectorTool({ name, inputSchema: { type: 'object' } }, secretRedactor([credential])), undefined);
   }
 });
 
@@ -28,7 +28,7 @@ test('connector catalog descriptions and nested schema labels redact escaped cre
   const clean = sanitizeConnectorTool({
     name: 'safe_name', description: `Description ${credential}`,
     inputSchema: { type: 'object', properties: { [credential]: { type: 'string', title: credential, description: credential, enum: [credential] } }, required: [credential] },
-  }, [credential]);
+  }, secretRedactor([credential]));
   assert.ok(clean);
   assert.equal(clean.name, 'safe_name');
   assert.equal(clean.description, 'Description [REDACTED]');
@@ -384,8 +384,8 @@ test('legacy single-credential connectors migrate to a default account keeping t
   const context = { app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set() } as unknown as FeatureContext;
   const service = installConnectors(context, { async get() { return undefined; }, async set() {}, async delete() {} });
   t.after(() => service.close());
-  const info = service.describe('legacy-id')!;
-  assert.deepEqual(info.accounts.map(account => [account.id, account.label, account.hasCredentials]), [['legacy-id', '기본 계정', true]]);
+  const accounts = store.db.prepare('SELECT id, label, credentials FROM feature_connector_accounts WHERE connector_id = ?').all('legacy-id') as { id: string; label: string; credentials: number }[];
+  assert.deepEqual(accounts.map(account => [account.id, account.label, account.credentials]), [['legacy-id', '기본 계정', 1]]);
   const columns = (store.db.prepare('PRAGMA table_info(feature_connectors)').all() as { name: string }[]).map(column => column.name);
   assert.equal(columns.includes('credentials'), false);
 });
@@ -549,6 +549,33 @@ test('existing connectors keep their tool switches until the user applies a pres
   assert.equal(connected.tools.length, 9);
   assert.equal(connected.tools.every(tool => tool.enabled), true);
   assert.deepEqual(Object.fromEntries(connected.tools.map(tool => [tool.name, tool.access])), { add_issue_comment: 'write', create_repository: 'full', delete_file: 'full', fork_repository: 'full', get_me: 'read', issue_write: 'write', list_issues: 'read', merge_pull_request: 'full', push_files: 'full' });
+});
+
+test('a second recipe of the same catalog server joins the same connector and the same login is refused', async t => {
+  const logins: Record<string, string> = { 'synthetic-token-one': 'synthetic-octo', 'synthetic-token-two': 'synthetic-other' };
+  const { base, request } = await connectorFixture(t, {
+    fetch: async (_url, init) => new Response(JSON.stringify({ login: logins[String(new Headers(init?.headers).get('authorization')).replace('Bearer ', '')] }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  });
+  const body = { catalogId: 'github', url: `${base}/synthetic-github`, transport: 'http', auth: 'headers', hostConsent: true };
+  const first = await request('/api/connectors/connect', 'POST', { ...body, recipeId: 'pat', token: 'synthetic-token-one' });
+  assert.equal(first.status, 200);
+  const duplicate = await request('/api/connectors/connect', 'POST', { ...body, recipeId: 'login', token: 'synthetic-token-one' });
+  assert.equal(duplicate.status, 409);
+  assert.equal(JSON.parse(duplicate.text).kind, 'duplicate');
+  const second = await request('/api/connectors/connect', 'POST', { ...body, recipeId: 'login', token: 'synthetic-token-two' });
+  assert.equal(second.status, 200);
+  const list = (JSON.parse((await request('/api/connectors')).text) as { connectors: ConnectorInfo[] }).connectors;
+  assert.equal(list.length, 1, 'both recipes reach one connector, so per-bot switches apply to every account');
+  assert.deepEqual(list[0].accounts.map(account => account.identity).sort(), ['synthetic-octo', 'synthetic-other']);
+});
+
+test('adding a connector by hand refuses an address that is already connected', async t => {
+  const { base, request } = await connectorFixture(t);
+  const body = { name: 'Synthetic manual', transport: 'http', url: `${base}/synthetic-session`, auth: 'none', hostConsent: true };
+  assert.equal((await request('/api/connectors', 'POST', body)).status, 201);
+  const again = await request('/api/connectors', 'POST', { ...body, name: 'Synthetic manual copy' });
+  assert.equal(again.status, 409);
+  assert.equal((JSON.parse((await request('/api/connectors')).text) as { connectors: unknown[] }).connectors.length, 1);
 });
 
 test('an OAuth server that lists tools without a login offers no tools until the account has signed in', async t => {
