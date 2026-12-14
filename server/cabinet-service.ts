@@ -6,14 +6,7 @@ import { readVerified, removeStalePartials } from './cabinet.js';
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool } from './feature-context.js';
 import { readPreferences } from './preferences.js';
 import { takeMigrationNote } from './storage-migration.js';
-import { foldReceivedDocuments, taskRegistry } from './tasks.js';
-
-/** Appended once (user_version 4) to the skills that hand over files, so saved instructions match the 서류함. */
-export const SKILL_NOTE = '\n\n[서류함] 받은 첨부는 사용자 문서 폴더의 서류함(요청별 폴더)에 저장되고, 봇은 /workspace/in/<요청 폴더>/ 의 읽기 전용 사본을 씁니다. '
-  + '결과물은 office_fill·hwp_report·kordoc patch_document·deliver만 서류함 결과물 폴더에 만들고, 각 도구가 돌려주는 deliverable:<id> 참조를 메일 첨부나 다음 도구 입력에 그대로 씁니다. '
-  + '셸로 만든 HWP·HWPX는 결과물이 되지 않고 보낼 수도 없습니다. goal_set에는 짧은 title(보낸 사람 이름 제외)과 마감(deadline)을 넣습니다.';
-const SKILLS_WITH_NOTE = ['form', 'mail', 'hwp', 'report'];
-const SKILLS_GATE = 4;
+import { taskRegistry } from './tasks.js';
 
 const STATUSES: CabinetStatus[] = ['received', 'in_progress', 'delivered', 'done'];
 
@@ -99,7 +92,7 @@ export function installCabinet(context: FeatureContext): CabinetService {
     const binary = type.kind === 'binary' ? type.contentType : undefined;
     if (file.size > PREVIEW_MAX_BYTES) throw new FeatureError(413, '파일이 너무 커서 미리볼 수 없습니다.');
     let bytes: Buffer;
-    try { bytes = await readVerified(registry.absolute(file.path)); }
+    try { bytes = await readVerified(registry.absolute(file.path), undefined, binary ? undefined : PREVIEW_TEXT_BYTES); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new FeatureError(404, '서류함에서 파일을 찾지 못했습니다(옮기거나 이름을 바꿨다면 되돌리세요).');
       throw new FeatureError(503, error instanceof Error ? error.message : String(error));
@@ -107,7 +100,7 @@ export function installCabinet(context: FeatureContext): CabinetService {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     if (binary) { res.type(binary).send(bytes); return; }
-    res.type('text/plain; charset=utf-8').send(bytes.subarray(0, PREVIEW_TEXT_BYTES).toString('utf8'));
+    res.type('text/plain; charset=utf-8').send(bytes.toString('utf8'));
   }));
   app.get('/api/cabinet/tasks/:id/location', route((req, res) => {
     const task = registry.task(req.params.id);
@@ -153,24 +146,8 @@ export function installCabinet(context: FeatureContext): CabinetService {
   };
   context.tools.set(requestsSearch.name, requestsSearch);
 
-  async function appendSkillNotes(): Promise<void> {
-    const version = Number((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
-    if (version < 3 || version >= SKILLS_GATE) return;
-    const table = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_skills'").get();
-    if (table) {
-      for (const row of store.db.prepare(`SELECT id, data FROM automation_skills WHERE name IN (${SKILLS_WITH_NOTE.map(() => '?').join(',')})`).all(...SKILLS_WITH_NOTE) as { id: string; data: string }[]) {
-        const data = JSON.parse(row.data) as { instructions?: string };
-        if (typeof data.instructions !== 'string' || data.instructions.includes('[서류함]')) continue;
-        store.db.prepare('UPDATE automation_skills SET data = ? WHERE id = ?').run(JSON.stringify({ ...data, instructions: data.instructions + SKILL_NOTE }), row.id);
-      }
-    }
-    store.db.exec(`PRAGMA user_version = ${SKILLS_GATE}`);
-  }
-
   return {
     async prepare(onProgress) {
-      foldReceivedDocuments(store);
-      await appendSkillNotes();
       const writable = await access(path.dirname(registry.cabinetRoot), constants.W_OK).then(() => true, () => false);
       const partials = await removeStalePartials(registry.cabinetRoot);
       const counts = await registry.reconcile(onProgress);

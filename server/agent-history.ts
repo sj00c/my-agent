@@ -47,10 +47,6 @@ export interface AgentHistoryOptions {
   /** The checkout this app is developed in (default: sourceCheckout()); null when there is none. See search(). */
   appCheckout?: string | null;
 }
-export interface AgentHistoryService extends FeatureService {
-  sync(force?: boolean): Promise<void>;
-  sources(): HistorySourceStatus[];
-}
 
 const SYNC_INTERVAL_MS = 15_000;
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -233,20 +229,26 @@ export function parseClaudeExport(bytes: Uint8Array): ImportedSession[] {
 async function readLines(file: string, offset: number, line: (text: string) => void): Promise<number> {
   const handle = await open(file, 'r');
   try {
-    const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
-    let position = offset, consumed = offset, carry = Buffer.alloc(0);
+    const size = (await handle.stat()).size;
+    if (size <= offset) return offset;
+    const buffer = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - offset));
+    let position = offset, consumed = offset;
+    // The unfinished tail of the previous chunks; joined once when its newline arrives.
+    let pending: Buffer[] = [];
     for (;;) {
-      const { bytesRead } = await handle.read(buffer, 0, CHUNK_BYTES, position);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
       if (!bytesRead) break;
-      position += bytesRead;
-      const data = carry.length ? Buffer.concat([carry, buffer.subarray(0, bytesRead)]) : buffer.subarray(0, bytesRead);
+      const data = buffer.subarray(0, bytesRead);
       let start = 0;
       for (let newline = data.indexOf(10, start); newline !== -1; newline = data.indexOf(10, start)) {
-        line(data.toString('utf8', start, newline));
+        const head = data.subarray(start, newline);
+        line((pending.length ? Buffer.concat([...pending, head]) : head).toString('utf8'));
+        pending = [];
         start = newline + 1;
       }
-      consumed += start;
-      carry = Buffer.from(data.subarray(start));
+      if (start) consumed = position + start;
+      if (start < bytesRead) pending.push(Buffer.from(data.subarray(start)));
+      position += bytesRead;
     }
     return consumed;
   } finally { await handle.close(); }
@@ -271,7 +273,7 @@ function snippetOf(text: string, term: string): string {
   return `${start ? '…' : ''}${text.slice(start, Math.max(index, 0) + term.length + 120).replace(/\s+/g, ' ').trim()}${start + 200 < text.length ? '…' : ''}`;
 }
 
-export function installAgentHistory(context: FeatureContext, options: AgentHistoryOptions = {}): AgentHistoryService {
+export function installAgentHistory(context: FeatureContext, options: AgentHistoryOptions = {}): FeatureService {
   const appCheckout = (options.appCheckout === undefined ? sourceCheckout() : options.appCheckout) ?? undefined;
   const { app, store: { db } } = context;
   const roots = options.roots ?? defaultHistoryRoots();
@@ -287,6 +289,17 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     CREATE TABLE IF NOT EXISTS feature_history_messages(
       session_key TEXT NOT NULL REFERENCES feature_history_sessions(key) ON DELETE CASCADE, seq INTEGER NOT NULL,
       role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_key, seq));`);
+  // Substring search over message text: a trigram index matches any 3+ character piece of a word, which Korean needs.
+  // It reads the text from the messages table, so the triggers are what keep it in step; a database that predates it is indexed once.
+  const indexed = db.prepare("SELECT 1 FROM sqlite_master WHERE name='feature_history_messages_fts'").get() !== undefined;
+  db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS feature_history_messages_fts USING fts5(text, content='feature_history_messages', content_rowid='rowid', tokenize='trigram');
+    CREATE TRIGGER IF NOT EXISTS feature_history_messages_ai AFTER INSERT ON feature_history_messages BEGIN
+      INSERT INTO feature_history_messages_fts(rowid, text) VALUES (new.rowid, new.text);
+    END;
+    CREATE TRIGGER IF NOT EXISTS feature_history_messages_ad AFTER DELETE ON feature_history_messages BEGIN
+      INSERT INTO feature_history_messages_fts(feature_history_messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+    END;`);
+  if (!indexed) db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
 
   // Local work on this computer is read by default (read-only); a source is off only when turned off. The claude.ai
   // export has nothing to read until a file is uploaded, which turns it on.
@@ -308,12 +321,17 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     };
     if (source === 'claude-desktop') {
       // <account>/<org>/local_<id>/.claude/projects/<cwd key>/<session>.jsonl; deeper files are subagent transcripts, and
-      // audit.jsonl beside .claude repeats the same turns in the SDK stream format.
-      await jsonl(sessionsDir(source), true, () => true);
-      return files.filter(file => {
-        const parts = file.split(path.sep);
-        return file.endsWith('.jsonl') && parts.at(-3) === 'projects' && parts.at(-4) === '.claude' && /^local_/.test(parts.at(-5) ?? '');
-      });
+      // audit.jsonl beside .claude repeats the same turns in the SDK stream format. Only that fixed depth is read.
+      const directories = async (dir: string, accept: (name: string) => boolean = () => true): Promise<string[]> => {
+        try { return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory() && accept(entry.name)).map(entry => path.join(dir, entry.name)); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+      };
+      for (const account of await directories(sessionsDir(source)))
+        for (const org of await directories(account))
+          for (const task of await directories(org, name => name.startsWith('local_')))
+            for (const project of await directories(path.join(task, '.claude', 'projects')))
+              await jsonl(project, false, name => name.endsWith('.jsonl'));
+      return files;
     }
     if (source !== 'codex') {
       // Claude: <projects>/<encoded cwd>/<session>.jsonl. GJC/OMP: <sessions>/<cwd key>/<stamp>_<id>.jsonl.
@@ -339,13 +357,14 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       started_at=excluded.started_at, updated_at=excluded.updated_at, message_count=excluded.message_count, missing=0, size=excluded.size,
       mtime_ms=excluded.mtime_ms, offset=excluded.offset, skip=excluded.skip`);
 
-  async function indexFile(source: FolderHistorySource, file: string): Promise<void> {
+  /** Reads what the file gained since the last pass; false when it is unchanged. */
+  async function indexFile(source: FolderHistorySource, file: string): Promise<boolean> {
     const info = await stat(file);
     const key = sessionKey(file);
     const row = selectFile.get(key) as (SessionRow & { size: number; mtime_ms: number; offset: number; skip: number }) | undefined;
     if (row && row.size === info.size && row.mtime_ms === info.mtimeMs) {
       if (row.missing) db.prepare('UPDATE feature_history_sessions SET missing=0 WHERE key=?').run(key);
-      return;
+      return false;
     }
     // A file that shrank was rewritten: index it again from the start.
     const reset = !row || info.size < row.offset;
@@ -394,12 +413,22 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       added.forEach((message, index) => insertMessage.run(key, start + index, message.role, message.text, message.at));
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return true;
   }
 
   /** Codex keeps thread names apart from the session files. */
-  async function applyCodexTitles(): Promise<void> {
+  let codexIndexStamp = '';
+  async function applyCodexTitles(indexed: boolean): Promise<void> {
+    const file = path.join(roots.codex, 'session_index.jsonl');
     let raw: string;
-    try { raw = await readFile(path.join(roots.codex, 'session_index.jsonl'), 'utf8'); } catch { return; }
+    try {
+      const info = await stat(file);
+      const stamp = `${info.size}:${info.mtimeMs}`;
+      // Unchanged names only need applying again to sessions indexed in this pass.
+      if (stamp === codexIndexStamp && !indexed) return;
+      raw = await readFile(file, 'utf8');
+      codexIndexStamp = stamp;
+    } catch { return; }
     const names = new Map<string, string>();
     for (const line of raw.split('\n')) {
       try { const entry = object(JSON.parse(line)); if (entry && str(entry.id) && str(entry.thread_name).trim()) names.set(str(entry.id), str(entry.thread_name).trim()); } catch { /* partial line */ }
@@ -408,7 +437,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     for (const [id, name] of names) update.run(clip(name, 300), id, clip(name, 300));
   }
 
-  /** Cowork keeps each task's title in local_<id>.json beside its local_<id> folder. */
+  /** Cowork keeps each task's title in local_<id>.json beside its local_<id> folder; read for the transcripts indexed in this pass. */
   async function applyClaudeDesktopTitles(files: string[]): Promise<void> {
     const update = db.prepare("UPDATE feature_history_sessions SET title=? WHERE key=? AND title<>?");
     for (const file of files) {
@@ -420,23 +449,28 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     }
   }
 
+  // A source with no row is on by default; recording its sync (or failure) creates the row. Only enabled sources are synced.
+  const upsertSynced = db.prepare('INSERT INTO feature_history_sources(source, enabled, synced_at) VALUES (?, 1, ?) ON CONFLICT(source) DO UPDATE SET synced_at=excluded.synced_at, error=NULL');
+  const upsertError = db.prepare('INSERT INTO feature_history_sources(source, enabled, error) VALUES (?, 1, ?) ON CONFLICT(source) DO UPDATE SET error=excluded.error');
+
   async function syncSource(source: FolderHistorySource): Promise<void> {
     try {
       const files = await listFiles(source);
       const seen = new Set<string>();
+      const read: string[] = [];
       for (const file of files) {
         seen.add(sessionKey(file));
-        try { await indexFile(source, file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        try { if (await indexFile(source, file)) read.push(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       }
-      if (source === 'codex') await applyCodexTitles();
-      if (source === 'claude-desktop') await applyClaudeDesktopTitles(files);
+      if (source === 'codex') await applyCodexTitles(read.length > 0);
+      if (source === 'claude-desktop') await applyClaudeDesktopTitles(read);
       // Originals the harness deleted stay searchable; they are only marked.
       const known = db.prepare('SELECT key FROM feature_history_sessions WHERE source=? AND missing=0').all(source) as { key: string }[];
       const mark = db.prepare('UPDATE feature_history_sessions SET missing=1 WHERE key=?');
       for (const { key } of known) if (!seen.has(key)) mark.run(key);
-      db.prepare('UPDATE feature_history_sources SET synced_at=?, error=NULL WHERE source=?').run(new Date(now()).toISOString(), source);
+      upsertSynced.run(source, new Date(now()).toISOString());
     } catch (error) {
-      db.prepare('UPDATE feature_history_sources SET error=? WHERE source=?').run(clip(error instanceof Error ? error.message : String(error), 500), source);
+      upsertError.run(source, clip(error instanceof Error ? error.message : String(error), 500));
     }
   }
 
@@ -505,15 +539,21 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   }
 
   const messageHits = db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM feature_history_messages WHERE session_key=? AND text LIKE ? ESCAPE '\\' LIMIT ${HIT_CAP})`);
+  /** The trigram index matches pieces of at least this many characters; shorter terms fall back to LIKE. */
+  const TRIGRAM = 3;
+  const indexable = (term: string): boolean => [...term].length >= TRIGRAM;
+  const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`;
+
   /**
    * Orders matching sessions by how much they are about the terms, recency breaking ties: a term in the title outweighs
    * one in the first prompt or folder, and message hits count with diminishing weight, so a long session that merely
-   * mentions every word somewhere does not outrank a short one that is about them.
+   * mentions every word somewhere does not outrank a short one that is about them. `counts[i]` holds the message hits
+   * of term i found by the index; terms too short for it are counted here.
    */
-  function rankByRelevance(rows: SessionRow[], terms: string[]): SessionRow[] {
-    const score = (row: SessionRow): number => terms.reduce((total, term) => {
+  function rankByRelevance(rows: (SessionRow & { counts: (number | undefined)[] })[], terms: string[]): SessionRow[] {
+    const score = (row: SessionRow & { counts: (number | undefined)[] }): number => terms.reduce((total, term, index) => {
       const needle = term.toLowerCase();
-      const hits = Number((messageHits.get(row.key, escapeLike(term)) as { n: number }).n);
+      const hits = row.counts[index] ?? Number((messageHits.get(row.key, escapeLike(term)) as { n: number }).n);
       return total + (row.title.toLowerCase().includes(needle) ? 10 : 0) + (row.first_prompt.toLowerCase().includes(needle) ? 4 : 0)
         + (row.cwd.toLowerCase().includes(needle) ? 3 : 0) + 3 * Math.log2(1 + hits);
     }, 0);
@@ -532,14 +572,27 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       where.push("NOT (s.cwd = ? OR s.cwd LIKE ? ESCAPE '\\')");
       params.push(outside, `${outside.replace(/[\\%_]/g, '\\$&')}${path.sep === '\\' ? '\\\\' : '/'}%`);
     }
-    for (const term of terms) {
-      where.push(`(s.title LIKE ? ESCAPE '\\' OR s.first_prompt LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM feature_history_messages m WHERE m.session_key=s.key AND m.text LIKE ? ESCAPE '\\'))`);
+    // One grouped pass over the index per term gives both the filter and the per-session hit count.
+    const withs: string[] = [], withParams: string[] = [], joins: string[] = [], columns: string[] = [];
+    terms.forEach((term, index) => {
       const like = escapeLike(term);
-      params.push(like, like, like, like);
-    }
-    const ordered = db.prepare(`SELECT s.* FROM feature_history_sessions s WHERE ${where.join(' AND ')} ORDER BY s.updated_at DESC LIMIT ?`)
-      .all(...params, terms.length ? RANK_POOL : offset + limit + 1) as unknown as SessionRow[];
+      if (indexable(term)) {
+        withs.push(`h${index} AS (SELECT m.session_key AS session_key, MIN(COUNT(*), ${HIT_CAP}) AS n FROM feature_history_messages_fts f JOIN feature_history_messages m ON m.rowid=f.rowid WHERE f.text MATCH ? GROUP BY m.session_key)`);
+        withParams.push(phrase(term));
+        joins.push(`LEFT JOIN h${index} ON h${index}.session_key=s.key`);
+        columns.push(`h${index}.n AS hits${index}`);
+        where.push(`(s.title LIKE ? ESCAPE '\\' OR s.first_prompt LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\' OR h${index}.n IS NOT NULL)`);
+        params.push(like, like, like);
+      } else {
+        where.push(`(s.title LIKE ? ESCAPE '\\' OR s.first_prompt LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM feature_history_messages m WHERE m.session_key=s.key AND m.text LIKE ? ESCAPE '\\'))`);
+        params.push(like, like, like, like);
+      }
+    });
+    const ordered = (db.prepare(`${withs.length ? `WITH ${withs.join(', ')} ` : ''}SELECT s.*${columns.map(column => `, ${column}`).join('')} FROM feature_history_sessions s ${joins.join(' ')}
+      WHERE ${where.join(' AND ')} ORDER BY s.updated_at DESC LIMIT ?`)
+      .all(...withParams, ...params, terms.length ? RANK_POOL : offset + limit + 1) as unknown as (SessionRow & Record<string, unknown>)[])
+      .map(row => ({ ...row, counts: terms.map((term, index) => indexable(term) ? Number(row[`hits${index}`] ?? 0) : undefined) }));
     const rows = terms.length ? rankByRelevance(ordered, terms) : ordered;
     const page = rows.slice(offset, offset + limit + 1);
     const hit = db.prepare("SELECT text FROM feature_history_messages WHERE session_key=? AND text LIKE ? ESCAPE '\\' ORDER BY seq LIMIT 1");
@@ -649,5 +702,5 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   context.tools.set(readTool.name, readTool);
   for (const tool of agentHomeTools({ homes: () => enabledSources().filter(isHarnessHomeSource).map(source => ({ source, root: roots[source] })) })) context.tools.set(tool.name, tool);
 
-  return { sync, sources, close() {} };
+  return { close() {} };
 }

@@ -8,7 +8,7 @@ import path from 'node:path';
 
 // files.ts selects its backend at load time, so the env must be set before a (necessarily dynamic) import.
 process.env.MYBOT_WORKSPACE_FS = 'path';
-const { copyWorkspaceFileAtomic, editWorkspaceText, FileAccessError, isUnsafeWindowsName, listFiles, openWorkspaceFileSync, readWorkspaceFile, resolveWorkspaceFile, uploadFile } = await import('./files.js');
+const { copyWorkspaceFileAtomic, editWorkspaceText, FileAccessError, isUnsafeWindowsName, listFiles, openWorkspaceFileSync, readWorkspaceFile, uploadFile } = await import('./files.js');
 
 test('Windows-unsafe names are recognised', () => {
   for (const name of ['CON', 'nul.txt', 'Com1.log', 'LPT9', 'aux .txt', 'a:stream', 'report.txt:secret', 'what?', 'trailing.', 'trailing ', 'pipe|name']) assert.equal(isUnsafeWindowsName(name), true, name);
@@ -27,7 +27,7 @@ test('path backend rejects traversal, symlinked ancestors, links and Windows ali
   await symlink(state, path.join(workspace, 'linked-dir'));
   await link(path.join(state, 'private'), path.join(workspace, 'hardlink'));
   for (const relative of ['../state/private', 'linked-file', 'linked-dir/private', '/etc/passwd', 'nested/../../state/private', 'a\\b', 'hardlink', 'nested/ok.txt:stream', 'NUL', 'nested/ok.txt.']) {
-    await assert.rejects(resolveWorkspaceFile(workspace, relative), FileAccessError, relative);
+    await assert.throws(() => readWorkspaceFile(workspace, relative), FileAccessError, relative);
   }
   assert.throws(() => readWorkspaceFile(workspace, 'nested/ok.txt', 4), FileAccessError);
   assert.equal(readWorkspaceFile(workspace, 'nested/ok.txt').bytes.toString(), 'hello');

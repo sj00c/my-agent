@@ -267,7 +267,7 @@ test('a turned-on source opens its home folder read-only: instructions, skills a
   await assert.rejects(f.tool('agent_history_home_list', { source: 'codex' }), /turned-on/);
 
   const tables = await f.tool('agent_history_home_read', { source: 'claude', path: 'history.db' });
-  assert.deepEqual(tables.tables, [{ name: 'history', rows: 2 }]);
+  assert.deepEqual(tables.tables, [{ name: 'history' }]);
   const rows = await f.tool('agent_history_home_read', { source: 'claude', path: 'history.db', table: 'history', limit: 1 });
   assert.deepEqual([rows.rows, rows.nextOffset, rows.total], [[{ id: 2, prompt: '둘째 요청', cwd: '/b' }], 1, 2]);
 
@@ -281,6 +281,8 @@ test('a turned-on source opens its home folder read-only: instructions, skills a
   assert.equal(pages[1], `a${'나'.repeat(19_999)}`, '60 000 bytes cut one byte into a character');
   assert.equal(pages.join(''), big);
 
+  await writeFile(path.join(home, 'skills', 'col-patent', '.gjc-receipt-zzz9'), '');
+  assert.equal((await f.tool('agent_history_home_search', { query: 'zzz9' })).matches.length, 0, 'GJC write receipts are noise');
   const found = await f.tool('agent_history_home_search', { query: '특허 수집' });
   assert.deepEqual(found.matches.map((match: { path: string; line: number }) => [match.path, match.line]).sort(), [['CLAUDE.md', 3], [path.join('skills', 'col-patent', 'SKILL.md'), 4]]);
   assert.equal((await f.tool('agent_history_home_search', { query: 'transcript' })).matches.length, 0, 'transcripts are left to agent_history_search');
@@ -361,4 +363,79 @@ test('search ranks sessions about the words above newer ones that only mention t
   assert.deepEqual(recent.sessions.map(session => session.title), ['개발 작업 로그', '가구 재배치 견적'], 'without words the list stays newest first');
   const paged = await f.json<{ sessions: HistorySessionSummary[]; hasMore: boolean }>(`/api/history/sessions?q=${encodeURIComponent('견적')}&limit=1&offset=1`);
   assert.deepEqual([paged.sessions.map(session => session.title), paged.hasMore], [['개발 작업 로그'], false]);
+});
+
+test('search finds message text by a two-character Korean term and by longer pieces, pages through matches and follows deletions', async t => {
+  const f = await fixture(t);
+  const project = path.join(f.claude, 'projects', '-Users-kim-dev-shop');
+  await mkdir(project, { recursive: true });
+  const names = ['a', 'b', 'c'];
+  for (const [index, name] of names.entries()) {
+    await writeFile(path.join(project, `${name}.jsonl`), claudeUser(`견적서 ${name}`, `2026-10-0${index + 1}T01:00:00Z`, { sessionId: name })
+      + claudeAssistant(index === 1 ? '배송비 계산 완료' : '운임 계산 완료', `2026-10-0${index + 1}T01:01:00Z`));
+  }
+  const search = async (query: string, extra = '') => (await f.json<{ sessions: HistorySessionSummary[]; hasMore: boolean }>(`/api/history/sessions?q=${encodeURIComponent(query)}${extra}`));
+  const user = (name: string) => `견적서 ${name}`;
+
+  // Two characters cannot use the trigram index; they still match inside messages.
+  assert.deepEqual((await search('운임')).sessions.map(session => session.title), [user('c'), user('a')]);
+  assert.deepEqual((await search('배송비')).sessions.map(session => session.title), [user('b')], 'three characters match through the index');
+  assert.deepEqual((await search('송비')).sessions.map(session => session.title), [user('b')]);
+  assert.deepEqual((await search('견적서 완료')).sessions.length, 3, 'a short and a long word together');
+  assert.deepEqual((await search('견적서 배송비')).sessions.map(session => session.title), [user('b')]);
+
+  // Pages cover every match once, newest first when the words weigh the same.
+  const first = await search('계산', '&limit=2');
+  const second = await search('계산', '&limit=2&offset=2');
+  assert.deepEqual([first.sessions.length, first.hasMore, second.sessions.length, second.hasMore], [2, true, 1, false]);
+  assert.deepEqual([...first.sessions, ...second.sessions].map(session => session.title), [user('c'), user('b'), user('a')]);
+  const longFirst = await search('계산 완료', '&limit=1');
+  assert.deepEqual([longFirst.sessions.length, longFirst.hasMore], [1, true]);
+
+  // Rewritten and removed messages leave the index with them.
+  await writeFile(path.join(project, 'b.jsonl'), claudeUser('견적서 b', '2026-10-02T01:00:00Z', { sessionId: 'b' }) + claudeAssistant('택배 계산 완료', '2026-10-02T01:01:00Z'));
+  await f.json('/api/history/sync', 'POST');
+  assert.equal((await search('배송비')).sessions.length, 0);
+  assert.equal((await search('택배')).sessions.length, 1);
+  await f.json('/api/history/sources/claude', 'PUT', { enabled: false });
+  const indexed = f.context.store.db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE feature_history_messages_fts MATCH '\"계산 완료\"'").get() as { n: number };
+  assert.equal(Number(indexed.n), 0);
+});
+
+test('a source that was never toggled records when it synced and why it failed', async t => {
+  const f = await fixture(t);
+  const project = path.join(f.claude, 'projects', '-Users-kim-dev-shop');
+  await mkdir(project, { recursive: true });
+  await writeFile(path.join(project, 'a.jsonl'), claudeUser('견적서', '2026-10-01T01:00:00Z'));
+  const claude = async () => (await f.json<{ sources: HistorySourceStatus[] }>('/api/history/sources')).sources.find(source => source.id === 'claude')!;
+  assert.equal((await claude()).syncedAt, undefined);
+  await f.json('/api/history/sync', 'POST');
+  const synced = await claude();
+  assert.ok(synced.syncedAt);
+  assert.equal(synced.enabled, true);
+  assert.equal(synced.error, undefined);
+
+  await rm(path.join(f.claude, 'projects'), { recursive: true });
+  await writeFile(path.join(f.claude, 'projects'), 'not a folder');
+  await f.json('/api/history/sync', 'POST');
+  const failed = await claude();
+  assert.equal(failed.enabled, true);
+  assert.ok(failed.error);
+});
+
+test('claude desktop reads only the transcripts at the Cowork depth and titles those it indexed', async t => {
+  const f = await fixture(t);
+  const task = path.join(f.desktop, 'local-agent-mode-sessions', 'acct', 'org', 'local_1');
+  const transcripts = path.join(task, '.claude', 'projects', '-sessions-x');
+  await mkdir(transcripts, { recursive: true });
+  await mkdir(path.join(task, '.claude', 'projects', '-sessions-x', 'sub', 'subagents'), { recursive: true });
+  await mkdir(path.join(f.desktop, 'local-agent-mode-sessions', 'acct', 'org', 'other', '.claude', 'projects', 'p'), { recursive: true });
+  await writeFile(path.join(transcripts, 'main.jsonl'), claudeUser('견적서 작성', '2026-10-01T01:00:00Z'));
+  await writeFile(path.join(transcripts, 'sub', 'subagents', 'deep.jsonl'), claudeUser('깊은 파일', '2026-10-01T01:00:00Z'));
+  await writeFile(path.join(task, 'audit.jsonl'), claudeUser('감사 기록', '2026-10-01T01:00:00Z'));
+  await writeFile(path.join(f.desktop, 'local-agent-mode-sessions', 'acct', 'org', 'other', '.claude', 'projects', 'p', 'x.jsonl'), claudeUser('다른 폴더', '2026-10-01T01:00:00Z'));
+  await writeFile(`${task}.json`, JSON.stringify({ title: '견적 작업' }));
+  await f.json('/api/history/sync', 'POST');
+  const all = await f.json<{ sessions: HistorySessionSummary[] }>('/api/history/sessions?source=claude-desktop');
+  assert.deepEqual(all.sessions.map(session => session.title), ['견적 작업']);
 });
