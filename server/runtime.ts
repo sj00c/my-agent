@@ -25,7 +25,10 @@ export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-ru
 async function docker(args: readonly string[]): Promise<string> {
   const call = exec('docker', args, { timeout: 4000, maxBuffer: 8192 });
   call.catch(() => undefined);
-  return (await Promise.race([call, delay(4500).then(() => { throw new Error('docker did not answer in time'); })])).stdout;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('docker did not answer in time')), 4500); });
+  try { return (await Promise.race([call, late])).stdout; }
+  finally { clearTimeout(timer); }
 }
 
 const IMAGE_PROBLEMS: Record<ImageKind, Record<Exclude<ImageProbe, 'ready'>, string>> = {
@@ -89,8 +92,8 @@ export function parseEvent(value: unknown): RunnerEvent | undefined {
  * work keeps running as long as it makes progress.
  */
 export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number; idleMs?: number }
-export const turnDeadlineMs = 3 * 60 * 60 * 1000;
-export const turnIdleMs = 15 * 60 * 1000;
+const turnDeadlineMs = 3 * 60 * 60 * 1000;
+const turnIdleMs = 15 * 60 * 1000;
 export function startContainer(session: Session, turnId: string, workspace: string, state: string, input: RunnerInput, credential: RunCredential, onEvent: (event: RunnerEvent) => void, options: RuntimeOptions): RunningTurn {
   const runAbort = new AbortController();
   if (!input.reviewOnly && !options.bridge) throw new Error('An approval-gated tool bridge is required.');
@@ -174,10 +177,10 @@ export function startContainer(session: Session, turnId: string, workspace: stri
       const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
       if (!line.trim()) continue;
       try {
-        const raw: unknown = JSON.parse(line);
-        if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'bridge-request') {
+        // The runner writes bridge requests with this exact prefix; every other line is an event and is parsed once, after redaction.
+        if (line.startsWith('{"type":"bridge-request"')) {
           if (!bridge) throw new Error('Review-only runners cannot call tools.');
-          const request = bridgeRequestSchema.parse(raw);
+          const request = bridgeRequestSchema.parse(JSON.parse(line));
           inFlight++; clearTimeout(idle);
           const finished = () => { inFlight--; armIdle(); };
           void bridge.handle(request).then(

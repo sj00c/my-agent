@@ -139,11 +139,23 @@ app.use((req, res, next) => {
   parse(req, res, next);
 });
 
+/**
+ * The activity stream only tells the web app that a chat changed (user/status/done/error/queue/approval) and the desktop
+ * what to notify (status completed + quiet + turnId, approval pending). Text, tool and usage deltas never reach it.
+ */
+const ACTIVITY_TYPES = ['user', 'status', 'done', 'error', 'queue', 'approval'];
+const activityFrame = (sessionId: string, event: { id: number; turnId: string; at: string; type: string; status?: unknown; quiet?: unknown }): string =>
+  `id: ${event.id}\ndata: ${JSON.stringify({ sessionId, event: { id: event.id, turnId: event.turnId, at: event.at, type: event.type, ...(typeof event.status === 'string' ? { status: event.status } : {}), ...(event.quiet ? { quiet: true } : {}) } })}\n\n`;
+const activityReplay = store.db.prepare(`SELECT id, session_id, turn_id, at, json_extract(payload,'$.type') AS type, json_extract(payload,'$.status') AS status, json_extract(payload,'$.quiet') AS quiet
+  FROM events WHERE id > ? AND json_extract(payload,'$.type') IN (${ACTIVITY_TYPES.map(type => `'${type}'`).join(',')}) ORDER BY id`);
+
 function broadcast(id: string, event: SessionEvent): void {
   const frame = `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
   for (const response of listeners.get(id) ?? []) sseWrite(response, frame);
-  const activity = `id: ${event.id}\ndata: ${JSON.stringify({ sessionId: id, event })}\n\n`;
-  for (const response of activityListeners) sseWrite(response, activity);
+  if (activityListeners.size && ACTIVITY_TYPES.includes(event.type)) {
+    const activity = activityFrame(id, event);
+    for (const response of activityListeners) sseWrite(response, activity);
+  }
   for (const observer of eventObservers) {
     try { observer(id, event); } catch { console.error('Feature event observer failed.'); }
   }
@@ -166,10 +178,7 @@ async function runReadiness(sessionId: string): Promise<string | null> {
   try { assertWithinLocalBudget(context); } catch (error) { if (error instanceof FeatureError) return error.message; throw error; }
   const session = store.get(sessionId);
   if (!session) return '대화를 찾을 수 없습니다.';
-  const readiness = await health(auth);
-  const provider = readiness.providers.find(candidate => candidate.id === session.provider);
-  if (!readiness.docker.imageReady) return readiness.docker.detail;
-  return provider?.configured ? null : provider?.detail || '인증이 필요합니다.';
+  return await imageProblem('runner', runnerImage) ?? await auth.loginProblem(session.provider);
 }
 /** The provider the mail-request bot is made on: the first one signed in, Claude before Codex. */
 async function inboxProvider(): Promise<Provider | undefined> {
@@ -192,8 +201,9 @@ const dispatcher = new TurnDispatcher({
     assertWithinLocalBudget(context);
     const session = store.get(job.sessionId);
     if (!session) throw new FeatureError(404, '대화를 찾을 수 없습니다.');
-    const blockedBy = await runReadiness(session.id);
-    if (blockedBy) throw new FeatureError(503, blockedBy);
+    // Only the runner image is checked here: auth.resolve names a missing login, and the budget was checked just above.
+    const imageIssue = await imageProblem('runner', runnerImage);
+    if (imageIssue) throw new FeatureError(503, imageIssue);
     let credential: RunCredential | undefined = await auth.resolve(session.provider);
     try {
       signal.throwIfAborted();
@@ -246,10 +256,8 @@ app.get('/api/activity', (req, res) => {
   res.flushHeaders();
   sseOpen(res);
   if (cursor !== undefined) {
-    const rows = store.db.prepare('SELECT id,session_id,turn_id,at,payload FROM events WHERE id>? ORDER BY id').iterate(cursor);
-    for (const row of rows) {
-      const event = { ...JSON.parse(String(row.payload)), id: row.id, turnId: row.turn_id, at: row.at };
-      if (!res.write(`id: ${row.id}\ndata: ${JSON.stringify({ sessionId: row.session_id, event })}\n\n`)) { res.end(); return; }
+    for (const row of activityReplay.iterate(cursor)) {
+      if (!res.write(activityFrame(String(row.session_id), { id: Number(row.id), turnId: String(row.turn_id), at: String(row.at), type: String(row.type), status: row.status, quiet: row.quiet }))) { res.end(); return; }
     }
   } else {
     const row = store.db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM events').get();
@@ -320,7 +328,9 @@ app.get('/api/sessions/:id/events', (req, res) => {
   res.flushHeaders();
   sseOpen(res);
   // Synchronous replay + registration is atomic relative to incoming runner events.
-  for (const event of store.events(id, cursor)) res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+  for (const event of store.iterateEvents(id, cursor)) {
+    if (!res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`)) { res.end(); return; }
+  }
   const subscribers = listeners.get(id) ?? new Set<Response>();
   subscribers.add(res); listeners.set(id, subscribers);
   const heartbeat = setInterval(() => sseWrite(res, ': heartbeat\n\n'), 15000);

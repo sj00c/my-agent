@@ -373,6 +373,12 @@ export class AuthManager {
     }));
   }
 
+  /** Why one provider cannot run a turn (not signed in), or null. Looks at that provider only; the CLI search runs just to word the problem. */
+  async loginProblem(provider: Provider): Promise<string | null> {
+    const configured = provider === 'claude' ? await this.claudeStored() : Boolean(this.codexSource());
+    return configured ? null : (await this.status(provider)).message;
+  }
+
   async resolve(provider: Provider): Promise<RunCredential> {
     if (this.closed || this.disconnecting.has(provider)) throw new AuthError('인증 연결을 변경하는 중입니다. 잠시 후 다시 시도하세요.', 409);
     if (provider === 'claude') {
