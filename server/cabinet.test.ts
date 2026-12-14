@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { diskState, isDataless, readVerified, realFolder, setCabinetRuntime, writeAtomic } from './cabinet.js';
+import { datalessFiles, diskState, isDataless, readVerified, realFolder, setCabinetRuntime, writeAtomic } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
 import { Store } from './store.js';
 import { taskRegistry } from './tasks.js';
@@ -134,7 +134,7 @@ test('reconcile marks a sync conflict and an evicted placeholder', async t => {
   const a = await registry.saveDeliverable(bot.id, { task, name: 'a.hwp', bytes: Buffer.from('a'), tool: 'deliver', source: 'deliver' });
   const b = await registry.saveDeliverable(bot.id, { task, name: 'b.hwp', bytes: Buffer.from('b'), tool: 'deliver', source: 'deliver' });
   await writeFile(path.join(store.cabinetRoot, task.folder, '결과물', 'a 2.hwp'), 'other side');
-  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_command, args) => ({ stdout: args[2]?.endsWith('b.hwp') ? DATALESS : '0\n', stderr: '' }) });
+  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_command, args) => ({ stdout: args.slice(3).map(file => `${file.endsWith('b.hwp') ? '40000000' : '0'} ${file}\n`).join(''), stderr: '' }) });
   try {
     const counts = await registry.reconcile();
     assert.equal(counts.conflict, 1);
@@ -194,4 +194,29 @@ test('Windows: unreadable attributes propagate instead of reporting the file as 
   await writeFile(file, 'content');
   const restore = setCabinetRuntime({ platform: 'win32', exec: async () => ({ stdout: '', stderr: 'Get-Item: denied' }) });
   try { await assert.rejects(isDataless(file), /파일 속성을 읽지 못했습니다/); } finally { restore(); }
+});
+
+test('datalessFiles asks stat once per chunk of names, keeps names with spaces, and tolerates vanished files', async t => {
+  const calls: string[][] = [];
+  const files = Array.from({ length: 5 }, (_, index) => `/cab/${'가'.repeat(15_000)} ${index}.hwp`);
+  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_command, args) => {
+    calls.push(args);
+    return { stdout: args.slice(3).map(file => `${file.endsWith('1.hwp') || file.endsWith('3.hwp') ? '40000000' : '0'} ${file}\n`).join(''), stderr: '' };
+  } });
+  try {
+    const found = await datalessFiles(files);
+    assert.deepEqual([...found!].sort(), [files[1], files[3]].sort());
+    assert.ok(calls.length > 1 && calls.length < files.length, 'chunked under the argument limit, not one process per file');
+    assert.ok(calls.every(args => args[2] === '--' && args.slice(3).join('').length <= 128 * 1024));
+    assert.deepEqual(calls.flatMap(args => args.slice(3)), files);
+  } finally { restore(); }
+
+  const gone = setCabinetRuntime({ platform: 'darwin', exec: async (_command, args) => {
+    throw Object.assign(new Error('stat failed'), { code: 1, stdout: `40000000 ${args[3]}\n`, stderr: `stat: ${args[4]}: stat: No such file or directory\n` });
+  } });
+  try { assert.deepEqual([...(await datalessFiles(['/a b.txt', '/gone.txt']))!], ['/a b.txt']); } finally { gone(); }
+  const denied = setCabinetRuntime({ platform: 'darwin', exec: async () => { throw Object.assign(new Error('stat failed'), { code: 1, stdout: '', stderr: 'stat: /a: Operation not permitted\n' }); } });
+  try { await assert.rejects(datalessFiles(['/a']), /stat failed/); } finally { denied(); }
+  const linux = setCabinetRuntime({ platform: 'linux' });
+  try { assert.equal(await datalessFiles(files), undefined, 'only macOS batches'); } finally { linux(); }
 });

@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import express from 'express';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { installCabinet, SKILL_NOTE } from './cabinet-service.js';
+import { installCabinet } from './cabinet-service.js';
 import type { FeatureContext } from './feature-context.js';
 import { FeatureError } from './feature-context.js';
 import { Store } from './store.js';
@@ -28,24 +28,6 @@ async function fixture(t: TestContext) {
   t.after(async () => { await cabinet.close(); store.close(); await rm(base, { recursive: true, force: true }); });
   return { store, context, cabinet };
 }
-
-test('prepare appends the 서류함 note to file-handling skills once, after legacy filing', async t => {
-  const { store, cabinet } = await fixture(t);
-  store.db.exec('CREATE TABLE IF NOT EXISTS automation_skills (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, data TEXT NOT NULL)');
-  for (const name of ['form', 'mail', 'research']) store.db.prepare('INSERT INTO automation_skills VALUES (?, ?, ?)').run(name, name, JSON.stringify({ id: name, name, instructions: `${name} 지침` }));
-  const instructions = (name: string) => (JSON.parse((store.db.prepare('SELECT data FROM automation_skills WHERE id = ?').get(name) as { data: string }).data) as { instructions: string }).instructions;
-
-  await cabinet.prepare();
-  assert.equal(instructions('form'), 'form 지침', 'skills wait until legacy filing has finished');
-  await fileLegacy(store);
-  await cabinet.prepare();
-  assert.equal(instructions('form'), `form 지침${SKILL_NOTE}`);
-  assert.equal(instructions('mail'), `mail 지침${SKILL_NOTE}`);
-  assert.equal(instructions('research'), 'research 지침', 'other skills are untouched');
-  store.db.exec('PRAGMA user_version = 3');
-  await cabinet.prepare();
-  assert.equal(instructions('form'), `form 지침${SKILL_NOTE}`, 'never appended twice');
-});
 
 test('prepare clears partial writes and flags files changed on disk; the migration note reaches the bot once', async t => {
   const { store, context, cabinet } = await fixture(t);

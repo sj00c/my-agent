@@ -9,7 +9,7 @@ import { formatDeadline, outputDay } from '../shared/cabinet.js';
 import { cleanFileName, cleanTitle, previousName, removeStalePartials, requestFolder, setCabinetRuntime, sha256 } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
 import { Store } from './store.js';
-import { foldReceivedDocuments, taskRegistry } from './tasks.js';
+import { taskRegistry } from './tasks.js';
 
 async function fixture(t: TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'mybot-tasks-'));
@@ -128,8 +128,8 @@ test('reconcile marks hand-edited and missing files; stale partials are removed'
   assert.deepEqual((await readdir(path.join(cabinet, task.folder, '결과물'))).sort(), ['a.txt', 'c.hwp']);
 });
 
-test('request note and pre-registry received documents are folded in once', async t => {
-  const { bot, registry, cabinet, store } = await fixture(t);
+test('the request note lists the request, its proposed values and what to confirm', async t => {
+  const { bot, registry, cabinet } = await fixture(t);
   const task = registry.updateTask(registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:5', title: '공문' }).id, { summary: '서식 작성', proposed: ['예산 400백만원'], confirm: ['담당자 연락처'], deadline: '2026-11-12T09:00:00Z' });
   await registry.writeRequestNote(task);
   const note = await readFile(path.join(cabinet, task.folder, '요청.md'), 'utf8');
@@ -137,12 +137,6 @@ test('request note and pre-registry received documents are folded in once', asyn
   assert.match(note, /# 공문/);
   assert.match(note, /마감: 11월 12일\(목\) 18:00/);
   assert.match(note, /예산 400백만원/);
-
-  store.db.exec("CREATE TABLE received_documents(session_id TEXT, sha256 TEXT, path TEXT, source TEXT, received_at TEXT); PRAGMA user_version = 1");
-  store.db.prepare('INSERT INTO received_documents VALUES (?, ?, ?, ?, ?)').run(bot.id, 'ab'.repeat(32), 'mail-1-a.hwp', '두레이 메일 1', '2026-11-05T00:00:00Z');
-  assert.equal(foldReceivedDocuments(store), 1);
-  assert.equal(foldReceivedDocuments(store), 0);
-  assert.equal(registry.lookup(bot.id, 'ab'.repeat(32))?.source, '두레이 메일 1');
 });
 
 test('reconcile is stat-only: it hashes only when size or mtime changed, never reads evicted files, and recovers missing ones', async t => {
@@ -170,7 +164,7 @@ test('reconcile is stat-only: it hashes only when size or mtime changed, never r
   assert.equal(registry.file(a.id)!.state, 'ok', 'a restored file recovers from missing');
 
   const probes: string[][] = [];
-  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_file, args) => { probes.push(args); return { stdout: '40000000\n', stderr: '' }; } });
+  const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_file, args) => { probes.push(args); return { stdout: args.slice(3).map(file => `40000000 ${file}\n`).join(''), stderr: '' }; } });
   try {
     await writeFile(full, 'zzzzzzzz');
     assert.equal((await registry.reconcile()).evicted, 1, 'a placeholder is reported without reading it');
@@ -359,7 +353,7 @@ test('Windows reconcile finds OneDrive placeholders with one PowerShell walk, wh
     assert.equal(counts.checked, 0);
     assert.deepEqual(seen.at(-1), [25, 25]);
     assert.equal(registry.file(files[3].id)!.state, 'evicted', 'a failed walk leaves every row as it was');
-    assert.ok(warnings.some(message => message.includes('OneDrive 자리표시 목록 실패')));
+    assert.ok(warnings.some(message => message.includes('자리표시 목록 실패')));
   } finally { failing(); }
 });
 

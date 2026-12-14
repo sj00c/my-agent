@@ -249,13 +249,6 @@ export async function writeNewWorkspaceFile(root: string, relative: string, byte
   } finally { closeSync(fd); }
 }
 
-/** Compatibility path resolver; use openWorkspaceFileSync for actual IO. */
-export async function resolveWorkspaceFile(root: string, relative: string): Promise<string> {
-  const fd = openWorkspaceFileSync(root, relative);
-  closeSync(fd);
-  return path.resolve(root, relative);
-}
-
 export interface WorkspaceSnapshot { bytes: Buffer; version: string; size: number; modifiedAt: string }
 function snapshot(fd: number, maxBytes: number): WorkspaceSnapshot {
   const before = fstatSync(fd, { bigint: true });

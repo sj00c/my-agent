@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants, type Dirent } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { gunzipSync as zlibGunzip } from 'node:zlib';
@@ -209,9 +209,6 @@ export function reservedParts(name: string, bytes?: Uint8Array, budget: ScanBudg
   if (!bytes) return hasReservedExtension(name) ? [null] : [];
   return scan(name, view(bytes), 0);
 }
-/** Whether a file is or carries a Korean document that only Hancom may write (see `reservedParts`). */
-export const isReservedDocument = (name: string, bytes?: Uint8Array): boolean => reservedParts(name, bytes).length > 0;
-
 export interface StagedCall {
   /** Tool arguments with every path pointing into this call's staging folder. */
   arguments: Record<string, unknown>;
@@ -274,10 +271,15 @@ export async function stageWorkspaceFiles(options: StageOptions): Promise<Staged
       const target = path.join(folder, relative);
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       const output = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-      await pipeline(input.createReadStream({ autoClose: false }), output.createWriteStream());
+      // The sendable check needs the bytes: read the source once and write that same buffer.
+      let content: Buffer | undefined;
+      if (options.sendable) {
+        content = await input.readFile();
+        try { await output.writeFile(content); } finally { await output.close(); }
+      } else await pipeline(input.createReadStream({ autoClose: false }), output.createWriteStream());
       const copied = await lstat(target);
       staged.set(relative, { size: copied.size, mtimeMs: copied.mtimeMs });
-      if (options.sendable) options.sendable(relative.split(path.sep).join('/'), await readFile(target));
+      if (options.sendable && content) options.sendable(relative.split(path.sep).join('/'), content);
     } finally { await input.close(); }
   }
   /** Copies a folder's regular files; symlinks inside are skipped, never followed. */

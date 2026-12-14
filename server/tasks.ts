@@ -6,7 +6,7 @@ import { DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR,
   type CabinetFile, type CabinetRole, type CabinetStatus, type CabinetTask, type CabinetTaskDetail, type CabinetTaskKind, type FileState } from '../shared/cabinet.js';
 import { resolveTimezone } from '../shared/preferences.js';
 import { extractArchive } from './archive-extract.js';
-import { cabinetWarn, cleanFileName, cleanTitle, commitStaged, diskState, discardStaged, previousName, readVerified, realFolder, requestFolder, sha256, stageAtomic, withSuffix, writeAtomic, windowsPlaceholders } from './cabinet.js';
+import { cabinetWarn, cleanFileName, cleanTitle, commitStaged, diskState, discardStaged, previousName, readVerified, realFolder, requestFolder, sha256, stageAtomic, withSuffix, writeAtomic, datalessFiles, windowsPlaceholders } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
 import { FileAccessError, readWorkspaceFile, writeNewWorkspaceFile } from './files.js';
 import type { Store } from './store.js';
@@ -97,7 +97,7 @@ const sharedKey = (key: string) => /^(?:chat|mail|gmail):/.test(key);
 const leafOf = (folder: string) => path.basename(folder);
 const stripMount = (value: string) => value === workspaceMount ? '' : value.startsWith(`${workspaceMount}/`) ? value.slice(workspaceMount.length + 1) : value;
 
-/** Creates the registry tables and adds columns introduced later (`foldReceivedDocuments` folds the pre-registry `received_documents` rows separately). */
+/** Creates the registry tables and adds columns introduced later. */
 function migrate(store: Store): void {
   const db = store.db;
   db.exec(`CREATE TABLE IF NOT EXISTS cabinet_tasks(id TEXT PRIMARY KEY,
@@ -400,7 +400,8 @@ export function taskRegistry(store: Store): TaskRegistry {
       const parts = reservedParts(name, bytes, budget);
       if (!parts.length) return plainSource;
       if (parts.some(part => part === null)) throw new FeatureError(403, opaqueRefusal(name));
-      const sources = parts.map(part => part && Buffer.compare(part, Buffer.from(bytes)) !== 0 ? lookup(owner, sha256(part)) : undefined);
+      const whole = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const sources = parts.map(part => part && Buffer.compare(part, whole) !== 0 ? lookup(owner, sha256(part)) : undefined);
       if (sources.some(source => !source)) throw new FeatureError(403, sendRefusal(name));
       return `등록된 한글 문서를 담은 압축 파일(${[...new Set(sources.map(source => source!.source))].join(', ')})`;
     },
@@ -459,10 +460,11 @@ export function taskRegistry(store: Store): TaskRegistry {
       const rows = db.prepare('SELECT * FROM cabinet_files WHERE path IS NOT NULL').all() as unknown as FileRow[];
       onProgress?.(0, rows.length);
       let placeholders: Set<string> | undefined;
-      try { placeholders = await windowsPlaceholders(root); }
-      catch (error) {
+      try {
+        placeholders = await windowsPlaceholders(root) ?? await datalessFiles(rows.flatMap(row => { try { return [absolute(row.path!)]; } catch { return []; } }));
+      } catch (error) {
         // Without the placeholder list no row's state can be known (hashing a placeholder would download it): keep them all.
-        cabinetWarn(`서류함 파일 상태를 확인하지 못했습니다(OneDrive 자리표시 목록 실패): ${root}`, error);
+        cabinetWarn(`서류함 파일 상태를 확인하지 못했습니다(OneDrive·iCloud 자리표시 목록 실패): ${root}`, error);
         onProgress?.(rows.length, rows.length);
         return counts;
       }
@@ -534,27 +536,3 @@ export function taskRegistry(store: Store): TaskRegistry {
   registries.set(store, registry);
   return registry;
 }
-
-/** Folds pre-registry `received_documents` rows in as registry-only received originals (once, user_version 2). */
-export function foldReceivedDocuments(store: Store): number {
-  const db = store.db;
-  const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
-  if (version >= 2) return 0;
-  const registry = taskRegistry(store);
-  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'received_documents'").get();
-  let folded = 0;
-  if (exists) {
-    const rows = db.prepare('SELECT session_id, sha256, path, source, received_at FROM received_documents').all() as { session_id: string; sha256: string; path: string; source: string; received_at: string }[];
-    for (const row of rows) {
-      const task = registry.ensureTask(row.session_id, { kind: 'legacy', key: `legacy:${row.session_id}` });
-      if (db.prepare('SELECT 1 FROM cabinet_files WHERE owner = ? AND sha256 = ?').get(row.session_id, row.sha256)) continue;
-      db.prepare(`INSERT INTO cabinet_files(id, task_id, owner, session_id, role, name, path, workspace_path, sha256, size, tool, source, state, created_at)
-        VALUES (?, ?, ?, ?, 'received', ?, NULL, ?, ?, 0, 'received_documents', ?, 'ok', ?)`).run(randomUUID(), task.id, row.session_id, store.get(row.session_id) ? row.session_id : null, path.posix.basename(row.path), row.path, row.sha256, row.source, row.received_at);
-      folded++;
-    }
-    db.exec('DROP TABLE received_documents');
-  }
-  db.exec('PRAGMA user_version = 2');
-  return folded;
-}
-

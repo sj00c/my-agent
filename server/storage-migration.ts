@@ -5,7 +5,7 @@ import { LEGACY_DIR, RECEIVED_DIR } from '../shared/cabinet.js';
 import { realFolder, sha256 } from './cabinet.js';
 import { DataRootError } from './data-root.js';
 import type { Store } from './store.js';
-import { foldReceivedDocuments, taskRegistry } from './tasks.js';
+import { taskRegistry } from './tasks.js';
 
 const isAbsent = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -92,7 +92,6 @@ export async function fileLegacy(store: Store, options: { dryRun?: boolean; now?
   const report: LegacyReport = { at: now.toISOString(), dryRun: !!options.dryRun, filed: [], failed: [], skipped: false };
   const version = Number((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
   if (version >= LEGACY_GATE) return { ...report, skipped: true };
-  foldReceivedDocuments(store);
   const registry = taskRegistry(store);
   const workspaces = path.join(store.root, 'workspaces');
   const notes = new Map<string, string[]>();
