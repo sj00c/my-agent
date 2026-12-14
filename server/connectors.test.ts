@@ -167,6 +167,28 @@ async function connectorFixture(t: { after(fn: () => Promise<void>): void }, dep
     res.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Synthetic method not implemented' } });
   });
   app.get('/synthetic-github', (_req, res) => { res.status(405).end(); });
+  // Synthetic remote server with Streamable HTTP sessions: `expire()` forgets every session (GitHub answers 400 "invalid session"),
+  // `fail` makes the next call fail inside the server. `ran` counts calls the server actually executed.
+  const sessions = { live: new Set<string>(), opened: 0, ran: 0, fail: '', expire() { this.live.clear(); } };
+  app.post('/synthetic-session', (req, res) => {
+    const message = req.body as { id?: string | number; method: string };
+    if (message.method === 'initialize') {
+      const id = `synthetic-session-${++sessions.opened}`;
+      sessions.live.add(id);
+      res.setHeader('mcp-session-id', id).json({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Synthetic sessions', version: '1' } } }); return;
+    }
+    if (!sessions.live.has(String(req.headers['mcp-session-id']))) { res.status(400).type('text/plain').send('invalid session'); return; }
+    if (message.id === undefined) { res.status(202).end(); return; }
+    if (message.method === 'tools/list') { res.json({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'issue_write', description: 'Synthetic write', inputSchema: { type: 'object' } }] } }); return; }
+    if (message.method === 'tools/call') {
+      if (sessions.fail) { res.status(502).type('text/plain').send(sessions.fail); return; }
+      sessions.ran++;
+      res.json({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `created ${sessions.ran}` }] } }); return;
+    }
+    res.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Synthetic method not implemented' } });
+  });
+  app.get('/synthetic-session', (_req, res) => { res.status(405).end(); });
+  app.delete('/synthetic-session', (_req, res) => { res.status(200).end(); });
   const service = installConnectors(context, vault, deps);
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -181,8 +203,36 @@ async function connectorFixture(t: { after(fn: () => Promise<void>): void }, dep
     const response = await fetch(base + url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
     return { status: response.status, text: await response.text() };
   };
-  return { store, context, values, base, request, service };
+  return { store, context, values, base, request, service, sessions };
 }
+
+test('a remote server that dropped the session gets the call once on a new connection; other failures keep their reason', async t => {
+  const { store, context, base, request, sessions } = await connectorFixture(t);
+  const bot = store.create('claude', undefined, 'Synthetic bot').session;
+  const token = 'synthetic-session-token-not-real';
+  const created = JSON.parse((await request('/api/connectors', 'POST', { name: 'Synthetic remote', transport: 'http', url: `${base}/synthetic-session`, auth: 'headers', headers: { Authorization: `Bearer ${token}` }, hostConsent: true })).text) as ConnectorInfo;
+  assert.equal(JSON.parse((await request(`/api/connectors/${created.id}/connect`, 'POST', {})).text).status, 'connected');
+  const signal = new AbortController().signal;
+  const tool = () => [...context.tools.values()].find(entry => entry.name.startsWith('mcp_'))!;
+  const first = tool();
+  assert.deepEqual((await first.execute({}, { sessionId: bot.id, turnId: 't1', signal })).content[0], { type: 'text', text: 'created 1' });
+
+  sessions.expire();
+  const renewed = await first.execute({}, { sessionId: bot.id, turnId: 't2', signal });
+  assert.deepEqual(renewed.content[0], { type: 'text', text: 'created 2' });
+  assert.equal(sessions.opened, 2);
+  assert.equal(sessions.ran, 2);
+  assert.equal(tool().available?.(bot.id), true);
+
+  sessions.fail = `upstream rejected the issue for ${token}`;
+  await assert.rejects(tool().execute({}, { sessionId: bot.id, turnId: 't3', signal }), (error: Error) => {
+    assert.match(error.message, /^연결 도구 호출 실패: .*upstream rejected the issue/);
+    assert.equal(error.message.includes(token), false);
+    return true;
+  });
+  assert.equal(sessions.opened, 2);
+  assert.equal(sessions.ran, 2);
+});
 
 test('each account registers its own explicitly labeled tools and per-bot account switches stay scoped', async t => {
   const { store, context, base, request } = await connectorFixture(t);
