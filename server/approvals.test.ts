@@ -493,6 +493,28 @@ test('approvals left pending by a previous process are cancelled and published o
   } finally { await f.close(); }
 });
 
+test('startup keeps the 200 newest requests per bot, leaves the audit log, and resolved cards carry no rule proposal', async () => {
+  const f = await fixture();
+  try {
+    const insert = f.store.db.prepare("INSERT INTO approval_requests(id,session_id,turn_id,tool,risk,fingerprint,preview,status,reason,created_at,expires_at,resolved_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    const audit = f.store.db.prepare("INSERT INTO approval_audit(session_id,request_id,action,at) VALUES(?,?,?,?)");
+    for (let index = 0; index < 205; index++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+      insert.run(`old-${index}`, f.sessionId, 'old-turn', 'test-command', 'write', 'fp', '{"command":"ls"}', 'allowed', '직접 한 번 허용', at, at, at);
+      audit.run(f.sessionId, `old-${index}`, 'allowed', at);
+    }
+    const restarted = installApprovals(f.context);
+    try {
+      const kept = f.store.db.prepare('SELECT id FROM approval_requests WHERE session_id=? ORDER BY created_at').all(f.sessionId) as { id: string }[];
+      assert.equal(kept.length, 200);
+      assert.equal(kept[0]!.id, 'old-5'); assert.equal(kept.at(-1)!.id, 'old-204');
+      assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM approval_audit WHERE session_id=?').get(f.sessionId)?.n, 205);
+      assert.equal((await f.card('old-204')).proposal, null);
+      assert.ok(f.store.db.prepare("SELECT 1 FROM pragma_index_list('approval_requests') WHERE name='approval_requests_turn'").get());
+    } finally { await restarted.close(); }
+  } finally { await f.close(); }
+});
+
 test('user-visible approval reasons are Korean', async () => {
   const f = await fixture();
   try {

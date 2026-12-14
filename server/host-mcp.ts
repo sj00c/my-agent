@@ -69,7 +69,11 @@ export function hostCommandInput(body: Record<string, unknown>): HostCommandSpec
 
 const standardPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 let loginPath: Promise<string> | undefined;
-/** PATH of the user's login shell (Homebrew, nvm, Volta…) followed by the standard folders; read once per process. */
+/**
+ * PATH of the user's login shell (Homebrew, nvm, Volta…) followed by the standard folders. A successful read is kept for the
+ * process; a failed one (shell error, timeout, missing marker) is logged, answered with the standard folders for this launch
+ * only, and retried by the next launch.
+ */
 export function loginShellPath(): Promise<string> {
   if (loginPath) return loginPath;
   const { promise, resolve } = Promise.withResolvers<string>();
@@ -77,9 +81,13 @@ export function loginShellPath(): Promise<string> {
   const shell = process.env.SHELL && path.isAbsolute(process.env.SHELL) ? process.env.SHELL : '/bin/zsh';
   const marker = '__MY_BOT_LOGIN_PATH__';
   const user = userInfo().username;
-  execFile(shell, ['-ilc', `printf '${marker}%s${marker}' "$PATH"`], { timeout: 5000, maxBuffer: 1024 * 1024, env: { HOME: homedir(), USER: user, LOGNAME: user, SHELL: shell, TERM: 'dumb' } }, (_error, stdout) => {
-    const found = String(stdout ?? '').split(marker)[1] ?? '';
-    resolve([...new Set([...found.split(':'), ...standardPath].filter(entry => path.isAbsolute(entry)))].join(':'));
+  const merge = (found: string) => [...new Set([...found.split(':'), ...standardPath].filter(entry => path.isAbsolute(entry)))].join(':');
+  execFile(shell, ['-ilc', `printf '${marker}%s${marker}' "$PATH"`], { timeout: 5000, maxBuffer: 1024 * 1024, env: { HOME: homedir(), USER: user, LOGNAME: user, SHELL: shell, TERM: 'dumb' } }, (error, stdout) => {
+    const found = String(stdout ?? '').split(marker)[1];
+    if (found) { resolve(merge(found)); return; }
+    console.warn(`[host-mcp] login shell PATH unavailable (${shell}): ${error ? error.message.slice(0, 200) : 'marker missing in output'}; using standard folders`);
+    if (loginPath === promise) loginPath = undefined;
+    resolve(merge(''));
   });
   return loginPath;
 }
