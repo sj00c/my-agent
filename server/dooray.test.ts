@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -60,6 +61,8 @@ class FakeDooray {
   channels: { id: string; title: string; type: string; status: string; displayed: boolean; updatedAt: string; users: { participants: unknown[] } }[] = [];
   logs = new Map<string, { id: string; seq: number; sender: unknown; sentAt: string; text: string; type: string }[]>();
   logsFail = false;
+  /** The channel list itself fails (the unofficial messenger API breaks as a whole). */
+  channelsFail = false;
   /** Multipart uploads that reached the file host: where, under which name, with which bytes. */
   uploads: { path: string; parentId: string | undefined; name: string; content: string }[] = [];
   /** Bytes `?media=raw` serves (from the file host) for drive files. */
@@ -186,7 +189,10 @@ class FakeDooray {
     app.post('/project/v1/projects/:pid/templates', (req, res) => { const id = this.nextId('97'); this.templates.set(id, { id, ...req.body }); ok(res, { id }); });
     app.put('/project/v1/projects/:pid/templates/:tid', (req, res) => { this.templates.set(req.params.tid, { id: req.params.tid, ...req.body }); ok(res, null); });
     app.delete('/project/v1/projects/:pid/templates/:tid', (req, res) => { this.templates.delete(req.params.tid); ok(res, null); });
-    app.get('/messenger/v1/channels', (_req, res) => ok(res, this.channels));
+    app.get('/messenger/v1/channels', (_req, res) => {
+      if (this.channelsFail) { res.status(500).json({ header: { isSuccessful: false, resultMessage: 'internal' }, result: null }); return; }
+      ok(res, this.channels);
+    });
     app.get('/messenger/v1/channels/:id/logs', (req, res) => {
       if (this.logsFail) { res.status(500).json({ header: { isSuccessful: false, resultMessage: 'internal' }, result: null }); return; }
       ok(res, (this.logs.get(req.params.id) ?? []).slice(0, Number(req.query.size ?? 20)), { hasMore: false });
@@ -1452,4 +1458,156 @@ test('"지금 확인" reports a failed check instead of an empty success', async
   const failed = await f.request('/api/dooray/poll', 'POST');
   assert.equal(failed.status, 502, failed.text);
   assert.match(failed.text, /확인하지 못했습니다: 메일 알림 확인 실패/);
+});
+
+const cursorOf = (f: Awaited<ReturnType<typeof fixture>>, stream: 'tasks' | 'messenger' | 'mail') => (f.store.db.prepare(`SELECT ${stream}_cursor AS c FROM dooray_account`).get() as { c: string }).c;
+const doorayChanges = (f: Awaited<ReturnType<typeof fixture>>) => f.topics.filter(topic => topic === 'dooray').length;
+
+test('more changed rooms than one poll reads: the cursor stops at the last room read and the rest follow next poll', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMail: false, messengerScope: 'all' });
+  await f.service.poll();
+  f.advance(3 * 60_000);
+  const ids = Array.from({ length: 35 }, (_, index) => `42${String(index).padStart(17, '0')}`);
+  const updatedAt = (index: number) => f.clock - 100_000 + index * 1000;
+  ids.forEach((id, index) => { f.dooray.addChannel(id, `방 ${index}`, 'private', [ME, KIM], updatedAt(index)); f.dooray.addLog(id, KIM, `메시지 ${index}`, updatedAt(index)); });
+  assert.equal(await f.service.poll(), 30, 'the per-poll cap');
+  assert.equal(cursorOf(f, 'messenger'), new Date(updatedAt(29)).toISOString(), 'the cursor stops at the last room read, not at the poll start');
+  assert.equal(await f.service.poll(), 5, 'the rooms behind the cap are read next, the ones already read are not read again');
+  assert.equal(cursorOf(f, 'messenger'), new Date(f.clock).toISOString(), 'nothing left: the cursor reaches the poll start');
+  assert.deepEqual(ids.map((_, index) => f.submissions.filter(item => new RegExp(`메시지 ${index}(\\n|$)`).test(item.text)).length), ids.map(() => 1));
+});
+
+test('mail: the notice room is read 200 logs deep; notices pushed out of that window are reported, not silently skipped', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMessenger: false, mailRouteSessionId: f.bot.id });
+  assert.equal(await f.service.poll(), 0);
+  f.advance(3 * 60_000);
+  for (let index = 1; index <= 250; index++) f.mailNotice(String(6000 + index), `메일 ${index}`, f.clock - 60_000);
+  assert.equal(await f.service.poll(), 200, 'what the room still returns is delivered');
+  assert.equal(f.dooray.requests.filter(item => item.path === `/messenger/v1/channels/${ME}/logs`).at(-1)?.query.size, '200');
+  const mail = (await f.status()).account!.mail;
+  assert.equal(mail.state, 'error');
+  assert.match(mail.error ?? '', /알림 50건\(알림 번호 1~50\)을 놓쳤습니다/);
+  assert.equal(cursorOf(f, 'mail'), '250');
+  f.advance(3 * 60_000);
+  assert.equal(await f.service.poll(), 0);
+  assert.equal((await f.status()).account!.mail.error, null, 'the report is about one poll; the next one starts clean');
+});
+
+test('tasks: the project list is read once per half hour, an unchanged post is not read again inside the overlap, and a full last page holds the cursor', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverMessenger: false, deliverMail: false });
+  await f.service.poll();
+  const listings = () => f.dooray.count('GET', /^\/project\/v1\/projects$/);
+  assert.equal(listings(), 0, 'the first check only sets the starting point');
+  f.advance(60_000);
+  const post = f.dooray.addPost(f.clock - 20_000, '한 번만 읽을 업무', { to: [member(ME)] });
+  assert.equal(await f.service.poll(), 1);
+  assert.equal(listings(), 1);
+  const logReads = () => f.dooray.count('GET', new RegExp(`/posts/${post.id}/logs$`));
+  assert.equal(logReads(), 1);
+  f.advance(30_000);
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(logReads(), 1, 'the post is still inside the overlap window but nothing in it changed');
+  assert.equal(listings(), 1, 'the project list is cached between polls');
+  f.advance(31 * 60_000);
+  await f.service.poll();
+  assert.equal(listings(), 2, 'and read again after half an hour');
+
+  const baseline = cursorOf(f, 'tasks');
+  f.advance(3 * 60_000);
+  for (let index = 0; index < 500; index++) f.dooray.addPost(f.clock - 60_000 + index, `업무 ${index}`, { to: [member(ME)] });
+  assert.equal(await f.service.poll(), 60);
+  assert.equal(cursorOf(f, 'tasks'), baseline);
+  assert.match((await f.status()).account!.tasks.error ?? '', /ops: 변경된 업무가 500건을 넘어 오래된 것은 읽지 못했습니다/);
+});
+
+test('the panel is refreshed when a check found something new, not on every quiet check', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ deliverTasks: true, deliverMessenger: false, deliverMail: true, mailRouteSessionId: f.bot.id });
+  await f.service.poll();
+  assert.ok(doorayChanges(f) > 0, 'the first check sets the starting points');
+  f.advance(3 * 60_000);
+  const quiet = doorayChanges(f);
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(doorayChanges(f), quiet, 'nothing delivered, nothing changed');
+  f.dooray.addPost(f.clock - 20_000, '새 배정', { to: [member(ME)] });
+  assert.equal(await f.service.poll(), 1);
+  assert.equal(doorayChanges(f), quiet + 1, 'a delivery refreshes the panel');
+  f.advance(3 * 60_000);
+  f.dooray.logsFail = true;
+  await f.service.poll();
+  assert.equal(doorayChanges(f), quiet + 2, 'an error that appeared');
+  f.advance(3 * 60_000);
+  await f.service.poll();
+  assert.equal(doorayChanges(f), quiet + 2, 'the same error again');
+  f.dooray.logsFail = false;
+  f.advance(3 * 60_000);
+  await f.service.poll();
+  assert.equal(doorayChanges(f), quiet + 3, 'an error that cleared');
+});
+
+test('a failing stream backs off on its own while the others keep their rhythm; a manual check still tries it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, { autoPoll: true });
+  await f.connect();
+  await f.route({ deliverMail: false });
+  await f.service.poll();
+  const channelReads = () => f.dooray.count('GET', /^\/messenger\/v1\/channels$/);
+  const projectReads = () => f.dooray.count('GET', /^\/project\/v1\/projects\/[^/]+\/posts$/);
+  const scheduledPoll = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await f.service.poll();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  f.dooray.channelsFail = true;
+  const channels = channelReads(), projects = projectReads();
+  await scheduledPoll(2000);
+  assert.equal(channelReads(), channels + 1, 'the failing stream is tried');
+  assert.ok(projectReads() > projects);
+  f.advance(3 * 60_000);
+  const again = projectReads();
+  await scheduledPoll(3 * 60_000);
+  assert.equal(channelReads(), channels + 1, 'but not again before its own backoff ends');
+  assert.ok(projectReads() > again, 'while the other stream is read on schedule');
+  f.advance(4 * 60_000);
+  await scheduledPoll(3 * 60_000);
+  assert.equal(channelReads(), channels + 2, 'and again once it ends');
+  await f.service.poll().catch(() => undefined);
+  assert.equal(channelReads(), channels + 3, 'a manual check never waits for the backoff');
+});
+
+test('when the app is not ready the poll is retried in 5 seconds, not after a full interval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, { autoPoll: true });
+  await f.connect();
+  await f.route({ deliverMessenger: false, deliverMail: false });
+  await f.service.poll();
+  f.context.isReady = () => false;
+  const requests = f.dooray.requests.length;
+  t.mock.timers.tick(2000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.dooray.requests.length, requests, 'nothing is polled while the app is not ready');
+  f.context.isReady = () => true;
+  f.advance(3 * 60_000);
+  t.mock.timers.tick(5000);
+  for (let waited = 0; f.dooray.requests.length === requests && waited < 40; waited++) await sleep(50);
+  assert.ok(f.dooray.requests.length > requests, 'the retry came 5 s later, without a manual check');
+});
+
+test('mailTurns reads the bot\'s own turns with one query', async t => {
+  const f = await fixture(t);
+  const other = f.store.create('claude', undefined, 'Other bot').session;
+  f.store.append(f.bot.id, 'turn-a', { type: 'user', text: '[두레이 메일]', source: 'mail' });
+  f.store.append(other.id, 'turn-b', { type: 'user', text: '[두레이 메일]', source: 'mail' });
+  const insert = f.store.db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)');
+  const at = new Date(f.clock).toISOString();
+  for (const [item, turn] of [['mail:1', 'turn-a'], ['mail:2', 'turn-b'], ['mail:3', 'turn-gone'], ['post:9', 'turn-a']] as const) insert.run(item, turn, at);
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['1', 'turn-a']]);
+  assert.deepEqual([...f.service.mailTurns(other.id)], [['2', 'turn-b']]);
 });

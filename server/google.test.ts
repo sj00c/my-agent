@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -713,4 +714,44 @@ test('gmail_read saveAttachments files the mail under its own request folder wit
   assert.equal(await readFile(registry.absolute(filed!.path!), 'utf8'), 'HWP-BYTES', 'the cabinet keeps the original');
   assert.equal(registry.lookup(f.bot.id, sha256(Buffer.from('HWP-BYTES')))?.id, filed!.id, 'a saved attachment is a received original');
   assert.equal(registry.taskFor(f.bot.id, 'google-turn').id, task.id, 'the turn is bound to the mail request');
+});
+
+test('a held mail shows as the account error without being stored as its status, so repeated polls neither flicker nor broadcast', async t => {
+  let reason: string | null = 'Docker 이미지 없음';
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  const stored = () => f.store.db.prepare('SELECT status, error FROM google_accounts WHERE id = ?').get(accountId) as { status: string; error: string | null };
+  const shown = async () => (await f.status()).accounts[0]!;
+  const broadcasts = () => f.changes.filter(topic => topic === 'google').length;
+  f.google.addMessage('Gated');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual({ ...stored() }, { status: 'connected', error: null });
+  assert.equal((await shown()).status, 'error');
+  assert.match((await shown()).error ?? '', /^받은 요청 봇 대기: Docker 이미지 없음/);
+  const first = broadcasts();
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(broadcasts(), first, 'the same hold again is not news');
+  reason = null;
+  assert.equal(await f.service.poll(accountId), 1);
+  assert.deepEqual([(await shown()).status, (await shown()).error], ['connected', null]);
+  assert.ok(broadcasts() > first, 'the hold clearing is');
+});
+
+test('when the app is not ready the account poll is retried in 5 seconds, not after a full interval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, { autoPoll: true });
+  await f.configure();
+  const { accountId } = await f.login();
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
+  f.google.addMessage('Waiting for the app');
+  f.context.isReady = () => false;
+  t.mock.timers.tick(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.submissions.length, 0, 'nothing is polled while the app is not ready');
+  f.context.isReady = () => true;
+  t.mock.timers.tick(5000);
+  for (let waited = 0; !f.submissions.length && waited < 40; waited++) await sleep(50);
+  assert.equal(f.submissions.length, 1, 'the retry came 5 s later');
 });
