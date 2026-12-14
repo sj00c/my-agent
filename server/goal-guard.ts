@@ -192,10 +192,13 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
    * plus this turn's messages in any case, newest kept within INSTRUCTIONS_MAX. Without a delivery record, this turn only.
    */
   const instructions = (sessionId: string, turnId: string, kind: 'mail' | 'gmail', mailId: string): string => {
-    const events = context.store.events(sessionId);
     const none = new Map<string, string>();
     const dooray = options.mailTurns?.(sessionId) ?? none, gmail = options.gmailTurns?.(sessionId) ?? none;
     const delivered = (kind === 'gmail' ? gmail : dooray).get(mailId);
+    // Only the events from the earlier of the alert's turn and this turn on are read; the rest of the bot's history is not needed.
+    const firstEvent = db.prepare('SELECT MIN(id) AS id FROM events WHERE session_id = ? AND turn_id = ?');
+    const starts = [delivered, turnId].flatMap(turn => turn ? [(firstEvent.get(sessionId, turn) as { id: number | null }).id] : []).filter((id): id is number => id !== null);
+    const events = starts.length ? context.store.events(sessionId, Math.min(...starts) - 1) : [];
     const alerts = new Set([...dooray.values(), ...gmail.values()]);
     const start = delivered ? events.findIndex(event => event.turnId === delivered) : -1;
     const messages: string[] = [];

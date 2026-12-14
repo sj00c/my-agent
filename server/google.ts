@@ -8,12 +8,12 @@ import { createGoogleTools, decodeEntities, type GoogleAccountRef, type GoogleRe
 import type { GoogleAccountInfo, GoogleLoginAttempt, GoogleLoginState, GoogleStatus } from '../shared/google.js';
 import { MAIL_RELATED_WORK } from './mail-turn.js';
 import { ensureInboxBot, findInboxBot } from './product.js';
-import { RESULTS_WINDOW_MS, isRetryable, mailResults, type DeliveredTurn } from './mail-results.js';
+import { RESULTS_WINDOW_MS, isRetryable, mailResults } from './mail-results.js';
 import type { MailReprocessResult } from '../shared/mail-results.js';
 import type { Provider } from '../shared/types.js';
 
 export interface GoogleEndpoints { authorize: string; token: string; revoke: string; userinfo: string; gmail: string; gmailUpload: string }
-export const googleEndpoints: GoogleEndpoints = {
+const googleEndpoints: GoogleEndpoints = {
   authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
   token: 'https://oauth2.googleapis.com/token',
   revoke: 'https://oauth2.googleapis.com/revoke',
@@ -23,16 +23,16 @@ export const googleEndpoints: GoogleEndpoints = {
 };
 const scope = (name: string) => `https://www.googleapis.com/auth/${name}`;
 const IDENTITY_SCOPES = ['openid', 'email', 'profile'];
-export const googleScopes: readonly string[] = [scope('gmail.modify')];
+const googleScopes: readonly string[] = [scope('gmail.modify')];
 /** Any one set grants Gmail, including a broader scope left from an earlier consent to the same client. */
 const gmailGrants: readonly (readonly string[])[] = [googleScopes, ['https://mail.google.com/']];
-export function hasGmail(granted: string): boolean {
+function hasGmail(granted: string): boolean {
   const scopes = new Set(granted.split(/\s+/).filter(Boolean));
   return gmailGrants.some(set => set.every(item => scopes.has(item)));
 }
 const GMAIL_LIBRARY = 'https://console.cloud.google.com/apis/library/gmail.googleapis.com';
 
-export const GOOGLE_REAUTH_MESSAGE = 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.';
+const GOOGLE_REAUTH_MESSAGE = 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.';
 const CLIENT_INVALID = '클라이언트 ID 또는 보안 비밀번호 오류. 플러그인 → Google에서 JSON 파일을 다시 올립니다.';
 const NOT_CONFIGURED = 'Google 설정 미완료. 플러그인 → Google에서 클라이언트 JSON 파일을 올립니다.';
 const NETWORK = 'Google 서버에 연결 불가. 인터넷 연결 확인 후 다시 시도합니다.';
@@ -137,6 +137,8 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
   const polls = new Map<string, Promise<number>>();
   const pollAborts = new Map<string, AbortController>();
   const failures = new Map<string, number>();
+  /** Why an account's mail is waiting (no bot, bot not ready, refused): shown as its error but kept apart from the stored status, which Gmail calls reset. */
+  const holds = new Map<string, string>();
   const removing = new Set<string>();
   let client: StoredClient | null | undefined;
   let closed = false;
@@ -152,12 +154,17 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
   const allAccounts = () => db.prepare('SELECT * FROM google_accounts ORDER BY email').all() as unknown as AccountRow[];
   const publicAccount = (row: AccountRow): GoogleAccountInfo => ({
     id: row.id, email: row.email, name: row.name, pictureUrl: row.picture_url, gmail: hasGmail(row.scopes),
-    status: row.status, error: row.error, routeSessionId: row.route_session_id, deliver: !!row.deliver, connectedAt: row.connected_at,
+    status: holds.has(row.id) && row.status === 'connected' ? 'error' : row.status, error: row.status === 'connected' ? holds.get(row.id) ?? row.error : row.error, routeSessionId: row.route_session_id, deliver: !!row.deliver, connectedAt: row.connected_at,
   });
   /** The bot an account's mail goes to: its own, else the request bot (made when a provider is signed in). */
   const targetOf = async (row: AccountRow): Promise<string | undefined> => row.route_session_id ?? (options.inboxProvider ? await ensureInboxBot(store, options.inboxProvider) : undefined);
   const setStatus = (id: string, status: AccountRow['status'], error: string | null) => {
     if (db.prepare('UPDATE google_accounts SET status = ?, error = ? WHERE id = ? AND (status <> ? OR error IS NOT ?)').run(status, error, id, status, error).changes) context.changed('google');
+  };
+  const setHold = (id: string, hold: string | null) => {
+    if ((holds.get(id) ?? null) === hold) return;
+    if (hold) holds.set(id, hold); else holds.delete(id);
+    context.changed('google');
   };
   const redirectUri = (req: Request) => `http://127.0.0.1:${req.socket.localPort}/api/google/oauth/callback`;
   const cancelWaiting = (message: string) => {
@@ -368,11 +375,13 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
           db.prepare('DELETE FROM google_routed WHERE account_id = ? AND routed_at < ?').run(id, new Date(now() - ROUTED_KEEP_MS).toISOString());
         }
       }
-      if (held) setStatus(id, 'error', held); else setStatus(id, 'connected', null);
+      setStatus(id, 'connected', null);
+      setHold(id, held);
       if (delivered) context.changed('google');
       return delivered;
     } catch (error) {
       const failure = error instanceof FeatureError ? error : new FeatureError(502, NETWORK);
+      setHold(id, null);
       const current = accountRow(id)?.status;
       if (current && current !== 'reauth_required' && !signal.aborted) setStatus(id, 'error', `새 메일 확인 실패: ${failure.message}`);
       throw failure;
@@ -397,11 +406,17 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     clearTimeout(timers.get(id)); timers.delete(id);
     const row = accountRow(id);
     if (!autoPoll || closed || !row?.deliver || row.status === 'reauth_required' || removing.has(id) || !hasGmail(row.scopes)) return;
-    const timer = setTimeout(() => { timers.delete(id); void poll(id).catch(() => undefined).finally(() => schedule(id)); }, delayMs ?? Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures.get(id) ?? 0)));
+    const timer = setTimeout(() => {
+      timers.delete(id);
+      // Not ready (startup, Docker): look again soon instead of waiting a whole interval.
+      if (!context.isReady()) { schedule(id, 5000); return; }
+      void poll(id).catch(() => undefined).finally(() => schedule(id));
+    }, delayMs ?? Math.min(MAX_BACKOFF_MS, POLL_MS * 2 ** (failures.get(id) ?? 0)));
     timer.unref(); timers.set(id, timer);
   }
   async function removeAccount(id: string): Promise<void> {
     removing.add(id);
+    holds.delete(id);
     try {
       clearTimeout(timers.get(id)); timers.delete(id);
       pollAborts.get(id)?.abort();
@@ -461,7 +476,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     schedule(id);
     return { accountId: id };
   }
-  const deliveredTurns = () => db.prepare('SELECT DISTINCT turn_id, 1 AS mail FROM google_routed WHERE turn_id IS NOT NULL AND routed_at >= ?').all(new Date(now() - RESULTS_WINDOW_MS).toISOString()) as unknown as DeliveredTurn[];
+  const results = () => mailResults(db, 'SELECT DISTINCT turn_id, 1 AS mail FROM google_routed WHERE turn_id IS NOT NULL AND routed_at >= ?', new Date(now() - RESULTS_WINDOW_MS).toISOString());
   /** Hands over again the messages of the last day whose turn failed or was cancelled, oldest first; stops at the first one the bot cannot take. */
   async function reprocess(signal: AbortSignal): Promise<MailReprocessResult> {
     const failed = (db.prepare('SELECT account_id, message_id, turn_id FROM google_routed WHERE turn_id IS NOT NULL AND routed_at >= ? ORDER BY routed_at').all(new Date(now() - RESULTS_WINDOW_MS).toISOString()) as { account_id: string; message_id: string; turn_id: string }[]).filter(entry => isRetryable(db, entry.turn_id));
@@ -485,7 +500,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
   }
   async function status(req: Request): Promise<GoogleStatus> {
     const settings = await loadClient();
-    return { configured: !!settings, clientIdHint: settings ? `${settings.clientId.slice(0, 4)}…apps.googleusercontent.com` : null, redirectUri: redirectUri(req), accounts: allAccounts().map(publicAccount), inboxPending: inboxPending(), results: mailResults(db, deliveredTurns()) };
+    return { configured: !!settings, clientIdHint: settings ? `${settings.clientId.slice(0, 4)}…apps.googleusercontent.com` : null, redirectUri: redirectUri(req), accounts: allAccounts().map(publicAccount), inboxPending: inboxPending(), results: results() };
   }
   const inboxPending = (): 'login' | null => options.inboxProvider && !findInboxBot(store) && allAccounts().some(row => row.deliver && !row.route_session_id && hasGmail(row.scopes)) ? 'login' : null;
 
@@ -620,6 +635,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     if (deliver === false) {
       // Off: turning it on again starts from the mailbox's newest change, so mail that came meanwhile is not replayed.
       db.prepare('UPDATE google_accounts SET deliver = 0, history_id = NULL WHERE id = ?').run(id);
+      holds.delete(id);
     } else {
       // null: the request bot (default).
       if (sessionId !== null && (typeof sessionId !== 'string' || !sessionId)) throw new FeatureError(400, 'sessionId는 봇 ID 또는 null(받은 요청 봇)');
@@ -666,9 +682,8 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
       for (const row of allAccounts()) { failures.delete(row.id); schedule(row.id, 0); }
     },
     mailTurns(sessionId) {
-      const turns = new Set(store.events(sessionId).map(event => event.turnId));
-      const rows = db.prepare('SELECT message_id, turn_id FROM google_routed WHERE turn_id IS NOT NULL').all() as { message_id: string; turn_id: string }[];
-      return new Map(rows.filter(row => turns.has(row.turn_id)).map(row => [row.message_id, row.turn_id]));
+      const rows = db.prepare('SELECT message_id, turn_id FROM google_routed WHERE turn_id IS NOT NULL AND EXISTS (SELECT 1 FROM events WHERE events.turn_id = google_routed.turn_id AND events.session_id = ?)').all(sessionId) as { message_id: string; turn_id: string }[];
+      return new Map(rows.map(row => [row.message_id, row.turn_id]));
     },
     async readMail(messageId, signal) {
       const delivered = new Set((db.prepare('SELECT account_id FROM google_routed WHERE message_id = ?').all(messageId) as { account_id: string }[]).map(row => row.account_id));
