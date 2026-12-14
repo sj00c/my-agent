@@ -152,8 +152,16 @@ export interface SecretInfo {
 }
 export interface SecretRequest {
   id: string;
+  /** Storage name the bot refers to. */
   name: string;
-  reason: string;
+  /** What to enter, e.g. "Gmail 앱 비밀번호". */
+  title: string;
+  /** What the value is used for. */
+  purpose: string;
+  /** How to get the value, one action per step. */
+  steps: string[];
+  /** https page where the first step starts. */
+  link?: string;
   sessionId: string;
   status: 'pending' | 'fulfilled' | 'dismissed';
   createdAt: string;
