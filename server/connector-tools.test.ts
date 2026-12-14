@@ -300,7 +300,9 @@ test('connector weight: usage counts launches, boot launches, live processes and
   assert.equal(budget(after, 'livePerAccount')!.value, 1);
 
   // A server that exits by itself is no longer live, and its exit is logged.
-  const [leader] = await pids();
+  const [leader, orphan] = await pids();
+  // Only the server is signalled, so its idle child outlives it: stop that child when the test ends.
+  t.after(() => { try { process.kill(orphan); } catch { /* Already gone. */ } });
   process.kill(leader, 'SIGTERM');
   for (let attempt = 0; attempt < 50 && (await f.usage()).accounts[0]!.liveProcesses; attempt++) await delay(100);
   assert.equal((await f.usage()).accounts[0]!.liveProcesses, 0);
