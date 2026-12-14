@@ -57,6 +57,9 @@ const CHUNK_BYTES = 4 * 1024 * 1024;
 const MESSAGE_LIMIT = 20_000;
 const TOOL_OUTPUT_LIMIT = 30_000;
 const STEP_LIMIT = 300;
+/** Search ranks at most this many of the most recent matching sessions; message hits count up to HIT_CAP per term. */
+const RANK_POOL = 500;
+const HIT_CAP = 50;
 
 interface RecordMeta { id?: string; title?: string; cwd?: string; branch?: string; at?: string; skip?: boolean }
 export interface ParsedRecord { meta: RecordMeta; messages?: HistoryMessage[] }
@@ -217,7 +220,7 @@ export function parseClaudeExport(bytes: Uint8Array): ImportedSession[] {
         if (about) messages.push({ role: 'summary', text: clip(about, MESSAGE_LIMIT), at: startedAt });
         for (const doc of Array.isArray(item.docs) ? item.docs.map(object) : []) {
           const content = str(doc?.content).trim();
-          if (content) messages.push({ role: 'summary', text: clip(`[문서: ${str(doc?.filename) || '이름 없음'}]\n${content}`, MESSAGE_LIMIT), at: str(doc?.created_at) || startedAt });
+          if (content) messages.push({ role: 'summary', text: clip(`[문서: ${str(doc?.filename) || str(doc?.file_name) || '이름 없음'}]\n${content}`, MESSAGE_LIMIT), at: str(doc?.created_at) || startedAt });
         }
         sessions.push({ nativeId: `project:${uuid}`, url: `https://claude.ai/project/${uuid}`, title: `프로젝트: ${str(item.name).trim() || uuid}`, startedAt, updatedAt, messages });
       }
@@ -501,6 +504,23 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
+  const messageHits = db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM feature_history_messages WHERE session_key=? AND text LIKE ? ESCAPE '\\' LIMIT ${HIT_CAP})`);
+  /**
+   * Orders matching sessions by how much they are about the terms, recency breaking ties: a term in the title outweighs
+   * one in the first prompt or folder, and message hits count with diminishing weight, so a long session that merely
+   * mentions every word somewhere does not outrank a short one that is about them.
+   */
+  function rankByRelevance(rows: SessionRow[], terms: string[]): SessionRow[] {
+    const score = (row: SessionRow): number => terms.reduce((total, term) => {
+      const needle = term.toLowerCase();
+      const hits = Number((messageHits.get(row.key, escapeLike(term)) as { n: number }).n);
+      return total + (row.title.toLowerCase().includes(needle) ? 10 : 0) + (row.first_prompt.toLowerCase().includes(needle) ? 4 : 0)
+        + (row.cwd.toLowerCase().includes(needle) ? 3 : 0) + 3 * Math.log2(1 + hits);
+    }, 0);
+    return rows.map((row, recency) => ({ row, recency, score: score(row) }))
+      .sort((a, b) => b.score - a.score || a.recency - b.recency).map(entry => entry.row);
+  }
+
   /** `outside`: leave out sessions recorded in that folder or below it. */
   function search(query: string, source: HistorySource | undefined, limit: number, offset: number, outside?: string): { sessions: HistorySessionSummary[]; hasMore: boolean } {
     const active = enabledSources().filter(item => !source || item === source);
@@ -518,12 +538,14 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       const like = escapeLike(term);
       params.push(like, like, like, like);
     }
-    const rows = db.prepare(`SELECT s.* FROM feature_history_sessions s WHERE ${where.join(' AND ')} ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`)
-      .all(...params, limit + 1, offset) as unknown as SessionRow[];
+    const ordered = db.prepare(`SELECT s.* FROM feature_history_sessions s WHERE ${where.join(' AND ')} ORDER BY s.updated_at DESC LIMIT ?`)
+      .all(...params, terms.length ? RANK_POOL : offset + limit + 1) as unknown as SessionRow[];
+    const rows = terms.length ? rankByRelevance(ordered, terms) : ordered;
+    const page = rows.slice(offset, offset + limit + 1);
     const hit = db.prepare("SELECT text FROM feature_history_messages WHERE session_key=? AND text LIKE ? ESCAPE '\\' ORDER BY seq LIMIT 1");
     return {
-      hasMore: rows.length > limit,
-      sessions: rows.slice(0, limit).map(row => {
+      hasMore: page.length > limit,
+      sessions: page.slice(0, limit).map(row => {
         const first = terms[0];
         const text = first ? (hit.get(row.key, escapeLike(first)) as { text: string } | undefined)?.text : undefined;
         return summary(row, first && text ? snippetOf(text, first) : undefined);

@@ -339,3 +339,26 @@ test('claude.ai data export imports chats and projects, re-imports replace, and 
   assert.equal((await f.tool('agent_history_search', { query: '과총' }).catch(() => ({ sessions: [] }))).sessions.length, 0);
   assert.equal(Number((f.context.store.db.prepare('SELECT COUNT(*) AS n FROM feature_history_messages').get() as { n: number }).n), 0);
 });
+
+test('claude.ai projects read from the live API name their documents (file_name) like the export does (filename)', () => {
+  const [project] = parseClaudeExport(strToU8(JSON.stringify([{ uuid: 'p-2', name: '포트폴리오', created_at: '2026-04-01T00:00:00Z', docs: [{ file_name: '스튜디오.md', content: '글 모음' }] }])));
+  assert.deepEqual(project.messages.map(message => message.text), ['[문서: 스튜디오.md]\n글 모음']);
+});
+
+test('search ranks sessions about the words above newer ones that only mention them', async t => {
+  const f = await fixture(t);
+  const chat = (uuid: string, name: string, updated: string, texts: string[]) => ({
+    uuid, name, created_at: updated, updated_at: updated,
+    chat_messages: texts.map((text, index) => ({ uuid: `${uuid}-${index}`, sender: index % 2 ? 'assistant' : 'human', text, content: [{ type: 'text', text }], created_at: updated })),
+  });
+  await f.raw('/api/history/import/claude-web', strToU8(JSON.stringify([
+    chat('about', '가구 재배치 견적', '2026-05-01T00:00:00Z', ['가구 재배치 견적 문의', '견적 정리했습니다']),
+    chat('mention', '개발 작업 로그', '2026-06-01T00:00:00Z', ['코드 정리', '테스트 추가', '예시: 가구 견적 같은 단어도 검색됨']),
+  ])));
+  const found = await f.json<{ sessions: HistorySessionSummary[] }>(`/api/history/sessions?q=${encodeURIComponent('가구 견적')}`);
+  assert.deepEqual(found.sessions.map(session => session.title), ['가구 재배치 견적', '개발 작업 로그']);
+  const recent = await f.json<{ sessions: HistorySessionSummary[] }>('/api/history/sessions');
+  assert.deepEqual(recent.sessions.map(session => session.title), ['개발 작업 로그', '가구 재배치 견적'], 'without words the list stays newest first');
+  const paged = await f.json<{ sessions: HistorySessionSummary[]; hasMore: boolean }>(`/api/history/sessions?q=${encodeURIComponent('견적')}&limit=1&offset=1`);
+  assert.deepEqual([paged.sessions.map(session => session.title), paged.hasMore], [['개발 작업 로그'], false]);
+});
