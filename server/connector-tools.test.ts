@@ -11,7 +11,7 @@ import { Store } from './store.js';
 import { FeatureError, listedTool, type FeatureContext, type PreparedCall, type SubmitOptions, type ToolResult } from './feature-context.js';
 import { readFileSync } from 'node:fs';
 import { connectorSpec, installConnectors, isKordocConnector } from './connectors.js';
-import { isReservedDocument, pathParameters, stageWorkspaceFiles, writesFiles } from './workspace-files.js';
+import { pathParameters, reservedParts, stageWorkspaceFiles, writesFiles } from './workspace-files.js';
 import { installSecrets, type SecretStorage } from './secrets.js';
 import { classifyConnectorTool, hostConnectorTemplates, presetAllows, type ConnectorInfo, type ConnectorUsage, type McpConfigFile, CONNECTOR_SCHEMA_BUDGET } from '../shared/connectors.js';
 import { taskRegistry } from './tasks.js';
@@ -282,8 +282,8 @@ test('connector weight: usage counts launches, boot launches, live processes and
   assert.deepEqual(before.accounts.map(entry => [entry.connectorId, entry.transport, entry.liveProcesses, entry.spawns]), [[id, 'host', 1, 1]]);
   assert.equal(before.bootSpawns, 0, 'a connector the user added is not a boot launch');
   const tool = [...f.context.tools.values()].find(item => item.name.startsWith('mcp_'))!;
-  // {"name":"mcp_<16>_<16>","description":"[Weighed host · 계정 \"기본 계정\" / report] Report launch details","inputSchema":{"type":"object","properties":{}},"annotations":{…external…}}
-  assert.deepEqual([before.exposedTools, before.exposedSchemaBytes], [1, 267], 'exactly what the bridge lists to this bot');
+  // {"name":"mcp_<16>_<16>","description":"Report launch details","inputSchema":{"type":"object","properties":{}},"annotations":{…external…}}
+  assert.deepEqual([before.exposedTools, before.exposedSchemaBytes], [1, 215], 'exactly what the bridge lists to this bot');
   assert.equal(before.exposedSchemaBytes, Buffer.byteLength(JSON.stringify(listedTool(tool))));
   assert.deepEqual(before.budgets.map(item => [item.id, item.limit, item.ok]), [['bootSpawns', 0, true], ['livePerAccount', 1, true], ['exposedSchemaBytes', CONNECTOR_SCHEMA_BUDGET, true]]);
   const claude = await f.usage(f.bot.id);
@@ -343,7 +343,7 @@ test('a host server that fails to start is rolled back with a bounded, redacted 
   const missing = await f.call('connectors_add', { name: 'Missing', transport: 'host', command: 'definitely-not-installed-mcp' });
   assert.equal(missing.value.status, 'error');
   assert.match(String(missing.value.message), /PATH/);
-  assert.deepEqual(f.logs.map(line => line.replace(/ account .*/, '')), ['[connectors] spawn host "Crashing"', '[connectors] exit "Crashing"'], 'a failed launch is counted, released and logged once; a program not found is never launched');
+  assert.deepEqual(f.logs.filter(line => /^\[connectors\] (spawn|exit) /.test(line)).map(line => line.replace(/ account .*/, '')), ['[connectors] spawn host "Crashing"', '[connectors] exit "Crashing"'], 'a failed launch is counted, released and logged once; a program not found is never launched');
 });
 
 /** A host MCP server with file tools; it logs every call it receives so tests can prove refused paths never reach it. */
@@ -401,6 +401,7 @@ test('Korean documents are recognized by extension and, under any name, by conte
   const hwp = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600), Buffer.from('HWP Document File'), Buffer.alloc(8)]);
   const doc = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600), Buffer.from('Microsoft Word')]);
   const zipEntry = (name: string, data: string) => { const header = Buffer.alloc(30); header.writeUInt32LE(0x04034b50, 0); header.writeUInt16LE(name.length, 26); return Buffer.concat([header, Buffer.from(name), Buffer.from(data)]); };
+  const isReservedDocument = (name: string, bytes?: Uint8Array) => reservedParts(name, bytes).length > 0;
   for (const name of ['a.hwp', 'b.HWPX', 'c.hwt', 'd.hwtx']) assert.equal(isReservedDocument(name), true, name);
   assert.equal(isReservedDocument('r.bin', hwp), true, 'HWP 5 renamed');
   assert.equal(isReservedDocument('r.zip', zipEntry('mimetype', 'application/hwp+zip')), true, 'HWPX renamed');
@@ -461,7 +462,10 @@ test('workspace-file connectors confine path arguments to the calling bot and ru
   assert.equal(exported.mcpServers['Synthetic files']['x-my-bot']?.workspaceFiles, true);
 
   const tool = (name: string) => [...f.context.tools.values()].find(entry => entry.title?.endsWith(` · ${name}`))!;
-  assert.match(tool('read_document').description, /\/workspace/);
+  assert.doesNotMatch(tool('read_document').description, /\/workspace/, 'the folder note is stated once per connector, not on every tool');
+  let guided = 'base prompt';
+  for (const transform of f.context.promptTransforms) guided = await transform(f.bot.id, guided);
+  assert.match(guided, /"Synthetic files" accounts[^\n]*\n\s+File and folder paths: use \/workspace\//);
   const run = async (name: string, input: Record<string, unknown>, sessionId = f.bot.id) => {
     const result = await tool(name).execute(input, { sessionId, turnId: 'turn-next', signal: new AbortController().signal });
     return result.content.map(block => block.type === 'text' ? block.text : '').join('\n');

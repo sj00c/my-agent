@@ -165,13 +165,18 @@ export function redactTokenPatterns(text: string): string {
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g, '[REDACTED]');
 }
 
+/** Builds the needles (raw, URL-encoded, base64; longest first) once, for redacting many strings with the same secret values. */
+export function secretRedactor(values: readonly string[]): (text: string) => string {
+  const needles = [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length)
+    .flatMap(value => [value, encodeURIComponent(value), Buffer.from(value).toString('base64')]);
+  return text => {
+    for (const needle of needles) text = text.split(needle).join('[REDACTED]');
+    return text;
+  };
+}
+
 export function redactSecrets(text: string, values: readonly string[]): string {
-  for (const value of [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    text = text.split(value).join('[REDACTED]');
-    text = text.split(encodeURIComponent(value)).join('[REDACTED]');
-    text = text.split(Buffer.from(value).toString('base64')).join('[REDACTED]');
-  }
-  return text;
+  return secretRedactor(values)(text);
 }
 
 export type SecretResolver = (id: string, sessionId: string) => Promise<string>;
