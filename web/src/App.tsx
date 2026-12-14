@@ -1,5 +1,5 @@
 import { openActivity } from './activity';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { Health, Provider, Session, SessionDetail, SessionStatus, WorkspaceFile } from '../../shared/types';
 import type { DesktopState } from '../../shared/desktop';
@@ -10,38 +10,41 @@ import SetupDialog from './SetupDialog';
 import { SetupNotice } from './SetupNotice';
 import { useSetupStatus } from './SetupPanel';
 import { blockerSummary, environmentBlocker } from '../../shared/setup';
-import InlineTool, { ToolGroup, hiddenTool } from './InlineTool';
+import { hiddenTool } from './InlineTool';
 import ModelPicker from './ModelPicker';
 import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { MyBotIcon } from './Icons';
 import { api, errorMessage, useSession } from './use-session';
 
 import type { BotSection, ProductBot } from '../../shared/product';
-import ArtifactPanel from './ArtifactPanel';
 import { BotRoster, rosterOrder } from './BotRoster';
 import { BotAvatar } from './BotAvatar';
 import { BotPresence, type PresenceMood } from './BotPresence';
 import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
 import { useEscapeLayer } from './escapeStack';
-import BotDetailPane, { type BotDetailTab, type PanelTarget } from './BotDetailPane';
+import { settingsPages, type BotDetailTab, type PanelTarget, type PluginsPage, type SettingsPage } from './panel-targets';
+import { usePluginCount } from './plugin-count';
+import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
-import PluginsDialog, { usePluginCount, type PluginsPage } from './PluginsDialog';
-import SettingsDialog, { settingsPages, type SettingsPage } from './SettingsDialog';
-import { AttachmentChips, ComposerPickers, FailedSendCards, ErrorActions, FormatToolbar, InlineApprovals, MessageActions, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
-import { ConnectorChatCards } from './ConnectorsPanel';
+import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
+import { ConnectorChatCards } from './ConnectorChatCards';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
-import MessageAttachments from './MessageAttachments';
-import { messagePreviewText, splitAttachments, withAttachments } from '../../shared/attachments';
-import MessageMarkdown from './MessageMarkdown';
+import { withAttachments } from '../../shared/attachments';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
 import IssueDialog, { useIssueReports } from './IssueDialog';
 import { TemplateImportConfirm } from './TemplateGallery';
 import { WebAuthnConsent } from './WebAuthnConsent';
 import { SecretRequestCards } from './SecretsPanel';
 import { Icon, type IconName } from './Icon';
-import { useShellPreferences, type Locale, type Translate } from './shell-locale';
+import { useShellPreferences } from './shell-locale';
 import './feature-shell.css';
+
+// Heavy surfaces load when first opened.
+const ArtifactPanel = lazy(() => import('./ArtifactPanel'));
+const BotDetailPane = lazy(() => import('./BotDetailPane'));
+const PluginsDialog = lazy(() => import('./PluginsDialog'));
+const SettingsDialog = lazy(() => import('./SettingsDialog'));
 
 const selectionKey = 'agent-desk:selected-session';
 const failedSendsKey = 'my-bot:failed-sends';
@@ -83,24 +86,6 @@ const formatBarKey = 'my-bot:format-toolbar';
 function storedNumber(key: string, fallback: number, min: number, max: number): number {
   try { const value = Number(localStorage.getItem(key)); return Number.isFinite(value) && value >= min && value <= max ? value : fallback; } catch { return fallback; }
 }
-/** Centered transcript separator: 오늘/어제 + time, otherwise date + time. */
-function dayLabel(at: number, locale: Locale, t: Translate): string {
-  const date = new Date(at);
-  const time = date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
-  const today = new Date();
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return `${t('오늘', 'Today')} ${time}`;
-  if (date.toDateString() === yesterday.toDateString()) return `${t('어제', 'Yesterday')} ${time}`;
-  return `${date.toLocaleDateString(locale, { month: 'short', day: 'numeric', ...(date.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })} ${time}`;
-}
-
-/** Who started a turn the user didn't type (external deliveries arrive with source 'mail', incl. Dooray). */
-function sourceLabel(source: string, t: Translate): string {
-  const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], routine: ['루틴 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
-  const label = labels[source];
-  return label ? t(...label) : t('자동 실행', 'Automatic');
-}
-
 export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const requested = new URLSearchParams(window.location.search).get('session');
@@ -200,7 +185,8 @@ export default function App() {
   const [threadTarget, setThreadTarget] = useState<ThreadTarget | null>(null);
   const [issueTarget, setIssueTarget] = useState<{ sessionId: string; eventId: number } | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [featureRevision, setFeatureRevision] = useState(0);
+  const [issueRevision, setIssueRevision] = useState(0);
+  const [skillRevision, setSkillRevision] = useState(0);
   const [dragging, setDragging] = useState(false);
   const pendingFiles = useRef(new Map<string, { sessionId: string; file: File; name: string }>());
   const uploadQueue = useRef<string[]>([]);
@@ -270,8 +256,10 @@ export default function App() {
     refreshTimer.current = window.setTimeout(() => { void refreshSessions(); }, 300);
   }, [refreshSessions]);
   const { state, loading, error: sessionError, connection, acceptTurn, reload } = useSession(selectedId, onSessionActivity);
-  const conversationFeatures = useConversationFeatures(selectedId, state.messages.length);
-  const issueReports = useIssueReports(selectedId, featureRevision);
+  const pendingKey = state.pendingApprovals.join(',');
+  const userCount = useMemo(() => state.messages.reduce((total, message) => message.role === 'user' ? total + 1 : total, 0), [state.messages]);
+  const conversationFeatures = useConversationFeatures(selectedId, pendingKey, userCount);
+  const issueReports = useIssueReports(selectedId, issueRevision);
   useEffect(() => { try { localStorage.setItem('my-bot:drafts', JSON.stringify(drafts)); } catch { /* Keep in-memory drafts if storage is unavailable. */ } }, [drafts]);
   useEffect(() => { try { localStorage.setItem(failedSendsKey, JSON.stringify(failedSends)); } catch { /* Keep in-memory failed sends if storage is unavailable. */ } }, [failedSends]);
   useEffect(() => {
@@ -295,28 +283,26 @@ export default function App() {
   }, []);
   useEffect(() => {
     const stream = openActivity();
-    stream.onopen = onSessionActivity;
+    stream.onopen = () => { onSessionActivity(); setIssueRevision(value => value + 1); setSkillRevision(value => value + 1); };
     stream.onmessage = message => {
       try {
         const data: unknown = JSON.parse(message.data);
         if (data && typeof data === 'object' && 'event' in data && data.event && typeof data.event === 'object' && 'type' in data.event && ['user', 'status', 'done', 'error', 'queue', 'approval'].includes(String(data.event.type))) onSessionActivity();
       } catch (cause) { setOperationError(errorMessage(cause)); }
     };
-    stream.addEventListener('feature', () => { onSessionActivity(); setFeatureRevision(value => value + 1); });
+    // Only what a topic changes is reloaded: the roster for bots, products and threads; this conversation's issue links; skills.
+    stream.addEventListener('feature', event => {
+      try {
+        const data: unknown = JSON.parse(event.data);
+        if (!data || typeof data !== 'object' || !('topic' in data)) return;
+        const id = 'sessionId' in data && typeof data.sessionId === 'string' ? data.sessionId : undefined;
+        if (data.topic === 'bots' || data.topic === 'product' || data.topic === 'threads') onSessionActivity();
+        else if (data.topic === 'issues' && (id === undefined || id === selectedRef.current)) setIssueRevision(value => value + 1);
+        else if (data.topic === 'skills') setSkillRevision(value => value + 1);
+      } catch { /* Ignore malformed frames. */ }
+    });
     return () => stream.close();
   }, [onSessionActivity]);
-  useEffect(() => {
-    if (!selectedId || !state.cursor) return;
-    const controller = new AbortController();
-    const markRead = () => {
-      if (document.visibilityState !== 'visible') return;
-      void api(`/api/product/bots/${encodeURIComponent(selectedId)}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventId: state.cursor }), signal: controller.signal }).catch(cause => { if (!controller.signal.aborted) setOperationError(errorMessage(cause)); });
-      void desktopBridge?.markRead(selectedId).catch(cause => setOperationError(errorMessage(cause)));
-    };
-    const timer = window.setTimeout(markRead, 500);
-    document.addEventListener('visibilitychange', markRead);
-    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', markRead); };
-  }, [selectedId, state.cursor]);
   useEffect(() => {
     const command = (value: string) => {
       if (value === 'new-session') setNewTaskOpen(true);
@@ -350,6 +336,22 @@ export default function App() {
   const summary = sessions.find(item => item.id === selectedId);
   const running = session?.status === 'running';
   const readiness = health?.providers.find(item => item.id === session?.provider);
+  // Read state moves when the last visible message changes or the turn ends, not on every streamed event.
+  const cursorRef = useRef(0);
+  cursorRef.current = state.cursor;
+  const lastOrder = state.messages.at(-1)?.order ?? 0;
+  useEffect(() => {
+    if (!selectedId || loading) return;
+    const controller = new AbortController();
+    const markRead = () => {
+      if (document.visibilityState !== 'visible' || !cursorRef.current) return;
+      void api(`/api/product/bots/${encodeURIComponent(selectedId)}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventId: cursorRef.current }), signal: controller.signal }).catch(cause => { if (!controller.signal.aborted) setOperationError(errorMessage(cause)); });
+      void desktopBridge?.markRead(selectedId).catch(cause => setOperationError(errorMessage(cause)));
+    };
+    const timer = window.setTimeout(markRead, 500);
+    document.addEventListener('visibilitychange', markRead);
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', markRead); };
+  }, [selectedId, loading, lastOrder, running]);
   const setup = useSetupStatus(false);
   const environmentBlock = setup.status ? environmentBlocker(setup.status.items) : undefined;
   const environmentReady = Boolean(setup.status && !environmentBlock);
@@ -783,8 +785,7 @@ export default function App() {
     return steps;
   }, [state.messages, state.tools]);
   const displayTranscript = useMemo(() => {
-    type Entry = (typeof transcript)[number];
-    const out: (Exclude<Entry, { kind: 'tool' }> | { kind: 'tools'; value: { key: string; at: string; tools: (typeof state.tools)[number][] } })[] = [];
+    const out: TranscriptEntry[] = [];
     for (const entry of transcript) {
       if (entry.kind !== 'tool') { out.push(entry); continue; }
       if (hiddenTool(entry.value) || routineSteps.has(entry.value.turnId)) continue;
@@ -799,6 +800,8 @@ export default function App() {
     : session?.status === 'failed' ? 'failed' : session?.status === 'completed' ? 'done' : 'idle';
   const openArtifact = useCallback((path: string) => { if (selectedId) setArtifact({ sessionId: selectedId, path }); }, [selectedId, setArtifact]);
   const openArtifactIn = useCallback((sessionId: string, path: string) => setArtifact({ sessionId, path }), [setArtifact]);
+  const replyTo = useCallback((reference: { eventId: number; text: string }) => { setReply(reference); textArea.current?.focus(); }, []);
+  const reportError = useCallback((eventId: number) => { if (selectedId) setIssueTarget({ sessionId: selectedId, eventId }); }, [selectedId]);
   const branchIds = useMemo(() => new Set(threads.map(thread => thread.branchSessionId)), [threads]);
   const rosterBots = useMemo(() => sessions.filter(bot => !branchIds.has(bot.id)), [sessions, branchIds]);
   const selectedBranch = threads.find(thread => thread.branchSessionId === selectedId);
@@ -888,7 +891,6 @@ export default function App() {
       { id: 'interrupt', icon: 'zap' as const, label: t('추가 지시: 중단하고 새 지시', 'Additional instruction: interrupt'), pressed: sendMode === 'interrupt', run: () => setSendMode('interrupt') },
     ] : []),
   ];
-  let previousAt = 0;
 
   const accountMenuItems = <div className="account-menu" role="menu" aria-label={t('설정 및 계정', 'Settings and account')}>
     {settingsPages.map(page => <button key={page.id} role="menuitem" onClick={() => { setAccountMenu(false); setSettings({ page: page.id }); }}><Icon name={page.icon} size={16} /><span>{t(page.ko, page.en)}</span>{page.id === 'general' && <kbd>{shortcutKey},</kbd>}</button>)}
@@ -956,59 +958,7 @@ export default function App() {
           {transcript.length > 0 && currentBot && <BotPresence profile={summary?.profile} id={currentBot.id} title={currentBot.title} name={botName} mood={presenceMood}
             status={presenceMood === 'tool' ? activeTool && hiddenTool(activeTool) ? t('쓸 도구 찾는 중', 'Finding the right tool') : t(`${activeTool?.name ?? ''} 사용 중`, `Using ${activeTool?.name ?? ''}`) : presenceMood === 'writing' ? t('답변 쓰는 중', 'Writing') : presenceMood === 'thinking' ? t('생각하는 중', 'Thinking') : presenceMood === 'failed' ? t('실패', 'Failed') : t('대기 중', 'Idle')} />}
           <div className="message-list">
-            {displayTranscript.map(entry => {
-              if (entry.kind === 'reset') {
-                previousAt = Date.parse(entry.value.at);
-                const summarized = entry.value.summarized;
-                const size = (tokens: number) => `${Math.round(tokens / 1000).toLocaleString(locale)}k`;
-                return <p className="date-separator context-reset" role="note" key={entry.value.key}><time dateTime={entry.value.at}>{dayLabel(previousAt, locale, t)}</time>{summarized
-                  ? t(`맥락을 요약했습니다 (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} 토큰) — 이전 세부 내용은 요약으로만 기억합니다`, `Context summarized (${size(summarized.beforeTokens)}${summarized.afterTokens !== undefined ? ` → ${size(summarized.afterTokens)}` : ''} tokens) — earlier details are remembered only as a summary`)
-                  : t('새 맥락으로 시작 · 이전 대화는 화면에만 남고 AI는 기억하지 않음', 'Fresh context — earlier messages stay on screen, but the model no longer remembers them')}</p>;
-              }
-              const at = Date.parse(entry.value.at);
-              const separator = !previousAt || new Date(previousAt).toDateString() !== new Date(at).toDateString() || at - previousAt > 3_600_000 ? dayLabel(at, locale, t) : '';
-              previousAt = at;
-              // A routine run shows as its name; the instructions it sent the bot stay folded.
-              if (entry.kind === 'message' && entry.value.role === 'user' && entry.value.source === 'routine') {
-                const routineItem = <details id={`message-${entry.value.order}`} key={`message:${entry.value.key}`} className="routine-run">
-                  <summary><Icon name={running && session?.activeTurnId === entry.value.turnId ? 'loading' : 'clock'} size={12} /><span>{entry.value.label ? `${t('루틴', 'Routine')} · ${entry.value.label}` : t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
-                  <div className="message-text">{entry.value.text}</div>
-                  {(() => {
-                    const steps = routineSteps.get(entry.value.turnId);
-                    if (!steps) return null;
-                    return steps.length === 1
-                      ? <InlineTool tool={steps[0]!} turnStatus={state.turnStatuses[entry.value.turnId]} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />
-                      : <ToolGroup tools={steps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />;
-                  })()}
-                </details>;
-                return separator ? [<p className="date-separator" key={`date:${entry.kind}:${entry.value.key}`}><time dateTime={entry.value.at}>{separator}</time></p>, routineItem] : routineItem;
-              }
-              const item = entry.kind === 'tools'
-                ? entry.value.tools.length === 1
-                  ? <InlineTool key={`tool:${entry.value.key}`} tool={entry.value.tools[0]!} turnStatus={state.turnStatuses[entry.value.tools[0]!.turnId]} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />
-                  : <ToolGroup key={`tools:${entry.value.key}`} tools={entry.value.tools} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} t={t} locale={locale} sessionId={selectedId ?? undefined} onArtifact={openArtifact} />
-                : <article id={`message-${entry.value.order}`} tabIndex={-1} key={`message:${entry.value.key}`} className={`message ${entry.value.role}${entry.value.role === 'user' && entry.value.source ? ' incoming' : ''}`}>
-                  {entry.value.role === 'error' && <Icon name="error" className="message-error-icon" size={16} />}
-                  <div className="message-body">
-                    {entry.value.role === 'user' && entry.value.source && <span className="message-source">{sourceLabel(entry.value.source, t)}</span>}
-                    <div className="message-meta sr-only"><span>{entry.value.role === 'user' ? entry.value.source ? sourceLabel(entry.value.source, t) : t('나', 'You') : entry.value.role === 'error' ? t('실행 오류', 'Execution error') : botName || providerName}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></div>
-                    {(() => {
-                      const sent = entry.value.role === 'user' ? splitAttachments(entry.value.text) : undefined;
-                      const content = entry.value.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={entry.value.text} sessionId={selectedId} onArtifact={openArtifact} streaming={entry.value.key === streamingKey} t={t} />
-                        : sent?.names.length && selectedId ? <>
-                          <MessageAttachments sessionId={selectedId} names={sent.names} onOpen={openArtifact} />
-                          {sent.text.trim() && <div className="message-content message-text">{sent.text}</div>}
-                        </>
-                        : <div className="message-content message-text">{entry.value.text}</div>;
-                      if (!selectedId) return content;
-                      if (entry.value.role === 'error') return <ErrorActions text={entry.value.text} at={entry.value.at} bubble={content} issue={issueReports.reports.find(item => item.eventId === entry.value.order)} locale={locale} onReport={() => setIssueTarget({ sessionId: selectedId, eventId: entry.value.order })} t={t} />;
-                      const shown = entry.value.role === 'user' ? messagePreviewText(entry.value.text) : entry.value.text;
-                      return <MessageActions text={shown} at={entry.value.at} side={entry.value.role === 'user' ? 'start' : 'end'} bubble={content} annotation={conversationFeatures.annotations.find(item => item.eventId === entry.value.order)} threads={threads.filter(thread => thread.parentSessionId === selectedId && thread.rootEventId === entry.value.order)} threadable={Boolean(session)} locale={locale} onReply={() => { setReply({ eventId: entry.value.order, text: shown }); textArea.current?.focus(); }} onThread={() => setThreadTarget({ kind: 'new', rootEventId: entry.value.order, rootText: shown, rootRole: entry.value.role === 'user' ? 'user' : 'assistant' })} onOpenThread={thread => setThreadTarget({ kind: 'open', thread })} t={t} />;
-                    })()}
-                  </div>
-                </article>;
-              return separator ? [<p className="date-separator" key={`date:${entry.kind}:${entry.value.key}`}><time dateTime={entry.value.at}>{separator}</time></p>, item] : item;
-            })}
+            <Transcript entries={displayTranscript} routineSteps={routineSteps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} streamingKey={streamingKey} sessionId={selectedId} threadable={Boolean(session)} botName={botName} providerName={providerName} annotations={conversationFeatures.annotations} threads={threads} issueReports={issueReports.reports} locale={locale} t={t} onArtifact={openArtifact} onReply={replyTo} onThread={setThreadTarget} onReport={reportError} />
             {selectedId && <InlineApprovals key={selectedId} sessionId={selectedId} requests={conversationFeatures.approvals} botName={conversationFeatures.approvalContext.botName} autoReview={conversationFeatures.approvalContext.autoReview} onChange={conversationFeatures.refresh} t={t} />}
             {selectedId && <ConnectorChatCards key={`connectors:${selectedId}`} sessionId={selectedId} />}
             <FailedSendCards items={sessionFailures} busy={resending} recipientLabel={id => sessions.find(item => item.id === id)?.profile.label || sessions.find(item => item.id === id)?.title || id} onResend={item => void resendFailed(item)} onEdit={editFailed} onDelete={id => setFailedSends(current => current.filter(item => item.id !== id))} t={t} locale={locale} />
@@ -1030,7 +980,7 @@ export default function App() {
           {selectedId && sendBlocker && health && <button className="composer-blocker" onClick={() => botLogin ? openAccounts(botLogin) : setSetupSignal(signal => signal + 1)}><Icon name={botLogin ? 'key' : 'warning'} size={14} />{botLogin ? t(`${botLogin === 'claude' ? 'Claude' : 'Codex'} 로그인 필요`, `Sign in to ${botLogin === 'claude' ? 'Claude' : 'Codex'}`) : healthError ? t('서버 상태 확인 필요', 'Server check needed') : t('실행 환경 준비 필요', 'Environment setup needed')}</button>}
           <form className={`composer${running ? ' is-running' : ''}${formatBar ? ' has-format' : ''}`} onSubmit={event => void sendMessage(event)}>
             <label className="sr-only" htmlFor="composer">{t('에이전트에게 보낼 메시지', 'Message to agent')}</label>
-            {selectedId && <ComposerPickers sessionId={selectedId} bots={rosterBots} draft={draft} revision={featureRevision} open={picker} onOpenChange={setPicker} onDraft={setDraft} onRecipient={setRecipient} onSkills={setSkills} t={t} />}
+            {selectedId && <ComposerPickers sessionId={selectedId} bots={rosterBots} draft={draft} revision={skillRevision} open={picker} onOpenChange={setPicker} onDraft={setDraft} onRecipient={setRecipient} onSkills={setSkills} t={t} />}
             {formatBar && <FormatToolbar disabled={composerDisabled} onFormat={format} t={t} />}
             <div className="composer-row">
               <div className="composer-plus-anchor">
@@ -1056,13 +1006,15 @@ export default function App() {
 
     {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 정보', 'Bot details')} style={{ width: detailWidth }}>
       {!detailOverlay && <div className="detail-resize" role="separator" aria-orientation="vertical" aria-label={t('정보 패널 너비 조절', 'Resize details')} onPointerDown={resizeDetail} onDoubleClick={() => setDetailWidth(detail.default)} />}
-      <BotDetailPane sessionId={selectedId} tab={detailTab} onTab={setDetailTab} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} />
+      <Suspense fallback={null}><BotDetailPane sessionId={selectedId} tab={detailTab} onTab={setDetailTab} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} /></Suspense>
     </aside>}
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
-    <PluginsDialog open={Boolean(plugins)} initialPage={plugins?.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />
-    <SettingsDialog open={Boolean(settings)} initialPage={settings?.page} sessionId={selectedId} health={health} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />
+    {(plugins || settings) && <Suspense fallback={null}>
+      {plugins && <PluginsDialog initialPage={plugins.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />}
+      {settings && <SettingsDialog initialPage={settings.page} sessionId={selectedId} bots={sessions} health={health} setup={setup} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />}
+    </Suspense>}
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
-    {artifact && <div className="artifact-drawer"><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></div>}
+    {artifact && <div className="artifact-drawer"><Suspense fallback={null}><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></Suspense></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
     {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} setup={setup.status} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}

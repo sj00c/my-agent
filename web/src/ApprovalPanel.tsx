@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { watchFeatures } from './activity';
 import { Icon } from './Icon';
 import { THIS_COMPUTER } from './platform';
 import type { Translate } from './shell-locale';
@@ -173,8 +174,9 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
     setSnapshot(null); setError(''); setBusy(''); setInstructionDraft(null);
     const controller = new AbortController();
     void refresh(controller.signal);
-    const timer = window.setInterval(() => void refresh(controller.signal), 2000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    // Requests, decisions, rules and the independent review all announce themselves as 'approvals' changes.
+    const stop = watchFeatures((topic, id) => { if (topic === 'approvals' && (id === undefined || id === sessionId)) void refresh(controller.signal); }, () => void refresh(controller.signal));
+    return () => { controller.abort(); stop(); };
   }, [refresh]);
   const mutate = async (key: string, url: string, method: string, body?: unknown) => {
     setBusy(key); setError('');

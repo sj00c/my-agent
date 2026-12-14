@@ -53,13 +53,10 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
       } catch { /* Ignore unrelated event data. */ }
     };
     stream.addEventListener('feature', feature);
+    // The build's end and a changed upstream arrive as 'local-update'; a reconnect may have missed one.
+    stream.onopen = () => { void loadUsage().catch(() => undefined); void api<LocalUpdateStatus>('/api/preferences/update/status').then(value => { if (live) setUpdate(value); }).catch(() => undefined); };
     return () => { live = false; stream.close(); };
   }, [loadUsage]);
-  useEffect(() => {
-    if (update?.state !== 'building') return;
-    const timer = window.setInterval(() => { void api<LocalUpdateStatus>('/api/preferences/update/status').then(setUpdate).catch(cause => setError(errorMessage(cause))); }, 2000);
-    return () => clearInterval(timer);
-  }, [update?.state]);
   const change = (next: Preferences) => { setPreferences(next); setSaved(false); };
   const save = async () => {
     setBusy(true); setError('');

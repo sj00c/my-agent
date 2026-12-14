@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, CircleAlert, Layers, LoaderCircle, Square, Terminal } from 'lucide-react';
 import type { SessionStatus } from '../../shared/types';
 import { artifactContentUrl } from '../../shared/artifacts';
@@ -26,7 +26,8 @@ export const hiddenTool = (tool: ToolActivity) => tool.name === 'ToolSearch';
 
 /** Workspace paths the tool bridge saved from image results (marker written by server/tool-bridge.ts saveImages). */
 function savedImages(tool: ToolActivity): string[] {
-  return [...(tool.output ?? '').matchAll(/\[mybot-image: (screenshots\/[\w.-]+\.(?:png|jpg|webp|gif))\]/g)].map(match => match[1]!);
+  if (!tool.output?.includes('[mybot-image: ')) return [];
+  return [...tool.output.matchAll(/\[mybot-image: (screenshots\/[\w.-]+\.(?:png|jpg|webp|gif))\]/g)].map(match => match[1]!);
 }
 
 function state(tool: ToolActivity, turnStatus: SessionStatus | undefined, activeTurnId: string | undefined) {
@@ -98,9 +99,11 @@ function DeliverableCard({ fileId, name: given, folder: givenFolder, t }: Delive
   </div>;
 }
 
-export default function InlineTool({ tool, turnStatus, activeTurnId, t, locale, sessionId, onArtifact, showImages = true }: Props) {
+/** Results can be megabytes: what is extracted from one is computed once per result, not per render. */
+const InlineTool = memo(function InlineTool({ tool, turnStatus, activeTurnId, t, locale, sessionId, onArtifact, showImages = true }: Props) {
   const { running, interrupted, failed } = state(tool, turnStatus, activeTurnId);
-  const filed = deliverables(tool);
+  const filed = useMemo(() => deliverables(tool), [tool.status, tool.output]);
+  const images = useMemo(() => [...new Set(savedImages(tool))], [tool.output]);
   const label = running ? t('실행 중', 'Running') : interrupted ? t('중단됨', 'Stopped') : failed ? t('안 됨', 'Did not work') : tool.status === 'completed' ? t('완료', 'Completed') : t('완료 보고 없음', 'No completion report');
   return <>
   <details className={`inline-tool ${running ? 'running' : interrupted ? 'cancelled' : failed ? 'failed' : tool.status === 'completed' ? 'completed' : 'idle'}`}>
@@ -118,25 +121,30 @@ export default function InlineTool({ tool, turnStatus, activeTurnId, t, locale, 
     </div>
   </details>
   {filed.map(item => <DeliverableCard key={item.fileId} {...item} t={t} />)}
-  {showImages && sessionId && <Thumbnails paths={[...new Set(savedImages(tool))]} sessionId={sessionId} onArtifact={onArtifact} t={t} />}
+  {showImages && sessionId && <Thumbnails paths={images} sessionId={sessionId} onArtifact={onArtifact} t={t} />}
   </>;
-}
+});
+export default InlineTool;
 
 /**
  * Consecutive tool calls between two messages collapse into one row (Grok Bot / Claude "steps" style): while running it
  * names the current step, afterwards it reads "n단계 진행". Opening it lists every call. A step that did not work is
  * shown only inside, without alarm colours, because the bot usually recovers on its own.
  */
-export function ToolGroup({ tools, turnStatuses, activeTurnId, t, locale, sessionId, onArtifact }: {
+interface GroupProps {
   tools: ToolActivity[]; turnStatuses: Record<string, SessionStatus>; activeTurnId?: string;
   t: Translate; locale: string; sessionId?: string; onArtifact?: (path: string) => void;
-}) {
+}
+/** The transcript rebuilds its groups' arrays on each event; a group only re-renders when its own tools or their turns' statuses change. */
+const sameGroup = (a: GroupProps, b: GroupProps) => a.activeTurnId === b.activeTurnId && a.t === b.t && a.locale === b.locale && a.sessionId === b.sessionId && a.onArtifact === b.onArtifact
+  && a.tools.length === b.tools.length && a.tools.every((tool, index) => tool === b.tools[index] && a.turnStatuses[tool.turnId] === b.turnStatuses[tool.turnId]);
+export const ToolGroup = memo(function ToolGroup({ tools, turnStatuses, activeTurnId, t, locale, sessionId, onArtifact }: GroupProps) {
   const states = tools.map(tool => state(tool, turnStatuses[tool.turnId], activeTurnId));
   const current = tools.findLast((_, index) => states[index]!.running);
   const unfinished = states.filter(item => item.failed || item.interrupted).length;
   const names = [...new Set(tools.map(tool => tool.name))];
   const trail = names.length > 3 ? t(`${names.slice(0, 3).join(', ')} 외 ${names.length - 3}개`, `${names.slice(0, 3).join(', ')} +${names.length - 3}`) : names.join(', ');
-  const images = sessionId ? [...new Set(tools.flatMap(savedImages))] : [];
+  const images = useMemo(() => sessionId ? [...new Set(tools.flatMap(savedImages))] : [], [tools, sessionId]);
   return <>
     <details className={`inline-tool tool-group ${current ? 'running' : 'completed'}`}>
       <summary>
@@ -151,4 +159,4 @@ export function ToolGroup({ tools, turnStatuses, activeTurnId, t, locale, sessio
     </details>
     {sessionId && <Thumbnails paths={images} sessionId={sessionId} onArtifact={onArtifact} t={t} />}
   </>;
-}
+}, sameGroup);
