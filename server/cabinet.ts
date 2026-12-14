@@ -208,11 +208,12 @@ export async function isDataless(file: string, platform: NodeJS.Platform = runti
   return false;
 }
 
-const placeholderKey = (file: string) => path.win32.normalize(file).toLowerCase();
+/** Windows compares paths case-insensitively; elsewhere the path is the key. */
+const placeholderKey = (file: string) => runtime.platform === 'win32' ? path.win32.normalize(file).toLowerCase() : file;
 /**
  * Windows only: every OneDrive placeholder under `root`, found by ONE PowerShell walk of the folder's metadata (a process
- * per file would make startup scale with the cabinet). Other platforms return undefined and probe per file, which is a
- * cheap `stat` there. Throws when the walk fails.
+ * per file would make startup scale with the cabinet). Other platforms return undefined (macOS: see `datalessFiles`,
+ * elsewhere nothing is ever evicted). Throws when the walk fails.
  */
 export async function windowsPlaceholders(root: string): Promise<Set<string> | undefined> {
   if (runtime.platform !== 'win32') return undefined;
@@ -221,6 +222,40 @@ export async function windowsPlaceholders(root: string): Promise<Set<string> | u
     `Get-ChildItem -LiteralPath ${psLiteral(root)} -Recurse -File -Force -ErrorAction Stop | Where-Object { ([int]$_.Attributes -band ${WINDOWS_PLACEHOLDER}) -ne 0 } | ForEach-Object { $_.FullName }`,
   ].join('; '), 120_000);
   return new Set(stdout.split(/\r?\n/).filter(line => line.trim()).map(placeholderKey));
+}
+
+/** Bytes of file names handed to one `stat` process; far below ARG_MAX (1 MiB on macOS, shared with the environment). */
+const STAT_ARGUMENT_BYTES = 128 * 1024;
+/**
+ * macOS only: which of `files` iCloud has evicted, from one `stat` process per chunk of names instead of one per file (a
+ * process per file made startup scale with the cabinet). Files that do not exist are simply absent from the answer.
+ * Other platforms return undefined. Throws when `stat` fails for any other reason.
+ */
+export async function datalessFiles(files: string[]): Promise<Set<string> | undefined> {
+  if (runtime.platform !== 'darwin') return undefined;
+  const dataless = new Set<string>();
+  for (let start = 0; start < files.length;) {
+    let end = start, bytes = 0;
+    do bytes += Buffer.byteLength(files[end++]) + 1; while (end < files.length && bytes + Buffer.byteLength(files[end]) + 1 <= STAT_ARGUMENT_BYTES);
+    const chunk = files.slice(start, end);
+    start = end;
+    let stdout: string;
+    try { ({ stdout } = await exec('/usr/bin/stat', ['-f', '%Xf %N', '--', ...chunk])); }
+    catch (error) {
+      // stat exits 1 when some names are gone and still prints the others.
+      const failure = error as { stdout?: unknown; stderr?: unknown };
+      const other = String(failure.stderr ?? '').split('\n').filter(line => line.trim() && !/No such file or directory/.test(line));
+      if (typeof failure.stdout !== 'string' || other.length) throw error;
+      stdout = failure.stdout;
+    }
+    const asked = new Set(chunk);
+    for (const line of stdout.split('\n')) {
+      const space = line.indexOf(' ');
+      const file = line.slice(space + 1);
+      if (space > 0 && asked.has(file) && (Number.parseInt(line.slice(0, space), 16) & SF_DATALESS) !== 0) dataless.add(file);
+    }
+  }
+  return dataless;
 }
 
 /** Starts the platform download of an evicted file; on Windows the read itself recalls it, bounded by `timeoutMs`. */
@@ -240,9 +275,9 @@ async function recall(file: string, timeoutMs: number): Promise<void> {
 
 /**
  * Reads a cabinet file, downloading it first when iCloud or OneDrive has evicted it. Throws with a clear message when
- * the download does not finish within `timeoutMs`.
+ * the download does not finish within `timeoutMs`. With `limit`, only the first `limit` bytes are read.
  */
-export async function readVerified(file: string, timeoutMs = 120_000): Promise<Buffer> {
+export async function readVerified(file: string, timeoutMs = 120_000, limit?: number): Promise<Buffer> {
   const info = await lstat(file);
   if (info.isSymbolicLink() || !info.isFile()) throw new FeatureError(409, `서류함 파일이 일반 파일이 아닙니다: ${file}`);
   if (await isDataless(file)) {
@@ -253,13 +288,20 @@ export async function readVerified(file: string, timeoutMs = 120_000): Promise<B
       await runtime.sleep(500);
     }
   }
-  return readFile(file);
+  if (limit === undefined) return readFile(file);
+  const handle = await open(file, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(limit, info.size));
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    return head.subarray(0, bytesRead);
+  } finally { await handle.close(); }
 }
 
 export type DiskState = 'ok' | 'evicted' | 'missing';
 /**
  * Presence and iCloud/OneDrive state of a file from its metadata only (never reads content). Only ENOENT means `missing`;
- * other errors propagate. `placeholders` (from `windowsPlaceholders`) answers the evicted question without a probe.
+ * other errors propagate. `placeholders` (from `windowsPlaceholders` or `datalessFiles`) answers the evicted question without
+ * a probe per file; a single read passes none and probes that file.
  */
 export async function diskState(file: string, placeholders?: Set<string>): Promise<{ state: DiskState; size: number; mtimeMs: number }> {
   const info = await stat(file).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; });
