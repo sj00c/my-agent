@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { EventPayload, Provider, Session, SessionDetail, SessionEvent } from '../shared/types.js';
 
 interface SessionRow {
@@ -59,6 +59,9 @@ export class Store {
   readonly instanceKey: string;
   readonly instanceOrigin: InstanceOrigin;
   readonly cabinetRoot: string;
+  /** Hot statements, prepared once: node:sqlite has no statement cache. */
+  private readonly eventRows: StatementSync;
+  private readonly sql: Record<'insertEvent' | 'setStatus' | 'setSdkSession' | 'setResolvedModel' | 'setModel' | 'resetContext' | 'touchUser' | 'turnRows' | 'updatePayload' | 'deleteEvent', StatementSync>;
   constructor(readonly root: string, options: StoreOptions = {}) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
     this.cabinetRoot = path.resolve(options.cabinetRoot ?? path.join(root, 'cabinet'));
@@ -72,7 +75,7 @@ export class Store {
       writeInstanceFile(root, { instanceKey: this.instanceKey, createdAt: new Date().toISOString() });
     }
     this.db = new DatabaseSync(path.join(root, 'sessions.sqlite'));
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
@@ -88,6 +91,19 @@ export class Store {
     if (!columns.some(column => column.name === 'resolved_model')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN resolved_model TEXT');
     }
+    this.eventRows = this.db.prepare('SELECT id, turn_id, at, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id');
+    this.sql = {
+      insertEvent: this.db.prepare('INSERT INTO events(session_id, turn_id, at, payload) VALUES (?, ?, ?, ?)'),
+      setStatus: this.db.prepare('UPDATE sessions SET status = ?, updated_at = ?, active_turn_id = ? WHERE id = ?'),
+      setSdkSession: this.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?'),
+      setResolvedModel: this.db.prepare('UPDATE sessions SET resolved_model = ? WHERE id = ?'),
+      setModel: this.db.prepare('UPDATE sessions SET model = ?, resolved_model = NULL, updated_at = ? WHERE id = ?'),
+      resetContext: this.db.prepare('UPDATE sessions SET sdk_session_id = NULL WHERE id = ?'),
+      touchUser: this.db.prepare("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '새 작업' THEN ? ELSE title END WHERE id = ?"),
+      turnRows: this.db.prepare("SELECT id, payload FROM events WHERE session_id = ? AND turn_id = ? AND json_extract(payload,'$.type') IN ('text','tool') ORDER BY id"),
+      updatePayload: this.db.prepare('UPDATE events SET payload = ? WHERE id = ?'),
+      deleteEvent: this.db.prepare('DELETE FROM events WHERE id = ?'),
+    };
     // One-time: compact streamed deltas of turns finished before compaction existed (user_version 1).
     const version = this.db.prepare('PRAGMA user_version').get();
     if (!version || Number(version.user_version) < 1) {
@@ -120,28 +136,31 @@ export class Store {
     const event = this.append(id, randomUUID(), { type: 'model-selection', model: model ?? null });
     return { session: this.get(id)!, event };
   }
-  events(id: string, after = 0): SessionEvent[] {
-    const rows = this.db.prepare('SELECT id, turn_id, at, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id').all(id, after) as unknown as { id: number; turn_id: string; at: string; payload: string }[];
-    return rows.map(row => ({ ...JSON.parse(row.payload), id: row.id, turnId: row.turn_id, at: row.at }));
+  events(id: string, after = 0): SessionEvent[] { return [...this.iterateEvents(id, after)]; }
+  /** Rows are parsed one at a time, so a caller that stops early (a slow SSE client) does not pay for the rest. */
+  *iterateEvents(id: string, after = 0): Generator<SessionEvent> {
+    for (const row of this.eventRows.iterate(id, after) as unknown as Iterable<{ id: number; turn_id: string; at: string; payload: string }>) {
+      yield { ...JSON.parse(row.payload), id: row.id, turnId: row.turn_id, at: row.at };
+    }
   }
   append(id: string, turnId: string, payload: EventPayload): SessionEvent {
     const at = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const result = this.db.prepare('INSERT INTO events(session_id, turn_id, at, payload) VALUES (?, ?, ?, ?)').run(id, turnId, at, JSON.stringify(payload));
+      const result = this.sql.insertEvent.run(id, turnId, at, JSON.stringify(payload));
       if (payload.type === 'status') {
-        this.db.prepare('UPDATE sessions SET status = ?, updated_at = ?, active_turn_id = ? WHERE id = ?').run(payload.status, at, payload.status === 'running' ? turnId : null, id);
+        this.sql.setStatus.run(payload.status, at, payload.status === 'running' ? turnId : null, id);
         if (payload.status !== 'running') this.compactTurn(id, turnId);
       } else if (payload.type === 'session') {
-        this.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(payload.sdkSessionId, id);
+        this.sql.setSdkSession.run(payload.sdkSessionId, id);
       } else if (payload.type === 'model') {
-        this.db.prepare('UPDATE sessions SET resolved_model = ? WHERE id = ?').run(payload.model, id);
+        this.sql.setResolvedModel.run(payload.model, id);
       } else if (payload.type === 'model-selection') {
-        this.db.prepare('UPDATE sessions SET model = ?, resolved_model = NULL, updated_at = ? WHERE id = ?').run(payload.model, at, id);
+        this.sql.setModel.run(payload.model, at, id);
       } else if (payload.type === 'context-reset') {
-        this.db.prepare('UPDATE sessions SET sdk_session_id = NULL WHERE id = ?').run(id);
+        this.sql.resetContext.run(id);
       } else if (payload.type === 'user') {
-        this.db.prepare("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '새 작업' THEN ? ELSE title END WHERE id = ?").run(at, payload.text.replace(/\s+/g, ' ').slice(0, 48), id);
+        this.sql.touchUser.run(at, payload.text.replace(/\s+/g, ' ').slice(0, 48), id);
       }
       this.db.exec('COMMIT');
       return { ...payload, id: Number(result.lastInsertRowid), turnId, at };
@@ -156,7 +175,7 @@ export class Store {
    * load and replay in a fraction of the rows.
    */
   compactTurn(sessionId: string, turnId: string): void {
-    const rows = this.db.prepare("SELECT id, payload FROM events WHERE session_id = ? AND turn_id = ? AND json_extract(payload,'$.type') IN ('text','tool') ORDER BY id").all(sessionId, turnId) as unknown as { id: number; payload: string }[];
+    const rows = this.sql.turnRows.all(sessionId, turnId) as unknown as { id: number; payload: string }[];
     const groups = new Map<string, { first: number; rest: number[]; payload: Record<string, unknown> }>();
     for (const row of rows) {
       const event = JSON.parse(row.payload) as Record<string, unknown>;
@@ -167,8 +186,7 @@ export class Store {
       if (event.type === 'text') group.payload = { ...group.payload, text: event.mode === 'replace' ? event.text : `${String(group.payload.text ?? '')}${String(event.text ?? '')}`, mode: 'replace' };
       else group.payload = { ...group.payload, ...Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined)) };
     }
-    const update = this.db.prepare('UPDATE events SET payload = ? WHERE id = ?');
-    const remove = this.db.prepare('DELETE FROM events WHERE id = ?');
+    const { updatePayload: update, deleteEvent: remove } = this.sql;
     for (const group of groups.values()) {
       if (!group.rest.length) continue;
       update.run(JSON.stringify(group.payload), group.first);

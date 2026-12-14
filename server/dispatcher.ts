@@ -29,6 +29,11 @@ interface DispatcherOptions {
   /** Display name for a provider-reported tool name (e.g. `mcp__mybot__mcp_…` → "GitHub · list_issues"). */
   toolTitle?(name: string): string | undefined;
 }
+/**
+ * Longest final prompt a runner accepts (runner/index.ts promptLimit): the user's 32,000 characters plus whatever
+ * the prompt transforms and the submitter's model instructions add (memories, skills, connectors, routine/mail rules).
+ */
+const MAX_PROMPT_CHARS = 128_000;
 const fromRow = (row: JobRow): QueuedJob => ({ turnId: row.turn_id, sessionId: row.session_id, text: row.prompt, options: JSON.parse(row.options), status: row.status, createdAt: row.created_at });
 
 /** Durable accepted work; never replay a turn that may already have made side effects. */
@@ -174,9 +179,10 @@ export class TurnDispatcher {
       for (const transform of this.options.transforms) prompt = await transform(job.sessionId, prompt);
       if (job.options.modelInstructions) prompt = `${job.options.modelInstructions}\n\n${prompt}`;
       if (active.cancelled || this.closed) { this.finish(job, 'cancelled'); return; }
+      if (prompt.length > MAX_PROMPT_CHARS) throw new FeatureError(413, `메시지에 기억·스킬·연결 안내가 더해진 전체 길이(${prompt.length.toLocaleString('ko-KR')}자)가 한도(${MAX_PROMPT_CHARS.toLocaleString('ko-KR')}자)를 넘었습니다. 메시지를 줄여 다시 보내세요.`);
       active.run = await this.options.execute(job, prompt, event => {
         if (event.type === 'error') reportedError = event.message;
-        if (event.type === 'text') replies.set(event.messageId, event.mode === 'replace' ? event.text : (replies.get(event.messageId) ?? '') + event.text);
+        if (job.options.quietable && event.type === 'text') replies.set(event.messageId, event.mode === 'replace' ? event.text : (replies.get(event.messageId) ?? '') + event.text);
         this.options.publish(job.sessionId, job.turnId, event.type === 'tool' ? { ...event, name: this.options.toolTitle?.(event.name) ?? event.name } : event.type === 'error' ? { ...event, message: offlineNotice(event.message) } : event);
       }, active.abort.signal);
       if (active.cancelled || this.closed) await active.run.stop();
