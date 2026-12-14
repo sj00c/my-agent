@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcRendererEvent } from 'electron';
-import type { CaptureOverlayBridge, DesktopBridge, DesktopCaptureResult, DesktopLayoutRequest, DesktopState, DesktopCommand } from '../shared/desktop.js';
+import type { CaptureOverlayBridge, ClaudeChatsStatus, DesktopBridge, DesktopCaptureResult, DesktopLayoutRequest, DesktopState, DesktopCommand } from '../shared/desktop.js';
 
 if (process.argv.includes('--my-bot-capture-overlay')) {
   // Capture overlays receive only the selection API; main also verifies the sender is a live overlay.
@@ -53,6 +53,12 @@ if (process.argv.includes('--my-bot-capture-overlay')) {
       const receive = (_event: IpcRendererEvent, result: DesktopCaptureResult) => listener(result);
       ipcRenderer.on('desktop:capture', receive);
       return () => { ipcRenderer.removeListener('desktop:capture', receive); };
+    },
+    claudeChats: action => ipcRenderer.invoke('desktop:claudeChats', action),
+    onClaudeChats: (listener: (status: ClaudeChatsStatus) => void) => {
+      const receive = (_event: IpcRendererEvent, status: ClaudeChatsStatus) => listener(status);
+      ipcRenderer.on('desktop:claudeChats', receive);
+      return () => { ipcRenderer.removeListener('desktop:claudeChats', receive); };
     },
   };
   contextBridge.exposeInMainWorld('agentDeskDesktop', bridge);

@@ -21,6 +21,7 @@ import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } fro
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
 import { stampBuild, updateNotInstalled } from './update-record.js';
+import { claudeChats } from './claude-chats.js';
 
 const root = path.resolve(__dirname, '../..');
 // A self-contained package (Windows) carries dist/, server assets and node_modules in resources/app. The macOS launcher
@@ -725,6 +726,23 @@ function serverFetch(url: string, init: RequestInit = {}): Promise<Response> {
   return fetch(url, { ...init, headers });
 }
 
+const claude = claudeChats({
+  stateFile: path.join(app.getPath('userData'), 'claude-chats.json'),
+  async enabled() {
+    const response = await serverFetch(`${origin}/api/history/sources`);
+    if (!response.ok) throw new Error(`지난 대화 기록 상태를 읽지 못했습니다 (${response.status}).`);
+    const { sources } = await response.json() as { sources: { id: string; enabled: boolean }[] };
+    return sources.some(source => source.id === 'claude-web' && source.enabled);
+  },
+  async importBatch(body) {
+    const response = await serverFetch(`${origin}/api/history/import/claude-web`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: origin }, body: new Uint8Array(body) });
+    const result = await response.json() as { imported?: number; error?: string };
+    if (!response.ok) throw new Error(result.error ?? `Claude 채팅을 가져오지 못했습니다 (${response.status}).`);
+    return result.imported ?? 0;
+  },
+  changed(status) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('desktop:claudeChats', status); },
+});
+
 /** `GET /api/storage/status` as a My-bot server answers it (it carries `dataRoot`); undefined for anything else. */
 async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) | undefined> {
   const response = await serverFetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' }).catch(() => undefined);
@@ -1329,6 +1347,14 @@ function authorize(event: IpcMainInvokeEvent | IpcMainEvent, capability: 'both' 
 
 function registerIPC(): void {
   ipcMain.handle('desktop:readState', event => { authorize(event, 'both'); return { ...state }; });
+  ipcMain.handle('desktop:claudeChats', (event, action: unknown) => {
+    authorize(event, 'main');
+    if (action === 'status') return claude.status();
+    if (action === 'login') return claude.login();
+    if (action === 'sync') return claude.sync(true);
+    if (action === 'logout') return claude.logout();
+    throw new Error('Unknown Claude chats action.');
+  });
   ipcMain.handle('desktop:nativeStatus', event => { authorize(event, 'both'); return nativeStatus(); });
   ipcMain.handle('desktop:refreshPreferences', async event => { authorize(event, 'both'); await refreshPreferences(); return nativeStatus(); });
   ipcMain.handle('desktop:restartForUpdate', async event => { authorize(event, 'main'); await restartForUpdate(); });
@@ -1559,6 +1585,7 @@ if (!app.requestSingleInstanceLock()) {
     await refreshPreferences();
     void consumeActivity();
     void drainDeepLinks();
+    void claude.start();
     const displayChanged = () => {
       layoutPanel();
       void persistState().catch(error => { dialog.showErrorBox('Desktop position could not be saved', String(error)); });
