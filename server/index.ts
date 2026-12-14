@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { Agent, setGlobalDispatcher } from 'undici';
 import { sseOpen, sseWrite } from './sse.js';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer } from 'node:http';
@@ -53,6 +54,10 @@ import { apiSessionRoutes, LOGIN_PATH, loadApiSecret, PROOF_PATH, requireApiSecr
 // The packaged desktop runs this server on Electron's Node; programs it launches (host commands, MCP servers, apps
 // built on Electron) must not inherit that switch.
 delete process.env.ELECTRON_RUN_AS_NODE;
+// Outgoing fetches use HTTP/1.1. Node 26's built-in fetch (undici 8) negotiates HTTP/2, and an HTTP/2 request aborted
+// before its response (closing a remote MCP connection, a request timeout) later emits an unhandled 'error' on its
+// stream at the session idle timeout, which ends the whole server process.
+setGlobalDispatcher(new Agent({ allowH2: false }));
 const port = Number(process.env.PORT || 4318);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORT must be an integer from 1024 to 65535.');
 const root = path.resolve(process.env.AGENT_DESK_DATA_DIR || defaultDataRoot());
