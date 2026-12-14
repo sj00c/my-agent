@@ -548,3 +548,59 @@ test('the request bot switches provider only when idle and the target is signed 
   assert.deepEqual([switched.provider, switched.model], ['codex', undefined]);
   assert.ok(store.events(id).some(event => event.type === 'context-reset'), 'a divider marks the switch');
 });
+
+test('reading the roster writes nothing; every bot has its profile from the moment it exists', async t => {
+  const { store, request } = await fixture(t);
+  const later = store.create('claude', undefined, 'Made after install').session;
+  const totalChanges = () => Number(store.db.prepare('SELECT total_changes() AS n').get()!.n);
+  assert.equal(Number(store.db.prepare('SELECT COUNT(*) AS n FROM product_profiles WHERE session_id = ?').get(later.id)!.n), 1);
+  const before = totalChanges();
+  const roster = await (await request('/api/product/bots')).json();
+  assert.equal(roster.bots.length, 3);
+  assert.equal(totalChanges(), before, 'a GET takes no write lock');
+});
+
+test('marking read updates only a changed mark and refreshes the roster only when the unread count moved', async t => {
+  const { store, a, context, request } = await fixture(t);
+  const refreshed: (string | undefined)[] = [];
+  context.changed = (_topic, id) => { refreshed.push(id); };
+  const read = async (body: Record<string, unknown> = {}) => (await (await request(`/api/product/bots/${a.id}/read`, 'POST', body)).json()).profile as { lastReadEvent: number; unreadCount: number };
+  store.append(a.id, 'report', { type: 'text', messageId: 'm', mode: 'delta', text: 'One reply arrived.' });
+  assert.deepEqual((await read()).unreadCount, 0);
+  assert.equal(refreshed.length, 1, 'the unread count fell');
+  await read();
+  assert.equal(refreshed.length, 1, 'the same mark again changes nothing');
+  const typed = store.append(a.id, 'typed', { type: 'user', text: 'Typed by me' });
+  const marked = await read();
+  assert.deepEqual([marked.lastReadEvent, marked.unreadCount], [typed.id, 0], 'the mark moved past a message that was never unread');
+  assert.equal(refreshed.length, 1, 'but nobody needs a refresh for it');
+  assert.equal((await read({ unread: true })).unreadCount, 1);
+  assert.equal(refreshed.length, 2);
+});
+
+test('a handoff reply the asking bot cannot take is reported in that chat instead of vanishing', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-handoff-'));
+  const store = new Store(root); const app = express(); app.use(express.json());
+  const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
+  let calls = 0;
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
+    async submit() { if (++calls > 1) throw new FeatureError(429, '대기열이 가득 찼습니다.'); return { turnId: 'turn-1', queued: false }; },
+    async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
+  };
+  const asker = store.create('claude', undefined, '두레이').session, helper = store.create('claude', undefined, '쇼핑').session;
+  const service = installProduct(context);
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { server.close(); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const sent = await fetch(`${base}/api/product/bots/${asker.id}/handoff`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipientId: helper.id, text: '노트북 최저가 찾아줘' }) });
+  assert.equal(sent.status, 202);
+  const finish = (payload: Parameters<Store['append']>[2]) => { const event = store.append(helper.id, 'turn-1', payload); for (const observer of observers) observer(helper.id, event); };
+  finish({ type: 'text', messageId: 'm', text: '최저가는 120만 원입니다.', mode: 'delta' });
+  finish({ type: 'status', status: 'completed' });
+  await new Promise(resolve => setImmediate(resolve));
+  const errors = store.events(asker.id).flatMap(event => event.type === 'error' ? [event.message] : []);
+  assert.deepEqual(errors, ['쇼핑의 답장을 이 대화로 전달하지 못했습니다: 대기열이 가득 찼습니다.']);
+});
