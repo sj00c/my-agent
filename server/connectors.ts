@@ -1340,7 +1340,11 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const item = row(String(req.params.id)), owner = account(item.id, req.body.accountId), connection = connections.get(owner.id);
     const sessionId = session(req.body.sessionId);
     if (!connection || connection.status !== 'connected') throw new FeatureError(409, 'Connect first.');
-    try { await refresh(owner.id, connection); } catch { throw new FeatureError(502, 'Could not refresh MCP tools.'); }
+    try { await refresh(owner.id, connection); } catch (error) {
+      // A remote server that forgot the session gets a new connection, which lists the tools again.
+      if (sessionLost(error)) await connect(item, owner, connection.callbackUrl);
+      else throw new FeatureError(502, `도구 목록을 새로 받지 못했습니다: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
+    }
     res.json(info(row(item.id), sessionId));
   }));
   app.post('/api/connectors/:id/disconnect', route(async (req, res) => {

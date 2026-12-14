@@ -224,13 +224,18 @@ test('a remote server that dropped the session gets the call once on a new conne
   assert.equal(sessions.ran, 2);
   assert.equal(tool().available?.(bot.id), true);
 
+  sessions.expire();
+  assert.equal((await request(`/api/connectors/${created.id}/refresh`, 'POST', {})).status, 200);
+  assert.equal(sessions.opened, 3);
+  assert.equal(tool().available?.(bot.id), true);
+
   sessions.fail = `upstream rejected the issue for ${token}`;
   await assert.rejects(tool().execute({}, { sessionId: bot.id, turnId: 't3', signal }), (error: Error) => {
     assert.match(error.message, /^연결 도구 호출 실패: .*upstream rejected the issue/);
     assert.equal(error.message.includes(token), false);
     return true;
   });
-  assert.equal(sessions.opened, 2);
+  assert.equal(sessions.opened, 3);
   assert.equal(sessions.ran, 2);
 });
 
