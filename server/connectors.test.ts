@@ -550,3 +550,13 @@ test('existing connectors keep their tool switches until the user applies a pres
   assert.equal(connected.tools.every(tool => tool.enabled), true);
   assert.deepEqual(Object.fromEntries(connected.tools.map(tool => [tool.name, tool.access])), { add_issue_comment: 'write', create_repository: 'full', delete_file: 'full', fork_repository: 'full', get_me: 'read', issue_write: 'write', list_issues: 'read', merge_pull_request: 'full', push_files: 'full' });
 });
+
+test('an OAuth server that lists tools without a login offers no tools until the account has signed in', async t => {
+  const { context, base, request, sessions } = await connectorFixture(t);
+  const created = JSON.parse((await request('/api/connectors', 'POST', { name: 'Synthetic anonymous list', transport: 'http', url: `${base}/synthetic-session`, auth: 'oauth', hostConsent: true })).text) as ConnectorInfo;
+  const connected = JSON.parse((await request(`/api/connectors/${created.id}/connect`, 'POST', {})).text) as ConnectorInfo;
+  assert.equal(connected.status, 'error');
+  assert.match(connected.accounts[0].message ?? '', /로그인되지 않았습니다/);
+  assert.equal([...context.tools.values()].some(entry => entry.name.startsWith('mcp_')), false);
+  assert.equal(sessions.ran, 0);
+});
