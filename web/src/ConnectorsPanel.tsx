@@ -5,6 +5,7 @@ import {
   type ConnectMethod, type ConnectorAccount, type ConnectorCatalogEntry, type ConnectorCatalogStatus, type ConnectorChatCard, type ConnectorConnectResult,
   type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo, type ConnectorRecipe, type DeviceLoginStart, type DeviceLoginStatus, type GitHubCliStatus, type SecretInfo, type ToolAccess, type ToolPreset,
 } from '../../shared/connectors';
+import { watchFeatures } from './activity';
 import { Icon } from './Icon';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import './connectors.css';
@@ -103,7 +104,7 @@ function useConnectFlow(connectors: ConnectorInfo[], onReload: () => Promise<voi
   const waiting = flow.phase === 'waiting';
   useEffect(() => {
     if (!waiting) return;
-    const tick = () => { void onReload().catch(() => undefined); };
+    const tick = () => { if (!document.hidden) void onReload().catch(() => undefined); };
     const timer = setInterval(tick, 1500);
     window.addEventListener('focus', tick);
     return () => { clearInterval(timer); window.removeEventListener('focus', tick); };
@@ -164,12 +165,12 @@ export function DeviceLogin({ name, target, disabled, onApproved }: { name: stri
   useEffect(() => {
     if (!flowId) return;
     let stopped = false;
-    const timer = setInterval(() => void request<DeviceLoginStatus>(`/api/connectors/device/${encodeURIComponent(flowId)}`).then(result => {
+    const timer = setInterval(() => { if (!document.hidden) void request<DeviceLoginStatus>(`/api/connectors/device/${encodeURIComponent(flowId)}`).then(result => {
       if (stopped || result.status === 'pending') return;
       stopped = true; clearInterval(timer);
       if (result.status === 'authorized') { setState({ phase: 'idle' }); onApproved(flowId); }
       else setState({ phase: 'failed', message: result.message ?? '로그인하지 못했습니다. 다시 시도하세요.' });
-    }).catch(() => undefined), 2000);
+    }).catch(() => undefined); }, 2000);
     return () => { stopped = true; clearInterval(timer); };
   }, [flowId, onApproved]);
   const begin = async () => {
@@ -761,7 +762,7 @@ function ImportExport({ busy, act, onImported }: { busy: boolean; act(action: ()
 }
 
 /** A connector a bot added from chat that still needs the user: a browser login, or a token typed here (never into the chat). */
-function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorChatCard; sessionId: string; onChange(): void }) {
+export function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorChatCard; sessionId: string; onChange(): void }) {
   const [token, setToken] = useState('');
   const [headerName, setHeaderName] = useState('Authorization');
   const [busy, setBusy] = useState(false);
@@ -811,20 +812,6 @@ function ConnectorChatCardView({ card, sessionId, onChange }: { card: ConnectorC
     {error && <p className="connector-error" role="alert">{error}</p>}
   </section>;
 }
-/** Connector cards for this conversation, polled like approvals. */
-export function ConnectorChatCards({ sessionId }: { sessionId: string }) {
-  const [cards, setCards] = useState<ConnectorChatCard[]>([]);
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    let disposed = false;
-    const reload = () => { void request<{ cards: ConnectorChatCard[] }>(`/api/connectors/chat?sessionId=${encodeURIComponent(sessionId)}`).then(data => { if (!disposed) setCards(data.cards); }).catch(() => undefined); };
-    reload();
-    const timer = setInterval(reload, 3000);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [sessionId, revision]);
-  return <>{cards.map(card => <ConnectorChatCardView key={card.connectorId} card={card} sessionId={sessionId} onChange={() => setRevision(value => value + 1)} />)}</>;
-}
-
 export type ConnectorView = 'catalog' | 'installed' | 'advanced';
 /** Connector surfaces hosted by the Plugins modal; the modal owns navigation between views. */
 export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: string; view: ConnectorView; onView(view: ConnectorView): void }) {
@@ -842,8 +829,9 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
     let disposed = false;
     const reload = () => { void request<{ connectors: ConnectorInfo[]; callbackUrl: string }>(`/api/connectors${query}`).then(data => { if (!disposed) { setConnectors(data.connectors); setCallbackUrl(data.callbackUrl); } }).catch(reason => { if (!disposed) setError(reason.message); }); };
     reload();
-    const timer = setInterval(reload, 4000);
-    return () => { disposed = true; clearInterval(timer); };
+    // Connection changes (login finished, token refused, install, removal) arrive as 'connectors' events.
+    const stop = watchFeatures(topic => { if (topic === 'connectors') reload(); }, reload);
+    return () => { disposed = true; stop(); };
   }, [query]);
   const act = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true); setError('');

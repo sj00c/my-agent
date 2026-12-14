@@ -24,16 +24,13 @@ export function UpdateIndicator() {
   useEffect(() => {
     void load().catch(() => undefined);
     const activity = openActivity();
+    // The build's end and a changed upstream arrive as 'local-update'; a reconnect may have missed one.
+    activity.onopen = () => { void load().catch(() => undefined); };
     activity.addEventListener('feature', event => {
       try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'local-update') void load().catch(() => undefined); } catch { /* ignore malformed events */ }
     });
     return () => activity.close();
   }, [load]);
-  useEffect(() => {
-    if (status?.state !== 'building') return;
-    const timer = window.setInterval(() => { void load().catch(() => undefined); }, 2000);
-    return () => clearInterval(timer);
-  }, [status?.state, load]);
 
   const started = useRef(false);
   const [attempt, setAttempt] = useState(0);

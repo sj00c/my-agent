@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessageAnnotation, ProductBot } from '../../shared/product';
 import type { Skill } from '../../shared/automation';
 import type { ThreadBranch } from '../../shared/threads';
@@ -9,43 +9,60 @@ import { artifactContentUrl } from '../../shared/artifacts';
 import { isImageName } from '../../shared/attachments';
 import type { Locale, Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
+import { openActivity, watchFeatures } from './activity';
 import { useEscapeLayer } from './escapeStack';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 
-export function useConversationFeatures(sessionId: string | null, cursor: number) {
+/**
+ * Pending approvals and message annotations of one conversation. Nothing polls: approvals reload when the session stream
+ * reports an approval event (`pendingKey` changes) or the server announces an 'approvals' change for this session,
+ * annotations when the user sends a message (`userCount`) or the server announces a 'product' change for it.
+ * State is cleared only when the conversation changes, so cards stay mounted (and keep unsaved edits) across reloads.
+ */
+export function useConversationFeatures(sessionId: string | null, pendingKey: string, userCount: number) {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalContext, setApprovalContext] = useState<{ botName?: string; autoReview?: boolean }>({});
   const [annotations, setAnnotations] = useState<MessageAnnotation[]>([]);
-  const [revision, setRevision] = useState(0);
+  const [approvalRevision, setApprovalRevision] = useState(0);
+  const [annotationRevision, setAnnotationRevision] = useState(0);
   const [error, setError] = useState('');
+  useEffect(() => { setApprovals([]); setApprovalContext({}); setAnnotations([]); setError(''); }, [sessionId]);
   useEffect(() => {
-    setApprovals([]); setApprovalContext({}); setAnnotations([]); setError('');
     if (!sessionId) return;
     const controller = new AbortController();
-    const refresh = async () => {
-      try {
-        const [approval, annotation] = await Promise.all([
-          api<{ requests: ApprovalRequest[]; botName?: string; policy?: { autoReview?: boolean } }>(`/api/approvals?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal }),
-          api<{ annotations: MessageAnnotation[] }>(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations`, { signal: controller.signal }),
-        ]);
-        if (!controller.signal.aborted) {
-          // One card per request id: a repeated id (same request listed twice) keeps its latest state.
-          setApprovals([...new Map(approval.requests.filter(item => item.status === 'pending').map(item => [item.id, item])).values()]);
-          setApprovalContext({ botName: approval.botName, autoReview: approval.policy?.autoReview });
-          setAnnotations(annotation.annotations); setError('');
-        }
-      } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)); }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [sessionId, cursor, revision]);
-  return { approvals, approvalContext, annotations, error, refresh: () => setRevision(value => value + 1) };
+    api<{ requests: ApprovalRequest[]; botName?: string; policy?: { autoReview?: boolean } }>(`/api/approvals?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal })
+      .then(approval => {
+        // One card per request id: a repeated id (same request listed twice) keeps its latest state.
+        setApprovals([...new Map(approval.requests.filter(item => item.status === 'pending').map(item => [item.id, item])).values()]);
+        setApprovalContext({ botName: approval.botName, autoReview: approval.policy?.autoReview });
+        setError('');
+      })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    return () => controller.abort();
+  }, [sessionId, pendingKey, approvalRevision]);
+  useEffect(() => {
+    if (!sessionId) return;
+    const controller = new AbortController();
+    api<{ annotations: MessageAnnotation[] }>(`/api/product/bots/${encodeURIComponent(sessionId)}/annotations`, { signal: controller.signal })
+      .then(annotation => { setAnnotations(annotation.annotations); setError(''); })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    return () => controller.abort();
+  }, [sessionId, userCount, annotationRevision]);
+  useEffect(() => {
+    if (!sessionId) return;
+    return watchFeatures((topic, id) => {
+      if (id !== undefined && id !== sessionId) return;
+      if (topic === 'approvals') setApprovalRevision(value => value + 1);
+      else if (topic === 'product') setAnnotationRevision(value => value + 1);
+    }, () => { setApprovalRevision(value => value + 1); setAnnotationRevision(value => value + 1); });
+  }, [sessionId]);
+  const refresh = useCallback(() => setApprovalRevision(value => value + 1), []);
+  return { approvals, approvalContext, annotations, error, refresh };
 }
 
-export function InlineApprovals({ sessionId, requests, botName, autoReview, onChange, t }: { sessionId: string; requests: ApprovalRequest[]; botName?: string; autoReview?: boolean; onChange: () => void; t: Translate }) {
+export const InlineApprovals = memo(function InlineApprovals({ sessionId, requests, botName, autoReview, onChange, t }: { sessionId: string; requests: ApprovalRequest[]; botName?: string; autoReview?: boolean; onChange: () => void; t: Translate }) {
   return <>{requests.map(request => <InlineApprovalCard key={request.id} sessionId={sessionId} request={request} botName={botName} autoReview={autoReview} onChange={onChange} t={t} />)}</>;
-}
+});
 
 /**
  * The message hover tray: one 24px "more" button beside the bubble, vertically centred on it — never over neighbouring messages.
@@ -192,8 +209,23 @@ export function QueueStatus({ sessionId, revision, t }: { sessionId: string; rev
   useEffect(() => {
     const controller = new AbortController();
     const load = () => { void api<{ jobs: QueueJob[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/queue`, { signal: controller.signal }).then(value => { setJobs(value.jobs); setError(''); }).catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); }); };
-    load(); const timer = window.setInterval(load, 2500);
-    return () => { controller.abort(); clearInterval(timer); };
+    load();
+    // 'queue' changes cover enqueue, cancel and finish; the activity frame of the 'queue' event covers a job starting.
+    const stream = openActivity();
+    stream.onopen = load;
+    stream.onmessage = message => {
+      try {
+        const data: unknown = JSON.parse(message.data);
+        if (data && typeof data === 'object' && 'sessionId' in data && data.sessionId === sessionId && 'event' in data && data.event && typeof data.event === 'object' && 'type' in data.event && data.event.type === 'queue') load();
+      } catch { /* Ignore malformed frames. */ }
+    };
+    stream.addEventListener('feature', event => {
+      try {
+        const data: unknown = JSON.parse(event.data);
+        if (data && typeof data === 'object' && 'topic' in data && data.topic === 'queue' && (!('sessionId' in data) || data.sessionId === undefined || data.sessionId === sessionId)) load();
+      } catch { /* Ignore malformed frames. */ }
+    });
+    return () => { controller.abort(); stream.close(); };
   }, [sessionId, revision, refresh]);
   const running = jobs.some(job => job.status === 'running');
   return <div className="queue-status" aria-live="polite">{jobs.filter(job => job.status === 'queued').map(job => <div key={job.turnId}><Icon name="hourglass" size={14} /><span>{job.options.mode === 'interrupt' ? t('현재 실행을 중단한 뒤 전달', 'Waiting to interrupt') : running ? t('현재 실행이 끝나면 전달', 'Sent when the current run ends') : t('실행 순서를 기다리는 중', 'Waiting for a free slot')}: {job.text}</span><button type="button" className="sand-icon-button" disabled={Boolean(cancelling)} aria-label={t('대기 메시지 취소', 'Cancel queued message')} title={t('대기 메시지 취소', 'Cancel queued message')} onClick={() => { setCancelling(job.turnId); void api(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(job.turnId)}`, { method: 'DELETE' }).then(() => setRefresh(value => value + 1)).catch(cause => setError(errorMessage(cause))).finally(() => setCancelling('')); }}><Icon name={cancelling === job.turnId ? 'loading' : 'close'} size={14} /></button></div>)}{error && <p role="alert">{error}</p>}</div>;

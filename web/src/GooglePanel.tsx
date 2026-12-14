@@ -200,7 +200,7 @@ function useGoogleLogin(reload: () => void): GoogleLogin {
         if (alive && reason instanceof ApiError && reason.status === 404) setFlow(current => current.phase === 'waiting' && current.attemptId === attemptId ? { phase: 'failed', reauth: current.reauth, state: 'expired', message: loginMessages.expired } : current);
       } finally { checking = false; }
     };
-    const timer = setInterval(() => void check(), 1500);
+    const timer = setInterval(() => { if (!document.hidden) void check(); }, 1500);
     const onFocus = () => void check();
     window.addEventListener('focus', onFocus);
     return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', onFocus); };

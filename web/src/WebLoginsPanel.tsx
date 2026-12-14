@@ -1,3 +1,4 @@
+import { watchFeatures } from './activity';
 import { useEffect, useState } from 'react';
 import type { WebLoginInfo } from '../../shared/credentials';
 import type { ProductBot } from '../../shared/product';
@@ -51,9 +52,10 @@ export function WebLoginsPanel({ t }: { t: Translate }) {
   useEffect(() => {
     let disposed = false;
     const reload = () => { void api<{ logins: WebLoginInfo[]; supported: boolean }>('/api/web-logins').then(vault => { if (!disposed) { setLogins(vault.logins); setSupported(vault.supported); } }).catch(reason => { if (!disposed) setError(errorMessage(reason)); }); };
-    reload(); const timer = setInterval(reload, 6000);
+    reload();
+    const stop = watchFeatures(topic => { if (topic === 'web-logins') reload(); }, reload);
     void api<{ bots: ProductBot[] }>('/api/product/bots').then(roster => { if (!disposed) setBots(roster.bots); }).catch(() => undefined);
-    return () => { disposed = true; clearInterval(timer); };
+    return () => { disposed = true; stop(); };
   }, []);
   async function act(action: () => Promise<unknown>): Promise<boolean> {
     setBusy(true); setError('');

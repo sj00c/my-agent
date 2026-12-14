@@ -17,9 +17,15 @@ const formatBytes = (value: number) => value < 1024 ? `${value} B` : value < 102
 type ConnectorStatus = { catalogId: string; installed: number; connected: number };
 type CreateResult = { bot: ProductBot; install: TemplateInstall; warning?: string; gettingStarted?: { turnId: string; queued: boolean } };
 
-function useConnectorStatus() {
+/** Connection state of the apps a template needs; fetched only while a preview that lists them is shown. */
+function useConnectorStatus(enabled: boolean) {
   const [status, setStatus] = useState<ConnectorStatus[] | null>(null);
-  useEffect(() => { void api<{ status: ConnectorStatus[] }>('/api/connectors/catalog').then(result => setStatus(result.status)).catch(() => setStatus(null)); }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    void api<{ status: ConnectorStatus[] }>('/api/connectors/catalog').then(result => { if (live) setStatus(result.status); }).catch(() => { if (live) setStatus(null); });
+    return () => { live = false; };
+  }, [enabled]);
   return status;
 }
 
@@ -70,7 +76,7 @@ export function TemplateGallery({ onCreated }: { onCreated?: (botId: string) => 
   const [preview, setPreview] = useState<TemplatePreview | null>(null);
   const [withReferences, setWithReferences] = useState(false);
   const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [busy, setBusy] = useState(false);
-  const connectors = useConnectorStatus();
+  const connectors = useConnectorStatus(Boolean(preview));
   const load = useCallback(async () => { const result = await api<{ templates: TemplateSummary[] }>('/api/product/templates'); setTemplates(result.templates); }, []);
   useEffect(() => { void load().catch(reason => setError(reason.message)); }, [load]);
   useEffect(() => {
@@ -143,7 +149,7 @@ export function TemplateGallery({ onCreated }: { onCreated?: (botId: string) => 
 export function TemplateImportConfirm({ onCreated }: { onCreated?: (botId: string) => void }) {
   const [staged, setStaged] = useState<StagedTemplateImport[]>([]);
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState('');
-  const connectors = useConnectorStatus();
+  const connectors = useConnectorStatus(staged.length > 0);
   const load = useCallback(async () => { const result = await api<{ staged: StagedTemplateImport[] }>('/api/product/templates/staged'); setStaged(result.staged); }, []);
   useEffect(() => { void load().catch(() => undefined); }, [load]);
   useEffect(() => {
