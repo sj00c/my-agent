@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ClaudeChatsAction, ClaudeChatsStatus } from '../../shared/desktop';
 import { historySourceLabels, type HistoryMessage, type HistorySessionDetail, type HistorySessionSummary, type HistorySource, type HistorySourceStatus } from '../../shared/agent-history';
 import { Icon } from './Icon';
 import MessageMarkdown from './MessageMarkdown';
@@ -28,7 +29,8 @@ export function HistoryPanel({ t }: { t: Translate }) {
   const [open, setOpen] = useState<HistorySessionDetail | null>(null);
   const enabled = sources?.some(source => source.enabled) ?? false;
 
-  useEffect(() => { void api<{ sources: HistorySourceStatus[] }>('/api/history/sources').then(result => setSources(result.sources)).catch(cause => setError(errorMessage(cause))); }, []);
+  const reloadSources = () => api<{ sources: HistorySourceStatus[] }>('/api/history/sources').then(result => setSources(result.sources)).catch(cause => setError(errorMessage(cause)));
+  useEffect(() => { void reloadSources(); }, []);
   const load = async (offset: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset), ...(query.trim() ? { q: query.trim() } : {}), ...(filter ? { source: filter } : {}) });
     const result = await api<{ sessions: HistorySessionSummary[]; hasMore: boolean }>(`/api/history/sessions?${params}`, { signal });
@@ -97,8 +99,8 @@ export function HistoryPanel({ t }: { t: Translate }) {
   }
 
   const help = t(
-    '이 컴퓨터의 지난 세션 모음 (Claude Code·Claude 데스크톱·Codex·GJC·OMP, 읽기 전용)\n보관: 대화·작업 단계·진행 요약 (도구 출력·추론 내용 제외)\n켠 출처: 봇이 홈 폴더의 지침·규칙·스킬·메모리·설정도 읽기 전용으로 열람 (인증 정보·캐시·브라우저 상태 제외)\n최초 1회 전체 읽기, 이후 추가분만 읽음\nclaude.ai 채팅·프로젝트: 데이터 내보내기 파일 업로드로 가져옴\n※ Claude Code는 30일 지난 세션 파일을 지우지만 색인본은 유지',
-    'Past sessions on this computer (Claude Code, Claude Desktop, Codex, GJC, OMP; read-only)\nKept: conversation, tool steps, progress summaries (no tool output or reasoning)\nTurned-on sources: bots can also read the home folder (instructions, rules, skills, memories, settings; no credentials, caches or browser state)\nRead in full once, then only new parts\nclaude.ai chats and projects: upload the data export file\n※ Claude Code deletes session files after 30 days; the index keeps them',
+    '이 컴퓨터의 지난 세션 모음 (Claude Code·Claude 데스크톱·Codex·GJC·OMP, 읽기 전용)\n보관: 대화·작업 단계·진행 요약 (도구 출력·추론 내용 제외)\n켠 출처: 봇이 홈 폴더의 지침·규칙·스킬·메모리·설정도 읽기 전용으로 열람 (인증 정보·캐시·브라우저 상태 제외)\n최초 1회 전체 읽기, 이후 추가분만 읽음\nClaude 채팅(claude.ai·Claude 데스크톱 채팅): 서버에만 있어서 [claude.ai 로그인] 한 번이면 30분마다 자동으로 가져옴 (또는 데이터 내보내기 파일 업로드)\n※ Claude Code는 30일 지난 세션 파일을 지우지만 색인본은 유지',
+    'Past sessions on this computer (Claude Code, Claude Desktop, Codex, GJC, OMP; read-only)\nKept: conversation, tool steps, progress summaries (no tool output or reasoning)\nTurned-on sources: bots can also read the home folder (instructions, rules, skills, memories, settings; no credentials, caches or browser state)\nRead in full once, then only new parts\nClaude chats (claude.ai and Claude desktop chats): they live only on the server, so sign in once with [claude.ai login] and they import every 30 minutes (or upload the data export file)\n※ Claude Code deletes session files after 30 days; the index keeps them',
   ).split('\n');
   return <section className="native-panel history-panel" aria-label={t('지난 대화 기록', 'Past sessions')}>
     <p>{help.flatMap((line, index) => index ? [<br key={index} />, line] : [line])}</p>
@@ -110,7 +112,8 @@ export function HistoryPanel({ t }: { t: Translate }) {
           <small>{source.imported ? t('claude.ai 데이터 내보내기 zip(또는 conversations.json) 업로드 · 켜면 파일 선택', 'Upload the claude.ai data export zip (or conversations.json) · turning on asks for the file') : <code>{source.home || source.root}</code>}{source.syncedAt ? ` · ${t('마지막 확인', 'Checked')} ${formatTime(source.syncedAt, t)}` : ''}</small>
           {source.error && <small className="history-error">{source.error}</small>}
         </span>
-        {source.imported && source.enabled && <button type="button" disabled={busy !== null} onClick={event => { event.preventDefault(); importer.current?.click(); }}><Icon name="cloud-upload" size={14} /> {t('다시 가져오기', 'Import again')}</button>}
+        {source.id === 'claude-web' && window.agentDeskDesktop && <ClaudeChatsControl t={t} onImported={() => void reloadSources()} />}
+        {source.imported && source.enabled && <button type="button" disabled={busy !== null} onClick={event => { event.preventDefault(); importer.current?.click(); }}><Icon name="cloud-upload" size={14} /> {t('파일로 가져오기', 'Import a file')}</button>}
         <input type="checkbox" checked={source.enabled} disabled={busy !== null} onChange={event => void toggle(source, event.target.checked)} />
       </label>)}
     </div>}
@@ -140,4 +143,31 @@ export function HistoryPanel({ t }: { t: Translate }) {
       {list?.hasMore && <button type="button" onClick={() => void load(list.sessions.length).catch(cause => setError(errorMessage(cause)))}>{t('더 보기', 'Show more')}</button>}
     </>}
   </section>;
+}
+
+/** Desktop only: keeps Claude chats imported through the app's own claude.ai login (desktop/claude-chats.ts). */
+function ClaudeChatsControl({ t, onImported }: { t: Translate; onImported(): void }) {
+  const bridge = window.agentDeskDesktop!;
+  const [status, setStatus] = useState<ClaudeChatsStatus | null>(null);
+  const last = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const show = (next: ClaudeChatsStatus) => {
+      setStatus(next);
+      if (next.syncedAt && next.syncedAt !== last.current) { last.current = next.syncedAt; onImported(); }
+    };
+    void bridge.claudeChats('status').then(show);
+    return bridge.onClaudeChats(show);
+  }, []);
+  const run = (action: ClaudeChatsAction) => (event: React.MouseEvent) => { event.preventDefault(); void bridge.claudeChats(action).then(setStatus); };
+  if (!status) return null;
+  return <span className="history-claude-chats">
+    {status.syncing ? <small role="status">{t('Claude 채팅 가져오는 중…', 'Importing Claude chats…')}</small>
+      : status.error ? <small className="history-error">{t('자동 가져오기 실패', 'Automatic import failed')}: {status.error}</small>
+      : status.loggedIn ? <small>{t('claude.ai 로그인됨 · 30분마다 자동으로 가져옴', 'Signed in to claude.ai · imports every 30 minutes')}{status.syncedAt ? ` · ${t('마지막', 'last')} ${formatTime(status.syncedAt, t)}` : ''}</small>
+      : null}
+    {status.loggedIn
+      ? <><button type="button" disabled={status.syncing} onClick={run('sync')}><Icon name="refresh" size={14} /> {t('지금 가져오기', 'Import now')}</button>
+        <button type="button" disabled={status.syncing} onClick={run('logout')}>{t('로그아웃', 'Sign out')}</button></>
+      : <button type="button" disabled={status.syncing} onClick={run('login')}>{t('claude.ai 로그인', 'Sign in to claude.ai')}</button>}
+  </span>;
 }

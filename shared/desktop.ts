@@ -45,6 +45,10 @@ export type DesktopCaptureResult =
   | { status: 'cancelled' }
   | { status: 'error'; reason: 'permission' | 'unsupported' | 'busy' | 'failed'; message: string };
 
+/** Automatic import of Claude chats (claude.ai) through the app's own claude.ai login; desktop only. */
+export interface ClaudeChatsStatus { loggedIn: boolean; syncing: boolean; syncedAt?: string; imported?: number; error?: string }
+export type ClaudeChatsAction = 'status' | 'login' | 'sync' | 'logout';
+
 export interface DesktopBridge {
   /** process.platform of the desktop app; the renderer leaves room for that platform's window controls. */
   readonly platform: NodeJS.Platform;
@@ -75,6 +79,9 @@ export interface DesktopBridge {
   onState(listener: (state: DesktopState) => void): () => void;
   onOpenSession(listener: (sessionId: string) => void): () => void;
   onCapture(listener: (result: DesktopCaptureResult) => void): () => void;
+  /** Claude chats import: read the status, sign in to claude.ai (opens a window), import now, or sign out. */
+  claudeChats(action: ClaudeChatsAction): Promise<ClaudeChatsStatus>;
+  onClaudeChats(listener: (status: ClaudeChatsStatus) => void): () => void;
 }
 
 /** Narrow bridge exposed only inside the capture overlay windows. */
