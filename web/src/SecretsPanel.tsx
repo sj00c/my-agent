@@ -53,13 +53,14 @@ export function SecretRequestCards({ sessionId, t }: { sessionId: string; t: Tra
 
 function RequestedSecret({ request, disabled, submit, t }: { request: SecretRequest; disabled: boolean; submit(id: string, value?: string): Promise<boolean>; t: Translate }) {
   const [value, setValue] = useState('');
-  return <form className="connector-card" onSubmit={event => { event.preventDefault(); void submit(request.id, value).then(saved => { if (saved) setValue(''); }); }}>
-    <h3>{t('이 봇이 비밀번호(또는 키)를 넣어 달라고 요청했어요', 'This bot asked you for a password or key')}</h3>
-    <small>{t('저장 이름', 'Saved as')} <code>{request.name}</code> · {new Date(request.createdAt).toLocaleDateString(t('ko-KR', 'en-US'), { month: 'long', day: 'numeric' })} {t('요청', 'requested')}</small>
-    <p><strong>{t('봇이 적은 이유', 'Why, in the bot\'s words')}:</strong> {request.reason}</p>
-    <label>{t('넣을 값', 'Value')}<input required type="password" autoComplete="new-password" value={value} onChange={event => setValue(event.target.value)} /></label>
-    <small>{t('저장한 값은 이 봇만 쓸 수 있고, 대화에도 AI에도 보이지 않아요. 필요 없는 요청이면 [요청 거절]을 누르세요.', 'Only this bot can use the saved value; it never appears in the chat or to the AI. If you do not need it, choose Decline.')}</small>
-    <div className="connector-actions"><button disabled={disabled}>{t('안전하게 저장', 'Save securely')}</button><button type="button" disabled={disabled} onClick={() => void submit(request.id)}>{t('요청 거절', 'Decline')}</button></div>
+  return <form className="connector-card secret-request" onSubmit={event => { event.preventDefault(); void submit(request.id, value).then(saved => { if (saved) setValue(''); }); }}>
+    <h3>{t(`${request.title} 입력`, `Enter ${request.title}`)}</h3>
+    <p>{request.purpose}</p>
+    {request.steps.length > 0 && <ol className="secret-request-steps">{request.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
+    {request.link && <p><a href={request.link} target="_blank" rel="noreferrer">{t('발급 페이지 열기', 'Open the page')} ↗</a></p>}
+    <label>{request.title}<input required type="password" autoComplete="new-password" value={value} onChange={event => setValue(event.target.value)} /></label>
+    <div className="connector-actions"><button disabled={disabled}>{t('저장', 'Save')}</button><button type="button" disabled={disabled} onClick={() => void submit(request.id)}>{t('필요 없음', 'Not needed')}</button></div>
+    <small>{t(`이 봇만 쓰고, 대화에는 보이지 않습니다. ${new Date(request.createdAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} 요청`, `Only this bot uses it; it never shows in the chat. Requested ${new Date(request.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`)}</small>
   </form>;
 }
 

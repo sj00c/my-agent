@@ -233,6 +233,10 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     id TEXT PRIMARY KEY, name TEXT NOT NULL, reason TEXT NOT NULL, session_id TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
   );`);
+  // `reason` holds what the value is for; the card also needs what to enter, how to get it and where.
+  if (!(store.db.prepare('PRAGMA table_info(feature_secret_requests)').all() as { name: string }[]).some(column => column.name === 'title')) {
+    store.db.exec("ALTER TABLE feature_secret_requests ADD COLUMN title TEXT NOT NULL DEFAULT ''; ALTER TABLE feature_secret_requests ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'; ALTER TABLE feature_secret_requests ADD COLUMN link TEXT NOT NULL DEFAULT ''; UPDATE feature_secret_requests SET title = name");
+  }
   app.use('/api/secrets', route((req, _res, next) => {
     if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     next();
@@ -302,7 +306,8 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
   }));
   app.get('/api/secrets/requests', route((req, res) => {
     const id = session(req.query.sessionId);
-    const requests = store.db.prepare(`SELECT id, name, reason, session_id AS sessionId, status, created_at AS createdAt FROM feature_secret_requests WHERE status = 'pending' AND (? IS NULL OR session_id = ?) ORDER BY created_at`).all(id, id) as unknown as SecretRequest[];
+    const rows = store.db.prepare(`SELECT id, name, title, reason AS purpose, steps, link, session_id AS sessionId, status, created_at AS createdAt FROM feature_secret_requests WHERE status = 'pending' AND (? IS NULL OR session_id = ?) ORDER BY created_at`).all(id, id) as unknown as (Omit<SecretRequest, 'steps' | 'link'> & { steps: string; link: string })[];
+    const requests: SecretRequest[] = rows.map(({ steps, link, ...row }) => ({ ...row, steps: JSON.parse(steps) as string[], ...(link ? { link } : {}) }));
     res.set('Cache-Control', 'no-store').json({ requests });
   }));
   app.post('/api/secrets/requests/:id', route(async (req, res) => {
@@ -339,18 +344,38 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     res.json({ id: secretId, fulfilled: true });
   }));
   context.tools.set('request_secret', {
-    name: 'request_secret', description: 'Ask the user to enter a credential securely in a card shown in the chat (also listed in the Secrets panel). Never ask them to paste it into chat. Returns only a request ID; secret values are never exposed to the model.', risk: 'write',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' }, reason: { type: 'string' } }, required: ['name', 'reason'], additionalProperties: false },
+    name: 'request_secret',
+    description: 'Ask the user to enter a credential in a card shown in the chat. Never ask them to paste it into chat. The card is all the user sees, so write it as plain Korean UI text for a non-technical person: '
+      + 'title = what to enter as a noun ("Gmail 앱 비밀번호"); purpose = one short sentence on what it unlocks ("job-watch 알림 메일을 내 Gmail로 보낼 때 씁니다."); '
+      + 'steps = how to get the value, one action per item, in order, naming the exact buttons and menus ("Google 계정에서 2단계 인증을 켭니다.", "앱 이름에 My-bot을 적고 [만들기]를 누릅니다.", "나온 16자리를 복사해 아래 칸에 붙여 넣습니다."); '
+      + 'link = the https page where step 1 starts, when there is one. No filler, no apologies, no talk about yourself. Returns only a request ID; secret values are never exposed to the model.',
+    risk: 'write',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Storage name the bot uses later, e.g. GMAIL_APP_PASSWORD.' },
+        title: { type: 'string', description: 'What to enter, as a short noun phrase in the user\'s language.' },
+        purpose: { type: 'string', description: 'One sentence: what the value is used for.' },
+        steps: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8, description: 'How to get the value, one concrete action per item.' },
+        link: { type: 'string', description: 'https page where the first step starts.' },
+      },
+      required: ['name', 'title', 'purpose', 'steps'], additionalProperties: false,
+    },
     async execute(input, toolContext) {
       requireOwner(toolContext.sessionId);
-      const name = text(input.name, 120), reason = text(input.reason, 1000);
+      const name = text(input.name, 120), title = text(input.title, 80), purpose = text(input.purpose, 300);
+      if (!Array.isArray(input.steps) || !input.steps.length || input.steps.length > 8) throw new FeatureError(400, '받는 방법(steps)을 1~8단계로 적어 주세요.');
+      const steps = input.steps.map(step => text(step, 200));
+      const link = input.link === undefined || input.link === '' ? '' : text(input.link, 500);
+      if (link && !/^https:\/\/[^\s]+$/.test(link)) throw new FeatureError(400, 'link는 https 주소여야 합니다.');
       const existing = store.db.prepare("SELECT id FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'pending'").get(toolContext.sessionId, name) as { id: string } | undefined;
       const id = existing?.id ?? randomUUID();
-      if (!existing) {
-        store.db.prepare('INSERT INTO feature_secret_requests (id, name, reason, session_id, created_at) VALUES (?, ?, ?, ?, ?)').run(id, name, reason, toolContext.sessionId, new Date().toISOString());
-        changed(toolContext.sessionId);
-      }
-      return { content: [{ type: 'text', text: JSON.stringify({ requestId: id, status: 'pending', instruction: '사용자가 대화창에 표시된 비밀값 입력 카드(또는 설정의 비밀값 화면)에 직접 입력해야 합니다. 대화에 값을 붙여 넣게 하지 말고, 입력 후 이어서 진행한다고 안내하세요.' }) }] };
+      // Asking again for a pending value rewrites its card only when the wording changed.
+      const wrote = existing
+        ? store.db.prepare('UPDATE feature_secret_requests SET title = ?, reason = ?, steps = ?, link = ? WHERE id = ? AND (title, reason, steps, link) IS NOT (?, ?, ?, ?)').run(title, purpose, JSON.stringify(steps), link, id, title, purpose, JSON.stringify(steps), link).changes
+        : store.db.prepare('INSERT INTO feature_secret_requests (id, name, title, reason, steps, link, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, name, title, purpose, JSON.stringify(steps), link, toolContext.sessionId, new Date().toISOString()).changes;
+      if (wrote) changed(toolContext.sessionId);
+      return { content: [{ type: 'text', text: JSON.stringify({ requestId: id, status: 'pending', instruction: '입력 카드에 받는 방법이 모두 나와 있습니다. 대화에서는 "아래 카드에 입력해 주세요" 한 줄만 쓰고 단계를 반복하지 마세요. 값을 대화에 붙여 넣게 하지 마세요.' }) }] };
     },
   });
   context.tools.set('list_secret_references', {

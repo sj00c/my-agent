@@ -9,6 +9,7 @@ import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
 import { installSecrets, type SecretStorage } from './secrets.js';
+import type { SecretRequest } from '../shared/connectors.js';
 
 class DeferredVault implements SecretStorage {
   readonly values = new Map<string, unknown>();
@@ -87,7 +88,7 @@ test('secret deletion cannot be undone by an awaiting replacement', async t => {
 
 test('dismissal wins over an in-flight request fulfillment without retaining a vault value', async t => {
   const { store, context, vault, bot, request } = await fixture(t);
-  await context.tools.get('request_secret')!.execute({ name: 'Synthetic requested key', reason: 'Synthetic race fixture' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
+  await context.tools.get('request_secret')!.execute({ name: 'Synthetic requested key', title: 'Synthetic key', purpose: 'Synthetic race fixture', steps: ['Copy the synthetic key.'] }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
   const pending = store.db.prepare('SELECT id FROM feature_secret_requests').get() as { id: string };
   const pause = vault.pauseNextWrite();
   const fulfilling = request(`/api/secrets/requests/${pending.id}`, 'POST', { value: 'synthetic-requested-value' });
@@ -102,7 +103,7 @@ test('dismissal wins over an in-flight request fulfillment without retaining a v
 
 test('bot cleanup waits for request fulfillment before removing its request and credential', async t => {
   const { store, context, vault, bot, request } = await fixture(t);
-  await context.tools.get('request_secret')!.execute({ name: 'Synthetic key', reason: 'Synthetic cleanup fixture' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
+  await context.tools.get('request_secret')!.execute({ name: 'Synthetic key', title: 'Synthetic key', purpose: 'Synthetic cleanup fixture', steps: ['Copy the synthetic key.'] }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
   const pending = store.db.prepare('SELECT id FROM feature_secret_requests').get() as { id: string };
   const pause = vault.pauseNextWrite();
   const fulfilling = request(`/api/secrets/requests/${pending.id}`, 'POST', { value: 'synthetic-only-value' });
@@ -120,7 +121,7 @@ test('bot cleanup waits for request fulfillment before removing its request and 
 test('every secret mutation publishes changed(secrets) for its owning bot', async t => {
   const { context, bot, request, changes } = await fixture(t);
   const tool = context.tools.get('request_secret')!;
-  const run = () => tool.execute({ name: '서비스 키', reason: '연동에 필요' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
+  const run = () => tool.execute({ name: '서비스 키', title: '서비스 API 키', purpose: '서비스 연동에 씁니다.', steps: ['서비스 설정에서 [키 만들기]를 누릅니다.'] }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
   const first = JSON.parse(((await run()).content[0] as { text: string }).text) as { requestId: string; instruction: string };
   assert.match(first.instruction, /카드/);
   await run();
@@ -129,7 +130,7 @@ test('every secret mutation publishes changed(secrets) for its owning bot', asyn
   const created = await (await request('/api/secrets', 'POST', { name: '공용', value: 'synthetic-value' })).json() as { id: string };
   assert.equal((await request(`/api/secrets/${created.id}`, 'PUT', { value: 'synthetic-new' })).status, 200);
   assert.equal((await request(`/api/secrets/${created.id}`, 'DELETE')).status, 200);
-  const another = JSON.parse(((await tool.execute({ name: '다른 키', reason: '필요' }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal })).content[0] as { text: string }).text) as { requestId: string };
+  const another = JSON.parse(((await tool.execute({ name: '다른 키', title: '다른 키', purpose: '연동에 씁니다.', steps: ['키를 복사합니다.'] }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal })).content[0] as { text: string }).text) as { requestId: string };
   assert.equal((await request(`/api/secrets/requests/${another.requestId}`, 'POST', { dismiss: true })).status, 200);
   assert.deepEqual(changes, [
     `secrets:${bot.id}`, `secrets:${bot.id}`, 'secrets:', 'secrets:', 'secrets:', `secrets:${bot.id}`, `secrets:${bot.id}`,
@@ -156,4 +157,20 @@ test('secret errors are Korean', async t => {
   assert.equal(await error(await request('/api/secrets/missing', 'PUT', { value: 'x' })), '비밀값을 찾을 수 없습니다.');
   assert.equal(await error(await request('/api/secrets/requests/missing', 'POST', { dismiss: true })), '대기 중인 요청을 찾을 수 없습니다.');
   assert.equal(await error(await request('/api/secrets', 'POST', { name: '키', value: 'x', sessionId: 7 })), '봇 ID가 올바르지 않습니다.');
+});
+
+test('a request card carries what to enter, what it is for, the steps and the page; asking again with new wording updates it', async t => {
+  const { context, bot, request, changes } = await fixture(t);
+  const tool = context.tools.get('request_secret')!;
+  const ask = (input: Record<string, unknown>) => tool.execute({ name: 'GMAIL_APP_PASSWORD', ...input }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal });
+  const card = { title: 'Gmail 앱 비밀번호', purpose: '알림 메일을 내 Gmail로 보낼 때 씁니다.', steps: ['2단계 인증을 켭니다.', '앱 비밀번호 페이지에서 [만들기]를 누릅니다.'], link: 'https://myaccount.google.com/apppasswords' };
+  await ask(card);
+  const list = async () => ((await (await request(`/api/secrets/requests?sessionId=${bot.id}`)).json()) as { requests: SecretRequest[] }).requests;
+  assert.deepEqual((await list()).map(({ name, title, purpose, steps, link }) => ({ name, title, purpose, steps, link })), [{ name: 'GMAIL_APP_PASSWORD', ...card }]);
+  await ask({ ...card, steps: ['나온 16자리를 복사해 붙여 넣습니다.'], link: '' });
+  const [updated] = await list();
+  assert.deepEqual([updated.steps, updated.link], [['나온 16자리를 복사해 붙여 넣습니다.'], undefined]);
+  assert.equal(changes.length, 2);
+  await assert.rejects(ask({ ...card, steps: [] }), /1~8단계/);
+  await assert.rejects(ask({ ...card, link: 'http://example.com' }), /https/);
 });
