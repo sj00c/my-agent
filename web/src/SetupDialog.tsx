@@ -101,20 +101,15 @@ export default function SetupDialog({ health, setup, loading, error, focus, onRe
     };
   }, [loadAuth]);
 
-  // The server announces every sign-in change (`auth`); the timer only covers events lost while the stream reconnects.
+  // The server announces every sign-in change (`auth`); a reconnect reloads, since an event may have been lost meanwhile.
   useEffect(() => {
     const activity = openActivity();
+    activity.onopen = () => { void loadAuth(); };
     activity.addEventListener('feature', event => {
       try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'auth') void loadAuth(); } catch { /* ignore malformed events */ }
     });
     return () => activity.close();
   }, [loadAuth]);
-  const pending = statuses.some(isPending);
-  useEffect(() => {
-    if (!pending) return;
-    const timer = window.setInterval(() => { void loadAuth(); }, 5000);
-    return () => window.clearInterval(timer);
-  }, [pending, loadAuth]);
 
   // The button that had focus (cancel, open page) is gone once the sign-in connects; hand focus to the closing button.
   const done = useRef<HTMLButtonElement>(null);

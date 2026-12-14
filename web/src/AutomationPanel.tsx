@@ -1,3 +1,4 @@
+import { watchFeatures } from './activity';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './Icon';
 import { providerEvents, type AutomationPreview, type EventProvider, type ListenerConnection, type Routine, type RoutineEventFilter, type RoutineRun, type RoutineSchedule } from '../../shared/automation';
@@ -50,8 +51,9 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
     request<Preferences>('/api/preferences').then(preferences => { if (alive) apply(preferences); }).catch(() => {});
     window.addEventListener('my-bot:preferences', changed);
     void loadSources().catch(reason => { if (alive) setError(String(reason)); });
-    const interval = window.setInterval(() => { void loadSources().catch(() => {}); }, 15000);
-    return () => { alive = false; window.removeEventListener('my-bot:preferences', changed); window.clearInterval(interval); };
+    const reloadSources = () => { void loadSources().catch(() => {}); };
+    const stop = watchFeatures(topic => { if (topic === 'listeners') reloadSources(); }, reloadSources);
+    return () => { alive = false; window.removeEventListener('my-bot:preferences', changed); stop(); };
   }, [loadSources]);
   useEffect(() => {
     let alive = true;
@@ -72,8 +74,9 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
       void request<{ runs: RoutineRun[] }>(`/api/routines/${editing}/runs?limit=30&offset=${runOffset}`).then(data => { if (alive) setRuns(data.runs); }).catch(reason => { if (alive) setError(String(reason)); });
       void request<{ routines: Routine[] }>(`/api/routines${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`).then(data => { if (alive) setRoutines(data.routines); }).catch(reason => { if (alive) setError(String(reason)); });
     };
-    refresh(); const interval = window.setInterval(refresh, 5000);
-    return () => { alive = false; window.clearInterval(interval); };
+    refresh();
+    const stop = watchFeatures(topic => { if (topic === 'routines') refresh(); }, refresh);
+    return () => { alive = false; stop(); };
   }, [editing, runOffset, sessionId]);
   const act = async (operation: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); try { await operation(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } finally { setBusy(false); } };
   const select = (routine: Routine) => {

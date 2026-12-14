@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProductBot, SearchResult } from '../../shared/product';
 import { BotAvatar } from './BotAvatar';
-import { panelTargets, type PanelTarget } from './BotDetailPane';
+import { panelTargets, type PanelTarget } from './panel-targets';
 import { Icon, type IconName } from './Icon';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';

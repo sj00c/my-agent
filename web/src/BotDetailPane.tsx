@@ -1,45 +1,25 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { Routine } from '../../shared/automation';
 import type { ComputerStatus } from '../../shared/computer';
 import type { ProductBot } from '../../shared/product';
 import { ApprovalPanel } from './ApprovalPanel';
-import { ArtifactBrowser } from './ArtifactPanel';
-import { AutomationPanel } from './AutomationPanel';
 import { BotAvatar } from './BotAvatar';
-import { BotDetailsPanel } from './BotDetailsPanel';
-import { CollaborationPanel } from './CollaborationPanel';
-import { ComputerPanel } from './ComputerPanel';
-import { Icon, type IconName } from './Icon';
-import { pluginsPages, type PluginsPage } from './PluginsDialog';
+import { Icon } from './Icon';
+import { botTabs, type BotDetailTab } from './panel-targets';
 import type { SessionState } from './session-state';
-import { settingsPages, type SettingsPage } from './SettingsDialog';
-import { SkillsPanel } from './SkillsPanel';
 import type { Translate } from './shell-locale';
 import { api } from './use-session';
 import './grok-panels.css';
 
-export type BotDetailTab = 'overview' | 'computer' | 'routines' | 'skills' | 'memory' | 'references' | 'files' | 'settings' | 'group' | 'approvals';
-export type PanelTarget = { surface: 'plugins'; page: PluginsPage } | { surface: 'settings'; page: SettingsPage } | { surface: 'bot'; page: BotDetailTab };
+// Each tab body loads when its tab opens.
+const ArtifactBrowser = lazy(() => import('./ArtifactPanel').then(module => ({ default: module.ArtifactBrowser })));
+const AutomationPanel = lazy(() => import('./AutomationPanel').then(module => ({ default: module.AutomationPanel })));
+const BotDetailsPanel = lazy(() => import('./BotDetailsPanel').then(module => ({ default: module.BotDetailsPanel })));
+const CollaborationPanel = lazy(() => import('./CollaborationPanel').then(module => ({ default: module.CollaborationPanel })));
+const ComputerPanel = lazy(() => import('./ComputerPanel').then(module => ({ default: module.ComputerPanel })));
+const SkillsPanel = lazy(() => import('./SkillsPanel').then(module => ({ default: module.SkillsPanel })));
 
-const botTabs: { id: BotDetailTab; ko: string; en: string; icon: IconName; hintKo: string; hintEn: string }[] = [
-  { id: 'overview', ko: '개요', en: 'Overview', icon: 'robot', hintKo: '', hintEn: '' },
-  { id: 'computer', ko: '컴퓨터', en: 'Computer', icon: 'display', hintKo: '이 봇 전용 브라우저 실시간 화면', hintEn: 'Live view of this bot’s browser' },
-  { id: 'routines', ko: '루틴', en: 'Routines', icon: 'calendar-clock', hintKo: '일정·이벤트로 실행되는 작업', hintEn: 'Scheduled and event-triggered work' },
-  { id: 'skills', ko: '스킬', en: 'Skills', icon: 'skills', hintKo: '/명령으로 쓰는 재사용 지침', hintEn: 'Reusable /command instructions' },
-  { id: 'memory', ko: '메모리와 지식', en: 'Memory & knowledge', icon: 'brain', hintKo: '이 봇이 기억하는 사실과 지침', hintEn: 'Facts and instructions this bot keeps' },
-  { id: 'references', ko: '참고 자료', en: 'Reference files', icon: 'library', hintKo: '봇이 읽기만 하는 원본 자료', hintEn: 'Read-only source material' },
-  { id: 'files', ko: '파일', en: 'Files', icon: 'folder', hintKo: '대화 작업 공간의 파일', hintEn: 'Files in the conversation workspace' },
-  { id: 'group', ko: '그룹', en: 'Group', icon: 'people', hintKo: '여러 봇이 함께하는 그룹 대화', hintEn: 'Group conversations with other bots' },
-  { id: 'approvals', ko: '승인', en: 'Approvals', icon: 'shield', hintKo: '대기 중인 승인과 이 봇의 정책', hintEn: 'Pending approvals and this bot’s policy' },
-  { id: 'settings', ko: '설정', en: 'Settings', icon: 'settings-gear', hintKo: '이름·아바타·알림·템플릿 공유', hintEn: 'Name, avatar, notifications, sharing' },
-];
-
-/** Every Plugins page, Settings page and bot tab; the command palette indexes this list. */
-export const panelTargets: { target: PanelTarget; ko: string; en: string; icon: IconName }[] = [
-  ...botTabs.filter(tab => tab.id !== 'overview').map(({ id, ko, en, icon }) => ({ target: { surface: 'bot' as const, page: id }, ko, en, icon })),
-  ...pluginsPages.map(({ id, ko, en, icon }) => ({ target: { surface: 'plugins' as const, page: id }, ko: `플러그인 · ${ko}`, en: `Plugins · ${en}`, icon })),
-  ...settingsPages.map(({ id, ko, en, icon }) => ({ target: { surface: 'settings' as const, page: id }, ko: `설정 · ${ko}`, en: `Settings · ${en}`, icon })),
-];
+export type { BotDetailTab, PanelTarget } from './panel-targets';
 
 interface Props { sessionId: string | null; tab: BotDetailTab; onTab: (tab: BotDetailTab) => void; onClose: () => void; state: SessionState; onChange: () => void; onArtifact: (path: string) => void; t: Translate }
 
@@ -67,7 +47,7 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
       </div>
     </header>
     <div className="bot-pane-body">
-      {!sessionId ? <div className="gk-empty"><Icon name="robot" size={24} /><p>{t('봇을 선택하면 정보가 표시됩니다.', 'Select a bot to see its details.')}</p></div> : <>
+      {!sessionId ? <div className="gk-empty"><Icon name="robot" size={24} /><p>{t('봇을 선택하면 정보가 표시됩니다.', 'Select a bot to see its details.')}</p></div> : <Suspense fallback={<p className="bot-pane-muted" role="status">{t('불러오는 중…', 'Loading…')}</p>}>
         {tab === 'overview' && <Overview sessionId={sessionId} name={name} bot={bot} state={state} onTab={onTab} onRoutine={openRoutine} t={t} />}
         {tab === 'computer' && <ComputerPanel sessionId={sessionId} />}
         {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} botName={name} t={t} />}
@@ -76,7 +56,7 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
         {tab === 'files' && <ArtifactBrowser sessionId={sessionId} onOpen={onArtifact} />}
         {tab === 'group' && <CollaborationPanel key={sessionId} sessionId={sessionId} />}
         {tab === 'approvals' && <ApprovalPanel sessionId={sessionId} />}
-      </>}
+      </Suspense>}
     </div>
   </div>;
 }

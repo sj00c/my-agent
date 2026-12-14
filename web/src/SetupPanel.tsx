@@ -39,7 +39,7 @@ export function useSetupStatus(fresh: boolean) {
   const running = Boolean(status?.run?.state === 'running' || status?.jobs.some(job => job.state === 'running'));
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => { void load(false); }, 3000);
+    const timer = window.setInterval(() => { if (!document.hidden) void load(false); }, 3000);
     return () => window.clearInterval(timer);
   }, [running, load]);
   return { status, error, checking, running, load };
@@ -53,8 +53,10 @@ const STATE_BADGE: Record<SetupItem['state'], { ko: string; en: string; tone: st
 };
 
 /** Settings → 준비 상태: what this PC still needs, each with its own explicit fix button. */
-export function SetupPanel({ t, onAccounts }: { t: Translate; onAccounts: () => void }) {
-  const { status, error, checking, running, load } = useSetupStatus(true);
+export function SetupPanel({ setup, t, onAccounts }: { setup: SetupHook; t: Translate; onAccounts: () => void }) {
+  const { status, error, checking, running, load } = setup;
+  // The app's one shared status; opening the page asks for a fresh check.
+  useEffect(() => { void load(true); }, [load]);
   const [confirming, setConfirming] = useState<SetupId | null>(null);
   const [busy, setBusy] = useState<SetupId | null>(null);
   const [actionError, setActionError] = useState<{ id: SetupId; message: string } | null>(null);

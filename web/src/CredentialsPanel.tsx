@@ -1,3 +1,4 @@
+import { watchFeatures } from './activity';
 import { useEffect, useState } from 'react';
 import type { Health } from '../../shared/types';
 import type { ConnectorInfo } from '../../shared/connectors';
@@ -30,8 +31,8 @@ export function CredentialsPanel({ health, sessionId, onAccounts, onOpen, t }: {
         .catch(cause => { if (alive) setError(cause instanceof Error ? cause.message : String(cause)); });
     };
     load();
-    const timer = window.setInterval(load, 6000);
-    return () => { alive = false; window.clearInterval(timer); };
+    const stop = watchFeatures(topic => { if (topic === 'dooray' || topic === 'google' || topic === 'connectors' || topic === 'web-logins') load(); }, load);
+    return () => { alive = false; stop(); };
   }, []);
 
   const aiRows: Row[] = (health?.providers ?? []).map(provider => ({

@@ -1,49 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ConnectorInfo } from '../../shared/connectors';
-import { openActivity } from './activity';
-import { ConnectorsPanel, type ConnectorView } from './ConnectorsPanel';
+import { ConnectorsPanel } from './ConnectorsPanel';
 import { CabinetPanel } from './CabinetPanel';
 import { DoorayPanel } from './DoorayPanel';
 import { GooglePanel } from './GooglePanel';
-import { Icon, type IconName } from './Icon';
+import { Icon } from './Icon';
 import { TemplateGallery } from './TemplateGallery';
 import type { Translate } from './shell-locale';
-import { api } from './use-session';
+import { pluginsPages, type PluginsPage } from './panel-targets';
 import { useEscapeLayer } from './escapeStack';
 import './grok-panels.css';
 
-export type PluginsPage = ConnectorView | 'google' | 'dooray' | 'templates' | 'cabinet';
-export const pluginsPages: { id: PluginsPage; ko: string; en: string; icon: IconName }[] = [
-  { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
-  { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
-  { id: 'google', ko: 'Google', en: 'Google', icon: 'globe' },
-  { id: 'catalog', ko: '앱', en: 'Apps', icon: 'extensions' },
-  { id: 'installed', ko: '설치됨', en: 'Installed', icon: 'plug' },
-  { id: 'templates', ko: '템플릿', en: 'Templates', icon: 'robot' },
-  { id: 'advanced', ko: '고급', en: 'Advanced', icon: 'wrench' },
-];
-
-/** Installed connections, kept current from the shared activity stream; shown as the sidebar Plugins count. */
-export function usePluginCount(): number {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    const load = () => { void api<{ connectors: ConnectorInfo[] }>('/api/connectors').then(result => { if (alive) setCount(result.connectors.length); }).catch(() => undefined); };
-    load();
-    const events = openActivity();
-    events.addEventListener('feature', event => {
-      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'connectors') load(); } catch { /* Ignore malformed frames. */ }
-    });
-    return () => { alive = false; events.close(); };
-  }, []);
-  return count;
-}
-
-interface Props { open: boolean; onClose: () => void; initialPage?: PluginsPage; sessionId?: string | null; onBotCreated: (botId: string) => void; t: Translate }
+interface Props { onClose: () => void; initialPage?: PluginsPage; sessionId?: string | null; onBotCreated: (botId: string) => void; t: Translate }
 
 /** The Plugins modal: one large sheet holding Dooray, the cabinet, Google, apps, connections, templates and advanced setup. */
-export default function PluginsDialog({ open, onClose, initialPage = 'dooray', sessionId, onBotCreated, t }: Props) {
-  if (!open) return null;
+export default function PluginsDialog({ onClose, initialPage = 'dooray', sessionId, onBotCreated, t }: Props) {
   return <PluginsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} onBotCreated={onBotCreated} t={t} />;
 }
 
