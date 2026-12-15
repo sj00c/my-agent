@@ -1026,7 +1026,7 @@ export default function App() {
     </Suspense>}
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><Suspense fallback={null}><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></Suspense></div>}
-    {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} eventId={issueTarget.eventId} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
+    {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} source={{ kind: 'error', eventId: issueTarget.eventId }} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
     {newTaskOpen && <NewSessionDialog health={health} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
     {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} setup={setup.status} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />

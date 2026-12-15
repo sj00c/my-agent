@@ -21,12 +21,18 @@ export function useIssueReports(sessionId: string | null, revision: number) {
   return { reports, add: (report: IssueReport) => setReports(current => [...current.filter(item => item.eventId !== report.eventId), report]) };
 }
 
-/** Shows what would be posted for one error message, lets the user edit it, and posts only after they confirm. */
-export default function IssueDialog({ sessionId, eventId, onClose, onReported, t }: { sessionId: string; eventId: number; onClose: () => void; onReported: (report: IssueReport) => void; t: Translate }) {
+/** What the issue is about: an error message, or the draft the bot wrote in a "GitHub에 제보" turn. */
+export type IssueSource = { kind: 'error'; eventId: number } | { kind: 'reply'; turnId: string };
+
+/** Shows what would be posted, lets the user edit it, and posts only after they confirm. */
+export default function IssueDialog({ sessionId, source, onClose, onReported, t }: { sessionId: string; source: IssueSource; onClose: () => void; onReported: (report: IssueReport) => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   const [draft, setDraft] = useState<IssueDraft | null>(null);
+  /** The message the issue is recorded against: the error itself, or the bot's draft reply. */
+  const [eventId, setEventId] = useState(source.kind === 'error' ? source.eventId : 0);
+  const sourceKey = source.kind === 'error' ? `error:${source.eventId}` : `reply:${source.turnId}`;
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
@@ -37,8 +43,11 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
     const previousFocus = document.activeElement;
     element?.showModal();
     const request = new AbortController();
-    api<{ draft: IssueDraft }>(`/api/issues/draft?sessionId=${encodeURIComponent(sessionId)}&eventId=${eventId}`, { signal: request.signal })
-      .then(result => { if (!request.signal.aborted) { setDraft(result.draft); setTitle(result.draft.title); setBody(result.draft.body); } })
+    const url = source.kind === 'error'
+      ? `/api/issues/draft?sessionId=${encodeURIComponent(sessionId)}&eventId=${source.eventId}`
+      : `/api/issues/reply-draft?sessionId=${encodeURIComponent(sessionId)}&turnId=${encodeURIComponent(source.turnId)}`;
+    api<{ draft: IssueDraft; eventId?: number }>(url, { signal: request.signal })
+      .then(result => { if (!request.signal.aborted) { setDraft(result.draft); setTitle(result.draft.title); setBody(result.draft.body); if (result.eventId) setEventId(result.eventId); } })
       .catch(cause => { if (!request.signal.aborted) setError(errorMessage(cause)); });
     return () => {
       request.abort();
@@ -46,7 +55,7 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
       element?.close();
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
-  }, [sessionId, eventId]);
+  }, [sessionId, sourceKey]);
 
   useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
 
@@ -59,7 +68,7 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
     const request = new AbortController();
     controller.current = request;
     try {
-      const { report } = await api<{ report: IssueReport }>('/api/issues', {
+      const { report } = await api<{ report: IssueReport }>(source.kind === 'error' ? '/api/issues' : '/api/issues/reply', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
         body: JSON.stringify({ sessionId, eventId, title, body }),
       });
@@ -90,7 +99,9 @@ export default function IssueDialog({ sessionId, eventId, onClose, onReported, t
         </>}
         <label className="field-label" htmlFor="issue-report-body">{t('내용', 'Body')} <span>{t('보내기 전에 고칠 수 있습니다', 'Editable before sending')}</span></label>
         <textarea id="issue-report-body" className="text-input" value={body} maxLength={issueLimits.bodyChars} onChange={event => setBody(event.target.value)} disabled={busy} spellCheck={false} autoFocus />
-        <p className="field-hint">{t('오류 문구, 발생 시각, 직전 도구 이름, 앱 버전만 넣었습니다. 대화 내용과 파일은 들어가지 않습니다. 오류 문구에 남기면 안 되는 내용이 있으면 지우고 보내세요.', 'Only the error text, its time, the names of the tools that ran before it and the app version are included. The conversation and files are not. Remove anything in the error text that should not be shared.')}</p>
+        <p className="field-hint">{source.kind === 'error'
+          ? t('오류 문구, 발생 시각, 직전 도구 이름, 앱 버전만 넣었습니다. 대화 내용과 파일은 들어가지 않습니다. 오류 문구에 남기면 안 되는 내용이 있으면 지우고 보내세요.', 'Only the error text, its time, the names of the tools that ran before it and the app version are included. The conversation and files are not. Remove anything in the error text that should not be shared.')
+          : t('봇이 스레드 대화로 쓴 초안에 앱 버전을 붙였습니다. 공개하면 안 되는 내용이 있으면 지우고 보내세요.', 'The bot wrote this draft from the thread; the app version is added. Remove anything that should not be public before sending.')}</p>
         {error && <div className="notice danger" role="alert"><Icon name="error" size={16} /><p>{error}</p></div>}
         <div className="modal-actions">
           <button className="button secondary" type="button" onClick={onClose} disabled={busy}>{t('취소', 'Cancel')}</button>

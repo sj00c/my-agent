@@ -1,6 +1,7 @@
-// An error shown in a chat, sent to the app's own GitHub repository as an issue. Nothing is posted on its own: the web
-// asks for a draft, the user reads and edits it, and only that text is posted. A second report of the same error
-// becomes a comment on the open issue instead of a new one.
+// Issues in the app's own GitHub repository, from two places: an error shown in a chat, and a problem talked through
+// in a thread ("GitHub에 제보"), where the bot writes the draft in the GJC contribute-pr layout. Nothing is posted on
+// its own: the web asks for a draft, the user reads and edits it, and only that text is posted. A second report of the
+// same error becomes a comment on the open issue instead of a new one.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -68,6 +69,49 @@ export function issueDraft(events: SessionEvent[], eventId: number, session: Pic
   };
 }
 
+/** The visible request a "GitHub에 제보" press adds to the conversation. */
+export const REPORT_REQUEST = 'GitHub 이슈 초안을 써 줘';
+/** The GJC contribute-pr sections (buildContributionPrepWorkerPrompt), in Korean. */
+export const REPORT_SECTIONS = ['문제 요약', '재현·맥락', '제안 수정', '관련 파일', '실행할 테스트', '불확실성·남은 위험'] as const;
+export const REPORT_INSTRUCTIONS = [
+  'The user pressed "GitHub에 제보" (report to GitHub) in this conversation. Write a GitHub issue draft about the problem discussed here, for the maintainers of the My-bot app.',
+  'Write only the draft. Do not create the issue, call GitHub tools, push or open pull requests: the user reads, edits and posts the draft from the app.',
+  'Reply in Korean with nothing but the draft, in exactly this markdown layout:',
+  '# <one-line title>',
+  ...REPORT_SECTIONS.map(section => `## ${section}`),
+  'Under each heading write short "- " lines. Under a heading with nothing known from the conversation write "- 확인하지 못함"; never guess file names or tests.',
+  'Leave out secrets, account names, personal data, mail and file contents; describe them instead.',
+].join('\n');
+
+/** The bot's last message of turn `turnId`: its first event (the message's key) and its full text. */
+function lastReply(events: SessionEvent[], turnId: string): { eventId: number; text: string } | undefined {
+  const messages = new Map<string, { eventId: number; text: string }>();
+  for (const event of events) {
+    if (event.type !== 'text' || event.turnId !== turnId) continue;
+    const current = messages.get(event.messageId);
+    if (!current) messages.set(event.messageId, { eventId: event.id, text: event.text });
+    else current.text = event.mode === 'replace' ? event.text : current.text + event.text;
+  }
+  return [...messages.values()].sort((a, b) => a.eventId - b.eventId).at(-1);
+}
+
+/** Title and body from the draft the bot wrote in turn `turnId`, with the app version added. */
+export function replyDraft(events: SessionEvent[], turnId: string, environment: IssueEnvironment): { eventId: number; title: string; body: string } {
+  const reply = lastReply(events, turnId);
+  if (!reply?.text.trim()) throw new FeatureError(404, '이 실행에서 받은 답변이 없습니다.');
+  const home = environment.home && environment.home.length > 1 ? environment.home : undefined;
+  const text = redactTokenPatterns(home ? reply.text.split(home).join('~') : reply.text).trim();
+  const lines = text.split('\n');
+  const heading = lines.findIndex(line => /^#\s+\S/.test(line));
+  const title = heading >= 0 ? lines[heading]!.replace(/^#\s+/, '') : lines.find(line => line.trim())!.replace(/^#+\s*/, '');
+  const body = (heading >= 0 ? [...lines.slice(0, heading), ...lines.slice(heading + 1)].join('\n') : text).trim();
+  return {
+    eventId: reply.eventId,
+    title: clip(title.trim(), 120),
+    body: clip([body, '', '## 환경', '', `- My-bot ${environment.version}${environment.commit ? ` (소스 ${environment.commit})` : ''}`, `- ${environment.platform}`].join('\n'), issueLimits.bodyChars),
+  };
+}
+
 interface ReportRow { event_id: number; session_id: string; number: number; url: string; duplicate: number; created_at: string }
 const fromRow = (row: ReportRow): IssueReport => ({ eventId: Number(row.event_id), sessionId: row.session_id, number: Number(row.number), url: row.url, duplicate: Boolean(row.duplicate), createdAt: row.created_at });
 
@@ -119,7 +163,7 @@ export function installIssueReports(context: FeatureContext, options: IssueRepor
     if (typeof sessionId !== 'string') throw new FeatureError(400, '대화를 선택하세요.');
     requireSession(context, sessionId);
     const id = Number(eventId);
-    if (!Number.isSafeInteger(id) || id < 1) throw new FeatureError(400, '오류 메시지를 선택하세요.');
+    if (!Number.isSafeInteger(id) || id < 1) throw new FeatureError(400, '메시지를 선택하세요.');
     return { sessionId, eventId: id };
   }
   const reported = (eventId: number) => db.prepare('SELECT * FROM issue_reports WHERE event_id=?').get(eventId) as unknown as ReportRow | undefined;
@@ -138,12 +182,25 @@ export function installIssueReports(context: FeatureContext, options: IssueRepor
     res.json({ draft: { repo, title, body, ...(existing ? { existing } : {}) } satisfies IssueDraft });
   }));
 
-  app.post('/api/issues', route(async (req, res) => {
-    const input = req.body as Record<string, unknown> | undefined;
+  /** A posted draft: which message it is about and the text the user confirmed. */
+  function posted(body: unknown): { sessionId: string; eventId: number; title: string; body: string } {
+    const input = body as Record<string, unknown> | undefined;
     if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['sessionId', 'eventId', 'title', 'body'].includes(key))) throw new FeatureError(400, '올바른 이슈 요청이 필요합니다.');
     const { sessionId, eventId } = target(input.sessionId, input.eventId);
     if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > issueLimits.titleChars) throw new FeatureError(400, `제목은 1~${issueLimits.titleChars}자로 입력하세요.`);
     if (typeof input.body !== 'string' || !input.body.trim() || input.body.length > issueLimits.bodyChars) throw new FeatureError(400, `내용은 1~${issueLimits.bodyChars.toLocaleString('ko-KR')}자로 입력하세요.`);
+    return { sessionId, eventId, title: input.title, body: input.body };
+  }
+  function record(report: IssueReport): void {
+    // The issue exists on GitHub either way; a conversation deleted while it was posted has no row to hang the record on.
+    if (!store.get(report.sessionId) || context.deletingSessions.has(report.sessionId)) return;
+    db.prepare('INSERT OR REPLACE INTO issue_reports(event_id,session_id,number,url,duplicate,created_at) VALUES (?,?,?,?,?,?)').run(report.eventId, report.sessionId, report.number, report.url, Number(report.duplicate), report.createdAt);
+    context.changed('issues', report.sessionId);
+  }
+
+  app.post('/api/issues', route(async (req, res) => {
+    const input = posted(req.body);
+    const { sessionId, eventId } = input;
     const error = store.events(sessionId).find(event => event.id === eventId);
     if (!error || error.type !== 'error') throw new FeatureError(404, '이 대화의 오류 메시지가 아닙니다.');
     if (reported(eventId)) throw new FeatureError(409, '이미 이슈로 등록한 오류입니다.');
@@ -165,11 +222,41 @@ export function installIssueReports(context: FeatureContext, options: IssueRepor
         if (!Number.isSafeInteger(created.number)) throw new FeatureError(502, 'GitHub이 이슈 번호를 돌려주지 않았습니다.');
         report = { eventId, sessionId, number: created.number!, url: issueUrl(repo, created.number!, created.html_url), duplicate: false, createdAt: new Date().toISOString() };
       }
-      // The issue exists on GitHub either way; a conversation deleted while it was posted has no row to hang the record on.
-      if (store.get(sessionId) && !context.deletingSessions.has(sessionId)) {
-        db.prepare('INSERT OR REPLACE INTO issue_reports(event_id,session_id,number,url,duplicate,created_at) VALUES (?,?,?,?,?,?)').run(eventId, sessionId, report.number, report.url, Number(report.duplicate), report.createdAt);
-        context.changed('issues', sessionId);
-      }
+      record(report);
+      res.status(201).json({ report });
+    } finally { posting.delete(eventId); }
+  }));
+
+  // "GitHub에 제보": the bot writes the draft as a visible turn of the conversation, so the user can ask it to change
+  // the draft before posting. The web opens the draft once that turn completes.
+  app.post('/api/issues/report-turn', route(async (req, res) => {
+    const input = req.body as Record<string, unknown> | undefined;
+    if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'sessionId') || typeof input.sessionId !== 'string') throw new FeatureError(400, '대화를 선택하세요.');
+    requireSession(context, input.sessionId);
+    res.status(202).json(await context.submit(input.sessionId, REPORT_REQUEST, { source: 'user', modelInstructions: REPORT_INSTRUCTIONS }));
+  }));
+
+  app.get('/api/issues/reply-draft', route(async (req, res) => {
+    const sessionId = String(req.query.sessionId ?? ''), turnId = String(req.query.turnId ?? '');
+    requireSession(context, sessionId);
+    if (!turnId) throw new FeatureError(400, '초안을 쓴 실행을 선택하세요.');
+    const { eventId, title, body } = replyDraft(store.events(sessionId), turnId, await environment());
+    res.json({ eventId, draft: { repo: await repository(), title, body } satisfies IssueDraft });
+  }));
+
+  app.post('/api/issues/reply', route(async (req, res) => {
+    const { sessionId, eventId, ...input } = posted(req.body);
+    const reply = store.events(sessionId).find(event => event.id === eventId);
+    if (!reply || reply.type !== 'text') throw new FeatureError(404, '이 대화의 봇 답변이 아닙니다.');
+    if (reported(eventId)) throw new FeatureError(409, '이미 이슈로 등록한 답변입니다.');
+    if (posting.has(eventId)) throw new FeatureError(409, '이 답변을 등록하는 중입니다.');
+    posting.add(eventId);
+    try {
+      const repo = await repository();
+      const created = await github<{ number?: number; html_url?: string }>(`repos/${repo}/issues`, { title: redactTokenPatterns(input.title.trim()), body: redactTokenPatterns(input.body.trim()) });
+      if (!Number.isSafeInteger(created.number)) throw new FeatureError(502, 'GitHub이 이슈 번호를 돌려주지 않았습니다.');
+      const report: IssueReport = { eventId, sessionId, number: created.number!, url: issueUrl(repo, created.number!, created.html_url), duplicate: false, createdAt: new Date().toISOString() };
+      record(report);
       res.status(201).json({ report });
     } finally { posting.delete(eventId); }
   }));
