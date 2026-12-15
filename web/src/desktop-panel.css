@@ -171,6 +171,9 @@ body.desktop-body #root {
 /* Soft shadow of the silhouette itself, a little below and behind it (blurred once; the tilt only moves the layer). */
 .dp-mascot-drop { filter: blur(2.5px); opacity: .5; transform: translate3d(0, 2.5px, -1px); }
 .dp-mascot-drop > i { background: #000; }
+/* Running: the face glow breathes (opacity only). */
+.desktop-orb.is-running .mascot-glow { animation: dp-glow 1.4s ease-in-out infinite; }
+@keyframes dp-glow { 0%, 100% { opacity: .85; } 50% { opacity: .25; } }
 /* Surface layer clipped to the silhouette; carries the running sweep. */
 .dp-mascot-gloss { overflow: hidden; pointer-events: none; transform: translateZ(.5px); }
 
@@ -664,6 +667,7 @@ body.desktop-body #root {
 
 @media (prefers-reduced-motion: reduce) {
   .dp-mascot-sweep { display: none; }
+  .desktop-orb.is-running .mascot-glow { animation: none; }
   .desktop-orb.is-running .dp-orb-halo { animation: none; opacity: .75; }
   .dp-orb-body { transform: none !important; transition: none !important; }
   .desktop-orb::after, .dp-send, .dp-icon, .dp-tool, .dp-tools > summary { transition: none; }
