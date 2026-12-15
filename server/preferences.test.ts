@@ -305,10 +305,33 @@ test('a finished mail-request turn gives its notification the request title and 
   context.store.append(bot.id, 'own-turn', { type: 'user', text: '이 메일 봐줘' });
   registry.bindTurn('own-turn', task.id, bot.id);
   const read = async (turnId?: string) => (await (await fetch(`${base}/api/preferences/notifications/${bot.id}${turnId ? `?turnId=${turnId}` : ''}`)).json()) as { enabled: boolean; mail: unknown };
-  assert.deepEqual(await read('mail-turn'), { enabled: true, mail: { title: '기반구축사업 평가자료', deadline: '2026-11-27T09:00:00.000Z' } });
+  const readMail = async (turnId: string) => (await read(turnId)).mail;
+  assert.deepEqual(await readMail('mail-turn'), { title: '기반구축사업 평가자료', deadline: '2026-11-27T09:00:00.000Z' });
   assert.equal((await read('own-turn')).mail, null, 'the user\'s own turn is a normal completion');
   assert.equal((await read()).mail, null);
   context.store.append(bot.id, 'alert-only', { type: 'user', text: '[두레이 메일] 공지', source: 'mail' });
   assert.equal((await read('alert-only')).mail, null, 'a mail that filed no request (e.g. a notice) is a normal completion');
   assert.equal(registry.listTasks().filter(entry => entry.kind === 'chat').length, 0, 'reading creates no chat folder');
+});
+
+test('the notification setting names the bot and what started the turn', async t => {
+  const { context, base } = await fixture(t);
+  const bot = context.store.create('claude').session;
+  context.store.rename?.(bot.id, 'RE: 네이버 봇');
+  const submissions: Record<string, { source?: 'user' | 'routine' | 'mail' | 'handoff'; label?: string }> = {
+    'user-turn': { source: 'user' }, 'routine-turn': { source: 'routine', label: '아침 브리핑' },
+    'mail-turn': { source: 'mail' }, 'handoff-turn': { source: 'handoff' },
+  };
+  context.submission = turnId => submissions[turnId];
+  const read = async (id: string, turnId?: string) => (await fetch(`${base}/api/preferences/notifications/${id}${turnId ? `?turnId=${turnId}` : ''}`)).json() as Promise<Record<string, unknown>>;
+  const cleaned = (await read(bot.id)).bot;
+  assert.equal(cleaned, '네이버 봇');
+  assert.deepEqual(await read(bot.id, 'user-turn'), { enabled: true, bot: cleaned, source: 'user', routine: null, mail: null });
+  assert.deepEqual(await read(bot.id, 'routine-turn'), { enabled: true, bot: cleaned, source: 'routine', routine: '아침 브리핑', mail: null });
+  assert.deepEqual(await read(bot.id, 'mail-turn'), { enabled: true, bot: cleaned, source: 'mail', routine: null, mail: null });
+  assert.equal((await read(bot.id, 'handoff-turn')).source, 'other');
+  assert.equal((await read(bot.id, 'unknown-turn')).source, 'other');
+  assert.equal((await read(bot.id)).source, 'other');
+  const gone = await fetch(`${base}/api/preferences/notifications/deleted-bot`);
+  assert.equal(gone.status, 404);
 });
