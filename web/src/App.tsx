@@ -79,6 +79,7 @@ function attachmentName(file: File): string {
 }
 
 /** Grok Bot shell geometry: 280px sidebar (240–400 resizable), 88px compact rail, main area never below 424px. */
+const THREAD_WIDTH = 440;
 const sidebar = { default: 280, min: 240, max: 400, compact: 88, mainMin: 424, collapseBelow: 210, expandAbove: 220, widthKey: 'sand.sidebar.width', collapsedKey: 'sand.sidebar.collapsed' } as const;
 const detail = { default: 340, min: 280, max: 560, widthKey: 'my-bot:detail.width' } as const;
 const mobileWidth = 640;
@@ -183,6 +184,16 @@ export default function App() {
   const [resending, setResending] = useState('');
   const [threads, setThreads] = useState<ThreadBranch[]>([]);
   const [threadTarget, setThreadTarget] = useState<ThreadTarget | null>(null);
+  // The thread sits beside the conversation as its own column, so the chat header and composer stay usable. Only a
+  // window too narrow for both lays it over the conversation (closed with its button or Escape).
+  // When the window has no room for the conversation, the thread and the bot details together, the one opened last
+  // stays and the other closes.
+  const threadShown = Boolean(threadTarget && selectedId);
+  const roomFor = (detail: boolean) => windowWidth - sidebarColumn - (detail ? detailWidth : 0) - THREAD_WIDTH >= sidebar.mainMin;
+  const threadDocked = threadShown && roomFor(Boolean(detailTab) && !detailOverlay);
+  useEscapeLayer(threadShown, () => setThreadTarget(null), 'detail');
+  const openThread = (target: ThreadTarget) => { if (detailTab && !roomFor(true)) setDetailTab(null); setThreadTarget(target); };
+  useEffect(() => { if (detailTab && !roomFor(true)) setThreadTarget(null); }, [detailTab]);
   const [issueTarget, setIssueTarget] = useState<{ sessionId: string; eventId: number } | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [issueRevision, setIssueRevision] = useState(0);
@@ -898,7 +909,7 @@ export default function App() {
     <button role="menuitem" onClick={() => { setAccountMenu(false); setPaletteOpen(true); }}><Icon name="search" size={16} /><span>{t('검색 및 명령', 'Search and commands')}</span><kbd>{shortcutKey}K</kbd></button>
   </div>;
 
-  return <div className={`app-shell${desktopBridge ? ` desktop-app desktop-${desktopBridge.platform}` : ''}${compact ? ' sidebar-compact' : ''}${mobile ? ' mobile' : ''}${detailTab ? ' details-open' : ''}${detailOverlay ? ' details-overlay' : ''}`} data-sidebar-animating={sidebarAnimating || undefined} style={{ gridTemplateColumns: `${sidebarColumn}px minmax(0, 1fr) ${detailTab && !detailOverlay ? `${detailWidth}px` : 'auto'}`, ['--sand-sidebar-width' as string]: `${sidebarColumn}px`, ['--detail-width' as string]: detailTab && !detailOverlay ? `${detailWidth}px` : '0px', ['--detail-inset' as string]: detailTab ? `${detailWidth}px` : '0px' }}>
+  return <div className={`app-shell${desktopBridge ? ` desktop-app desktop-${desktopBridge.platform}` : ''}${compact ? ' sidebar-compact' : ''}${mobile ? ' mobile' : ''}${detailTab ? ' details-open' : ''}${detailOverlay ? ' details-overlay' : ''}${threadDocked ? ' thread-docked' : ''}`} data-sidebar-animating={sidebarAnimating || undefined} style={{ gridTemplateColumns: `${sidebarColumn}px minmax(0, 1fr) ${threadDocked ? `${THREAD_WIDTH}px ` : ''}${detailTab && !detailOverlay ? `${detailWidth}px` : 'auto'}`, ['--sand-sidebar-width' as string]: `${sidebarColumn}px`, ['--detail-width' as string]: detailTab && !detailOverlay ? `${detailWidth}px` : '0px', ['--detail-inset' as string]: detailTab ? `${detailWidth}px` : '0px' }}>
     <a className="skip-link" href="#composer">{t('메시지 작성으로 건너뛰기', 'Skip to composer')}</a>
     {(sidebarOpen || detailOverlay) && <button className="pane-backdrop" aria-label={t('열린 패널 닫기', 'Close open panel')} onClick={() => { setSidebarOpen(false); setDetailTab(null); }} />}
     <aside className={`sidebar${compact && !sidebarOpen ? ' compact' : ''}${sidebarOpen ? ' is-open' : ''}`} aria-label={t('봇 목록', 'Bots')} style={sidebarOpen ? { width: sidebarWidth } : undefined}>
@@ -958,7 +969,7 @@ export default function App() {
           {transcript.length > 0 && currentBot && <BotPresence profile={summary?.profile} id={currentBot.id} title={currentBot.title} name={botName} mood={presenceMood}
             status={presenceMood === 'tool' ? activeTool && hiddenTool(activeTool) ? t('쓸 도구 찾는 중', 'Finding the right tool') : t(`${activeTool?.name ?? ''} 사용 중`, `Using ${activeTool?.name ?? ''}`) : presenceMood === 'writing' ? t('답변 쓰는 중', 'Writing') : presenceMood === 'thinking' ? t('생각하는 중', 'Thinking') : presenceMood === 'failed' ? t('실패', 'Failed') : t('대기 중', 'Idle')} />}
           <div className="message-list">
-            <Transcript entries={displayTranscript} routineSteps={routineSteps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} streamingKey={streamingKey} sessionId={selectedId} threadable={Boolean(session)} botName={botName} providerName={providerName} annotations={conversationFeatures.annotations} threads={threads} issueReports={issueReports.reports} locale={locale} t={t} onArtifact={openArtifact} onReply={replyTo} onThread={setThreadTarget} onReport={reportError} />
+            <Transcript entries={displayTranscript} routineSteps={routineSteps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} streamingKey={streamingKey} sessionId={selectedId} threadable={Boolean(session)} botName={botName} providerName={providerName} annotations={conversationFeatures.annotations} threads={threads} issueReports={issueReports.reports} locale={locale} t={t} onArtifact={openArtifact} onReply={replyTo} onThread={openThread} onReport={reportError} />
             {selectedId && <InlineApprovals key={selectedId} sessionId={selectedId} requests={conversationFeatures.approvals} botName={conversationFeatures.approvalContext.botName} autoReview={conversationFeatures.approvalContext.autoReview} onChange={conversationFeatures.refresh} t={t} />}
             {selectedId && <ConnectorChatCards key={`connectors:${selectedId}`} sessionId={selectedId} />}
             <FailedSendCards items={sessionFailures} busy={resending} recipientLabel={id => sessions.find(item => item.id === id)?.profile.label || sessions.find(item => item.id === id)?.title || id} onResend={item => void resendFailed(item)} onEdit={editFailed} onDelete={id => setFailedSends(current => current.filter(item => item.id !== id))} t={t} locale={locale} />
