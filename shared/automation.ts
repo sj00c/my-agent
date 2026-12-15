@@ -13,7 +13,10 @@ export type RoutineSchedule =
   | { kind: 'once'; at: string; timezone: string }
   | { kind: 'webhook'; timezone: string }
   /** Provider-connected trigger: a locally polled event source. `source` is a repository ('' = all where supported). */
-  | { kind: 'provider'; timezone: string; provider: EventProvider; connectionId: string; event: string; source: string };
+  | { kind: 'provider'; timezone: string; provider: EventProvider; connectionId: string; event: string; source: string }
+  /** A web page checked in the bot's browser every `minutes`: `items` = new entries of a repeated element, `value` = the text of one element (server/watch.ts). */
+  | { kind: 'watch'; timezone: string; url: string; selector: string; mode: 'items' | 'value'; minutes: number };
+export const WATCH_MIN_MINUTES = 15, WATCH_MAX_MINUTES = 1440, WATCH_MAX_ROUTINES = 5;
 export interface RoutineEventFilter {
   provider: 'generic' | 'github'; types: string[];
   /** Exact senders, or `*@domain` for anyone at that domain (case-insensitive). */
@@ -44,16 +47,18 @@ export interface AutomationPreview { preview: string; requirements?: string; app
 /** Normalized provider event delivered to routines. `payload` is what the bot sees (untrusted data), bounded to 64 KiB. */
 export interface ProviderEvent {
   /** Stable dedupe key, unique per provider event revision. */
-  key: string; provider: EventProvider; type: string; sender: string | null; source: string; occurredAt: string;
+  key: string; provider: EventProvider | 'watch'; type: string; sender: string | null; source: string; occurredAt: string;
+  /** The one line shown in the routine's event log; default: type and the payload's title or subject. */
+  summary?: string;
   payload: Record<string, unknown>;
 }
 /**
  * What happened to one incoming event of a routine (last 100 per routine). `run`: a run was started (`runId`);
  * `filtered`: its filters or condition said no; `before_enable`: it happened before the routine was turned on;
  * `limit`/`dropped`/`judge_failed`/`rejected`: not run, and the user is told (at most once an hour per routine);
- * `stopped`: the routine was paused before its turn came.
+ * `stopped`: the routine was paused before its turn came; `failed`: a web page check of a 웹페이지 변화 routine failed (no event).
  */
-export type RoutineEventOutcome = 'queued' | 'run' | 'filtered' | 'before_enable' | 'limit' | 'dropped' | 'judge_failed' | 'rejected' | 'stopped';
+export type RoutineEventOutcome = 'queued' | 'run' | 'filtered' | 'before_enable' | 'limit' | 'dropped' | 'judge_failed' | 'rejected' | 'stopped' | 'failed';
 export interface RoutineEventLogEntry { id: number; routineId: string; at: string; summary: string; outcome: RoutineEventOutcome; reason: string | null; runId: string | null }
 /** A native notification about events a routine did not run, newest last. */
 export interface RoutineEventNotice { id: number; routineId: string; sessionId: string; bot: string; at: string; text: string }

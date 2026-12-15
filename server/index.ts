@@ -47,6 +47,7 @@ import { installWebLogins } from './logins.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
 import { installImap } from './imap.js';
+import { installWatch } from './watch.js';
 import { installWebSearch } from './web-search.js';
 import { installDeepSearch } from './deep-search.js';
 import { installChatImages } from './chat-images.js';
@@ -446,6 +447,7 @@ const mailOwners = installMailOwners(context, { judge: judgeWith('Mail routine c
 const dooray = installDooray(context, { inboxProvider, readiness: mailReadiness });
 const google = installGoogle(context, { inboxProvider, readiness: runReadiness });
 const imap = installImap(context, { inboxProvider, readiness: runReadiness });
+const watch = installWatch(context);
 const cabinet = installCabinet(context);
 const goals = installGoalGuard(context, {
   judge: judgeWith('Goal check', 150_000, 16_000),
@@ -464,7 +466,7 @@ const services: FeatureService[] = [
   bridge,
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
-  events, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.
