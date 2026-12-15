@@ -16,9 +16,9 @@ export const PAGE_COMMENT_TEXT_MAX = 1000;
 export const FORGED_PART = '화면에 없는 부분에 단 의견입니다. 화면을 다시 열고 다시 달아 주세요.';
 /** A comment on one part of a page, typed in the app (never by the page); the server re-reads the label and checks the excerpt. */
 export interface PageComment { pageId: string; partId: string; excerpt: string; text: string }
-/** Every comment block starts with this, so a message with comments is recognised after a lost response. */
 /** A comment's text as it goes into the block: one line, so it cannot break the block's layout. */
 export const pageCommentText = (text: string): string => text.replace(/\s+/g, ' ').trim();
+/** Every comment block starts with this, so a message with comments is recognised after a lost response. */
 export const PAGE_COMMENTS_LEAD = "맞춤 화면 '";
 /** The message a bot receives: the user's text, then the comment blocks. */
 export const withPageComments = (text: string, blocks: string): string => text.trim() ? `${text.trim()}\n\n${blocks}` : blocks;

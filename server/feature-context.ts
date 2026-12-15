@@ -87,6 +87,8 @@ export interface SubmitOptions {
   untrustedInput?: boolean;
   /** A routine run working on a received mail it owns (server/mail-owners.ts): a mail turn like `source: 'mail'`, bound to that request. */
   receivedMail?: ReceivedMail;
+  /** A received mail handed to the 받은 요청 bot (`source: 'mail'`): its mail key, so a crash between submitting and recording the turn can find the turn again (`recoverPendingMailTurns`). */
+  mailKey?: string;
   mode?: 'queue' | 'interrupt';
   handoffDepth?: number;
 }

@@ -318,3 +318,15 @@ test('decided mail is remembered longer than any mailbox remembers it, and kept 
   assert.equal(f.owners.api.owner('gmail:old'), undefined, 'a decided mail past the window is forgotten');
   assert.ok(f.owners.api.owner('gmail:m1'), 'a mail still in progress is kept');
 });
+
+test('a parked mail whose routine was retargeted to another account spends no condition check and moves on', async t => {
+  const f = await fixture(t);
+  const first = mailRoutine(f, '고객 문의', { description: '고객이 버그를 알릴 때만' });
+  const second = mailRoutine(f, '모든 메일');
+  assert.equal(f.owners.api.intake(mail(1)), 'parked');
+  const retargeted: Routine = { ...first, schedule: { ...(first.schedule as Extract<Routine['schedule'], { kind: 'provider' }>), connectionId: 'other-acct' } };
+  f.store.db.prepare('UPDATE automation_routines SET data=? WHERE id=?').run(JSON.stringify(retargeted), first.id);
+  await until(() => f.owners.api.owner('gmail:m1')!.owner === 'routine', 'moved to the next routine');
+  assert.equal(f.owners.api.owner('gmail:m1')!.routineId, second.id);
+  assert.equal(f.judge.prompts.length, 0, 'no condition check was spent on the retargeted routine');
+});

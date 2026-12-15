@@ -70,12 +70,12 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
   const [pressing, setPressing] = useState<PageButton | null>(null);
   const [notice, setNotice] = useState('');
   const lastPress = useRef(0);
-  // A press from the page counts only from its own frame, while the user is in it, one per 2 s, with no confirm open,
-  // and for one of the page's recorded buttons; anything else is dropped without a word.
+  // A press from the page counts only from its own frame, while the user is in it and not in comment mode, one per 2 s,
+  // with no confirm open, and for one of the page's recorded buttons; anything else is dropped without a word.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const data: unknown = event.data;
-      if (!page || event.source !== frame.current?.contentWindow || document.activeElement !== frame.current) return;
+      if (!page || commenting || event.source !== frame.current?.contentWindow || document.activeElement !== frame.current) return;
       if (!data || typeof data !== 'object' || !('type' in data) || data.type !== PAGE_ACTION_MESSAGE || !('actionId' in data)) return;
       const action = page.actions.find(item => item.id === data.actionId);
       if (!action || pressing || Date.now() - lastPress.current < 2000 || !page.sessionId) return;
@@ -85,7 +85,7 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
     };
     addEventListener('message', onMessage);
     return () => removeEventListener('message', onMessage);
-  }, [page, pressing]);
+  }, [page, pressing, commenting]);
   async function run(action: PageButton) {
     setPressing(null);
     try {

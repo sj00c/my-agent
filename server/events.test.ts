@@ -323,3 +323,40 @@ test('a GitHub account already added with its own token is not linked a second t
   assert.equal((await call('DELETE', `/api/listeners/${(created.body.connection as { id: string }).id}`)).status, 200);
   assert.deepEqual(await sources(), ['plugin'], 'removing the token connection hands the account to the Plugins login');
 });
+
+test('reserved mail counts against the hourly caps for GitHub and webhook events too: runs never pass 20 per routine or 60 in total', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic mail caps bot').session;
+  t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+  const routines = ['A', 'B', 'C', 'D'].map(name => eventRoutine(f, bot.id, name));
+  for (const routine of routines) {
+    for (let index = 1; index <= 8; index++) {
+      const mailKey = `${routine.name}-mail-${index}`;
+      f.events.api.reserveMail(routine, `mail ${index}`, { subject: mailKey }, { source: 'gmail', account: 'acct', address: 'a@example.com', mailKey, taskId: `task-${mailKey}` });
+    }
+    for (let index = 1; index <= 15; index++) f.events.api.enqueue(routine, mention(`${routine.name}-${index}`));
+  }
+  let done = 0;
+  while (f.store.db.prepare('SELECT 1 FROM automation_event_queue').get()) {
+    await settle();
+    while (done < f.submissions.length) { f.emit(bot.id, f.submissions[done]!.turnId, { type: 'status', status: 'completed' }); done++; }
+  }
+  const ran = (routineId: string) => Number((f.store.db.prepare('SELECT count(*) AS n FROM automation_runs WHERE routine_id=?').get(routineId) as { n: number }).n);
+  for (const routine of routines) assert.ok(ran(routine.id) <= EVENT_RUNS_PER_HOUR, `${routine.name} ran ${ran(routine.id)}`);
+  const total = routines.reduce((sum, routine) => sum + ran(routine.id), 0);
+  assert.equal(total, 60, 'the total cap is reached and not passed');
+  const limited = routines.reduce((sum, routine) => sum + outcomes(f, routine.id).filter(outcome => outcome === 'limit').length, 0);
+  assert.equal(limited, 4 * 23 - 60, 'every event over a cap is recorded as limit');
+});
+
+test('a webhook over the cap reports the cap reached with reserved mail counted', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic webhook caps bot').session;
+  const routine = eventRoutine(f, bot.id, 'Hook');
+  for (let index = 1; index <= EVENT_RUNS_PER_HOUR; index++) {
+    const mailKey = `m${index}`;
+    f.events.api.reserveMail(routine, `mail ${index}`, { subject: mailKey }, { source: 'gmail', account: 'acct', address: 'a@example.com', mailKey, taskId: `task-${mailKey}` });
+  }
+  assert.equal(f.events.api.enqueue(routine, mention('over')), 'limit');
+  assert.match(String(f.events.api.log(routine.id)[0]!.reason), /20번/);
+});

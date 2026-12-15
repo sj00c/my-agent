@@ -1724,3 +1724,89 @@ test('Dooray: a routine runs with 메일 알림 off; a manual hand-over waits fo
   assert.equal((await f.request('/api/dooray/account', 'DELETE')).status, 200);
   assert.equal(f.automation.api.routine(routine.id)!.enabled, false);
 });
+
+/** A routine's second mail taken back by the user while the 받은 요청 bot refuses it: `transferred`, with its `루틴 처리` record. */
+async function handedBackDooray(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMessenger: false, deliverMail: true, mailRouteSessionId: f.bot.id });
+  doorayRoutine(f, '견적 루틴', ['*@corp.example']);
+  assert.equal(await f.service.poll(), 0, 'baseline');
+  f.advance(3 * 60_000);
+  const [first, second] = ['6200000000000000001', '6200000000000000002'];
+  f.mailNotice(first, '견적 1', f.clock - 30_000, '김거래 <kim@corp.example>');
+  f.mailNotice(second, '견적 2', f.clock - 20_000, '이거래 <lee@corp.example>');
+  assert.equal(await f.service.poll(), 0);
+  await settled(() => f.submissions.filter(item => item.options?.source === 'routine').length === 1, 'first run');
+  f.failSubmits('대기열이 가득 찼습니다.');
+  assert.equal((await f.request(`/api/dooray/mail/${second}/request`, 'POST')).status, 409);
+  f.failSubmits(undefined);
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.state, 'transferred');
+  return second;
+}
+const doorayWeb = { web: async <T>(_sessionId: string, target: string): Promise<T> => ({ content: { id: target, subject: '견적 2', body: { mimeType: 'text/plain', content: '견적 부탁드립니다.' } } }) as T };
+
+test('Dooray: a crash after the pending marker but before the submit: the next start frees the handed-back mail and it is delivered once', async t => {
+  const f = await fixture(t, doorayWeb);
+  const second = await handedBackDooray(f);
+  f.store.db.prepare("UPDATE dooray_delivered SET turn_id = 'pending:crashed', route_error = NULL WHERE item = ?").run(`mail:${second}`);
+  await f.owners.api.drain('dooray');
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 0, 'a leftover marker holds the mail');
+  await f.restart();
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: null, reason: '루틴 처리' }]);
+  await f.owners.api.drain('dooray');
+  const mail = f.submissions.filter(item => item.options?.source === 'mail');
+  assert.deepEqual(mail.map(item => item.options?.mailKey), [`mail:${second}`], 'delivered once, carrying the mail key it can be found by');
+  const turnId = `turn-${f.submissions.indexOf(mail[0]!) + 1}`;
+  assert.deepEqual(deliveredRow(f, second), [{ turnId, reason: null }]);
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.inboxTurnId, turnId);
+  await f.restart();
+  await f.owners.api.drain('dooray');
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 1, 'exactly one 받은 요청 turn');
+});
+
+test('Dooray: a crash after the submit but before the turn was recorded: the next start records that turn and the mail is not submitted again', async t => {
+  const f = await fixture(t, doorayWeb);
+  const second = await handedBackDooray(f);
+  f.store.db.prepare("UPDATE dooray_delivered SET turn_id = 'pending:crashed', route_error = NULL WHERE item = ?").run(`mail:${second}`);
+  f.store.db.prepare("INSERT INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES ('turn-accepted', ?, '', ?, 'completed', ?)").run(f.bot.id, JSON.stringify({ source: 'mail', mailKey: `mail:${second}` }), new Date().toISOString());
+  await f.restart();
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: 'turn-accepted', reason: null }]);
+  await f.owners.api.drain('dooray');
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 0, 'not submitted a second time');
+  assert.deepEqual([f.owners.api.owner(`mail:${second}`)!.state, f.owners.api.owner(`mail:${second}`)!.inboxTurnId], ['delivered', 'turn-accepted']);
+});
+
+test('Dooray: a crash while a failed mail was being handed over again: the next start puts back the earlier turn, or records the turn that was accepted, and nothing is sent twice', async t => {
+  const f = await fixture(t, doorayWeb);
+  const second = await handedBackDooray(f);
+  const handed = await f.request(`/api/dooray/mail/${second}/request`, 'POST');
+  assert.equal(handed.status, 202, handed.text);
+  const earlier = JSON.parse(handed.text).turnId as string;
+  const sent = () => f.submissions.filter(item => item.options?.source === 'mail').length;
+  const queue = f.store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', ?, ?, ?)");
+  queue.run(earlier, f.bot.id, JSON.stringify({ source: 'mail', mailKey: `mail:${second}` }), 'failed', new Date().toISOString());
+  const mark = () => f.store.db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ?').run(`pending:crashed:${earlier}`, `mail:${second}`);
+  mark();
+  await f.restart();
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: earlier, reason: null }], 'no new turn: the earlier one is back');
+  await f.owners.api.drain('dooray');
+  assert.equal(sent(), 1, 'nothing was sent again');
+  mark();
+  queue.run('turn-accepted', f.bot.id, JSON.stringify({ source: 'mail', mailKey: `mail:${second}` }), 'queued', new Date().toISOString());
+  await f.restart();
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: 'turn-accepted', reason: null }], 'the accepted turn, not the earlier one');
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.inboxTurnId, 'turn-accepted');
+  assert.equal(sent(), 1);
+});
+
+test('Dooray: the poll hands a new mail over with its mail key', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.route({ mailRouteSessionId: f.bot.id });
+  assert.equal(await f.service.poll(), 0, 'baseline');
+  f.advance(3 * 60_000);
+  f.mailNotice('6300000000000000001', '새 메일', f.clock - 20_000);
+  assert.equal(await f.service.poll(), 1);
+  assert.equal(f.submissions.find(item => item.options?.source === 'mail')!.options?.mailKey, 'mail:6300000000000000001');
+});

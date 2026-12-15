@@ -420,3 +420,37 @@ test('turning inbox delivery on after the card was offered: [바꾸기] is refus
   assert.deepEqual(await cards(g), []);
   assert.equal((await history(g)).at(-1)!.actor, 'auto');
 });
+
+test('a model-proposed interval shorter than 15 minutes is dropped; 15 minutes is offered', async t => {
+  const f = await fixture(t);
+  f.setPrefs({});
+  f.model.replies.push(replyOf(proposal('일분마다', { kind: 'interval', minutes: 1 }), proposal('십사분마다', { kind: 'interval', minutes: 14 }), proposal('분 없음', { kind: 'interval' })));
+  await f.call('POST', '/api/initiative/check-now');
+  assert.deepEqual(await cards(f), []);
+  f.model.replies.push(replyOf(proposal('십오분마다', { kind: 'interval', minutes: 15 })));
+  await f.call('POST', '/api/initiative/check-now');
+  assert.deepEqual((await cards(f)).map(card => card.draft?.name), ['십오분마다']);
+});
+
+test('a model-proposed cron routine runs at least 15 minutes apart: every minute and every five minutes are dropped, daily is offered', async t => {
+  const f = await fixture(t);
+  f.setPrefs({});
+  f.model.replies.push(replyOf(proposal('매분', { kind: 'cron', expression: '* * * * *' }), proposal('오분마다', { kind: 'cron', expression: '*/5 * * * *' })));
+  await f.call('POST', '/api/initiative/check-now');
+  assert.deepEqual(await cards(f), []);
+  f.model.replies.push(replyOf(proposal('매일 아침', { kind: 'cron', expression: '0 9 * * *' })));
+  await f.call('POST', '/api/initiative/check-now');
+  assert.deepEqual((await cards(f)).map(card => card.draft?.name), ['매일 아침']);
+});
+
+test('deleting a bot records each of its pending cards as resolved by the app before they are removed', async t => {
+  const f = await fixture(t);
+  f.setPrefs({});
+  f.model.replies.push(replyOf(proposal('주간 요약'), proposal('매일 정리', { kind: 'interval', minutes: 1440 })));
+  await f.call('POST', '/api/initiative/check-now');
+  assert.equal((await cards(f)).length, 2);
+  [...f.context.beforeDeleteSession].at(-1)!(f.bot.id);
+  assert.deepEqual(await cards(f), []);
+  const entries = (await history(f)).filter(entry => entry.to === 'resolved');
+  assert.deepEqual(entries.map(entry => [entry.title, entry.actor, entry.from, entry.reason]), [['주간 요약 제안', 'auto', 'pending', '봇이 삭제됨'], ['매일 정리 제안', 'auto', 'pending', '봇이 삭제됨']]);
+});
