@@ -41,7 +41,7 @@ test('prepare clears partial writes and flags files changed on disk; the migrati
   const task = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:x', title: '보고서' });
   const saved = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
   await writeFile(registry.absolute(saved.path!), 'edited by hand');
-  await writeFile(path.join(store.cabinetRoot, task.folder, '결과물', '.x.txt.partial'), 'torn');
+  await writeFile(path.join(path.dirname(registry.absolute(saved.path!)), '.x.txt.partial'), 'torn');
 
   const result = await cabinet.prepare();
   assert.equal(result.partials, 1);
