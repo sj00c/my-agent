@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Build tools only: the bundle keeps packages external, so no install scripts (Electron download etc.) are needed.
@@ -11,9 +11,9 @@ RUN npx --no-install esbuild runner/index.ts --bundle --platform=node --target=n
     && node runner/install-runtime.mjs runner-meta.json runtime \
     && chmod -R a+rX /app/runtime/node_modules /app/runner.mjs
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS runtime
 # Contract version with the server; must equal IMAGE_VERSION.runner in server/setup.ts.
-LABEL my-bot.image-version="2"
+LABEL my-bot.image-version="3"
 # Debian mirror host serving /debian and /debian-security (e.g. ftp.kr.debian.org) for networks that block
 # deb.debian.org; empty keeps the image's default sources.
 ARG AGENT_DESK_APT_MIRROR=

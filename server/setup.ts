@@ -75,7 +75,7 @@ const IMAGE_NAMES: Record<ImageKind, string> = { runner: '봇 실행', computer:
  * runner/Dockerfile and computer/Dockerfile; bump both whenever the server/image contract or the image contents change.
  * An image with another (or no) label is outdated: setup offers the rebuild and /api/health reports imageReady false.
  */
-export const IMAGE_VERSION: Record<ImageKind, string> = { runner: '2', computer: '2' };
+export const IMAGE_VERSION: Record<ImageKind, string> = { runner: '3', computer: '2' };
 export const IMAGE_VERSION_LABEL = 'my-bot.image-version';
 export const IMAGE_VERSION_FORMAT = `{{index .Config.Labels "${IMAGE_VERSION_LABEL}"}}`;
 const DOCKER_START_WAIT_MS = 240_000;

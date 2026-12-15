@@ -11,7 +11,7 @@ macOS 기준입니다. Windows는 [설치](#windows)를 보세요.
 **필요한 것:**
 
 - Git과 Xcode 명령줄 도구(`xcode-select --install`)
-- Node.js 22.18 이상
+- Node.js 24.11 이상
 - 실행 중인 Docker Desktop
 - [python.org](https://www.python.org/downloads/)의 Python 3.10 이상: 한글·PowerPoint·Excel 문서 기능에 씁니다. 패키지는 앱의 설정 › 준비 상태에서 설치합니다. macOS 기본 Python(3.9)과 Homebrew Python에는 설치되지 않습니다.
 
