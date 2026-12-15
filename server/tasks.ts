@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDeadline, outputDay,
-  type CabinetFile, type CabinetRole, type CabinetStatus, type CabinetTask, type CabinetTaskDetail, type CabinetTaskKind, type FileState } from '../shared/cabinet.js';
+import { DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDay, formatDeadline, outputDay,
+  type CabinetActor, type CabinetFile, type CabinetHistoryEntry, type CabinetRole, type CabinetStatus, type CabinetSweep, type CabinetTask, type CabinetTaskDetail, type CabinetTaskKind, type FileState } from '../shared/cabinet.js';
 import { resolveTimezone } from '../shared/preferences.js';
 import { extractArchive } from './archive-extract.js';
 import { cabinetWarn, cleanFileName, cleanTitle, commitStaged, diskState, discardStaged, previousName, readVerified, realFolder, requestFolder, sha256, stageAtomic, withSuffix, writeAtomic, datalessFiles, windowsPlaceholders } from './cabinet.js';
@@ -46,6 +46,8 @@ export interface ReceivedInput {
   cabinet?: boolean;
 }
 export interface DeliverableInput { turnId?: string; task?: CabinetTask; name: string; bytes: Uint8Array; tool: string; source: string }
+/** Who changed a request's status and why; every status write carries one, and it lands in the request's history. */
+export interface StatusChange { actor: CabinetActor; reason: string }
 export interface TaskPatch { status?: CabinetStatus; deadline?: string | null; summary?: string | null; proposed?: string[]; confirm?: string[]; replyDraft?: string | null; goalId?: string | null; title?: string }
 /** A filed received file; `archive` is set when it was a zip/tar and its contents were filed as received files of their own. */
 export type ReceivedFile = CabinetFile & { archive?: { files: number; skipped: { path: string; reason: string }[] } };
@@ -80,7 +82,17 @@ export interface TaskRegistry {
   assertSendable(owner: string, name: string, bytes: Uint8Array, budget?: ScanBudget): string;
   assertKoreanSource(owner: string, name: string, bytes: Uint8Array): void;
   resolveOutgoing(owner: string, value: string, limit: number, budget?: ScanBudget): Promise<Outgoing>;
-  updateTask(id: string, patch: TaskPatch): CabinetTask;
+  /** A patch that sets `status` needs the `change` (actor and reason) recorded in the history when the status differs. */
+  updateTask(id: string, patch: Omit<TaskPatch, 'status'>): CabinetTask;
+  updateTask(id: string, patch: TaskPatch, change: StatusChange): CabinetTask;
+  /** The open `message` request of this bot that was updated within `withinMs` (the one a chat turn continues), newest first. */
+  recentMessageTask(owner: string, withinMs: number): CabinetTask | undefined;
+  /** The automatic cleanup: closes stale, past-deadline and duplicate requests (kinds mail, gmail, imap, message only). Returns the stored record, or null when nothing closed. */
+  sweep(at?: Date): CabinetSweep | null;
+  /** A mail turn that ended quietly: closes the mail request it is bound to and records it as a one-entry sweep; null when there is nothing to close. */
+  closeQuietTurn(turnId: string, at?: Date): CabinetSweep | null;
+  /** The most recent sweep that closed at least one request. */
+  latestSweep(): CabinetSweep | null;
   reregister(fileId: string): Promise<CabinetFile>;
   /** Rechecks every filed file from its metadata; `onProgress(checked, total)` follows each row. */
   reconcile(onProgress?: (checked: number, total: number) => void): Promise<{ checked: number; changed: number; missing: number; evicted: number; conflict: number }>;
@@ -89,6 +101,23 @@ export interface TaskRegistry {
   absolute(relative: string): string;
   writeRequestNote(task: CabinetTask): Promise<void>;
 }
+
+interface HistoryRow { id: number; task_id: string; at: string; actor: CabinetActor; action: CabinetHistoryEntry['action']; from_status: CabinetStatus | null; to_status: CabinetStatus | null; reason: string }
+const DAY_MS = 86_400_000;
+const DELIVERED_IDLE_DAYS = 3;
+const OPEN_IDLE_DAYS = 14;
+const DUPLICATE_DAYS = 7;
+const SWEEPS_KEPT = 20;
+const createdReason: Record<CabinetTaskKind, string> = { mail: '메일 받음', gmail: '메일 받음', imap: '메일 받음', message: '요청 등록', chat: '결과물 폴더 생성', legacy: '이전 작업 가져옴' };
+/** Title for duplicate matching: spaces collapsed, leading RE:/FW:/회신:/전달: removed, case ignored. */
+const normalizeTitle = (title: string): string => {
+  let current = title.replace(/\s+/g, ' ').trim();
+  for (;;) {
+    const stripped = current.replace(/^(?:re|fwd?|회신|전달)\s*:\s*/i, '').trim();
+    if (stripped === current) return current.toLowerCase();
+    current = stripped;
+  }
+};
 
 const registries = new WeakMap<Store, TaskRegistry>();
 /** Shared requests: one folder (and one row) for every bot, whichever bot got there first. */
@@ -107,6 +136,10 @@ function migrate(store: Store): void {
       status TEXT NOT NULL CHECK(status IN('received','in_progress','delivered','done')),
       deadline TEXT, summary TEXT, proposed TEXT NOT NULL DEFAULT '[]', confirm TEXT NOT NULL DEFAULT '[]', reply_draft TEXT, goal_id TEXT,
       dated TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_title TEXT, UNIQUE(owner, key));
+    CREATE TABLE IF NOT EXISTS cabinet_task_history(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES cabinet_tasks(id) ON DELETE CASCADE,
+      at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, from_status TEXT, to_status TEXT, reason TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS cabinet_task_history_task ON cabinet_task_history(task_id);
+    CREATE TABLE IF NOT EXISTS cabinet_sweeps(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, closed TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS cabinet_files(id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES cabinet_tasks(id) ON DELETE CASCADE,
       owner TEXT NOT NULL, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
       role TEXT NOT NULL CHECK(role IN('received','deliverable','previous','legacy')),
@@ -156,6 +189,75 @@ export function taskRegistry(store: Store): TaskRegistry {
     return realFolder(root, path.join(task.folder, sub));
   }
 
+  function recordHistory(taskId: string, actor: CabinetActor, action: CabinetHistoryEntry['action'], from: CabinetStatus | null, to: CabinetStatus | null, reason: string, at = now()): void {
+    db.prepare('INSERT INTO cabinet_task_history(task_id, at, actor, action, from_status, to_status, reason) VALUES (?, ?, ?, ?, ?, ?, ?)').run(taskId, at, actor, action, from, to, reason);
+  }
+  const actorName = (actor: CabinetActor, task: CabinetTask) => {
+    if (actor === 'user') return '나';
+    if (actor === 'auto') return '자동 정리';
+    const id = actor.slice('bot:'.length);
+    return id === task.owner && task.ownerTitle ? task.ownerTitle : botName(id);
+  };
+
+  /** Stores a sweep record (the last SWEEPS_KEPT stay) and returns it. */
+  function recordSweep(at: string, closed: CabinetSweep['closed']): CabinetSweep {
+    db.prepare('INSERT INTO cabinet_sweeps(at, closed) VALUES (?, ?)').run(at, JSON.stringify(closed));
+    db.prepare('DELETE FROM cabinet_sweeps WHERE id NOT IN (SELECT id FROM cabinet_sweeps ORDER BY id DESC LIMIT ?)').run(SWEEPS_KEPT);
+    return { at, closed };
+  }
+  /** The automatic close: status `done`, written to the history as the cleanup. */
+  function closeAuto(task: CabinetTask, action: 'status' | 'merged', reason: string, at: string): CabinetSweep['closed'][number] {
+    db.prepare("UPDATE cabinet_tasks SET status = 'done', updated_at = ? WHERE id = ?").run(at, task.id);
+    recordHistory(task.id, 'auto', action, task.status, 'done', reason, at);
+    return { taskId: task.id, title: task.title, ownerTitle: task.ownerTitle ?? task.owner, reason };
+  }
+  const monthDay = (iso: string) => { const [, month, day] = formatDay(iso, zone()).split('-'); return `${Number(month)}/${Number(day)}`; };
+  const isOpen = (task: CabinetTask) => task.status === 'received' || task.status === 'in_progress';
+
+  function sweep(at = new Date()): CabinetSweep | null {
+    const ms = at.getTime(), iso = at.toISOString();
+    const rows = (db.prepare(`${taskSelect} WHERE t.kind IN ('mail', 'gmail', 'imap', 'message') AND t.status <> 'done' ORDER BY t.created_at, t.id`).all() as unknown as TaskRow[]).map(toTask);
+    const closed: CabinetSweep['closed'] = [];
+    const duplicatable: CabinetTask[] = [];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const task of rows) {
+        const idle = ms - Date.parse(task.updatedAt);
+        let reason: string | undefined;
+        if (isOpen(task) && task.deadline && Date.parse(task.deadline) < ms - DAY_MS) reason = `마감 ${monthDay(task.deadline)} 지남`;
+        else if (task.status === 'delivered' && idle > DELIVERED_IDLE_DAYS * DAY_MS) reason = `회신 전달 후 ${DELIVERED_IDLE_DAYS}일 동안 변화 없음`;
+        else if (isOpen(task) && idle > OPEN_IDLE_DAYS * DAY_MS) reason = `${OPEN_IDLE_DAYS}일 동안 변화 없음`;
+        if (reason) closed.push(closeAuto(task, 'status', reason, iso));
+        else if (isOpen(task) && (task.kind === 'mail' || task.kind === 'gmail')) duplicatable.push(task);
+      }
+      // The earliest request of a title stays; later ones within DUPLICATE_DAYS of it are merged into it.
+      const keepers = new Map<string, CabinetTask>();
+      for (const task of duplicatable) {
+        const title = normalizeTitle(task.title);
+        if (!title) continue;
+        const keeper = keepers.get(title);
+        if (!keeper || Date.parse(task.createdAt) - Date.parse(keeper.createdAt) > DUPLICATE_DAYS * DAY_MS) { keepers.set(title, task); continue; }
+        closed.push(closeAuto(task, 'merged', `같은 요청과 중복: ${keeper.title} (${monthDay(keeper.createdAt)})`, iso));
+      }
+      const record = closed.length ? recordSweep(iso, closed) : null;
+      db.exec('COMMIT');
+      return record;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
+  function closeQuietTurn(turnId: string, at = new Date()): CabinetSweep | null {
+    const row = db.prepare(`${taskSelect} JOIN cabinet_turns b ON b.task_id = t.id WHERE b.turn_id = ?`).get(turnId) as unknown as TaskRow | undefined;
+    const task = row && toTask(row);
+    if (!task || !['mail', 'gmail', 'imap'].includes(task.kind) || !isOpen(task)) return null;
+    const iso = at.toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const record = recordSweep(iso, [closeAuto(task, 'status', '할 일 없는 메일(봇 판단)', iso)]);
+      db.exec('COMMIT');
+      return record;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
   function ensureTask(owner: string, input: TaskInput): CabinetTask {
     const found = (sharedKinds.has(input.kind)
       ? db.prepare(`${taskSelect} WHERE t.kind = ? AND t.key = ? ORDER BY t.created_at LIMIT 1`).get(input.kind, input.key)
@@ -170,6 +272,7 @@ export function taskRegistry(store: Store): TaskRegistry {
     const id = randomUUID(), at = now();
     db.prepare(`INSERT INTO cabinet_tasks(id, owner, session_id, kind, key, title, folder, status, dated, created_at, updated_at, owner_title)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, sessionRef(owner), input.kind, input.key, title, folder, 'received', dated.toISOString(), at, at, ownerTitle);
+    recordHistory(id, `bot:${owner}`, 'created', null, 'received', createdReason[input.kind], at);
     return getTask(id)!;
   }
 
@@ -372,7 +475,10 @@ export function taskRegistry(store: Store): TaskRegistry {
           for (const move of moves) db.prepare("UPDATE cabinet_files SET role = 'previous', path = ?, state = 'ok', sha256 = ?, size = ?, mtime_ms = ? WHERE id = ?").run(move.toRel, move.sha, move.size, move.mtime, move.row.id);
           for (const row of absent) db.prepare("UPDATE cabinet_files SET role = 'previous', path = NULL, state = 'missing' WHERE id = ?").run(row.id);
           const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, sub, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, requestedName: name, ...(input.turnId ? { turnId: input.turnId } : {}) });
-          if (task.status === 'received') db.prepare("UPDATE cabinet_tasks SET status = 'in_progress' WHERE id = ?").run(task.id);
+          if (task.status === 'received') {
+            db.prepare("UPDATE cabinet_tasks SET status = 'in_progress' WHERE id = ?").run(task.id);
+            recordHistory(task.id, `bot:${owner}`, 'status', 'received', 'in_progress', '결과물 저장');
+          }
           db.exec('COMMIT');
           return file;
         } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -435,12 +541,26 @@ export function taskRegistry(store: Store): TaskRegistry {
       catch (error) { throw new FeatureError(400, `파일을 읽을 수 없습니다 (${relative}): ${error instanceof FileAccessError || error instanceof Error ? error.message : ''}`); }
       return { bytes, filename: path.posix.basename(relative), source: registry.assertSendable(owner, relative, bytes, budget) };
     },
-    updateTask(id, patch) {
+    recentMessageTask(owner, withinMs) {
+      const row = db.prepare(`${taskSelect} WHERE t.owner = ? AND t.kind = 'message' AND t.status IN ('received', 'in_progress') AND t.updated_at > ? ORDER BY t.updated_at DESC LIMIT 1`)
+        .get(owner, new Date(Date.now() - withinMs).toISOString()) as unknown as TaskRow | undefined;
+      return row && toTask(row);
+    },
+    sweep,
+    closeQuietTurn,
+    latestSweep() {
+      const row = db.prepare('SELECT at, closed FROM cabinet_sweeps ORDER BY id DESC LIMIT 1').get() as unknown as { at: string; closed: string } | undefined;
+      return row ? { at: row.at, closed: JSON.parse(row.closed) as CabinetSweep['closed'] } : null;
+    },
+    updateTask(id: string, patch: TaskPatch, change?: StatusChange) {
       const task = getTask(id);
       if (!task) throw new FeatureError(404, '요청을 찾을 수 없습니다.');
+      const statusChanged = patch.status !== undefined && patch.status !== task.status;
+      if (statusChanged && !change) throw new Error('상태를 바꾸려면 변경한 쪽과 이유가 필요합니다.');
       const next = { ...task, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) } as CabinetTask;
       db.prepare(`UPDATE cabinet_tasks SET status = ?, deadline = ?, summary = ?, proposed = ?, confirm = ?, reply_draft = ?, goal_id = ?, title = ?, updated_at = ? WHERE id = ?`)
         .run(next.status, next.deadline, next.summary, JSON.stringify(next.proposed), JSON.stringify(next.confirm), next.replyDraft, next.goalId, next.title, now(), id);
+      if (statusChanged) recordHistory(id, change!.actor, 'status', task.status, next.status, change!.reason);
       return getTask(id)!;
     },
     async reregister(fileId) {
@@ -501,7 +621,10 @@ export function taskRegistry(store: Store): TaskRegistry {
       const task = getTask(id);
       if (!task) return undefined;
       const files = (db.prepare('SELECT * FROM cabinet_files WHERE task_id = ? ORDER BY created_at').all(id) as unknown as FileRow[]).map(toFile);
-      return { task, files };
+      const history = (db.prepare('SELECT * FROM cabinet_task_history WHERE task_id = ? ORDER BY id').all(id) as unknown as HistoryRow[]).map(row => ({
+        at: row.at, actor: row.actor, actorName: actorName(row.actor, task), action: row.action, from: row.from_status, to: row.to_status, reason: row.reason,
+      }));
+      return { task, files, history };
     },
     absolute,
     async writeRequestNote(task) {

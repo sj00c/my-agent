@@ -343,3 +343,35 @@ test('goal_set files the goal under the named request of this bot; another bot\'
   assert.equal(registry.task(mine.id)!.goalId !== null, true);
   assert.equal(registry.task(theirs.id)!.goalId, null);
 });
+
+test('chat messages join the open message request of the last 24 hours; newRequest, an older request or a closed one starts a new request', async t => {
+  const f = await fixture(t, [faithful, faithful, faithful, faithful, faithful]);
+  const registry = taskRegistry(f.store);
+  for (const turn of ['turn-2', 'turn-3', 'turn-4', 'turn-5']) f.store.append(f.bot.id, turn, { type: 'user', text: `메시지 ${turn}` });
+  await f.call('goal_set', { ...goal, title: '첫 요청' });
+  const first = registry.taskByKey(f.bot.id, 'turn:turn-1')!;
+  assert.equal(first.kind, 'message');
+  assert.equal(first.status, 'in_progress');
+
+  await f.call('goal_set', { ...goal, request: '추가로 표도 넣어 줘' }, 'turn-2');
+  assert.equal(registry.taskFor(f.bot.id, 'turn-2').id, first.id, 'the follow-up joins the request');
+  assert.equal(registry.task(first.id)!.summary, '추가로 표도 넣어 줘');
+  assert.deepEqual(registry.detail(first.id)!.history.map(entry => entry.action), ['created', 'status'], 'joining with an unchanged status adds no history');
+  assert.equal(registry.listTasks().filter(task => task.kind === 'message').length, 1);
+
+  await f.call('goal_set', { ...goal, title: '다른 일', newRequest: true }, 'turn-3');
+  const second = registry.taskFor(f.bot.id, 'turn-3');
+  assert.notEqual(second.id, first.id, 'newRequest starts a new request');
+  assert.equal(second.kind, 'message');
+
+  await f.call('goal_set', goal, 'turn-4');
+  assert.equal(registry.taskFor(f.bot.id, 'turn-4').id, second.id, 'the most recently updated open request is continued');
+
+  f.store.db.prepare('UPDATE cabinet_tasks SET updated_at = ? WHERE id IN (?, ?)').run(new Date(Date.now() - 25 * 3600_000).toISOString(), first.id, second.id);
+  await f.call('goal_set', { ...goal, title: '다음 날' }, 'turn-5');
+  const third = registry.taskFor(f.bot.id, 'turn-5');
+  assert.ok(![first.id, second.id].includes(third.id), 'a request idle for more than 24 hours is not continued');
+
+  registry.updateTask(third.id, { status: 'done' }, { actor: 'user', reason: '직접 변경' });
+  assert.equal(registry.recentMessageTask(f.bot.id, 24 * 3600_000), undefined, 'done requests are not continued');
+});
