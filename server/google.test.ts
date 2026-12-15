@@ -12,6 +12,7 @@ import express from 'express';
 import { simpleParser } from 'mailparser';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOptions } from './feature-context.js';
+import { installInitiative } from './initiative.js';
 import { installGoogle, type GoogleEndpoints, type GoogleOptions, type GoogleService } from './google.js';
 import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
@@ -344,8 +345,12 @@ test('Google sign-in uses PKCE with single-use state, and tokens land only in th
   assert.equal((await f.loginState(second.attemptId)).state, 'cancelled');
 });
 
-test('access tokens refresh once on expiry; invalid_grant asks for a new login', async t => {
+test('access tokens refresh once on expiry; invalid_grant asks for a new login (one 다시 연결 card until it works)', async t => {
   const f = await fixture(t);
+  const initiative = installInitiative(f.context, { firstProbeMs: 3_600_000 });
+  t.after(() => initiative.close());
+  const cards = () => f.context.store.db.prepare('SELECT status FROM initiative_suggestions').all().map(row => String(row.status));
+  const history = () => f.context.store.db.prepare('SELECT actor, from_status AS "from", to_status AS "to", reason FROM initiative_history ORDER BY id').all().map(row => `${row.actor} ${row.from}→${row.to} ${row.reason}`);
   await f.configure();
   const { accountId } = await f.login();
   const before = f.storedToken(accountId).accessToken;
@@ -372,11 +377,17 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login',
   assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
   assert.match(await f.call('gmail_labels', {}), /만료/);
   assert.equal(f.google.refreshCalls, 2, 'no further refresh attempts until the user signs in again');
+  initiative.probe(); initiative.probe();
+  assert.deepEqual(cards(), ['pending'], 'one card for one expired login, however often it is probed');
+  assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
 
   const again = await f.login();
   assert.equal(again.accountId, accountId, 'signing in with the same account replaces tokens and keeps the id');
   assert.equal((await f.status()).accounts[0]!.status, 'connected');
   assert.match(await f.call('gmail_labels', {}), /Receipts/);
+  initiative.probe();
+  assert.deepEqual(cards(), ['resolved']);
+  assert.equal(history().at(-1), 'auto pending→resolved 다시 연결됨');
 });
 
 test('Gmail tools appear after sign-in and name the missing account, scope or disabled API', async t => {

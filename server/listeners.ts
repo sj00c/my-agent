@@ -5,6 +5,7 @@ import { platformSecrets, type SecretStorage } from './secrets.js';
 import { ghCliToken } from './gh-cli.js';
 import { automationApi } from './automation.js';
 import { eventsApi } from './events.js';
+import { registerHealthSource } from './initiative.js';
 import type { GithubPluginAccount } from './connectors.js';
 import { providerEvents, type ListenerConnection, type ProviderEvent, type Routine } from '../shared/automation.js';
 
@@ -330,6 +331,8 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
     timer.unref();
   }
 
+  // A GitHub event connection GitHub no longer accepts (or whose Plugins login is gone) is a 다시 연결 card until it works.
+  const unregisterHealth = registerHealthSource(context, { id: 'listeners', probe: () => list().filter(connection => connection.authFailed).map(connection => ({ fingerprint: connection.id, title: `GitHub 이벤트 연결 끊김: ${connection.label}`, reason: connection.error ?? 'GitHub가 이 연결을 거절했습니다. 루틴 → 이벤트 소스에서 다시 연결하세요.', target: { surface: 'bot' as const, page: 'routines' as const } })) });
   const unregister = automationApi(context).registerEventSource({
     provider: 'github',
     validate(connectionId, _event, source) {
@@ -415,6 +418,6 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
 
   return {
     pollNow,
-    close() { closed = true; clearInterval(timer); unregister(); tokens.clear(); },
+    close() { closed = true; clearInterval(timer); unregister(); unregisterHealth(); tokens.clear(); },
   };
 }

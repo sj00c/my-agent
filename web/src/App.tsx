@@ -30,6 +30,7 @@ import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
 import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorChatCards';
+import { InitiativeCards } from './InitiativeCards';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
 import { withAttachments } from '../../shared/attachments';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
@@ -985,6 +986,7 @@ export default function App() {
             <Transcript entries={displayTranscript} routineSteps={routineSteps} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} streamingKey={streamingKey} sessionId={selectedId} threadable={Boolean(session)} botName={botName} providerName={providerName} annotations={conversationFeatures.annotations} threads={threads} issueReports={issueReports.reports} locale={locale} t={t} onArtifact={openArtifact} onReply={replyTo} onThread={openThread} onReport={reportError} />
             {selectedId && <InlineApprovals key={selectedId} sessionId={selectedId} requests={conversationFeatures.approvals} botName={conversationFeatures.approvalContext.botName} autoReview={conversationFeatures.approvalContext.autoReview} onChange={conversationFeatures.refresh} t={t} />}
             {selectedId && <ConnectorChatCards key={`connectors:${selectedId}`} sessionId={selectedId} />}
+            {selectedId && <InitiativeCards key={`initiative:${selectedId}`} sessionId={selectedId} onOpen={openTarget} t={t} />}
             <FailedSendCards items={sessionFailures} busy={resending} recipientLabel={id => sessions.find(item => item.id === id)?.profile.label || sessions.find(item => item.id === id)?.title || id} onResend={item => void resendFailed(item)} onEdit={editFailed} onDelete={id => setFailedSends(current => current.filter(item => item.id !== id))} t={t} locale={locale} />
             {running && <div className="turn-status running" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span><span>{stopping ? t('중지 중', 'Stopping execution') : state.statusMessage || t('응답 중', 'Responding')}</span></div>}
             {session && !running && (session.status === 'failed' || session.status === 'cancelled') && <div className={`turn-status ${session.status}`} role="status"><Icon name={session.status === 'failed' ? 'error' : 'stop'} size={14} /><span>{statusLabels[session.status]}{state.statusMessage && !state.messages.some(message => message.role === 'error' && message.text === state.statusMessage) ? ` · ${state.statusMessage}` : ''}</span></div>}
