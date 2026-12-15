@@ -40,6 +40,7 @@ import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
 import { installEvents } from './events.js';
+import { installInitiative } from './initiative.js';
 import { installWebLogins } from './logins.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
@@ -459,6 +460,8 @@ const services: FeatureService[] = [
   installEvents(context, { judge: judgeWith('Routine condition', 60_000, 4_000) }), installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
+  // Health cards: the sources above register their probes as they install.
+  installInitiative(context),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
 app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {

@@ -45,3 +45,11 @@ export function sweepNotice(sweep: CabinetSweepNotice, ko: boolean): Notice | nu
 export function routineEventNotice(notice: { sessionId: string; bot: string; text: string }): Notice {
   return { title: notice.bot || 'My-bot', body: notice.text, groupId: notice.sessionId, id: `${notice.sessionId}:routine-events` };
 }
+
+/** New 다시 연결 cards (a card offered again counts too): up to three titles, then the rest as a count; one notice replacing the older. */
+export function initiativeNotice(titles: string[], ko: boolean): Notice | null {
+  if (!titles.length) return null;
+  const lines = titles.slice(0, SWEEP_LINES).map(title => `- ${title}`);
+  if (titles.length > SWEEP_LINES) lines.push(ko ? `외 ${titles.length - SWEEP_LINES}건` : `+${titles.length - SWEEP_LINES} more`);
+  return { title: ko ? `다시 연결 필요 ${titles.length}건` : `${titles.length} to reconnect`, body: lines.join('\n'), groupId: 'my-bot', id: 'my-bot:initiative' };
+}

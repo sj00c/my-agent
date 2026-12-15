@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
+import { registerHealthSource } from './initiative.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { maskToolText } from './approvals.js';
@@ -158,6 +159,8 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
   });
   /** The bot an account's mail goes to: its own, else the request bot (made when a provider is signed in). */
   const targetOf = async (row: AccountRow): Promise<string | undefined> => row.route_session_id ?? (options.inboxProvider ? await ensureInboxBot(store, options.inboxProvider) : undefined);
+  // A Google account that needs signing in again is a 다시 연결 card until it works.
+  const unregisterHealth = registerHealthSource(context, { id: 'google', probe: () => allAccounts().filter(row => row.status === 'reauth_required').map(row => ({ fingerprint: `${row.id}:reauth`, title: `Google 다시 로그인 필요: ${row.email}`, reason: GOOGLE_REAUTH_MESSAGE, target: { surface: 'plugins', page: 'google' } })) });
   const setStatus = (id: string, status: AccountRow['status'], error: string | null) => {
     if (db.prepare('UPDATE google_accounts SET status = ?, error = ? WHERE id = ? AND (status <> ? OR error IS NOT ?)').run(status, error, id, status, error).changes) context.changed('google');
   };
@@ -696,6 +699,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
       throw new FeatureError(404, '이 ID의 Gmail 메일 없음. 알림에 적힌 message ID 사용');
     },
     async close() {
+      unregisterHealth();
       closed = true; lifetime.abort();
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
