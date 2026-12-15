@@ -578,6 +578,32 @@ test('overlapping reprocess calls resend a failed Gmail message once', async t =
   assert.equal((f.store.db.prepare('SELECT turn_id FROM google_routed WHERE message_id = ?').get('m1') as { turn_id: string }).turn_id, 'turn-2');
 });
 
+test('a crash while a failed Gmail message was being handed over again: the next start puts back the earlier turn, or records the turn that was accepted, and nothing is sent twice', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  f.google.addMessage('Please redo');
+  assert.equal(await f.service.poll(accountId), 1);
+  const queue = f.store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', ?, ?, ?)");
+  queue.run('turn-1', f.bot.id, JSON.stringify({ source: 'mail', mailKey: 'gmail:m1' }), 'failed', new Date().toISOString());
+  const mark = () => f.store.db.prepare("UPDATE google_routed SET turn_id = 'pending:crashed:turn-1' WHERE message_id = 'm1'").run();
+  mark();
+  await f.restart();
+  assert.deepEqual(routedOf(f, 'm1'), [{ turnId: 'turn-1', reason: null }], 'no new turn: the earlier one is back');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(f.submissions.length, 1, 'nothing was sent again');
+  mark();
+  queue.run('turn-accepted', f.bot.id, JSON.stringify({ source: 'mail', mailKey: 'gmail:m1' }), 'queued', new Date().toISOString());
+  await f.restart();
+  assert.deepEqual(routedOf(f, 'm1'), [{ turnId: 'turn-accepted', reason: null }], 'the accepted turn, not the earlier one');
+  assert.equal(f.submissions.length, 1);
+  f.store.db.prepare("UPDATE google_routed SET turn_id = 'pending:crashed:turn-accepted' WHERE message_id = 'm1'").run();
+  await f.restart();
+  assert.deepEqual(routedOf(f, 'm1'), [{ turnId: 'turn-accepted', reason: null }], 'a second hand-over that crashed puts back the latest attempt, not an older one');
+  assert.equal(f.submissions.length, 1);
+});
+
 test('a history walk cut off at the page cap moves the cursor only to the last record it read', async t => {
   const f = await fixture(t);
   await f.configure();
@@ -890,6 +916,76 @@ test('a mail a routine hands back reaches the 받은 요청 bot once, on its own
   assert.deepEqual(handed, [{ reason: '견적 루틴 루틴이 실행하지 못함: 루틴이 일시 중지돼 실행하지 않았습니다; 자동 발송 메일이라 받은 요청 봇에 넘기지 않음', notify: 1 }]);
   const task = taskRegistry(f.store).taskByKey(f.bot.id, 'gmail:m3')!;
   assert.ok(taskRegistry(f.store).detail(task.id)!.history.some(entry => entry.action === 'handed'));
+});
+
+/** One mail a routine handed back to a 받은 요청 bot that cannot run yet: `m2`, `transferred`, with its `루틴 처리` record. */
+async function handedBackMail(f: Awaited<ReturnType<typeof fixture>>, accountId: string, hold: (reason: string | null) => void) {
+  gmailRoutine(f, accountId, '견적 루틴', { senders: ['*@corp.example'] });
+  f.google.addMessage('First', { from: 'Kim <kim@corp.example>' });
+  f.google.addMessage('Handed back', { from: 'Lee <lee@corp.example>' });
+  assert.equal(await f.service.poll(accountId), 0);
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'first run');
+  hold('Docker 이미지 없음');
+  assert.equal(f.automation.api.pauseRoutinesForConnection(accountId), 1);
+  f.emit(`turn-${f.submissions.findIndex(item => item.options?.source === 'routine') + 1}`, { type: 'status', status: 'completed' });
+  await settle(() => f.owners.api.owner('gmail:m2')?.state === 'transferred', 'handed back');
+  hold(null);
+}
+
+test('a refused submit of a handed-back Gmail mail puts its record back for the next drain, and the delivered turn carries the mail key', async t => {
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  let reason: string | null = null;
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  await handedBackMail(f, accountId, next => { reason = next; });
+  f.failSubmits('대기 작업 한도에 도달했습니다.');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId: null, reason: '루틴 처리' }], 'a refusal leaves the record as it was');
+  assert.equal(f.owners.api.owner('gmail:m2')!.state, 'transferred');
+  f.failSubmits(undefined);
+  assert.equal(await f.service.poll(accountId), 0);
+  const mail = f.submissions.filter(item => item.options?.source === 'mail');
+  assert.deepEqual(mail.map(item => item.options?.mailKey), ['gmail:m2'], 'the turn carries the mail key it can be found by');
+  assert.equal(f.owners.api.owner('gmail:m2')!.state, 'delivered');
+});
+
+test('a crash after the pending marker but before the submit: the next start frees the handed-back Gmail mail and it is delivered once', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  await handedBackMail(f, accountId, next => { reason = next; });
+  f.store.db.prepare("UPDATE google_routed SET turn_id = 'pending:crashed', route_error = NULL WHERE message_id = 'm2'").run();
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(subjectsOf(f, 'mail').length, 0, 'a leftover marker holds the mail');
+  await f.restart();
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Handed back']);
+  const turnId = `turn-${f.submissions.findIndex(item => item.options?.source === 'mail') + 1}`;
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId, reason: null }]);
+  assert.equal(f.owners.api.owner('gmail:m2')!.inboxTurnId, turnId);
+  await f.restart();
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(subjectsOf(f, 'mail').length, 1, 'exactly one 받은 요청 turn');
+});
+
+test('a crash after the submit but before the turn was recorded: the next start records that turn and the Gmail mail is not submitted again', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  await handedBackMail(f, accountId, next => { reason = next; });
+  f.store.db.prepare("UPDATE google_routed SET turn_id = 'pending:crashed', route_error = NULL WHERE message_id = 'm2'").run();
+  f.store.db.prepare("INSERT INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES ('turn-accepted', ?, '', ?, 'completed', ?)").run(f.bot.id, JSON.stringify({ source: 'mail', mailKey: 'gmail:m2' }), new Date().toISOString());
+  await f.restart();
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId: 'turn-accepted', reason: null }]);
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(subjectsOf(f, 'mail').length, 0, 'not submitted a second time');
+  assert.deepEqual([f.owners.api.owner('gmail:m2')!.state, f.owners.api.owner('gmail:m2')!.inboxTurnId], ['delivered', 'turn-accepted']);
 });
 
 test('a routine mail whose condition is being checked shows on the routine; turning delivery off with no routine drops the position', async t => {

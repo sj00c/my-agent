@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { FeatureError, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { automationApi } from './automation.js';
@@ -93,6 +94,31 @@ export function mailOwnersApi(context: FeatureContext): MailOwnersApi {
   if (!api) throw new Error('Mail ownership service is not installed.');
   return api;
 }
+/**
+ * A mailbox swaps a mail's delivery record for a pending marker before submitting its 받은 요청 turn and swaps the marker
+ * for the turn id after. `pending:<uuid>` marks a record that had no turn (a handed-back mail); `pending:<uuid>:<turn>`
+ * marks one that replaced that earlier turn (a mail handed over again), so a refusal or a crash can put it back.
+ */
+export const pendingMarker = (earlierTurnId?: string | null): string => `pending:${randomUUID()}${earlierTurnId ? `:${earlierTurnId}` : ''}`;
+/** The earlier turn a marker replaced, or null when the record had none. */
+export const markerEarlierTurn = (marker: string): string | null => marker.split(':')[2] ?? null;
+/** What a leftover marker settles to: a turn id (`submitted`: a new turn the dispatcher accepted; else the earlier turn put back), or null for a record that had no turn. */
+export type RecoveredTurn = { turnId: string; submitted: boolean } | null;
+/**
+ * A crash between a pending marker and the turn id leaves the marker for good. At startup (before any delivery can run)
+ * the mailbox hands every leftover marker here: the turn the dispatcher accepted for that mail key after the marker's
+ * earlier turn (finished turns stay in `task_queue`) is settled onto the record and followed by the mail's owner; with
+ * no such turn the earlier turn is put back, or `null` when the record had none, so the next drain delivers the mail once.
+ */
+export function recoverPendingMailTurns(context: FeatureContext, pending: { mailKey: string; marker: string }[], settle: (mailKey: string, marker: string, recovered: RecoveredTurn) => void): void {
+  const { db } = context.store;
+  for (const { mailKey, marker } of pending) {
+    const earlier = markerEarlierTurn(marker);
+    const found = db.prepare("SELECT turn_id AS turnId FROM task_queue WHERE json_extract(options,'$.source')='mail' AND json_extract(options,'$.mailKey')=? AND sequence > COALESCE((SELECT sequence FROM task_queue WHERE turn_id=?), 0) ORDER BY sequence DESC LIMIT 1").get(mailKey, earlier) as { turnId: string } | undefined;
+    settle(mailKey, marker, found ? { turnId: found.turnId, submitted: true } : earlier ? { turnId: earlier, submitted: false } : null);
+    if (found) mailOwnersApi(context).recordInboxTurn(mailKey, found.turnId);
+  }
+}
 
 interface Meta { address: string; from: string; subject: string; snippet: string; automated: boolean; candidates: string[]; index: number }
 interface OwnerRow { mailKey: string; source: MailSource; account: string; owner: MailOwner; routineId: string | null; state: MailOwnerState; receivedAt: string; meta: string; inboxTurnId: string | null; taskId: string | null; parkedAt: string | null }
@@ -150,6 +176,11 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).map(routine => routine.id);
 
   type Placement = { owner: 'routine'; routine: Routine; taskId: string } | { owner: 'parked'; routine: Routine; index: number } | { owner: 'inbox'; reason: string };
+  /** Whether a candidate may take the mail at all: enabled, same provider and account, subscribed since before the mail came, filters matching. */
+  const eligible = (routine: Routine | undefined, mail: OwnerRow, meta: Meta, payload: Record<string, unknown>): routine is Routine =>
+    !!routine?.enabled && routine.schedule.kind === 'provider' && routine.schedule.provider === mail.source && routine.schedule.connectionId === mail.account
+    && !!routine.enabledAt && Date.parse(mail.receivedAt) >= Date.parse(routine.enabledAt)
+    && events.passes(routine, 'mail', address(meta.from), payload);
   /**
    * The first candidate from `start` that takes the mail: enabled, subscribed since before the mail came, filters matching,
    * room within its limits (a full one is logged and skipped), and its condition approved (`approved`) or absent. A
@@ -160,9 +191,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     let reason: string = REASON.noRoutine;
     for (let index = start; index < meta.candidates.length; index++) {
       const routine = automation.routine(meta.candidates[index]!);
-      if (!routine?.enabled || routine.schedule.kind !== 'provider' || routine.schedule.provider !== mail.source || routine.schedule.connectionId !== mail.account) continue;
-      if (!routine.enabledAt || Date.parse(mail.receivedAt) < Date.parse(routine.enabledAt)) continue;
-      if (!events.passes(routine, 'mail', address(meta.from), payload)) continue;
+      if (!eligible(routine, mail, meta, payload)) continue;
       const room = events.mailRoom(routine, summary, payload);
       if (room) { reason = `${routine.name} 루틴: ${room}`; continue; }
       if (routine.eventFilter.description && approved !== routine.id) return { owner: 'parked', routine, index };
@@ -315,6 +344,8 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     };
     // Paused, deleted or edited since: the next candidate decides.
     if (!routine?.enabled || !routine.eventFilter.description) { moveOn(meta.index, null); return true; }
+    // Retargeted to another account, subscribed after the mail, or filtered out since: no judge call is spent on it.
+    if (!eligible(routine, current, meta, payloadOf(current, meta))) { moveOn(meta.index + 1, null); return true; }
     if (!events.takeJudgeCall()) { transfer(current.mailKey, 'auto', REASON.judgeBudget); return true; }
     const controller = new AbortController(); controllers.add(controller);
     const timeout = setTimeout(() => controller.abort(), Math.min(JUDGE_DEADLINE_MS, left)); timeout.unref();

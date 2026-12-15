@@ -17,7 +17,7 @@ import { RESULTS_WINDOW_MS, isRetryable, mailResults } from './mail-results.js';
 import type { MailReprocessResult } from '../shared/mail-results.js';
 import { ensureInboxBot } from './product.js';
 import { automationApi } from './automation.js';
-import { mailOwnersApi, registerMailSource, type DeliverResult } from './mail-owners.js';
+import { mailOwnersApi, pendingMarker, recoverPendingMailTurns, registerMailSource, type DeliverResult } from './mail-owners.js';
 import type { Provider } from '../shared/types.js';
 
 const TOKEN_KEY = 'dooray-token';
@@ -401,9 +401,9 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
    * Submits one turn for claimed keys. Returns null when the bot took it, else why not (queue full, busy): the claims are
    * dropped so the next poll hands the items over again, and the caller holds its cursor in front of them.
    */
-  async function deliver(sessionId: string, keys: string[], text: string, modelInstructions: string): Promise<string | null> {
+  async function deliver(sessionId: string, keys: string[], text: string, modelInstructions: string, mailKey?: string): Promise<string | null> {
     try {
-      const submitted = await context.submit(sessionId, text, { source: 'mail', quietable: true, modelInstructions });
+      const submitted = await context.submit(sessionId, text, { source: 'mail', ...(mailKey ? { mailKey } : {}), quietable: true, modelInstructions });
       for (const key of keys) db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ?').run(submitted.turnId, key);
       return null;
     } catch (error) {
@@ -645,7 +645,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
             if (reason) held = waiting('mail', reason);
             else if (claim([key]).length) {
               const turn = mailTurn(alert);
-              const failed = await deliver(sessionId, [key], turn.text, turn.modelInstructions);
+              const failed = await deliver(sessionId, [key], turn.text, turn.modelInstructions, key);
               if (failed) held = `봇에 넘기지 못했습니다: ${failed}`;
               else delivered++;
             }
@@ -1071,10 +1071,10 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     if (earlier && !again) db.prepare('DELETE FROM dooray_delivered WHERE item = ? AND turn_id IS NULL').run(key);
     if (!again && !claim([key]).length) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
     // The old turn is swapped for a pending marker before submitting: an overlapping call finds it gone and does not hand the mail over twice.
-    const marker = `pending:${randomUUID()}`;
+    const marker = pendingMarker(again ? earlier!.turn_id : null);
     if (again && db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(marker, key, earlier!.turn_id).changes !== 1) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
     const turn = mailTurn(alert);
-    const submitted = await context.submit(sessionId, turn.text, { source: 'mail', quietable: true, modelInstructions: turn.modelInstructions }).catch((error: unknown) => {
+    const submitted = await context.submit(sessionId, turn.text, { source: 'mail', mailKey: key, quietable: true, modelInstructions: turn.modelInstructions }).catch((error: unknown) => {
       if (again) db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(earlier!.turn_id, key, marker);
       db.prepare('UPDATE dooray_delivered SET route_error = ? WHERE item = ?').run(error instanceof Error ? error.message.slice(0, 300) : '봇에 전달하지 못했습니다.', key);
       throw error;
@@ -1124,13 +1124,13 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const current = db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(mailKey) as { turn_id: string | null } | undefined;
     // Already handed over (the turn was recorded here but not yet as the mail's): that turn is the answer.
     if (current?.turn_id) return current.turn_id.startsWith('pending:') ? 'held' : { turnId: current.turn_id };
-    const marker = `pending:${randomUUID()}`;
+    const marker = pendingMarker();
     if (current) db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL WHERE item = ? AND turn_id IS NULL').run(marker, mailKey);
     else db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(mailKey, marker, iso(now()));
     const { mail } = owned;
     const turn = mailTurn({ mailId: mailKey.slice('mail:'.length), from: mail.from, subject: mail.subject, preview: mail.snippet, link: row.web_url ? `${row.web_url}/mail/mails/${mailKey.slice('mail:'.length)}` : mailKey, sentAt: mail.receivedAt });
     try {
-      const submitted = await context.submit(sessionId, turn.text, { source: 'mail', quietable: true, modelInstructions: turn.modelInstructions });
+      const submitted = await context.submit(sessionId, turn.text, { source: 'mail', mailKey, quietable: true, modelInstructions: turn.modelInstructions });
       db.prepare('UPDATE dooray_delivered SET turn_id = ?, delivered_at = ? WHERE item = ? AND turn_id = ?').run(submitted.turnId, iso(now()), mailKey, marker);
       context.changed('dooray');
       return { turnId: submitted.turnId };
@@ -1140,6 +1140,12 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       return 'held';
     }
   }
+  // A crash between a pending marker and its turn left the marker behind: finish the swap, or put the record back for the next drain.
+  recoverPendingMailTurns(context, db.prepare("SELECT item AS mailKey, turn_id AS marker FROM dooray_delivered WHERE item LIKE 'mail:%' AND turn_id LIKE 'pending:%'").all() as { mailKey: string; marker: string }[], (mailKey, marker, recovered) => {
+    if (!recovered) db.prepare('UPDATE dooray_delivered SET turn_id = NULL, route_error = ? WHERE item = ? AND turn_id = ?').run(ROUTINE_MAIL, mailKey, marker);
+    else if (recovered.submitted) db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL, delivered_at = ? WHERE item = ? AND turn_id = ?').run(recovered.turnId, iso(now()), mailKey, marker);
+    else db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(recovered.turnId, mailKey, marker);
+  });
   const unregisterMailSource = registerMailSource(context, { source: 'dooray', deliverByKey });
   const unregisterEventSource = automation.registerEventSource({
     provider: 'dooray',

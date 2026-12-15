@@ -187,7 +187,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     if (routine.enabledAt && Date.parse(event.occurredAt) < Date.parse(routine.enabledAt)) { log('before_enable', REASON.beforeEnable); return 'before_enable'; }
     if (Buffer.byteLength(JSON.stringify(event.payload)) > eventPayloadLimit) { notRun(routine, log('rejected', REASON.tooLarge), 'rejected', REASON.tooLarge); return 'rejected'; }
     if (!passesFilters(routine.eventFilter, event)) { log('filtered', REASON.filtered); return 'filtered'; }
-    const limit = overLimit(routine);
+    const limit = overLimit(routine, true);
     if (limit) { notRun(routine, log('limit', limit), 'limit', limit); return 'limit'; }
     if (queueFull(routine)) { notRun(routine, log('dropped', REASON.dropped), 'dropped', REASON.dropped); return 'dropped'; }
     const logId = log('queued');
@@ -227,8 +227,8 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     }
     const current = automation.routine(routine.id);
     if (!current?.enabled) { approved.delete(id); drop(REASON.stopped); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
-    // A reserved mail already holds its place within the limits.
-    const limit = mail ? null : overLimit(current);
+    // A reserved mail already holds its place within the limits; any other run counts the reserved mail ahead of it.
+    const limit = mail ? null : overLimit(current, true);
     if (limit) { approved.delete(id); remove(row); notRun(current, row.logId, 'limit', limit); changed(current); return true; }
     let run: RoutineRun;
     try { run = automation.startEvent(current, row.trigger, payload, mail); }
@@ -355,7 +355,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     const outcome = admit(routine, { key: randomUUID(), trigger: 'webhook', occurredAt: now(), type, sender: typeof sender === 'string' ? sender : null, summary: type ?? 'webhook', payload });
     if (outcome === 'queued') { res.status(202).json({ accepted: true }); return; }
     if (outcome === 'filtered') { res.json({ accepted: false, reason: 'Event did not match configured filters.' }); return; }
-    if (outcome === 'limit' || outcome === 'dropped') throw new FeatureError(429, outcome === 'limit' ? overLimit(routine) ?? REASON.routineLimit : REASON.dropped);
+    if (outcome === 'limit' || outcome === 'dropped') throw new FeatureError(429, outcome === 'limit' ? overLimit(routine, true) ?? REASON.routineLimit : REASON.dropped);
     throw new FeatureError(503, 'Event service is closing.');
   }));
 
