@@ -167,6 +167,7 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
   const [showHistory, setShowHistory] = useState(false);
   const [instructionDraft, setInstructionDraft] = useState<{ allow: string; askFirst: string } | null>(null);
   const [hostPolicy, setHostPolicy] = useState<HostCommandPolicy | null>(null);
+  const [folderDraft, setFolderDraft] = useState<string | null>(null);
   const currentSession = useRef(sessionId);
   currentSession.current = sessionId;
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -178,7 +179,7 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
     catch (cause) { if (!signal?.aborted && currentSession.current === sessionId) setError(cause instanceof Error ? cause.message : String(cause)); }
   }, [sessionId]);
   useEffect(() => {
-    setSnapshot(null); setHostPolicy(null); setError(''); setBusy(''); setInstructionDraft(null);
+    setSnapshot(null); setHostPolicy(null); setFolderDraft(null); setError(''); setBusy(''); setInstructionDraft(null);
     const controller = new AbortController();
     void refresh(controller.signal);
     // Requests, decisions, rules and the independent review all announce themselves as 'approvals' changes.
@@ -202,7 +203,10 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
         <label><input type="checkbox" checked={snapshot.allowAll} onChange={event => void mutate('global','/api/approvals/global','PUT',{ sessionId, allowAll: event.target.checked })} /> 모든 작업 승인 없이 실행</label>
         <small>켜면 메일 발송·일정 변경·삭제도 묻지 않고 실행 / ※ 컴퓨터 명령은 아래 봇별 명령 실행 설정을 따름 / 파일 전송·카드·비밀번호 입력·{THIS_COMPUTER}에서 실행하는 외부 연동 추가는 계속 직접 승인 / 직접 만든 거절 규칙은 유지, 실행 기록 남음</small>
       </fieldset>
-      {hostPolicy && <HostCommandModeField name={`host-mode-${sessionId}`} mode={hostPolicy.mode} sandboxAvailable={hostPolicy.sandboxAvailable} disabled={Boolean(busy)} t={korean} onChange={mode => void mutate('host', `/api/host/${encodeURIComponent(sessionId)}/policy`, 'PUT', { mode })} />}
+      {hostPolicy && <HostCommandModeField name={`host-mode-${sessionId}`} mode={hostPolicy.mode} sandboxAvailable={hostPolicy.sandboxAvailable} disabled={Boolean(busy)} t={korean}
+        onChange={mode => void mutate('host', `/api/host/${encodeURIComponent(sessionId)}/policy`, 'PUT', { mode })}
+        folders={folderDraft ?? hostPolicy.folders.join('\n')} onFoldersChange={setFolderDraft} foldersDirty={folderDraft !== null}
+        onFoldersSave={() => { if (folderDraft === null) return; void mutate('host', `/api/host/${encodeURIComponent(sessionId)}/policy`, 'PUT', { folders: folderDraft.split('\n') }).then(saved => { if (saved && currentSession.current === sessionId) setFolderDraft(null); }); }} />}
       <fieldset className="approval-policy" disabled={Boolean(busy) || snapshot.allowAll}><legend>이 대화의 정책{snapshot.allowAll ? ' (모든 작업 자동 허용 중)' : ''}</legend>
         <label><input type="checkbox" checked={snapshot.policy.askFirst} onChange={event => void mutate('policy','/api/approvals/policy','PUT',{ sessionId, ...snapshot.policy, askFirst: event.target.checked })} /> 항상 먼저 묻기</label>
         <small>저장한 허용 규칙·읽기 자동 허용보다 우선 / 거절 규칙은 계속 적용</small>

@@ -4,8 +4,9 @@ import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
-import { defaultHostCommandMode, hostCommandModes, type HostCommandMode, type HostCommandPolicy } from '../shared/host-command.js';
-import { SANDBOX_EXEC, hostCommandCaution, sandboxArgs, sandboxAvailable, sandboxFailureNote } from './host-sandbox.js';
+import { hostCommandModes, type HostCommandPolicy } from '../shared/host-command.js';
+import { SANDBOX_EXEC, hostCommandCaution, sandboxArgs, sandboxAvailable, sandboxFailureNote, type SandboxLevel } from './host-sandbox.js';
+import { hostSettings, normalizeWorkFolders, saveHostSettings } from './host-policy.js';
 import { resolveSecret, redactSecrets, redactTokenPatterns } from './secrets.js';
 import { copyWorkspaceFileAtomic, readWorkspaceFile } from './files.js';
 import { taskRegistry } from './tasks.js';
@@ -48,39 +49,41 @@ export function installHostTools(context: FeatureContext): FeatureService {
   };
   activeHosts.set(context, controllers);
   const db = context.store.db;
-  db.exec('CREATE TABLE IF NOT EXISTS host_command_policy(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, mode TEXT NOT NULL, updated_at TEXT NOT NULL)');
-  const hostMode = (sessionId: string): HostCommandMode => {
-    const mode = (db.prepare('SELECT mode FROM host_command_policy WHERE session_id=?').get(sessionId) as { mode: string } | undefined)?.mode;
-    return hostCommandModes.includes(mode as HostCommandMode) ? mode as HostCommandMode : defaultHostCommandMode;
-  };
-  const hostPolicy = (sessionId: string): HostCommandPolicy => ({ mode: hostMode(sessionId), sandboxAvailable: sandboxAvailable() });
+  const appRoots = () => [context.store.root, context.store.cabinetRoot];
+  const hostPolicy = (sessionId: string): HostCommandPolicy => ({ ...hostSettings(db, sessionId), sandboxAvailable: sandboxAvailable() });
   context.app.get('/api/host/:sessionId/policy', route((req, res) => {
     requireSession(context, req.params.sessionId);
     res.json(hostPolicy(req.params.sessionId));
   }));
-  context.app.put('/api/host/:sessionId/policy', route((req, res) => {
+  context.app.put('/api/host/:sessionId/policy', route(async (req, res) => {
     const sessionId = req.params.sessionId;
     requireSession(context, sessionId);
-    const mode = req.body?.mode;
+    const current = hostSettings(db, sessionId);
+    const mode = req.body?.mode ?? current.mode;
     if (!hostCommandModes.includes(mode)) throw new FeatureError(400, 'mode must be ask, sandbox or full.');
-    db.prepare('INSERT INTO host_command_policy(session_id,mode,updated_at) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET mode=excluded.mode,updated_at=excluded.updated_at').run(sessionId, mode, new Date().toISOString());
+    const folders = req.body?.folders === undefined ? current.folders : await normalizeWorkFolders(req.body.folders, appRoots());
+    requireSession(context, sessionId);
+    saveHostSettings(db, sessionId, { mode, folders });
     context.changed('approvals', sessionId);
     res.json(hostPolicy(sessionId));
   }));
   /**
-   * Decides before review how a model's host_command call runs. The card and execute() see `sandbox`, set here only (a
-   * model-supplied value is replaced). Risky commands, `outsideSandbox` runs in sandbox mode, every call in ask mode, and
-   * sandbox mode without a sandbox wait for the user; the rest run without asking (the bridge still asks in mail turns and
-   * turns carrying outside data).
+   * Decides before review how a model's host_command call runs; the card and execute() see the result, a model-supplied
+   * `sandbox` or `caution` is replaced. Without a cwd the command runs in the bot's first work folder. Sandbox mode runs
+   * `workspace-write`, full mode `read-protect` (credentials unreadable either way), both without asking. The user decides
+   * risky commands, `outsideSandbox` runs (then without a sandbox), every call in ask mode, and any call without a sandbox
+   * (not macOS); the bridge still asks in mail turns and turns carrying outside data.
    */
   const prepareCommand = (raw: Record<string, unknown>, scope: ToolContext): PreparedCall => {
-    const mode = hostMode(scope.sessionId);
+    const { mode, folders } = hostSettings(db, scope.sessionId);
     const caution = typeof raw.command === 'string' ? hostCommandCaution(raw.command) : undefined;
-    const sandboxed = mode === 'sandbox' && raw.outsideSandbox !== true && sandboxAvailable();
+    const level: SandboxLevel | undefined = raw.outsideSandbox === true || !sandboxAvailable() ? undefined : mode === 'sandbox' ? 'workspace-write' : mode === 'full' ? 'read-protect' : undefined;
     const { sandbox: _sandbox, caution: _caution, ...rest } = raw;
-    const input = { ...rest, sandbox: sandboxed ? 'workspace-write' : 'none', ...(caution ? { caution } : {}) };
-    if (caution || mode === 'ask' || mode === 'sandbox' && !sandboxed) return { input, requireHuman: true };
-    return { input, hostAutonomous: mode };
+    const cwd = rest.cwd === undefined || rest.cwd === '' ? folders[0] : rest.cwd;
+    if (cwd === undefined) throw new FeatureError(400, 'No cwd was given and this bot has no work folder. Pass an absolute cwd, or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).');
+    const input = { ...rest, cwd, sandbox: level ?? 'none', ...(caution ? { caution } : {}) };
+    if (caution || !level) return { input, requireHuman: true };
+    return { input, hostAutonomous: mode === 'full' ? 'full' : 'sandbox' };
   };
   const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
   context.beforeDeleteSession.add(beforeDelete);
@@ -102,8 +105,8 @@ export function installHostTools(context: FeatureContext): FeatureService {
     if (closing) throw new FeatureError(503, 'Host tools are shutting down.');
     requireSession(context, execution.sessionId);
     const input = commandInput(raw);
-    const sandboxed = raw.sandbox === 'workspace-write';
-    if (sandboxed && !sandboxAvailable()) throw new FeatureError(501, 'The command sandbox is available on macOS only.');
+    const level = raw.sandbox === 'workspace-write' || raw.sandbox === 'read-protect' ? raw.sandbox as SandboxLevel : undefined;
+    if (level && !sandboxAvailable()) throw new FeatureError(501, 'The command sandbox is available on macOS only.');
     const cwd = await realpath(input.cwd);
     if (await appOwned(cwd)) throw new FeatureError(403, cabinetRefusal);
     if (!(await stat(cwd)).isDirectory() || cwd === path.parse(cwd).root || cwd === await realpath(homedir())) throw new FeatureError(400, 'Choose a specific working directory, not the filesystem or home root.');
@@ -115,8 +118,10 @@ export function installHostTools(context: FeatureContext): FeatureService {
     requireSession(context, execution.sessionId);
     if (execution.signal.aborted) throw new FeatureError(409, 'Command cancelled.');
     const { promise, resolve, reject } = Promise.withResolvers<ToolResult>();
-    const [file, args] = sandboxed
-      ? [SANDBOX_EXEC, sandboxArgs(input.command, { cwd, data: await realpath(context.store.root), cabinet: await realpath(context.store.cabinetRoot).catch(() => path.resolve(context.store.cabinetRoot)), home: await realpath(homedir()) })]
+    // The current work folders, resolved again: one moved or deleted since it was saved is simply not writable.
+    const writable = level === 'workspace-write' ? (await Promise.all(hostSettings(db, execution.sessionId).folders.map(folder => realpath(folder).catch(() => undefined)))).filter((folder): folder is string => !!folder) : [];
+    const [file, args] = level
+      ? [SANDBOX_EXEC, sandboxArgs(input.command, level, { writable, data: await realpath(context.store.root), cabinet: await realpath(context.store.cabinetRoot).catch(() => path.resolve(context.store.cabinetRoot)), home: await realpath(homedir()) })]
       : [input.shell, ['-c', input.command]];
     const child = spawn(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     let bytes = 0;
@@ -153,7 +158,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
         if (output.endsWith(secret.slice(0, length))) { output = `${output.slice(0, -length)}[REDACTED]`; break; }
       }
       const failed = code !== 0 || !!reason;
-      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${sandboxed && failed ? `\n${sandboxFailureNote(cwd)}` : ''}` }], isError: failed });
+      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${level && failed ? `\n${sandboxFailureNote(level, writable)}` : ''}` }], isError: failed });
     });
     return promise;
   }
@@ -202,7 +207,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
     }
     return { content: [{ type: 'text', text: `Copied ${bytes} bytes from ${source} to ${target}.` }] };
   }
-  const command: LocalTool = { name: 'host_command', risk: 'host', description: 'Execute the exact visible /bin/sh -c command on the host. Provide an absolute specific cwd (not home/root), timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. The user\'s setting for this bot decides how it runs: asking every time, without asking inside a sandbox (reads anywhere; writes only in cwd and temp folders, not .git/hooks or .git/config; no internet except localhost), or without asking and without a sandbox. Risky commands (recursive delete, sudo, force push, discarding git changes, ...) always ask the user. Use the narrowest cwd that holds what the command writes. When a sandboxed command needs to write elsewhere or reach the internet, set outsideSandbox: true with a one-line justification; the user is asked. A cwd inside the user\'s 서류함 or the My-bot data folder is refused.', inputSchema: { type: 'object', required: ['command', 'cwd'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } }, outsideSandbox: { type: 'boolean', default: false, description: 'Ask the user to run this command without the sandbox.' }, justification: { type: 'string', maxLength: 500, description: 'Why the command needs to run outside the sandbox (shown to the user).' } } }, prepare: prepareCommand, execute: runCommand };
+  const command: LocalTool = { name: 'host_command', risk: 'host', description: 'Execute the exact visible /bin/sh -c command on the host. cwd: an absolute specific folder (not home/root); omit it to use the bot\'s first work folder. timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. The user\'s setting for this bot decides how it runs: asking every time; without asking inside a sandbox (reads anywhere; writes only in the bot\'s work folders and temp folders, not .git/hooks or .git/config; no internet except localhost); or without asking, writing anywhere with internet. Automatic runs can never read credential files, .env files or private keys. Risky commands (recursive delete, sudo, force push, discarding git changes, publishing, uploads, credential files, docker, ...) always ask the user. When a command needs more than its setting allows, set outsideSandbox: true with a one-line justification; the user is asked. Put results the user should keep in the work folder. A cwd inside the user\'s 서류함 or the My-bot data folder is refused.', inputSchema: { type: 'object', required: ['command'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Absolute folder; default: the bot\'s first work folder.' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } }, outsideSandbox: { type: 'boolean', default: false, description: 'Ask the user to run this command without the sandbox.' }, justification: { type: 'string', maxLength: 500, description: 'Why the command needs to run outside the sandbox (shown to the user).' } } }, prepare: prepareCommand, execute: runCommand };
   const files: LocalTool = { name: 'host_transfer', risk: 'host', description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path (the app handles approval). Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. Cannot copy into in/ (read-only received copies), and cannot copy to or from the user\'s 서류함 or the My-bot data folder (use deliverable:<id> refs with send tools instead); a .hwp/.hwpx leaves the workspace only as a registered deliverable or the unchanged received original. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, prepare: input => ({ input, requireHuman: true }), execute: transfer };
   context.tools.set(command.name, command); context.tools.set(files.name, files);
   for (const [name, tool, normalize] of [['command', command, commandInput], ['transfer', files, transferInput]] as const) {

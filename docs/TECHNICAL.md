@@ -181,7 +181,7 @@ Windows에서 비밀 값(비밀값·웹 로그인·연결·Google·두레이)과
 | SDK 실행기 | 대화별 Docker 컨테이너 | 비공개 SDK 상태와 해당 제공자 OAuth, 제공자 API 네트워크. 작업 폴더는 **읽기 전용**. Claude 기본 도구와 Codex 셸·패치·플러그인·훅·브라우저는 끕니다. |
 | `workspace_*` 도구 | 서버(읽기·쓰기), 일회용 Docker(셸) | 대화 작업 폴더만. 셸 컨테이너는 자격정보·호스트 파일·네트워크가 없고 최대 120초입니다. |
 | 브라우저 컴퓨터 | 대화별 Docker Chromium | 대화별 프로필·파일 볼륨. 외부 웹은 허용합니다. |
-| 호스트 명령 | 호스트. 봇 설정에 따라 **macOS 샌드박스**(`sandbox-exec`) 또는 샌드박스 없음 | 샌드박스: 읽기는 전체, 쓰기는 명령의 작업 폴더·임시 폴더만, 인터넷 차단(localhost 허용). 샌드박스 밖은 사람이 승인한 정확한 명령만. 시간·출력 한도와 비밀값 가림을 적용합니다. |
+| 호스트 명령 | 호스트. 자동 실행은 **macOS 샌드박스**(`sandbox-exec`), 사람이 승인한 실행은 샌드박스 없음 | 자동 실행: 자격 증명·`.env`·개인 키·앱 데이터는 읽지 못하고, `sandbox` 설정이면 쓰기는 봇의 작업 폴더·임시 폴더만, 인터넷 차단(localhost 허용). 샌드박스 밖은 사람이 승인한 정확한 명령만. 시간·출력 한도와 비밀값 가림을 적용합니다. |
 | 호스트 파일 전달 | **호스트(샌드박스 없음)** | 승인한 정확한 경로만. |
 | 지난 에이전트 대화 색인 | 서버(읽기 전용) | 설정에서 켠 출처의 `~/.claude/projects`·Claude 데스크톱 `local-agent-mode-sessions`·`~/.codex/sessions`(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)와 올린 claude.ai 내보내기 파일만 읽고, 사용자·답변 텍스트만 앱 DB에 복사합니다. 원본은 쓰지 않습니다. |
 
@@ -189,15 +189,19 @@ Windows에서 비밀 값(비밀값·웹 로그인·연결·Google·두레이)과
 
 `모든 작업 승인 없이 실행`(모든 봇, 기본 꺼짐)을 켜면 대화별 정책·먼저 묻기·자동 검토 확인을 건너뛰고 바로 실행합니다. 메일 발송·삭제도 묻지 않습니다. 사람 전용(`requireHuman`) 도구는 이 스위치와 자동 검토로도 허용되지 않고 항상 사람에게 묻습니다: `host_transfer`·`login_fill`, 이 Mac에서 실행하는 MCP 추가, 그리고 아래 설정이 사람에게 넘긴 `host_command`. 직접 만든 정확 일치 `거부` 규칙만 계속 막고, 요청과 감사 기록은 그대로 남습니다. 도구 자체가 사람에게 넘기는 단계(로그인·보안문자, 자동 턴의 이 Mac MCP 추가 거부)는 승인과 별개라 그대로입니다.
 
-**호스트 명령 설정**(`server/host-tools.ts`, `server/host-sandbox.ts`, `shared/host-command.ts`): Codex의 샌드박스·승인 조합처럼 봇마다 `host_command` 실행 방식을 고릅니다. 새 봇 만들기 창과 승인 패널에서 바꾸고 `host_command_policy`에 저장하며, 저장된 값이 없는 봇(기존 봇 포함)은 `sandbox`입니다.
+**호스트 명령 설정**(`server/host-tools.ts`, `server/host-sandbox.ts`, `server/host-policy.ts`, `shared/host-command.ts`): Codex의 샌드박스·승인 조합처럼 봇마다 `host_command` 실행 방식과 **작업 폴더**를 고릅니다. 새 봇 만들기 창과 승인 패널에서 바꾸고 `host_command_policy`에 저장하며, 저장된 값이 없는 봇(기존 봇 포함)은 `sandbox`·작업 폴더 없음입니다.
+
+작업 폴더(최대 10개, Claude Code·Codex의 작업 공간처럼 사용자가 지정): 저장할 때 실제 경로로 바꾸고, 디스크 맨 위·홈 폴더 전체·앱 데이터·서류함·자격 증명 폴더는 거부합니다. 첫 폴더는 `cwd`를 생략한 명령의 위치이고, `deliver`로 등록한 결과물의 사본이 `<첫 폴더>/output/<날짜>/`에 덮어쓰지 않고(같은 이름은 ` (2)`) 저장됩니다. 서류함 등록(보내기용 `deliverable:` 참조)은 그대로이며, 사본 저장이 실패해도 등록은 유지되고 결과에 `workFolderError`로 알립니다. 모든 작업 폴더는 샌드박스에서 쓰기가 허용됩니다. 쓰기 범위는 모델이 고르는 `cwd`가 아니라 사용자가 정한 작업 폴더입니다.
 
 | 설정 | 동작 |
 |---|---|
 | `ask` 매번 묻기 | 모든 명령이 사람 승인(샌드박스 없음). |
-| `sandbox` 작업 폴더 안에서 자동 (기본) | 묻지 않고 `sandbox-exec`로 실행. 읽기는 전체, 쓰기는 `cwd`·`/private/tmp`·`/private/var/folders`만. 그 안에서도 앱 데이터·서류함, `.git/hooks`·`.git/config`(나중에 샌드박스 밖에서 실행됨), `~/.ssh`·`~/.config`·`~/.claude`·`~/.codex`·`~/Library/LaunchAgents` 등은 쓰기 거부. Apple 이벤트·`open`(다른 앱이 샌드박스 밖에서 대신 실행)과 인터넷(localhost 제외)도 막습니다. 샌드박스 밖이 필요하면 모델이 `outsideSandbox: true`와 `justification`을 붙여 다시 요청하고, 그 실행만 사람이 승인합니다(승인되면 샌드박스 없이 실행). 실패한 샌드박스 명령의 결과에는 이 방법이 안내됩니다. macOS가 아니면 샌드박스가 없어 `ask`처럼 동작합니다. |
-| `full` 전부 자동 | 묻지 않고 샌드박스 없이 실행. |
+| `sandbox` 작업 폴더 안에서 자동 (기본) | 묻지 않고 `sandbox-exec`(`workspace-write`)로 실행. 읽기는 아래 비밀을 뺀 전체, 쓰기는 작업 폴더·`/private/tmp`·`/private/var/folders`만(작업 폴더가 없으면 임시 폴더만). 그 안에서도 앱 데이터·서류함, `.git/hooks`·`.git/config`(나중에 샌드박스 밖에서 실행됨), `~/.ssh`·`~/.config`·`~/.claude`·`~/.codex`·`~/Library/LaunchAgents` 등은 쓰기 거부. Apple 이벤트·`open`(다른 앱이 샌드박스 밖에서 대신 실행)과 인터넷(localhost 제외)도 막습니다. 샌드박스 밖이 필요하면 모델이 `outsideSandbox: true`와 `justification`을 붙여 다시 요청하고, 그 실행만 사람이 승인합니다(승인되면 샌드박스 없이 실행). 실패한 샌드박스 명령의 결과에는 이 방법이 안내됩니다. macOS가 아니면 샌드박스가 없어 `ask`처럼 동작합니다. |
+| `full` 전부 자동 | 묻지 않고 `sandbox-exec`(`read-protect`)로 실행. 어디든 쓰고 인터넷을 쓰지만 아래 비밀은 읽지 못하고, 앱 데이터·서류함·자격 증명 폴더·셸 시작 파일·`~/.gitconfig`는 쓰지 못합니다. `outsideSandbox`는 사람 승인 후 샌드박스 없이 실행. macOS가 아니면 `ask`처럼 동작합니다. |
 
-어느 설정이든 다음은 사람에게 묻습니다: 위험 명령(`hostCommandCaution`: `rm -r`, `find -delete`, `sudo`, 강제·삭제 push, `git reset --hard`·`clean -f`·`checkout --`·`restore`·`stash drop`·`branch -D`, git hook·실행 설정, `.git` 이동·삭제, `chmod -R`, `curl … | sh`, `osascript`·`launchctl`·`crontab`·`open`, 키체인 `security`, `dd`·디스크 지우기, 종료·재시동. 승인 카드에 `caution`으로 표시), 받은 메일 턴과 외부 데이터 턴의 명령, 봇의 `항상 먼저 묻기`·먼저 묻기 지침·정확 일치 `묻기` 규칙. 위험 명령 목록은 문자열 검사라 스크립트 안에 숨은 동작은 못 잡는 두 번째 방어선이고, 실제 경계는 샌드박스입니다. 실행 방식은 `prepare`가 정해 카드 입력의 `sandbox`(`workspace-write`/`none`)에 남기며 모델이 보낸 값은 덮어씁니다. 자동 실행은 승인 기록에 `host-autonomy:sandbox|full`로 남습니다. 승인 패널에서 직접 보내는 호스트 명령(`/api/host/:id/command`)은 그대로 사람 승인 후 샌드박스 없이 실행합니다.
+**비밀 보호**(두 자동 설정 공통, 유출 방지): 자격 증명(`~/.ssh`·`~/.aws`·`~/.gnupg`·`~/.netrc`·`~/.npmrc`·`~/.pypirc`·`~/.git-credentials`·`~/.docker`·`~/.kube`·`~/.config/gh|gcloud|op`·`~/.claude.json`·`~/.claude/.credentials.json`·`~/.codex/auth.json`·`~/.gjc/agent`·키체인·브라우저 쿠키와 프로필·1Password), 이름이 `.env`·`.env.*`인 파일, `*.pem`·`*.key`·`*.p12`·`*.pfx`·`id_rsa` 등 개인 키, My-bot 데이터 폴더는 읽기가 거부됩니다. Docker 소켓(컨테이너로 호스트 경로를 붙이면 샌드박스를 벗어남)도 막습니다. 명령 출력은 비밀값과 토큰 모양(`sk-`·`ghp_`·`github_pat_`·`xox?-`·`AKIA`/`ASIA`·`AIza`·`glpat-`·`npm_`·`hf_`·`sk_live_`·`ya29.`·PEM 개인 키 블록)을 가린 뒤 모델에 전달합니다.
+
+어느 설정이든 다음은 사람에게 묻습니다: 위험 명령(`hostCommandCaution`: `rm -r`, `find -delete`, `sudo`, 강제·삭제 push, `git reset --hard`·`clean -f`·`checkout --`·`restore`·`stash drop`·`branch -D`, git hook·실행 설정, `.git` 이동·삭제, `chmod -R`, `curl … | sh`, `osascript`·`launchctl`·`crontab`·`open`, 키체인 `security`, `dd`·디스크 지우기, 종료·재시동, 그리고 유출 경로인 `gh repo create|edit|fork`·`gh gist`·`gh release create`·쓰기 `gh api`, `npm|pnpm|yarn|bun|cargo|poetry|uv publish`·`twine upload`·`docker push`, `git remote add|set-url`, `curl`·`wget`의 파일 업로드(`-T`·`-F`·`-d @`), `scp`·`rsync`·`nc`, `docker`·`kubectl`, 자격 증명 경로·`.env`·개인 키 파일 이름이 든 명령. 승인 카드에 `caution`으로 표시), 받은 메일 턴과 외부 데이터 턴의 명령, 봇의 `항상 먼저 묻기`·먼저 묻기 지침·정확 일치 `묻기` 규칙. 위험 명령 목록은 문자열 검사라 스크립트 안에 숨은 동작은 못 잡는 두 번째 방어선이고, 실제 경계는 샌드박스입니다. 실행 방식은 `prepare`가 정해 카드 입력의 `sandbox`(`workspace-write`/`read-protect`/`none`)에 남기며 모델이 보낸 값은 덮어씁니다. 자동 실행은 승인 기록에 `host-autonomy:sandbox|full`로 남습니다. 승인 패널에서 직접 보내는 호스트 명령(`/api/host/:id/command`)은 그대로 사람 승인 후 샌드박스 없이 실행합니다.
 
 Codex SDK 0.164는 승인 콜백이 없으므로 `mybot` MCP 서버의 승인을 My-bot 승인 경계에 위임합니다(`default_tools_approval_mode="approve"`). Codex 모델은 코드 모드로 도구를 호출하므로 SDK에 포함된 `codex-code-mode-host`를 켭니다. 셸 도구가 꺼져 있어 코드 모드도 승인 경계를 거치는 `mybot` 도구만 호출할 수 있습니다.
 
