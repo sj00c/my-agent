@@ -8,6 +8,7 @@ import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, t
 import { devChannel, pullChannel, type Run } from './dev-updates.js';
 import { taskRegistry } from './tasks.js';
 import type { CabinetTaskKind } from '../shared/cabinet.js';
+import { cleanTitle } from './cabinet.js';
 
 const MAIL_TASKS = new Set<CabinetTaskKind>(['mail', 'gmail', 'imap']);
 
@@ -142,7 +143,16 @@ export function installPreferences(context: FeatureContext, options: Preferences
   context.app.get('/api/preferences/notifications/:sessionId', route((req, res) => {
     requireSession(context, req.params.sessionId);
     const row = db.prepare('SELECT enabled FROM preferences_notifications WHERE session_id=?').get(req.params.sessionId) as { enabled: number } | undefined;
-    res.json({ enabled: row ? !!row.enabled : true, mail: typeof req.query.turnId === 'string' ? mailRequest(req.params.sessionId, req.query.turnId) : null });
+    const turnId = typeof req.query.turnId === 'string' ? req.query.turnId : undefined;
+    const submission = turnId ? context.submission(turnId) : undefined;
+    const source = submission?.source === 'user' || submission?.source === 'routine' || submission?.source === 'mail' ? submission.source : 'other';
+    res.json({
+      enabled: row ? !!row.enabled : true,
+      bot: cleanTitle(context.store.get(req.params.sessionId)?.title),
+      source,
+      routine: source === 'routine' ? submission?.label ?? null : null,
+      mail: turnId ? mailRequest(req.params.sessionId, turnId) : null,
+    });
   }));
   context.app.put('/api/preferences/notifications/:sessionId', route((req, res) => {
     requireSession(context, req.params.sessionId);

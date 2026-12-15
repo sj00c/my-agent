@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { activityNotice, sweepNotice } from '../desktop/notification-text.js';
+
+const due = (deadline: string) => `D(${deadline})`;
+
+test('a user turn says the answer arrived, titled and grouped by bot, one id per kind', () => {
+  assert.deepEqual(activityNotice('s1', 'completed', { bot: '네이버 봇', source: 'user' }, true, due), { title: '네이버 봇', groupId: 's1', id: 's1:completed', body: '답변 도착' });
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'other' }, false, due)?.body, 'Reply ready');
+  assert.equal(activityNotice('s1', 'completed', {}, true, due)?.title, 'My-bot');
+});
+
+test('a routine names itself; one without a name still says it finished', () => {
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'routine', routine: '아침 브리핑' }, true, due)?.body, '정기 실행 끝: 아침 브리핑');
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'routine', routine: null }, true, due)?.body, '정기 실행 끝');
+});
+
+test('a mail turn notifies only with a filed request, showing title and deadline', () => {
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'mail', mail: null }, true, due), null);
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'mail', mail: { title: '평가자료', deadline: null } }, true, due)?.body, '회신 초안 준비: 평가자료');
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'mail', mail: { title: '평가자료', deadline: 'X' } }, true, due)?.body, '회신 초안 준비: 평가자료 · 마감 D(X)');
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'mail', mail: { title: 'T', deadline: 'X' } }, false, due)?.body, 'Reply draft ready: T · due D(X)');
+});
+
+test('approval is its own kind and always notifies', () => {
+  assert.deepEqual(activityNotice('s1', 'approval', { bot: 'A', source: 'mail' }, true, due), { title: 'A', groupId: 's1', id: 's1:approval', body: '승인 필요' });
+});
+
+test('a sweep lists up to three closed requests with reasons, then the count of the rest', () => {
+  const closed = (n: number) => Array.from({ length: n }, (_, i) => ({ title: `요청${i + 1}`, reason: `사유${i + 1}` }));
+  assert.equal(sweepNotice({ at: 'a', closed: [] }, true), null);
+  assert.deepEqual(sweepNotice({ at: 'a', closed: closed(2) }, true), { title: '받은 요청 정리', groupId: 'cabinet-sweep', body: '- 요청1 (사유1)\n- 요청2 (사유2)' });
+  assert.equal(sweepNotice({ at: 'a', closed: closed(3) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)');
+  assert.equal(sweepNotice({ at: 'a', closed: closed(5) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)\n외 2건');
+  assert.equal(sweepNotice({ at: 'a', closed: closed(4) }, false)?.body.split('\n').pop(), '+1 more');
+});
