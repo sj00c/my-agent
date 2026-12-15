@@ -194,7 +194,13 @@ export interface RunEnd { acted: boolean; denied: boolean }
 /** Credential-free connection summary for the editor and the event_sources_list tool. */
 export interface EventSourceSummary { connectionId: string; label: string; account: string | null; workspace: string | null; state: string; error: string | null; grants: ListenerGrant[] }
 /** The event source owner (listeners.ts) validates connection/source when a provider routine is enabled (error message or null) and describe their connections. */
-export interface EventSourceRegistration { provider: EventProvider; validate(connectionId: string, event: string, source: string): string | null; describe(): EventSourceSummary[] }
+export interface EventSourceRegistration {
+  provider: EventProvider;
+  validate(connectionId: string, event: string, source: string): string | null;
+  describe(): EventSourceSummary[];
+  /** A routine on this connection was just saved turned on: a polled source takes its starting point now, not on its next poll. */
+  enabled?(connectionId: string): void;
+}
 export interface AutomationApi {
   /** Editor validation without persistence; throws FeatureError(400). Past one-shot dates are allowed (installed routines are paused). */
   validateSkill(input: unknown): TemplateSkillInput;
@@ -329,6 +335,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     const enabledAt = !enabled ? null : old?.enabled && input.schedule === undefined ? old.enabledAt : now();
     const routine: Routine = { id: old?.id ?? randomUUID(), ...fields, sessionId, enabled, nextRunAt: enabled ? recalculate ? nextRun(timing) : old!.nextRunAt : null, webhookEnabled: old?.webhookEnabled ?? false, createdAt: old?.createdAt ?? now(), updatedAt: now(), owner, enabledAt };
     storeRoutine(routine);
+    if (routine.enabled && routine.enabledAt !== old?.enabledAt && timing.kind === 'provider') eventSources.get(timing.provider)?.enabled?.(timing.connectionId);
     if (old?.enabled && !routine.enabled) for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) pending.get(String(row.id))?.abort();
     return routine;
   };
@@ -579,14 +586,14 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   const routineProperties: Record<string, unknown> = {
     name: { type: 'string', maxLength: 120 }, prompt: { type: 'string', maxLength: 24000 }, enabled: { type: 'boolean' },
     schedule: {
-      type: 'object', properties: { kind: { type: 'string', enum: ['cron', 'interval', 'once', 'webhook', 'provider'] }, timezone: { type: 'string', description: 'IANA timezone, e.g. Asia/Seoul.' }, expression: { type: 'string', description: 'Five-field cron.' }, minutes: { type: 'integer', minimum: 1, maximum: 525600 }, at: { type: 'string', description: 'ISO date including explicit UTC offset.' }, provider: { type: 'string', enum: ['github'], description: 'kind=provider only.' }, connectionId: { type: 'string', description: 'kind=provider: connection ID from event_sources_list.' }, event: { type: 'string', description: 'kind=provider: event ID from event_sources_list.' }, source: { type: 'string', description: 'kind=provider: repository owner/name from event_sources_list grants.' } }, required: ['kind', 'timezone'],
+      type: 'object', properties: { kind: { type: 'string', enum: ['cron', 'interval', 'once', 'webhook', 'provider'] }, timezone: { type: 'string', description: 'IANA timezone, e.g. Asia/Seoul.' }, expression: { type: 'string', description: 'Five-field cron.' }, minutes: { type: 'integer', minimum: 1, maximum: 525600 }, at: { type: 'string', description: 'ISO date including explicit UTC offset.' }, provider: { type: 'string', enum: ['github', 'gmail'], description: 'kind=provider only. gmail: new mail of a Gmail account (event "mail"); it takes that mail before the 받은 요청 bot.' }, connectionId: { type: 'string', description: 'kind=provider: connection ID from event_sources_list.' }, event: { type: 'string', description: 'kind=provider: event ID from event_sources_list.' }, source: { type: 'string', description: 'kind=provider: repository owner/name from event_sources_list grants (empty for gmail).' } }, required: ['kind', 'timezone'],
     },
     eventFilter: {
       type: 'object', properties: { provider: { type: 'string', enum: ['generic', 'github'] }, types: { type: 'array', items: { type: 'string' } }, senders: { type: 'array', items: { type: 'string' }, description: 'Exact senders, or *@domain.' }, keywords: { type: 'array', items: { type: 'string' }, description: 'Run only when any of these words appears in the event.' }, automated: { type: 'string', enum: ['include', 'exclude'], description: 'exclude: skip automated mail/notifications.' }, description: { type: 'string', maxLength: 500, description: 'Plain-language condition checked by a model before each event run (event and webhook routines only), e.g. "only when a customer reports a bug".' }, matches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, equals: { type: ['string', 'number', 'boolean', 'null'] } }, required: ['path', 'equals'] } } },
       description: 'Optional filters. For kind=provider routines, types/senders match the normalized event type/sender and matches use payload paths. For webhook routines this is payload matching only and needs a trusted token-authenticated relay.',
     },
   };
-  context.tools.set('event_sources_list', { name: 'event_sources_list', description: 'List connected GitHub event sources (connection IDs, granted repositories, health) and supported events, for creating kind=provider routines. Contains no credentials; connecting accounts is done by the user in the Routines panel.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async () => result({ sources: [...eventSources.values()].map(source => ({ provider: source.provider, events: providerEvents[source.provider], connections: source.describe() })) }) });
+  context.tools.set('event_sources_list', { name: 'event_sources_list', description: 'List connected event sources (GitHub connections with granted repositories, Gmail accounts; connection IDs and health) and supported events, for creating kind=provider routines. Contains no credentials; connecting accounts is done by the user in the Routines panel.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async () => result({ sources: [...eventSources.values()].map(source => ({ provider: source.provider, events: providerEvents[source.provider], connections: source.describe() })) }) });
   context.tools.set('routines_list', { name: 'routines_list', description: 'List this bot’s durable local routines and next-run times. Server must remain awake.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async (_input, toolContext) => {
     requireSession(context, toolContext.sessionId);
     return result({ routines: db.prepare('SELECT data FROM automation_routines WHERE session_id=? ORDER BY rowid DESC').all(toolContext.sessionId).map(row => parse(row, routineSchema)) });

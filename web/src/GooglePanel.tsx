@@ -298,7 +298,7 @@ function AccountRow({ account, bots, sessionId, busy, act, login }: { account: G
   const mine = flow.phase !== 'idle' && flow.reauth === account.id;
   const loginBusy = flow.phase === 'starting' || flow.phase === 'waiting';
   const disconnect = () => {
-    if (!window.confirm(`${account.email} 연결 해제\n- 봇의 Gmail 사용 중단\n- Google에 준 권한 취소`)) return;
+    if (!window.confirm(`${account.email} 연결 해제\n- 봇의 Gmail 사용 중단\n- 이 계정의 메일 루틴 일시정지\n- Google에 준 권한 취소`)) return;
     void act(() => api(`/api/google/accounts/${encodeURIComponent(account.id)}`, json('DELETE')));
   };
   return <li className="connector-account-row">

@@ -13,7 +13,7 @@ import { taskRegistry } from './tasks.js';
 test('a turn started by a received message ends at a draft: it has no mail-sending tool, other tools stay', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-turn-'));
   const store = new Store(root);
-  const routineMail: SubmitOptions = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
+  const routineMail: SubmitOptions = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
   const turns: Record<string, SubmitOptions> = { 'mail-turn': { source: 'mail' }, 'routine-mail-turn': routineMail, 'user-turn': { source: 'user' } };
   const executed: string[] = [];
   const context: FeatureContext = {
@@ -171,7 +171,7 @@ test('a plugin tool is flagged by its own name: sending mail, opening files', ()
 test('mailAutonomous: only opted-in write tools; external, host, mail-sending, human-only, plain writes and reads (read policy) are not', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-outbound-'));
   const store = new Store(root);
-  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } } };
+  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } } };
   const reviews: { tool: string; mailAutonomous?: boolean }[] = [];
   const context: FeatureContext = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),

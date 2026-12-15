@@ -31,18 +31,22 @@ const REASON = {
   noRoutine: '조건에 맞는 루틴 없음',
   gone: '메일 계정이나 메일이 없어져 받은 요청 봇에 넘기지 못함',
   automated: '자동 발송 메일이라 받은 요청 봇에 넘기지 않음',
+  off: '이 메일함은 받은 요청 봇 전달이 꺼져 있어 넘기지 않음',
 } as const;
 
 /** A new mail as its mailbox normalised it (`mailKey`: `gmail:<id>`, `mail:<id>` for Dooray, `imap:<account>:<uidValidity>:<uid>`). */
-export interface IncomingMail { source: MailSource; account: string; mailKey: string; from: string; subject: string; snippet: string; automated: boolean; receivedAt: string }
-/** `turnId`: the 받은 요청 bot got the mail in that turn; `held`: not now (gated, busy), the next poll tries again; `gone`: the account or mail no longer exists. */
-export type DeliverResult = { turnId: string } | 'held' | 'gone';
+export interface IncomingMail { source: MailSource; account: string; address: string; mailKey: string; from: string; subject: string; snippet: string; automated: boolean; receivedAt: string }
+/**
+ * `turnId`: the 받은 요청 bot got the mail in that turn; `held`: not now (gated, busy), the next poll tries again; `gone`: the
+ * account or mail no longer exists; `off`: the user turned the mailbox's 받은 요청 delivery off.
+ */
+export type DeliverResult = { turnId: string } | 'held' | 'gone' | 'off';
 export interface MailSourceRegistration {
   source: MailSource;
   /** Hands a mail that was handed back from a routine to the 받은 요청 bot, updating the mailbox's own record in place. */
   deliverByKey(mailKey: string, signal: AbortSignal): Promise<DeliverResult>;
 }
-export interface MailOwnerView { owner: MailOwner; state: MailOwnerState; routineId: string | null; inboxTurnId: string | null; taskId: string | null }
+export interface MailOwnerView { account: string; owner: MailOwner; state: MailOwnerState; routineId: string | null; inboxTurnId: string | null; taskId: string | null }
 export interface MailOwnersApi {
   /**
    * Decides who takes a new mail (the same answer when asked again). `inbox`: the mailbox delivers it as usual; `handed`:
@@ -77,7 +81,7 @@ export function mailOwnersApi(context: FeatureContext): MailOwnersApi {
   return api;
 }
 
-interface Meta { from: string; subject: string; snippet: string; automated: boolean; candidates: string[]; index: number }
+interface Meta { address: string; from: string; subject: string; snippet: string; automated: boolean; candidates: string[]; index: number }
 interface OwnerRow { mailKey: string; source: MailSource; account: string; owner: MailOwner; routineId: string | null; state: MailOwnerState; receivedAt: string; meta: string; inboxTurnId: string | null; taskId: string | null; parkedAt: string | null }
 const ownerSelect = 'SELECT mail_key AS mailKey,source,account,owner,routine_id AS routineId,state,received_at AS receivedAt,meta,inbox_turn_id AS inboxTurnId,task_id AS taskId,parked_at AS parkedAt FROM mail_owners';
 const taskKind: Record<MailSource, CabinetTaskKind> = { gmail: 'gmail', dooray: 'mail', imap: 'imap' };
@@ -143,7 +147,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       if (room) { reason = `${routine.name} 루틴: ${room}`; continue; }
       if (routine.eventFilter.description && approved !== routine.id) return { owner: 'parked', routine, index };
       const task = registry.ensureTask(routine.sessionId, { kind: taskKind[mail.source], key: mail.mailKey, title: meta.subject, dated: new Date(mail.receivedAt), createdBy: { actor: `routine:${routine.id}`, reason: `${routine.name} 루틴이 받음` } });
-      const received: ReceivedMail = { source: mail.source, account: mail.account, mailKey: mail.mailKey, taskId: task.id };
+      const received: ReceivedMail = { source: mail.source, account: mail.account, address: meta.address, mailKey: mail.mailKey, taskId: task.id };
       events.reserveMail(routine, summary, payload, received);
       return { owner: 'routine', routine, taskId: task.id };
     }
@@ -170,7 +174,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     const owner = transaction((): MailOwner | 'handed' => {
       const again = row(mail.mailKey);
       if (again) return answer(again);
-      const meta: Meta = { from: oneLine(mail.from, 300), subject: oneLine(mail.subject, 300), snippet: oneLine(mail.snippet, 500), automated: mail.automated, candidates: candidatesOf(mail), index: 0 };
+      const meta: Meta = { address: mail.address, from: oneLine(mail.from, 300), subject: oneLine(mail.subject, 300), snippet: oneLine(mail.snippet, 500), automated: mail.automated, candidates: candidatesOf(mail), index: 0 };
       const base: OwnerRow = { mailKey: mail.mailKey, source: mail.source, account: mail.account, owner: 'inbox', routineId: null, state: 'inbox', receivedAt: mail.receivedAt, meta: '', inboxTurnId: null, taskId: null, parkedAt: null };
       const placed = meta.candidates.length ? place(base, meta, 0, null) : { owner: 'inbox' as const, reason: REASON.noRoutine };
       const at = now();
@@ -218,9 +222,10 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       if (result === 'held') return;
       // Recorded even while closing: a turn that was submitted must not be submitted again after a restart.
       const recorded = transaction(() => {
-        if (result !== 'gone') return db.prepare("UPDATE mail_owners SET state='delivered',inbox_turn_id=?,updated_at=? WHERE mail_key=? AND state='transferred'").run(result.turnId, now(), mailKey).changes > 0;
+        if (typeof result === 'object') return db.prepare("UPDATE mail_owners SET state='delivered',inbox_turn_id=?,updated_at=? WHERE mail_key=? AND state='transferred'").run(result.turnId, now(), mailKey).changes > 0;
         if (!db.prepare("UPDATE mail_owners SET state='orphaned',updated_at=? WHERE mail_key=? AND state='transferred'").run(now(), mailKey).changes) return false;
-        history(mailKey, 'auto', 'inbox', 'inbox', 'orphaned', REASON.gone, true);
+        // Delivery turned off is the user's own setting and the hand-back already told them; a lost mail is news.
+        history(mailKey, 'auto', 'inbox', 'inbox', 'orphaned', REASON[result], result !== 'off');
         return true;
       });
       if (recorded) context.changed('mail-owners');
@@ -315,11 +320,16 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
 
   const api: MailOwnersApi = {
     intake,
-    owner(mailKey) { const current = row(mailKey); return current && { owner: current.owner, state: current.state, routineId: current.routineId, inboxTurnId: current.inboxTurnId, taskId: current.taskId }; },
+    owner(mailKey) { const current = row(mailKey); return current && { account: current.account, owner: current.owner, state: current.state, routineId: current.routineId, inboxTurnId: current.inboxTurnId, taskId: current.taskId }; },
     transfer,
     drain,
   };
   apis.set(context, api);
+  // The mails a routine's condition is being checked for, shown on the routine as 루틴 조건 확인 중.
+  context.app.get('/api/routines/:id/mail-judging', route((req, res) => {
+    const rows = db.prepare("SELECT meta,parked_at AS parkedAt FROM mail_owners WHERE owner='parked' AND routine_id=? ORDER BY parked_at").all(String(req.params.id)) as { meta: string; parkedAt: string }[];
+    res.json({ mails: rows.map(item => { const meta = JSON.parse(item.meta) as Meta; return { subject: meta.subject, from: meta.from, parkedAt: item.parkedAt }; }) });
+  }));
   context.app.get('/api/mail-owners/history', route((req, res) => {
     const after = Number(req.query.after ?? 0);
     if (!Number.isSafeInteger(after) || after < 0) throw new FeatureError(400, 'after must be a nonnegative integer.');

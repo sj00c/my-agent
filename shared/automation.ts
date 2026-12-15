@@ -58,6 +58,9 @@ export interface RoutineEventLogEntry { id: number; routineId: string; at: strin
 /** A native notification about events a routine did not run, newest last. */
 export interface RoutineEventNotice { id: number; routineId: string; sessionId: string; bot: string; at: string; text: string }
 export interface ProviderEventKind { id: string; label: string; source: 'required' | 'optional' | 'none'; description: string }
+export const providerName: Record<EventProvider, string> = { github: 'GitHub', gmail: 'Gmail', dooray: '두레이', imap: 'IMAP' };
+/** "Gmail · 새 메일", "GitHub · Issue 생성·변경 · owner/repo": a provider trigger as the user picked it. */
+export const providerTriggerLabel = (schedule: { provider: EventProvider; event: string; source: string }): string => `${providerName[schedule.provider]} · ${providerEvents[schedule.provider].find(item => item.id === schedule.event)?.label ?? schedule.event}${schedule.source ? ` · ${schedule.source}` : ''}`;
 export const providerEvents: Record<EventProvider, ProviderEventKind[]> = {
   github: [
     { id: 'issues', label: 'Issue 생성·변경', source: 'required', description: 'type: issue.opened / issue.closed / issue.updated' },

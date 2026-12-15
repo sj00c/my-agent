@@ -11,7 +11,8 @@ export type MailOwner = 'parked' | 'routine' | 'inbox';
 export type MailOwnerState = 'judging' | 'queued' | 'done' | 'denied' | 'failed' | 'inbox' | 'transferred' | 'delivered' | 'skipped_automated' | 'orphaned';
 export type MailOwnerActor = 'auto' | 'user' | `routine:${string}`;
 /** A received mail a routine works on: the routine run's turn is a mail turn bound to the request `taskId`. */
-export interface ReceivedMail { source: MailSource; account: string; mailKey: string; taskId: string }
+/** `address`: the mailbox as its tools name it (Gmail: the account's email). */
+export interface ReceivedMail { source: MailSource; account: string; address: string; mailKey: string; taskId: string }
 /** One ownership decision or change; `notify`: the user is told (mail handed back to the inbox, a routine run that failed after acting). */
 export interface MailOwnerHistoryEntry {
   id: number; mailKey: string; at: string; actor: MailOwnerActor; from: MailOwner | null; to: MailOwner; state: MailOwnerState;
