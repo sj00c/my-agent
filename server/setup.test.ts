@@ -67,7 +67,7 @@ const byId = (items: SetupItem[], id: SetupId) => {
   assert.ok(found, `item ${id}`);
   return found;
 };
-const dockerRunning: Handler = args => args[0] === 'version' ? ok('27.3.1\n') : args[0] === 'image' ? ok('2\n') : fail();
+const dockerRunning: Handler = args => args[0] === 'version' ? ok('27.3.1\n') : args[0] === 'image' ? ok(`${IMAGE_VERSION[args[2]!.includes('computer') ? 'computer' : 'runner']}\n`) : fail();
 const allPython = python({ python: [] });
 
 test('fresh Windows PC: Docker/WSL missing with consent installs, bundled Python ok, optional Hancom/Office', async () => {
@@ -233,7 +233,7 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
     ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
   ]);
 
-  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : ok(), ...allPython },
+  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok(IMAGE_VERSION.runner)) : ok(), ...allPython },
     { env, files: ['/res/computer/Dockerfile', '/res/package.json'] });
   await dev.setup.fix('computer');
   await dev.setup.settled('computer');
@@ -242,7 +242,7 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
 
 test('a loaded archive is retagged when the image name is overridden', async () => {
   const { setup, of } = fake('win32', {
-    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2] === 'my/runner:1' ? fail() : ok('2')) : ok(),
+    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2] === 'my/runner:1' ? fail() : ok(IMAGE_VERSION[args[2].includes('computer') ? 'computer' : 'runner'])) : ok(),
     reg: () => fail(), ...allPython,
   }, { files: ['/res/images/agent-desk-runner.tar.gz'], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
   await setup.fix('images');
@@ -258,13 +258,13 @@ test('IMAGE_VERSION equals the my-bot.image-version LABEL of both Dockerfiles', 
 });
 
 test('an image without the current version label is outdated: rebuilt through the same fix, a current one is ok', async () => {
-  const versions: Record<string, string | undefined> = { 'agent-desk-runner:local': '', 'agent-desk-computer:local': '2' };
+  const versions: Record<string, string | undefined> = { 'agent-desk-runner:local': '', 'agent-desk-computer:local': IMAGE_VERSION.computer };
   const loaded: string[] = [];
   const { setup, of } = fake('win32', {
     docker: args => {
       if (args[0] === 'version') return ok('27.0');
       if (args[0] === 'image') return versions[args[2]] === undefined ? fail() : ok(`${versions[args[2]]}\n`);
-      if (args[0] === 'load') { loaded.push(args[2]); versions['agent-desk-runner:local'] = '2'; return ok(); }
+      if (args[0] === 'load') { loaded.push(args[2]); versions['agent-desk-runner:local'] = IMAGE_VERSION.runner; return ok(); }
       return fail();
     },
     reg: () => fail(), ...allPython,
@@ -313,7 +313,7 @@ test('an outdated image is not loaded again once its bundled archive proved old,
 });
 
 test('the version label is checked on an overridden image name too', async () => {
-  const labels: Record<string, string> = { 'my/runner:1': '1', 'agent-desk-computer:local': '2' };
+  const labels: Record<string, string> = { 'my/runner:1': '1', 'agent-desk-computer:local': IMAGE_VERSION.computer };
   const { setup } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? ok(labels[args[2]]) : ok(),
     reg: () => fail(), ...allPython,
@@ -321,7 +321,7 @@ test('the version label is checked on an overridden image name too', async () =>
   const images = byId((await setup.status(true)).items, 'images');
   assert.equal(images.state, 'missing');
   assert.match(images.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음/);
-  labels['my/runner:1'] = '2';
+  labels['my/runner:1'] = IMAGE_VERSION.runner;
   assert.equal(byId((await setup.status(true)).items, 'images').state, 'ok');
 });
 
@@ -355,7 +355,7 @@ test('the engine probe is `docker version`, never `docker info` (it runs every C
 });
 
 test('macOS development: repository Dockerfiles, Docker download page, Windows-only items not listed', async () => {
-  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : ok(), ...allPython },
+  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok(IMAGE_VERSION.runner)) : ok(), ...allPython },
     { files: ['/res/computer/Dockerfile', '/res/package.json'] });
   const { items } = await dev.setup.status(true);
   assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'computer', 'python', 'accounts']);
@@ -604,7 +604,7 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
     },
     docker: args => {
       if (args[0] === 'version') return pc.docker === 'running' ? ok('27.0') : pc.docker === 'stopped' ? fail(1) : fail(null);
-      if (args[0] === 'image') return (args[2].includes('computer') ? pc.computer : pc.images) ? ok('2') : fail();
+      if (args[0] === 'image') return (args[2].includes('computer') ? pc.computer : pc.images) ? ok(IMAGE_VERSION[args[2].includes('computer') ? 'computer' : 'runner']) : fail();
       if (args[0] === 'load') { order.push(`docker load ${args[2]}`); if (args[2].includes('computer')) pc.computer = true; else pc.images = true; return ok(); }
       return fail();
     },
@@ -827,7 +827,7 @@ test('a run announces its ending once, and a sign-in drops the cached checklist'
 
 test('a missing computer image or Python never blocks; a stopped Docker does, and the summary names why', async () => {
   const pc = fake('win32', {
-    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok('2')) : fail(),
+    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok(IMAGE_VERSION.runner)) : fail(),
     wsl: () => ok('WSL version: 2.3'), reg: () => fail(), ...python({ python: undefined }),
   });
   const status = await pc.setup.status(true);

@@ -28,14 +28,14 @@ if (-not (Have winget)) {
 
 # `--source winget`: the Microsoft Store source (msstore) fails on many company networks and would abort the install.
 $agree = '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'
-# package.json needs Node.js 22.18 or later; an older one already on the PC is upgraded, not skipped.
-function NodeOk { if (-not (Have node)) { return $false }; try { [version]((& node -v).TrimStart('v')) -ge [version]'22.18' } catch { $false } }
+# package.json needs Node.js 24.11 or later; an older one already on the PC is upgraded, not skipped.
+function NodeOk { if (-not (Have node)) { return $false }; try { [version]((& node -v).TrimStart('v')) -ge [version]'24.11' } catch { $false } }
 if (-not (NodeOk)) {
   Step 'Node.js LTS'
   winget install -e --id OpenJS.NodeJS.LTS @agree
   if ($LASTEXITCODE -ne 0 -and (Have node)) { winget upgrade -e --id OpenJS.NodeJS.LTS @agree }
   Refresh-Path
-  if (-not (NodeOk)) { throw 'Node.js 22.18 or later is required. Uninstall the old Node.js in Settings > Apps, then run this again.' }
+  if (-not (NodeOk)) { throw 'Node.js 24.11 or later is required. Uninstall the old Node.js in Settings > Apps, then run this again.' }
 }
 # The build bundles a Python for the app and needs CPython 3.12 to fetch its packages.
 $python = $null

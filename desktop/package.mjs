@@ -190,7 +190,6 @@ if (targetPlatform === 'win32') {
     }));
     // This local launcher uses the existing project, never copies account data or workspaces.
     await writeFile(path.join(appDirectory, 'bootstrap.cjs'), [
-      `process.env.npm_node_execpath ||= ${JSON.stringify(process.execPath)};`,
       `process.env.PATH = [${JSON.stringify(process.env.PATH || '')}, process.env.PATH].filter(Boolean).join(require('node:path').delimiter);`,
       `require(${JSON.stringify(main)});`,
       '',
