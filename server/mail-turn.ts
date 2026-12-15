@@ -1,6 +1,7 @@
 import type { FeatureContext, LocalTool } from './feature-context.js';
 import { isArchiveName } from './archive-extract.js';
 import { taskRegistry } from './tasks.js';
+import { QUIET_REPLY } from '../shared/types.js';
 
 /**
  * Work that starts from a received message (Dooray mail or messenger alert, Gmail, IMAP: `source: 'mail'`) ends at a reply
@@ -63,3 +64,6 @@ export function unopenedReceived(context: FeatureContext, sessionId: string, tur
 
 export const unopenedRefusal = (paths: string[], held: 'reply' | 'deliverable'): string => `${held === 'reply' ? 'The reply draft was not saved' : 'Nothing was written'}: ${paths.length} received file(s) of this request were not opened yet: ${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ', …' : ''}. `
   + `Open each one (office_inspect for forms, kordoc parse_document or workspace_read for other documents), use what applies to the deliverable, then ${held === 'reply' ? 'save the draft' : 'write it'} again. A file that fails to open counts as opened; say so in your report.`;
+
+/** How a mail/alert turn reports to the user: nothing when nothing is asked of them, else a few labelled lines (never prose). */
+export const MAIL_REPLY_FORMAT = `Your final reply is all your user reads of this turn: no prose paragraphs, no recap of what you checked or which tools you used. If the message needs nothing from your user (an approval/결재 notice, an automatic mailing, an ad, a newsletter, a reference copy of a thread that is already handled, a message that only shares information), reply with exactly ${QUIET_REPLY} and nothing else: the turn is then hidden and nobody is notified. Otherwise reply in exactly this format, in Korean, and nothing else:\n<메일 제목>\n- 보낸 사람: <이름>\n- 요청: <한 줄>\n- 기한: <날짜 또는 없음>\n- 할 일: <한 줄씩, 최대 3줄>`;
