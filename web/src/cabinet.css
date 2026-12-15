@@ -37,7 +37,16 @@
 .page-frame { flex: 1; width: 100%; min-height: 0; margin: 12px 0; border: 1px solid var(--sand-border-secondary, var(--line)); border-radius: var(--sand-radius-lg); background: var(--sand-bg-primary, #fff); }
 .page-missing { flex: 1; color: var(--sand-text-secondary); }
 .page-notice { margin: 8px 0 0; color: var(--sand-text-secondary); font-size: 13px; }
+.page-heading-actions { display: flex; align-items: center; gap: 8px; }
+.page-heading-actions .button.active { background: var(--sand-fill-tertiary); color: var(--sand-text-primary); }
+.page-comment { display: grid; gap: 8px; margin-top: 10px; padding: 12px 14px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
+.page-comment strong { font-size: 14px; }
+.page-comment blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--sand-border-secondary, var(--line)); color: var(--sand-text-secondary); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-comment .modal-actions { margin: 0; }
 .modal.page-confirm { width: min(420px, calc(100% - 32px)); }
 .page-confirm p { margin: 0 0 16px; font-size: 14px; }
 .page-list .cabinet-task { grid-template-columns: minmax(0, 1fr); }
 .page-list .cabinet-task > small { grid-column: 1; }
+/* Page comments waiting above the composer. */
+.page-comment-chip-text { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.page-comment-chip input { flex: 1; min-width: 0; height: 24px; font-size: 12px; }

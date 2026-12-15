@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { PAGE_ACTION_MESSAGE, ROUTINE_MISSING, type Page, type PageButton } from '../../shared/pages';
+import { PAGE_ACTION_MESSAGE, PAGE_COMMENT_MODE_MESSAGE, PAGE_COMMENT_TEXT_MAX, PAGE_COMMENTS_MAX, PAGE_PART_MESSAGE, ROUTINE_MISSING, type Page, type PageButton } from '../../shared/pages';
+import { addPageComment, pageCommentCount } from './page-comments';
 import { visualThemeMessage, type VisualFrameMessage } from '../../shared/artifacts';
 import { watchFeatures } from './activity';
 import { CabinetOpenButtons } from './CabinetPanel';
@@ -35,7 +36,37 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
     void load();
     return () => { element?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [load]);
-  useEscapeLayer(true, () => { if (editing) setEditing(false); else onClose(); }, 'dialog');
+  const [commenting, setCommenting] = useState(false);
+  const [picked, setPicked] = useState<{ partId: string; excerpt: string; label: string } | null>(null);
+  const looking = useRef(false);
+  useEscapeLayer(true, () => { if (editing) setEditing(false); else if (commenting) setCommenting(false); else onClose(); }, 'dialog');
+  const sendMode = useCallback(() => frame.current?.contentWindow?.postMessage({ type: PAGE_COMMENT_MODE_MESSAGE, on: commenting }, '*'), [commenting]);
+  useEffect(sendMode, [sendMode]);
+  // ⌘/Ctrl+Shift+C toggles comment mode while the focus is in the app (keys typed inside the page stay in the page).
+  useEffect(() => {
+    if (!page?.sessionId) return;
+    const onKey = (event: KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'c') { event.preventDefault(); setCommenting(value => !value); } };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [page?.sessionId]);
+  // A picked part counts only from this frame, while the user is in it, in comment mode, one check at a time; its label comes from the server, never from the page.
+  useEffect(() => {
+    if (!commenting) return;
+    const onMessage = (event: MessageEvent) => {
+      const data: unknown = event.data;
+      if (event.source !== frame.current?.contentWindow || document.activeElement !== frame.current || picked || looking.current) return;
+      if (!data || typeof data !== 'object' || !('type' in data) || data.type !== PAGE_PART_MESSAGE) return;
+      if (!('partId' in data) || typeof data.partId !== 'string' || !('excerpt' in data) || typeof data.excerpt !== 'string') return;
+      const { partId, excerpt } = data;
+      looking.current = true;
+      void api<{ label: string }>(`/api/pages/${encodeURIComponent(pageId)}/parts/${encodeURIComponent(partId)}?excerpt=${encodeURIComponent(excerpt)}`)
+        .then(result => { setError(''); setPicked({ partId, excerpt, label: result.label }); })
+        .catch(reason => setError(errorMessage(reason)))
+        .finally(() => { looking.current = false; });
+    };
+    addEventListener('message', onMessage);
+    return () => removeEventListener('message', onMessage);
+  }, [commenting, picked, pageId]);
   const [pressing, setPressing] = useState<PageButton | null>(null);
   const [notice, setNotice] = useState('');
   const lastPress = useRef(0);
@@ -92,16 +123,44 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
           {!page.sessionId && <> · {t('봇이 삭제되어 버튼이 꺼짐', 'Bot deleted; buttons are off')}</>}
         </p>}
       </div>
-      <button className="icon-button" type="button" aria-label={t('맞춤 화면 닫기', 'Close page')} onClick={onClose}><Icon name="close" size={18} /></button>
+      <div className="page-heading-actions">
+        {page?.sessionId && page.file && <button className={`button secondary${commenting ? ' active' : ''}`} type="button" aria-pressed={commenting} title={t('의견 달 부분 고르기 (⌘/Ctrl+Shift+C)', 'Pick a part to comment on (⌘/Ctrl+Shift+C)')} onClick={() => setCommenting(value => !value)}>{commenting ? t('의견 달기 끝', 'Done commenting') : t('의견 달기', 'Comment')}</button>}
+        <button className="icon-button" type="button" aria-label={t('맞춤 화면 닫기', 'Close page')} onClick={onClose}><Icon name="close" size={18} /></button>
+      </div>
     </div>
+    {commenting && !picked && <p className="page-notice">{t('화면에서 의견을 달 부분을 누르세요. 글자를 드래그하면 그 부분을 인용합니다.', 'Click the part of the page to comment on. Drag over text to quote it.')}</p>}
+    {picked && page?.sessionId && <PartComment page={page} sessionId={page.sessionId} picked={picked} t={t} onDone={added => { setPicked(null); if (added) setNotice(t(`의견을 담았습니다. '${page.ownerTitle}' 대화 입력창에서 보내세요.`, `Comment added. Send it from the '${page.ownerTitle}' composer.`)); }} />}
     {error && <p className="connector-error" role="alert">{error}</p>}
     {notice && <p className="page-notice" role="status">{notice}</p>}
     {pressing && <PressConfirm action={pressing} t={t} onRun={() => void run(pressing)} onCancel={() => setPressing(null)} />}
     {page && (page.file
-      ? <iframe ref={frame} className="page-frame" title={page.title} src={pageVisualUrl(page.id, page.version, initialTheme)} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={sendTheme} />
+      ? <iframe ref={frame} className="page-frame" title={page.title} src={pageVisualUrl(page.id, page.version, initialTheme)} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => { sendTheme(); sendMode(); }} />
       : <p className="page-missing">{t('이 화면의 파일이 서류함에 없습니다. 봇에게 다시 만들어 달라고 하세요.', 'This page\'s file is no longer in the cabinet. Ask the bot to make it again.')}</p>)}
     {page?.file && <CabinetOpenButtons fileId={page.file.fileId} name={page.file.path.split(/[\\/]/).pop()} withFolder />}
   </dialog>, document.body);
+}
+
+/** The comment box for a picked part: the label and quote come from the server check, the text only from this box. */
+function PartComment({ page, sessionId, picked, t, onDone }: { page: Page; sessionId: string; picked: { partId: string; excerpt: string; label: string }; t: Translate; onDone: (added: boolean) => void }) {
+  const [text, setText] = useState('');
+  const full = pageCommentCount(sessionId) >= PAGE_COMMENTS_MAX;
+  useEscapeLayer(true, () => onDone(false), 'dialog');
+  function add(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim() || full) return;
+    addPageComment(sessionId, { id: crypto.randomUUID(), pageId: page.id, pageTitle: page.title, partId: picked.partId, excerpt: picked.excerpt, label: picked.label, text: text.trim() });
+    onDone(true);
+  }
+  return <form className="page-comment" onSubmit={add}>
+    <strong>{t(`'${picked.label}'에 대한 의견`, `Comment on '${picked.label}'`)}</strong>
+    {picked.excerpt && <blockquote>{picked.excerpt}</blockquote>}
+    <textarea className="text-input" value={text} maxLength={PAGE_COMMENT_TEXT_MAX} rows={3} autoFocus aria-label={t('의견', 'Comment')} onChange={event => setText(event.target.value)} />
+    {full && <p className="connector-error">{t(`의견은 한 번에 ${PAGE_COMMENTS_MAX}개까지 보낼 수 있습니다. 먼저 보내세요.`, `Up to ${PAGE_COMMENTS_MAX} comments per message. Send these first.`)}</p>}
+    <div className="modal-actions">
+      <button className="button secondary" type="button" onClick={() => onDone(false)}>{t('취소', 'Cancel')}</button>
+      <button className="button primary" type="submit" disabled={!text.trim() || full}>{t('담기', 'Add')}</button>
+    </div>
+  </form>;
 }
 
 /** `루틴 "<이름>"을 지금 실행할까요?` — [실행] only takes a click after 500 ms, so a press the page timed under the pointer cannot confirm itself. */
