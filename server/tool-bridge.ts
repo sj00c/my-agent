@@ -9,7 +9,6 @@ import type { FeatureContext, FeatureService, LocalTool, ToolContext, ReviewResu
 import { FeatureError, listedTool, requireSession } from './feature-context.js';
 import { safeToolValue } from './approvals.js';
 import { toolGroupSettings } from './tool-groups.js';
-import { DELIVERABLE_DIR } from '../shared/cabinet.js';
 import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imageMimeType } from './files.js';
@@ -211,7 +210,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
       try { const stat = await file.stat(); if (!stat.isFile() || stat.nlink !== 1) throw new FeatureError(403, 'Refusing nonregular or multiply-linked workspace file.'); scope.signal.throwIfAborted(); await file.truncate(); await file.writeFile(input.content); } finally { await file.close(); }
       return textResult(`Wrote ${String(input.path)}.`);
     } },
-    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (a chat turn: 문서/My-bot/output/<today's date>/; a mail or other request: the ${DELIVERABLE_DIR} folder of that request) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', writesDeliverable: true, mailTurnAutonomous: true, inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
+    { name: 'deliver', description: `File a workspace file as a result in the user's 서류함 (문서/My-bot/output/<today's date>/, for chat turns and requests alike; the request keeps the link) and get a \`deliverable:<id>\` ref to pass to a send tool. Use it for files you made yourself (pdf, txt, docx, images, zip…). .hwp/.hwpx files and archives carrying them are refused: Korean documents become results only through office_fill, hwp_report or kordoc patch_document. Requires approval.`, risk: 'write', writesDeliverable: true, mailTurnAutonomous: true, inputSchema: objectSchema({ path: { type: 'string', description: 'Workspace-relative path (or /workspace/...).' }, name: { type: 'string', description: 'File name in 서류함 (default: the file name).' }, task: { type: 'string', description: 'Id of one of this bot\'s 서류함 requests to file the result under (default: the request of this turn).' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       if (typeof input.path !== 'string' || !input.path.trim()) throw new FeatureError(400, 'path is required.');
       if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) throw new FeatureError(400, 'name must be a non-empty string.');

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DELIVERABLE_DIR, DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDay, formatDeadline, outputDay,
+import { DELIVERABLE_REF, LEGACY_DIR, OUTPUT_DIR, PREVIOUS_DIR, RECEIVED_DIR, formatDay, formatDeadline, outputDay,
   type CabinetActor, type CabinetFile, type CabinetHistoryEntry, type CabinetRole, type CabinetStatus, type CabinetSweep, type CabinetTask, type CabinetTaskDetail, type CabinetTaskKind, type FileState } from '../shared/cabinet.js';
 import { resolveTimezone } from '../shared/preferences.js';
 import { extractArchive } from './archive-extract.js';
@@ -94,6 +94,8 @@ export interface TaskRegistry {
   /** The most recent sweep that closed at least one request. */
   latestSweep(): CabinetSweep | null;
   reregister(fileId: string): Promise<CabinetFile>;
+  /** Results filed before every result went to `output/<day>/` move there; returns how many files moved. */
+  relocateResults(): Promise<number>;
   /** Rechecks every filed file from its metadata; `onProgress(checked, total)` follows each row. */
   reconcile(onProgress?: (checked: number, total: number) => void): Promise<{ checked: number; changed: number; missing: number; evicted: number; conflict: number }>;
   listTasks(limit?: number): CabinetTask[];
@@ -300,8 +302,9 @@ export function taskRegistry(store: Store): TaskRegistry {
   }
   /** A bot takes part in a shared request through a turn bound to it or a file it filed there. */
   const participates = (owner: string, taskId: string) => !!db.prepare('SELECT 1 FROM cabinet_turns WHERE owner = ? AND task_id = ? UNION ALL SELECT 1 FROM cabinet_files WHERE owner = ? AND task_id = ? LIMIT 1').get(owner, taskId, owner, taskId);
-  /** Where deliverables go inside a request folder: chat days hold them directly. */
-  const deliverableSub = (task: CabinetTask) => task.kind === 'chat' ? '' : DELIVERABLE_DIR;
+  /** Every result goes to `output/<day>/` at the cabinet root, one place to find what the bots made: a chat result to its
+   * day folder (the day its turn started), a request's result to the day it was saved. */
+  const outputFolder = (task: CabinetTask) => task.kind === 'chat' ? task.folder : path.join(OUTPUT_DIR, outputDay(new Date(), zone()));
 
   /** Writes a file into `<task>/<sub>/`, choosing a free name. */
   async function place(task: CabinetTask, sub: string, name: string, bytes: Uint8Array, received: boolean): Promise<string> {
@@ -449,11 +452,39 @@ export function taskRegistry(store: Store): TaskRegistry {
       void tail.then(() => { if (receivedLocks.get(key) === tail) receivedLocks.delete(key); });
       return run;
     },
+    async relocateResults() {
+      // Results saved under a request (`<요청>/결과물/`, `채팅/<봇>/결과물/`) move to the day folder of the day they were
+      // saved, older versions to that day's `.이전 판`. The request keeps them and its history says where they went.
+      const rows = (db.prepare("SELECT * FROM cabinet_files WHERE role IN ('deliverable','previous') AND path IS NOT NULL ORDER BY created_at").all() as unknown as FileRow[])
+        .filter(row => row.path!.split(/[\\/]/)[0] !== OUTPUT_DIR);
+      const emptied = new Set<string>(), movedBy = new Map<string, string[]>();
+      let moved = 0;
+      for (const row of rows) {
+        const from = absolute(row.path!);
+        // A file no longer on disk stays where it was recorded; the reconcile pass marks it missing.
+        if (!existsSync(from)) continue;
+        const day = path.join(OUTPUT_DIR, formatDay(row.created_at, zone()));
+        const rel = row.role === 'previous' ? path.join(day, PREVIOUS_DIR) : day;
+        const dir = await realFolder(root, rel);
+        const chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
+        await rename(from, path.join(dir, chosen));
+        db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(path.join(rel, chosen), statSync(path.join(dir, chosen)).mtimeMs, row.id);
+        emptied.add(path.dirname(from));
+        moved += 1;
+        if (row.role === 'deliverable') movedBy.set(row.task_id, [...movedBy.get(row.task_id) ?? [], path.join(rel, chosen).split(path.sep).join('/')]);
+      }
+      const at = now();
+      for (const [taskId, paths] of movedBy) recordHistory(taskId, 'auto', 'moved', null, null, paths.join(', '), at);
+      // Only folders left empty go; anything else in them (a file the user put there) keeps the folder.
+      for (const dir of emptied) await rmdir(dir).catch(() => undefined);
+      return moved;
+    },
     async saveDeliverable(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
       const name = cleanFileName(input.name);
-      const sub = deliverableSub(task);
-      const dir = await taskDir(task, sub);
+      const folder = outputFolder(task);
+      absolute(folder);
+      const dir = await realFolder(root, folder);
       // The new file is written and verified under a hidden name first; older versions move only after that succeeded.
       const staged = await stageAtomic(dir, name, input.bytes);
       const current = db.prepare("SELECT * FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable' AND COALESCE(requested_name, name) = ? AND path IS NOT NULL").all(task.id, owner, name) as unknown as FileRow[];
@@ -466,10 +497,12 @@ export function taskRegistry(store: Store): TaskRegistry {
           if (!existsSync(from)) { absent.push(row); continue; }
           // The row keeps the hash of the bytes that actually move (a hand-edited file is no longer what was registered).
           const moved = await readVerified(from);
-          const previousDir = await taskDir(task, PREVIOUS_DIR);
+          // An older version moves to `.이전 판` beside itself, in the day folder it was saved in.
+          const previousRel = path.join(path.dirname(row.path!), PREVIOUS_DIR);
+          const previousDir = await realFolder(root, previousRel);
           const to = withSuffix(previousName(path.basename(row.path!), new Date(), zone()), fileTaken(previousDir), true);
           await rename(from, path.join(previousDir, to));
-          moves.push({ row, from, to: path.join(previousDir, to), toRel: path.join(task.folder, PREVIOUS_DIR, to), sha: sha256(moved), size: moved.length, mtime: statSync(path.join(previousDir, to)).mtimeMs });
+          moves.push({ row, from, to: path.join(previousDir, to), toRel: path.join(previousRel, to), sha: sha256(moved), size: moved.length, mtime: statSync(path.join(previousDir, to)).mtimeMs });
         }
         const chosen = withSuffix(name, fileTaken(dir), true);
         target = path.join(dir, chosen);
@@ -478,7 +511,7 @@ export function taskRegistry(store: Store): TaskRegistry {
         try {
           for (const move of moves) db.prepare("UPDATE cabinet_files SET role = 'previous', path = ?, state = 'ok', sha256 = ?, size = ?, mtime_ms = ? WHERE id = ?").run(move.toRel, move.sha, move.size, move.mtime, move.row.id);
           for (const row of absent) db.prepare("UPDATE cabinet_files SET role = 'previous', path = NULL, state = 'missing' WHERE id = ?").run(row.id);
-          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(task.folder, sub, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, requestedName: name, ...(input.turnId ? { turnId: input.turnId } : {}) });
+          const file = insertFile(owner, task, 'deliverable', { name: chosen, path: path.join(folder, chosen), workspacePath: null, sha: staged.sha, size: input.bytes.length, tool: input.tool, source: input.source, requestedName: name, ...(input.turnId ? { turnId: input.turnId } : {}) });
           if (task.status === 'received') {
             db.prepare("UPDATE cabinet_tasks SET status = 'in_progress' WHERE id = ?").run(task.id);
             recordHistory(task.id, `bot:${owner}`, 'status', 'received', 'in_progress', '결과물 저장');
@@ -644,10 +677,11 @@ export function taskRegistry(store: Store): TaskRegistry {
       if (task.summary) lines.push('', '## 요청', '', task.summary);
       if (task.proposed.length) lines.push('', '## 제안값', '', ...task.proposed.map(item => `- ${item}`));
       if (task.confirm.length) lines.push('', '## 확인 필요', '', ...task.confirm.map(item => `- ${item}`));
-      const list = (role: CabinetRole, sub: string) => detail.files.filter(file => file.role === role && file.path).map(file => `- ${path.relative(path.join(task.folder, sub), file.path!).split(path.sep).join('/')}${fileOwners.length > 1 ? ` (${botOf(file.owner)})` : ''}`);
-      const received = list('received', RECEIVED_DIR), delivered = list('deliverable', DELIVERABLE_DIR);
+      // Received files are listed inside 받은 파일; results by their path from the cabinet root (output/<day>/…).
+      const list = (role: CabinetRole, base: string) => detail.files.filter(file => file.role === role && file.path).map(file => `- ${path.relative(base, file.path!).split(path.sep).join('/')}${fileOwners.length > 1 ? ` (${botOf(file.owner)})` : ''}`);
+      const received = list('received', path.join(task.folder, RECEIVED_DIR)), delivered = list('deliverable', '');
       if (received.length) lines.push('', `## ${RECEIVED_DIR}`, '', ...received);
-      if (delivered.length) lines.push('', `## ${DELIVERABLE_DIR}`, '', ...delivered);
+      if (delivered.length) lines.push('', '## 결과물', '', ...delivered);
       if (task.replyDraft) lines.push('', '## 회신 초안', '', task.replyDraft);
       const dir = await taskDir(task);
       const partial = path.join(dir, '.요청.md.partial');
