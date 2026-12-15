@@ -470,7 +470,7 @@ const services: FeatureService[] = [
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.
-  installInitiative(context),
+  installInitiative(context, { model: judgeWith('Initiative check-in', 150_000, 4_096) }),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
 app.use(apiErrorHandler);

@@ -601,7 +601,7 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     // Checked now instead of at the next interval: a mailbox with no position (delivery was off) takes its starting point then, so mail from
     // before the routine was turned on is never replayed. schedule() keeps its rules (refused login, not ready yet, being removed).
     enabled: connectionId => schedule(connectionId, 0),
-    describe: () => allAccounts().filter(row => !removing.has(row.id)).map(row => ({ connectionId: row.id, label: row.label, account: row.user, workspace: null, state: row.status, error: publicAccount(row).error, grants: [] })),
+    describe: () => allAccounts().filter(row => !removing.has(row.id)).map(row => ({ connectionId: row.id, label: row.label, account: row.user, workspace: null, state: row.status, error: publicAccount(row).error, grants: [], inboxDelivery: !!row.deliver })),
   });
   for (const row of allAccounts()) schedule(row.id, 5000);
   return {

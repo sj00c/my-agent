@@ -67,7 +67,7 @@ export function assertWithinLocalBudget(context: FeatureContext): void {
 
 function withDefaults(value: Partial<Preferences> | null | undefined, base: Preferences = defaultPreferences): Preferences {
   const p = value && typeof value === 'object' ? value : {};
-  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, standby: { ...base.standby, ...p.standby }, budget: { ...base.budget, ...p.budget } };
+  return { ...base, ...p, notifications: { ...base.notifications, ...p.notifications }, sound: { ...base.sound, ...p.sound }, standby: { ...base.standby, ...p.standby }, budget: { ...base.budget, ...p.budget }, initiative: { ...base.initiative, ...p.initiative } };
 }
 
 function validate(value: unknown): Preferences {
@@ -83,6 +83,9 @@ function validate(value: unknown): Preferences {
   if (typeof p.standby?.openAtLogin !== 'boolean' || typeof p.standby.keepAwake !== 'boolean') throw new FeatureError(400, '상시 실행 설정 값이 올바르지 않음');
   if (typeof p.timezone !== 'string' || (p.timezone && !isValidTimezone(p.timezone))) throw new FeatureError(400, '시간대 형식 오류 (예: Asia/Seoul) · 비우면 OS 설정 사용');
   for (const key of ['monthlyUsd', 'monthlyTokens'] as const) if (p.budget?.[key] !== null && (typeof p.budget?.[key] !== 'number' || !Number.isFinite(p.budget[key]) || p.budget[key]! < 0)) throw new FeatureError(400, '한도는 0 이상의 숫자 또는 빈 값이어야 함');
+  const initiative = p.initiative;
+  const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  if (typeof initiative?.checkins !== 'boolean' || (initiative.botId !== null && (typeof initiative.botId !== 'string' || !initiative.botId)) || !Array.isArray(initiative.times) || initiative.times.length !== 2 || !initiative.times.every(item => typeof item === 'string' && time.test(item)) || initiative.times[0] === initiative.times[1]) throw new FeatureError(400, '제안 확인 설정 값이 올바르지 않음 (시각 두 개는 HH:MM 형식이고 서로 달라야 함)');
   return {
     theme: p.theme, locale: p.locale,
     notifications: { enabled: p.notifications.enabled, completed: p.notifications.completed, approval: p.notifications.approval, badge: p.notifications.badge },
@@ -90,6 +93,7 @@ function validate(value: unknown): Preferences {
     quickChatShortcut: p.quickChatShortcut, captureShortcut: p.captureShortcut, spellCheck: p.spellCheck, timezone: p.timezone, hardwareAcceleration: p.hardwareAcceleration,
     standby: { openAtLogin: p.standby.openAtLogin, keepAwake: p.standby.keepAwake },
     budget: { monthlyUsd: p.budget.monthlyUsd, monthlyTokens: p.budget.monthlyTokens },
+    initiative: { checkins: initiative.checkins, botId: initiative.botId, times: [...initiative.times].sort() as [string, string] },
   };
 }
 

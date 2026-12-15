@@ -804,7 +804,7 @@ test('a login that is not an email address leaves the draft without From, so the
 
 test('a rebuilt mailbox and a refused login are 다시 연결 cards in plain Korean until they are fixed', async t => {
   const f = await fixture(t);
-  const initiative = installInitiative(f.context, { firstProbeMs: 3_600_000 });
+  const initiative = installInitiative(f.context, { model: async () => null, firstProbeMs: 3_600_000 });
   t.after(() => initiative.close());
   const cards = () => f.store.db.prepare('SELECT fingerprint, status, data FROM initiative_suggestions ORDER BY fingerprint').all().map(row => ({ fingerprint: String(row.fingerprint), status: String(row.status), ...JSON.parse(String(row.data)) as { title: string; reason: string; target: unknown; action?: string } }));
   const account = await f.add({ label: '회사 메일' });
