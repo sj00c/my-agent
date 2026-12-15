@@ -13,10 +13,10 @@ if ! command -v brew >/dev/null; then
 fi
 eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv)"
 
-step 'Node.js 확인 (22.18 이상 필요)'
-node_ok() { command -v node >/dev/null && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)'; }
+step 'Node.js 확인 (24.11 이상 필요)'
+node_ok() { command -v node >/dev/null && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 24 || (a === 24 && b >= 11) ? 0 : 1)'; }
 if ! brew list node >/dev/null 2>&1; then brew install node; elif ! node_ok; then brew upgrade node; fi
-node_ok || { echo "Node.js 22.18 이상이 필요합니다. 현재: $(node -v 2>/dev/null || echo 없음). 'brew upgrade node' 후 새 터미널에서 다시 실행하세요."; exit 1; }
+node_ok || { echo "Node.js 24.11 이상이 필요합니다. 현재: $(node -v 2>/dev/null || echo 없음). 'brew upgrade node' 후 새 터미널에서 다시 실행하세요."; exit 1; }
 
 if [ ! -d /Applications/Docker.app ]; then
   step 'Docker Desktop 설치'

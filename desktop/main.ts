@@ -774,7 +774,7 @@ async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) |
   return body && typeof body.dataRoot === 'string' ? body as StartupStatus & { dataRoot: string } : undefined;
 }
 
-type StartupKind = 'port' | 'unreachable' | 'foreign' | 'node' | 'build' | 'dataRoot' | 'exit' | 'timeout' | 'stalled';
+type StartupKind = 'port' | 'unreachable' | 'foreign' | 'build' | 'dataRoot' | 'exit' | 'timeout' | 'stalled';
 /** A startup failure with a cause the dialog can explain; anything else is shown as an unexpected error. */
 class StartupError extends Error {
   constructor(readonly kind: StartupKind, message: string, options?: ErrorOptions) { super(message, options); }
@@ -791,7 +791,6 @@ function startupFailureText(error: unknown): { title: string; body: string } {
     port: ['포트 4318을 다른 프로그램이 쓰는 중', 'My-bot 서버가 쓰는 포트 4318을 My-bot이 아닌 프로그램이 점유하고 있습니다.\n그 프로그램을 종료한 뒤 My-bot을 다시 여세요.'],
     unreachable: ['서버에 연결할 수 없음', `${origin}에 연결하지 못했습니다.\n포트 4318을 쓰는 서비스와 방화벽·보안 프로그램을 확인한 뒤 My-bot을 다시 여세요.`],
     foreign: ['이전 버전 서버가 실행 중', '포트 4318의 서버가 이 버전의 My-bot 서버가 아닙니다.\n실행 중인 My-bot을 모두 종료한 뒤 다시 여세요.'],
-    node: ['Node.js를 찾을 수 없음', 'Node.js 22.18 이상을 설치한 뒤 저장소에서 npm run desktop으로 다시 실행하세요.'],
     build: ['앱 파일을 찾을 수 없음', `서버 파일(dist/server.js)이 없습니다.\n${rebuild}`],
     dataRoot: ['이전 버전 서버가 실행 중', detail],
     exit: ['서버가 시작 중 종료됨', `My-bot 서버가 멈췄습니다 (${detail}).\n아래 서버 출력과 로그를 확인한 뒤 다시 여세요.`],
@@ -866,24 +865,6 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
 
 const serverReady = async (): Promise<boolean> => (await serverState()).ready;
 
-/** An installed Node.js ≥ 22.18 that is not Electron itself (repository launches). */
-async function systemNode(): Promise<string> {
-  const candidates = [process.env.npm_node_execpath, ...((process.env.PATH || '').split(path.delimiter).filter(Boolean).map(directory => path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node')))];
-  const electronBinary = await realpath(process.execPath);
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    try {
-      await access(candidate, constants.X_OK);
-      if (await realpath(candidate) === electronBinary) continue;
-      const { stdout } = await exec(candidate, ['-p', 'JSON.stringify({node:process.versions.node,electron:process.versions.electron})'], { timeout: 5000 });
-      const version = JSON.parse(stdout);
-      const [major, minor] = String(version.node).split('.').map(Number);
-      if (!version.electron && (major > 22 || (major === 22 && minor >= 18))) return candidate;
-    } catch { /* Try the next installed Node executable, never Electron itself. */ }
-  }
-  throw new StartupError('node', 'Node.js 22.18 or newer was not found.');
-}
-
 /** A server this desktop did not start must use the same data folder; an older build would hide the migrated bots. */
 async function assertSameDataRoot(): Promise<void> {
   const status = await storageStatus();
@@ -919,18 +900,18 @@ async function ensureServer(): Promise<void> {
   // The OS certificate store, which git and the packaging step already use: on a network that inspects TLS the server's
   // own HTTPS (the GitHub CI lookup of an update, connectors) fails without it while the browser and git work.
   environment.NODE_USE_SYSTEM_CA ??= '1';
-  let node: string;
+  // Electron runs the server as plain Node on every OS, so the server always gets Electron's Node — the version CI
+  // tests (.node-version) — and never whatever Node happens to be on PATH.
+  environment.ELECTRON_RUN_AS_NODE = '1';
   let cwd = root;
   if (standalone) {
-    // The bundled Electron runs the server as plain Node (agent SDKs run inside Docker), so no Node.js install is
-    // needed. Its cwd is the writable data folder; read-only assets resolve through MYBOT_RESOURCES_DIR.
-    node = process.execPath;
-    environment.ELECTRON_RUN_AS_NODE = '1';
+    // No Node.js install is needed (agent SDKs run inside Docker). The cwd is the writable data folder; read-only assets
+    // resolve through MYBOT_RESOURCES_DIR.
     environment.MYBOT_RESOURCES_DIR = root;
     if (sourceDirectory) environment.MYBOT_SOURCE_DIR = sourceDirectory;
     await mkdir(dataRoot, { recursive: true });
     cwd = dataRoot;
-  } else node = await systemNode();
+  }
   // Windows cannot deliver a catchable SIGTERM, so shutdown is requested over an IPC channel (see stopOwnedServer).
   const ipc = process.platform === 'win32';
   if (ipc) environment.MYBOT_IPC_SHUTDOWN = '1';
@@ -939,7 +920,7 @@ async function ensureServer(): Promise<void> {
   const log = createWriteStream(serverLog, { flags: 'w', mode: 0o600 });
   log.on('error', () => undefined);
   const capture = (chunk: unknown) => { serverOutput = (serverOutput + String(chunk)).slice(-16000); log.write(String(chunk)); };
-  const server = spawn(node, [path.join(root, 'dist', 'server.js')], { cwd, env: environment, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const server = spawn(process.execPath, [path.join(root, 'dist', 'server.js')], { cwd, env: environment, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'], windowsHide: true });
   ownedServer = server;
   server.stdout?.on('data', capture);
   server.stderr?.on('data', capture);
