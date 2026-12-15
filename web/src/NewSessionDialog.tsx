@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowRight, Check, CircleAlert, LoaderCircle, X } from 'lucide-react';
 import type { Health, Provider, SessionDetail } from '../../shared/types';
+import type { Effort } from '../../shared/models';
 import { api, errorMessage } from './use-session';
 import { useEscapeLayer } from './escapeStack';
 import ModelPicker from './ModelPicker';
@@ -23,13 +24,14 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   const [provider, setProvider] = useState<Provider>(signedIn ?? 'claude');
   const [chosen, setChosen] = useState(false);
   const [model, setModel] = useState<string | undefined>();
+  const [effort, setEffort] = useState<Effort | undefined>();
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const readiness = health?.providers.find(item => item.id === provider);
   useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
   // Health may arrive after the dialog opened: until the user picks one, the default follows the account that is signed in.
-  useEffect(() => { if (!chosen && signedIn) { setProvider(signedIn); setModel(undefined); } }, [chosen, signedIn]);
+  useEffect(() => { if (!chosen && signedIn) { setProvider(signedIn); setModel(undefined); setEffort(undefined); } }, [chosen, signedIn]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -53,7 +55,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
     try {
       const detail = await api<SessionDetail>('/api/sessions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
-        body: JSON.stringify({ provider, ...(model && { model }), title: title.trim() || (provider === 'claude' ? 'Claude' : 'Codex') }),
+        body: JSON.stringify({ provider, ...(model && { model }), ...(effort && { effort }), title: title.trim() || (provider === 'claude' ? 'Claude' : 'Codex') }),
       });
       if (!request.signal.aborted) onCreated(detail);
     } catch (cause) {
@@ -76,7 +78,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
           <legend>{t('에이전트', 'Agent')}</legend>
           {(['claude', 'codex'] as const).map(id => (
             <label className={`provider-option ${provider === id ? 'selected' : ''}`} key={id}>
-              <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setChosen(true); setProvider(id); setModel(undefined); }} autoFocus={id === provider} />
+              <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setChosen(true); setProvider(id); setModel(undefined); setEffort(undefined); }} autoFocus={id === provider} />
               <ProviderIcon provider={id} size={38} />
               <span><strong>{id === 'claude' ? 'Claude Agent' : 'Codex'}</strong><small>{id === 'claude' ? 'Anthropic Agent SDK' : 'OpenAI Codex SDK'}</small></span>
               {provider === id && <Check size={17} className="provider-check" />}
@@ -86,7 +88,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
         <label className="field-label" htmlFor="bot-title">{t('대화 이름', 'Conversation name')} <span>{t('선택', 'Optional')}</span></label>
         <input id="bot-title" className="text-input" placeholder={t('이름', 'Name')} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} disabled={busy} />
         <div className="field-label">{t('모델', 'Model')} <span>{t('다음 메시지에 사용할 엔진', 'Engine for the next message')}</span></div>
-        <ModelPicker key={provider} provider={provider} model={model} disabled={busy} onChange={setModel} />
+        <ModelPicker key={provider} provider={provider} model={model} effort={effort} disabled={busy} onChange={(next, level) => { setModel(next); setEffort(level); }} />
         <p className="field-hint">{t('대화와 파일은 이 작업 공간에 저장됩니다. 모델은 실행이 끝난 뒤에도 변경할 수 있습니다.', 'Conversations and files remain in this workspace. You can change the model between turns.')}</p>
         <p className="field-hint">{t('명령·파일 도구는 Docker 컨테이너에서 실행됩니다. 추가 로컬 기능은 승인 정책에 따릅니다.', 'Command and file tools execute in Docker. Additional local capabilities follow the approval policy.')}</p>
         {readiness && !readiness.configured && <div className="notice warning"><CircleAlert size={16} /><p>{readiness.detail}<br />{t('실행 전 계정 인증이 필요합니다.', 'Authenticate your account before running.')}</p></div>}

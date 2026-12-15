@@ -15,7 +15,7 @@ npm run desktop
 
 `deb.debian.org`를 막는 네트워크에서는 `/debian`과 `/debian-security`를 모두 제공하는 미러 호스트를 `AGENT_DESK_APT_MIRROR`(예: `ftp.kr.debian.org`)로 지정하세요. `runner:build`·`computer:build`, 앱의 **한 번에 준비** 이미지 단계, `--with-images` 빌드가 이 값을 Docker 빌드 인자로 넘깁니다. 비우면 이미지 기본 저장소를 씁니다.
 
-데스크톱 명령은 빌드 후 macOS에서 이름과 Dock 아이콘이 적용된 `dist/native/My-bot-darwin-<아키텍처>/My-bot.app`을 만들고 실행합니다. 빌드된 코드로 앱 번들만 만들려면 `npm run desktop:package`를 사용하세요. 이 번들은 현재 프로젝트를 사용하는 로컬 실행 앱이므로 프로젝트 폴더를 유지해야 합니다. 서버는 Windows와 같이 Electron에 내장된 Node(`ELECTRON_RUN_AS_NODE`, Electron 45 = Node 24)로 실행하므로 PATH의 Node.js 버전과 상관없습니다. 설치된 Node.js는 빌드·테스트에만 씁니다. Finder에서 직접 열어도 빌드 당시의 명령 검색 경로를 사용합니다. Node 버전은 `.node-version`(24) 하나로 맞춥니다: CI(`node-version-file`), `engines`(≥24.11), `@types/node`(24), 봇 실행 이미지(`node:24-bookworm-slim`, 이미지 계약 버전 3)가 모두 이 값을 따릅니다. 다른 운영체제에서는 기존 Electron 실행 경로를 사용합니다.
+데스크톱 명령은 빌드 후 macOS에서 이름과 Dock 아이콘이 적용된 `dist/native/My-bot-darwin-<아키텍처>/My-bot.app`을 만들고 실행합니다. 빌드된 코드로 앱 번들만 만들려면 `npm run desktop:package`를 사용하세요. 이 번들은 현재 프로젝트를 사용하는 로컬 실행 앱이므로 프로젝트 폴더를 유지해야 합니다. 서버는 Windows와 같이 Electron에 내장된 Node(`ELECTRON_RUN_AS_NODE`, Electron 45 = Node 24)로 실행하므로 PATH의 Node.js 버전과 상관없습니다. 설치된 Node.js는 빌드·테스트에만 씁니다. Finder에서 직접 열어도 빌드 당시의 명령 검색 경로를 사용합니다. Node 버전은 `.node-version`(24) 하나로 맞춥니다: CI(`node-version-file`), `engines`(≥24.11), `@types/node`(24), 봇 실행 이미지(`node:24-bookworm-slim`)가 모두 이 값을 따릅니다. 다른 운영체제에서는 기존 Electron 실행 경로를 사용합니다.
 
 같은 프로젝트의 로컬 서버가 있으면 검증 후 재사용하고, 없으면 직접 시작합니다. 앱 종료 시 직접 시작한 서버만 종료합니다. 앱 번들에는 계정 정보나 대화·작업 폴더를 복사하지 않습니다.
 
@@ -84,7 +84,8 @@ Windows에서 비밀 값(비밀값·웹 로그인·연결·Google·두레이)과
 
 - **새 대화**에서 Claude 또는 Codex를 선택합니다. 기존 대화의 제공자는 유지하며, **대화 상단의 모델 메뉴**에서 다음 메시지에 사용할 모델을 변경합니다. 실행 준비·실행 중에는 변경할 수 없습니다.
 - 모델을 변경해도 초안, 대화 기록, SDK 세션과 파일은 유지됩니다. 선택 변경은 저장되고 다른 열린 창에도 동기화됩니다.
-- **Claude:** 공식 [모델 별칭](https://code.claude.com/docs/en/model-config#model-aliases) `sonnet`, `opus`, `haiku`를 제공합니다. 별칭이 가리키는 실제 버전은 SDK가 결정합니다.
+- **Claude:** Claude 봇이 실행될 때마다 러너가 SDK `supportedModels()`로 이 계정이 쓸 수 있는 모델(정확한 버전 ID, 예: Opus 5.5, 모델별 사고 수준)을 받아 `models` 이벤트로 보내고, 서버는 대화에 넣지 않고 `model_catalogs`에 저장해 모델 선택 목록으로 씁니다. 한 번도 실행되지 않았으면 공식 [모델 별칭](https://code.claude.com/docs/en/model-config#model-aliases) `sonnet`, `opus`, `haiku`(실제 버전은 SDK가 결정)를 보여 줍니다.
+- **사고 수준(effort):** 모델 선택 창에서 모델이 지원하는 수준만 고를 수 있습니다(Claude `low`~`max`, Codex `minimal`~`ultra`; Codex는 `models_cache.json`의 `supported_reasoning_levels`·`default_reasoning_level`). 값은 `sessions.effort`에 저장되고 `PATCH /api/sessions/:id/model {model, effort}`로 모델과 함께 바뀌며(`effort` 키가 없으면 유지, `null`은 모델 기본값), `model-selection` 이벤트에 함께 기록됩니다. 실행 때 Claude는 `effort`, Codex는 `modelReasoningEffort`로 넘깁니다. 지원하지 않는 모델로 바꾸면 사고 수준은 기본값으로 돌아가고, 스레드는 원래 봇의 사고 수준을 이어받으며, 메일 봇이 다른 제공자로 옮기면 지웁니다. 러너 이미지 계약 버전은 4입니다.
 - **Codex:** `$CODEX_HOME/models_cache.json` 또는 `~/.codex/models_cache.json`에 있는 공개 모델 목록을 사용합니다. 캐시가 없으면 모델을 임의로 만들어 표시하지 않습니다. 목록은 오래되었거나 다른 계정에서 받은 것일 수 있으며, 사용 권한을 보장하지 않습니다.
 - **자동 · SDK 기본값**은 모델을 강제로 지정하지 않습니다. 이어가는 대화에서는 SDK가 이전 모델 설정을 재사용할 수 있습니다. 정확한 모델 ID를 알고 있다면 메뉴의 고급 입력으로 직접 지정할 수 있습니다.
 - 선택한 모델과 **SDK 보고 모델**을 구분합니다. Claude가 실제 모델을 보고하면 대화 상단과 작업 공간에 표시합니다. 현재 Codex SDK 이벤트에는 해당 필드가 없어 실제 모델을 추측해서 표시하지 않습니다. 지원하지 않는 모델이나 계정 권한 오류는 그대로 표시합니다.

@@ -20,6 +20,12 @@
 .model-picker-option code { font-size: 10px; color: var(--secondary); overflow-wrap: anywhere; }
 .model-picker-option small { color: var(--secondary); font-size: 11px; line-height: 1.5; }
 .model-picker-option > svg { flex-shrink: 0; color: var(--primary); }
+.model-picker-effort { padding: 11px 16px; border-top: 1px solid var(--line); }
+.model-picker-effort > span { display: block; margin-bottom: 8px; font-size: 11px; font-weight: 600; }
+.model-picker-effort > small { color: var(--tertiary); font-size: 11px; line-height: 1.5; }
+.model-picker-effort > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.model-picker-effort button { padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); color: var(--ink); font: inherit; font-size: 11px; cursor: pointer; }
+.model-picker-effort button[aria-checked='true'] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); font-weight: 600; }
 .model-picker-custom { padding: 13px 16px; border-top: 1px solid var(--line); }
 .model-picker-custom label { display: block; margin-bottom: 8px; font-size: 11px; font-weight: 600; }
 .model-picker-custom label span { margin-left: 5px; color: var(--tertiary); font-weight: 400; }

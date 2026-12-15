@@ -6,14 +6,14 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY runner ./runner
 COPY shared ./shared
 # The image ships only the packages runner.mjs imports, at their package-lock.json versions (runner/install-runtime.mjs).
-RUN npx --no-install esbuild runner/index.ts --bundle --platform=node --target=node22 --format=esm --packages=external --metafile=runner-meta.json --outfile=runner.mjs \
+RUN npx --no-install esbuild runner/index.ts --bundle --platform=node --target=node24 --format=esm --packages=external --metafile=runner-meta.json --outfile=runner.mjs \
     && mkdir runtime \
     && node runner/install-runtime.mjs runner-meta.json runtime \
     && chmod -R a+rX /app/runtime/node_modules /app/runner.mjs
 
 FROM node:24-bookworm-slim AS runtime
 # Contract version with the server; must equal IMAGE_VERSION.runner in server/setup.ts.
-LABEL my-bot.image-version="3"
+LABEL my-bot.image-version="4"
 # Debian mirror host serving /debian and /debian-security (e.g. ftp.kr.debian.org) for networks that block
 # deb.debian.org; empty keeps the image's default sources.
 ARG AGENT_DESK_APT_MIRROR=

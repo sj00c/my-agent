@@ -42,10 +42,10 @@ test('model changes preserve resumed context and workspace, persist, and reject 
   store.append(session.id, 'turn', { type: 'session', sdkSessionId: 'existing-sdk-context' });
   store.append(session.id, 'turn', { type: 'model', model: 'sdk-reported-model' });
   store.append(session.id, 'turn', { type: 'status', status: 'running' });
-  assert.throws(() => store.setModel(session.id, 'opus'), ModelChangeError);
+  assert.throws(() => store.setModel(session.id, 'opus', undefined), ModelChangeError);
   assert.equal(store.get(session.id)?.model, 'sonnet');
   store.append(session.id, 'turn', { type: 'status', status: 'completed' });
-  const changed = store.setModel(session.id, 'custom-provider/model[1m]').session;
+  const changed = store.setModel(session.id, 'custom-provider/model[1m]', undefined).session;
   assert.equal(changed.provider, 'claude');
   assert.equal(changed.sdkSessionId, 'existing-sdk-context');
   assert.equal(changed.resolvedModel, undefined);
@@ -59,7 +59,7 @@ test('model changes preserve resumed context and workspace, persist, and reject 
   const selection = store.events(session.id).at(-1);
   assert.equal(selection?.type, 'model-selection');
   if (selection?.type === 'model-selection') assert.equal(selection.model, 'custom-provider/model[1m]');
-  store.setModel(session.id, undefined);
+  store.setModel(session.id, undefined, undefined);
   store.close();
   store = new Store(root);
   assert.equal(store.get(session.id)?.model, undefined);
@@ -83,7 +83,7 @@ test('opening a pre-model-reporting database preserves existing sessions and all
   t.after(() => store.close());
   assert.equal(store.get('existing')?.sdkSessionId, 'existing-thread');
   assert.equal(store.get('existing')?.resolvedModel, undefined);
-  assert.equal(store.setModel('existing', undefined).session.model, undefined);
+  assert.equal(store.setModel('existing', undefined, undefined).session.model, undefined);
   assert.equal(store.get('existing')?.title, 'Saved conversation');
   assert.equal(store.create('claude', 'haiku').session.model, 'haiku');
 });
@@ -139,4 +139,25 @@ test('the data folder and its database are readable by this user only, also when
     for (const file of ['sessions.sqlite', 'sessions.sqlite-wal']) assert.equal(statSync(path.join(root, file)).mode & 0o777, 0o600, file);
     store.close();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('effort is set with the model, survives a restart, and clears', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-effort-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let store = new Store(root);
+  const session = store.create('claude', 'claude-opus-5-5', 'Bot', 'high').session;
+  assert.equal(session.effort, 'high');
+  const changed = store.setModel(session.id, 'claude-opus-5-5', 'max');
+  assert.equal(changed.session.effort, 'max');
+  assert.deepEqual(changed.event && { model: (changed.event as { model: string }).model, effort: (changed.event as { effort: string }).effort }, { model: 'claude-opus-5-5', effort: 'max' });
+  assert.equal(store.setModel(session.id, 'claude-opus-5-5', 'max').event, undefined, 'the same choice adds no event');
+  store.close();
+  store = new Store(root);
+  t.after(() => store.close());
+  assert.equal(store.get(session.id)?.effort, 'max');
+  store.setModel(session.id, 'claude-opus-5-5', undefined);
+  assert.equal(store.get(session.id)?.effort, undefined);
+  // A value the provider does not take is never read back as an effort.
+  store.db.prepare("UPDATE sessions SET effort = 'ultra' WHERE id = ?").run(session.id);
+  assert.equal(store.get(session.id)?.effort, undefined);
 });

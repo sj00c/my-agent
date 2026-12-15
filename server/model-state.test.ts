@@ -73,3 +73,34 @@ test('a compaction from the runner is validated and shown as a summary divider t
   assert.equal(compacted.session?.sdkSessionId, 'sdk', 'unlike a reset, the model keeps the same conversation');
   assert.equal(compacted.messages, hydrated.messages);
 });
+
+test('the runner model list is validated: unknown efforts and bad ids are dropped', async () => {
+  const { parseEvent } = await import('./runtime.js');
+  assert.deepEqual(parseEvent({ type: 'models', models: [
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'x', efforts: ['low', 'max', 'ultra', 7] },
+    { id: 'bad\nid', name: 'n' },
+    { id: 'haiku', name: 'Haiku' },
+  ] }), { type: 'models', models: [
+    { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'x', efforts: ['low', 'max'] },
+    { id: 'haiku', name: 'Haiku', description: '' },
+  ] });
+  assert.equal(parseEvent({ type: 'models', models: 'x' }), undefined);
+});
+
+test('the Claude picker lists the saved account models once a run reported them, and the aliases before that', async t => {
+  const { modelCatalog, saveClaudeModels } = await import('./models.js');
+  const { Store } = await import('./store.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-catalog-'));
+  const store = new Store(root);
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  assert.deepEqual((await modelCatalog('claude', store.db)).models.map(model => model.id), ['sonnet', 'opus', 'haiku']);
+  saveClaudeModels(store.db, [{ id: 'claude-opus-5-5', name: 'Opus 5.5', description: '', efforts: ['high', 'max'] }]);
+  const saved = await modelCatalog('claude', store.db);
+  assert.deepEqual(saved.models, [{ id: 'claude-opus-5-5', name: 'Opus 5.5', description: '', efforts: ['high', 'max'] }]);
+  assert.ok(saved.fetchedAt);
+  saveClaudeModels(store.db, []);
+  assert.equal((await modelCatalog('claude', store.db)).models.length, 1, 'an empty report keeps the last list');
+});

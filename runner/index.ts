@@ -4,10 +4,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 // SDKs load on demand: a turn uses one provider SDK, and review-only runs skip the MCP bridge (~130 ms of imports at startup otherwise).
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { EffortLevel, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ThreadItem, ThreadOptions } from '@openai/codex-sdk';
 import type { RunnerEvent, RunnerInput } from '../shared/types.js';
-import { isModelInput } from '../shared/models.js';
+import { isEffort, isModelInput, type Effort } from '../shared/models.js';
 
 const WORKSPACE = '/workspace';
 const STATE = '/state';
@@ -153,6 +153,9 @@ async function readInput(): Promise<RunnerInput> {
   if (input.model !== undefined && !isModelInput(input.model)) {
     throw new Error('Invalid model identifier.');
   }
+  if (input.effort !== undefined && (input.provider !== 'claude' && input.provider !== 'codex' || !isEffort(input.provider, input.effort))) {
+    throw new Error('Invalid reasoning effort.');
+  }
   if (input.sdkSessionId !== undefined && (typeof input.sdkSessionId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.sdkSessionId))) {
     throw new Error('Invalid SDK session identifier.');
   }
@@ -167,7 +170,7 @@ async function readInput(): Promise<RunnerInput> {
   if (typeof input.bridgeCapability === 'string') secrets.add(input.bridgeCapability);
   orderedSecrets = [...secrets].sort((a, b) => b.length - a.length);
   watchCodexAuth = input.provider === 'codex';
-  return { provider: input.provider, prompt: input.prompt, model: input.model as string | undefined, sdkSessionId: reviewOnly ? undefined : input.sdkSessionId as string | undefined, bridgeCapability: typeof input.bridgeCapability === 'string' ? input.bridgeCapability : undefined, reviewOnly };
+  return { provider: input.provider, prompt: input.prompt, model: input.model as string | undefined, ...(input.effort ? { effort: input.effort as Effort } : {}), sdkSessionId: reviewOnly ? undefined : input.sdkSessionId as string | undefined, bridgeCapability: typeof input.bridgeCapability === 'string' ? input.bridgeCapability : undefined, reviewOnly };
 }
 
 async function startMcpBridge(capability: string): Promise<NonNullable<typeof mcpEndpoint>> {
@@ -347,6 +350,7 @@ async function runClaude(input: RunnerInput): Promise<void> {
       cwd: WORKSPACE,
       resume: input.sdkSessionId,
       model: input.model,
+      ...(input.effort ? { effort: input.effort as EffortLevel } : {}),
       abortController,
       includePartialMessages: true,
       permissionMode: 'default',
@@ -442,6 +446,19 @@ async function runClaude(input: RunnerInput): Promise<void> {
       succeeded = true;
     }
   };
+  // The account's model list (exact versions and their effort levels) for the picker; a failed lookup changes nothing.
+  // Alias rows ('opus') are listed by the exact version they resolve to ('claude-opus-5-5'), named from the SDK
+  // description's leading "Opus 5.5 · …". The 'default' row stays as is: it carries the efforts of the automatic choice.
+  if (!input.reviewOnly) void stream.supportedModels().then(models => emit({ type: 'models', models: models.slice(0, 50).map(model => {
+    const exact = model.value !== 'default' && model.resolvedModel;
+    const [version, ...rest] = (model.description ?? '').split(' · ');
+    return {
+      id: exact || model.value,
+      name: exact && rest.length ? version : model.displayName,
+      description: exact && rest.length ? rest.join(' · ') : model.description ?? '',
+      ...(model.supportsEffort && model.supportedEffortLevels?.length ? { efforts: model.supportedEffortLevels } : {}),
+    };
+  }) }), () => undefined);
   try {
     for await (const message of stream) {
       abortController.signal.throwIfAborted();
@@ -514,6 +531,7 @@ async function runCodex(input: RunnerInput): Promise<void> {
   });
   const options: ThreadOptions = {
     model: input.model,
+    ...(input.effort ? { modelReasoningEffort: input.effort as NonNullable<ThreadOptions['modelReasoningEffort']> } : {}),
     workingDirectory: '/tmp/mybot-sdk',
     skipGitRepoCheck: true,
     sandboxMode: 'read-only',

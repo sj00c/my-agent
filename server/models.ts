@@ -2,20 +2,36 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ModelCatalog, ModelOption, Provider } from '../shared/types.js';
-import { isModelInput } from '../shared/models.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { isEffort, isModelInput } from '../shared/models.js';
 
-export async function modelCatalog(provider: Provider): Promise<ModelCatalog> {
+/** Saves the Claude models the SDK listed during a run (`supportedModels()`): the picker's list from then on. */
+export function saveClaudeModels(db: DatabaseSync, models: ModelOption[]): void {
+  if (!models.length) return;
+  db.prepare('INSERT INTO model_catalogs(provider, models, fetched_at) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET models = excluded.models, fetched_at = excluded.fetched_at')
+    .run('claude', JSON.stringify(models), new Date().toISOString());
+}
+
+export async function modelCatalog(provider: Provider, db: DatabaseSync): Promise<ModelCatalog> {
   if (provider === 'claude') {
+    const saved = db.prepare("SELECT models, fetched_at FROM model_catalogs WHERE provider = 'claude'").get() as { models: string; fetched_at: string } | undefined;
+    if (saved) {
+      return {
+        provider, models: JSON.parse(saved.models) as ModelOption[], fetchedAt: saved.fetched_at,
+        source: '이 계정의 Claude Agent SDK 모델 목록 (마지막 실행 때 받음)',
+        notice: '정확한 버전 ID를 고르면 그 버전에 고정됩니다. 목록은 Claude 봇이 한 번 실행될 때마다 새로 받습니다.',
+      };
+    }
     return {
       provider,
       models: [
-        { id: 'sonnet', name: 'Sonnet', description: '일상적인 코딩 · SDK가 해당 별칭의 버전을 결정합니다.' },
+        { id: 'sonnet', name: 'Sonnet', description: '일상적인 작업 · SDK가 해당 별칭의 버전을 결정합니다.' },
         { id: 'opus', name: 'Opus', description: '복잡한 추론 · SDK가 해당 별칭의 버전을 결정합니다.' },
         { id: 'haiku', name: 'Haiku', description: '빠르고 가벼운 작업 · SDK가 해당 별칭의 버전을 결정합니다.' },
       ],
       source: 'Claude Code 공식 모델 별칭',
       sourceUrl: 'https://code.claude.com/docs/en/model-config#model-aliases',
-      notice: '별칭은 고정 버전이 아닙니다. 목록은 계정의 사용 권한이나 잔여 한도를 보장하지 않습니다.',
+      notice: 'Claude 봇이 한 번 실행되면 이 계정에서 쓸 수 있는 정확한 버전 목록과 사고 수준으로 바뀝니다.',
     };
   }
 
@@ -32,10 +48,14 @@ export async function modelCatalog(provider: Provider): Promise<ModelCatalog> {
     for (const entry of cache.models) {
       if (!entry || typeof entry !== 'object' || entry.visibility !== 'list' || !isModelInput(entry.slug) || !entry.slug.trim() || seen.has(entry.slug)) continue;
       seen.add(entry.slug);
+      const efforts = (Array.isArray(entry.supported_reasoning_levels) ? entry.supported_reasoning_levels as unknown[] : [])
+        .map(level => level && typeof level === 'object' ? (level as { effort?: unknown }).effort : undefined).filter(effort => isEffort('codex', effort));
       const option: ModelOption = {
         id: entry.slug,
         name: typeof entry.display_name === 'string' ? entry.display_name.slice(0, 150) : entry.slug,
         description: typeof entry.description === 'string' ? entry.description.slice(0, 400) : '',
+        ...(efforts.length ? { efforts } : {}),
+        ...(isEffort('codex', entry.default_reasoning_level) ? { defaultEffort: entry.default_reasoning_level } : {}),
       };
       catalog.models.push(option);
     }
