@@ -54,6 +54,8 @@ export interface PreparedCall {
   risk?: LocalTool['risk'];
   /** Only an explicit human decision approves this call: remembered allow rules, read auto-allow and automatic review are skipped. */
   requireHuman?: boolean;
+  /** A host command the bot's host-command setting runs without asking: inside the sandbox or, set to full, without one. */
+  hostAutonomous?: 'sandbox' | 'full';
 }
 export interface DraftField {
   key: string;
@@ -98,6 +100,8 @@ export interface ApprovalInput {
   requireHuman?: boolean;
   /** The call may run without asking in a received-mail turn: a write tool that opted in (LocalTool.mailTurnAutonomous), never external/host/sendsMail/requireHuman. */
   mailAutonomous?: boolean;
+  /** See PreparedCall.hostAutonomous. The bridge drops it for human-only calls and received-mail turns. */
+  hostAutonomous?: 'sandbox' | 'full';
 }
 export interface FeatureContext {
   app: Express;
