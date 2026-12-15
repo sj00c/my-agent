@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { Page } from '../../shared/pages';
+import { PAGE_ACTION_MESSAGE, ROUTINE_MISSING, type Page, type PageButton } from '../../shared/pages';
 import { visualThemeMessage, type VisualFrameMessage } from '../../shared/artifacts';
 import { watchFeatures } from './activity';
 import { CabinetOpenButtons } from './CabinetPanel';
@@ -36,6 +36,32 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
     return () => { element?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, [load]);
   useEscapeLayer(true, () => { if (editing) setEditing(false); else onClose(); }, 'dialog');
+  const [pressing, setPressing] = useState<PageButton | null>(null);
+  const [notice, setNotice] = useState('');
+  const lastPress = useRef(0);
+  // A press from the page counts only from its own frame, while the user is in it, one per 2 s, with no confirm open,
+  // and for one of the page's recorded buttons; anything else is dropped without a word.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data: unknown = event.data;
+      if (!page || event.source !== frame.current?.contentWindow || document.activeElement !== frame.current) return;
+      if (!data || typeof data !== 'object' || !('type' in data) || data.type !== PAGE_ACTION_MESSAGE || !('actionId' in data)) return;
+      const action = page.actions.find(item => item.id === data.actionId);
+      if (!action || pressing || Date.now() - lastPress.current < 2000 || !page.sessionId) return;
+      lastPress.current = Date.now();
+      if (action.routineName === null) { setNotice(''); setError(ROUTINE_MISSING); return; }
+      setPressing(action);
+    };
+    addEventListener('message', onMessage);
+    return () => removeEventListener('message', onMessage);
+  }, [page, pressing]);
+  async function run(action: PageButton) {
+    setPressing(null);
+    try {
+      await api(`/api/pages/${encodeURIComponent(pageId)}/actions/${encodeURIComponent(action.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }) });
+      setError(''); setNotice(t(`루틴 "${action.routineName}"을 시작했습니다. 승인 요청이 오면 확인하세요.`, `Started routine "${action.routineName}". Check for its approval request.`));
+    } catch (reason) { setNotice(''); setError(errorMessage(reason)); }
+  }
   const sendTheme = useCallback(() => {
     const message: VisualFrameMessage = { type: visualThemeMessage, theme };
     frame.current?.contentWindow?.postMessage(message, '*');
@@ -69,11 +95,32 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
       <button className="icon-button" type="button" aria-label={t('맞춤 화면 닫기', 'Close page')} onClick={onClose}><Icon name="close" size={18} /></button>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
+    {notice && <p className="page-notice" role="status">{notice}</p>}
+    {pressing && <PressConfirm action={pressing} t={t} onRun={() => void run(pressing)} onCancel={() => setPressing(null)} />}
     {page && (page.file
       ? <iframe ref={frame} className="page-frame" title={page.title} src={pageVisualUrl(page.id, page.version, initialTheme)} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={sendTheme} />
       : <p className="page-missing">{t('이 화면의 파일이 서류함에 없습니다. 봇에게 다시 만들어 달라고 하세요.', 'This page\'s file is no longer in the cabinet. Ask the bot to make it again.')}</p>)}
     {page?.file && <CabinetOpenButtons fileId={page.file.fileId} name={page.file.path.split(/[\\/]/).pop()} withFolder />}
   </dialog>, document.body);
+}
+
+/** `루틴 "<이름>"을 지금 실행할까요?` — [실행] only takes a click after 500 ms, so a press the page timed under the pointer cannot confirm itself. */
+function PressConfirm({ action, t, onRun, onCancel }: { action: PageButton; t: Translate; onRun: () => void; onCancel: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+    const timer = window.setTimeout(() => setArmed(true), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEscapeLayer(true, onCancel, 'dialog');
+  return <dialog ref={dialog} className="modal page-confirm" aria-label={t('버튼 실행 확인', 'Confirm button')} onCancel={event => event.preventDefault()}>
+    <p>{t(`루틴 "${action.routineName}"을 지금 실행할까요?`, `Run routine "${action.routineName}" now?`)}</p>
+    <div className="modal-actions">
+      <button className="button secondary" type="button" onClick={onCancel}>{t('취소', 'Cancel')}</button>
+      <button className="button primary" type="button" disabled={!armed} onClick={onRun}>{t('실행', 'Run')}</button>
+    </div>
+  </dialog>;
 }
 
 /** The chat card for a page a tool call saved; an older card says when the page was updated after it. */

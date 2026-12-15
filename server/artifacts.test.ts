@@ -122,6 +122,7 @@ test('visual documents run scripts only in an opaque, network-less frame', async
   assert.equal(visual.headers.get('referrer-policy'), 'no-referrer');
   const body = await visual.text();
   assert.match(body, /<iframe id="visual" title="visual document" sandbox="allow-scripts" srcdoc="/);
+  assert.equal(body.includes('mybot-page-action'), false, 'only a 맞춤 화면 relay forwards button presses');
   // The untrusted document is attribute-escaped so it cannot break out into the relay page.
   assert.ok(!body.includes('<script>fetch'));
   assert.ok(body.includes('&lt;script&gt;fetch(&quot;/api/sessions&quot;)&lt;/script&gt;&quot;&amp;'));

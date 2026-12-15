@@ -4,6 +4,7 @@ import path from 'node:path';
 import mammoth from 'mammoth';
 import { Unzip, UnzipInflate, UnzipPassThrough, zipSync } from 'fflate';
 import { visualResizeMessage, visualThemeMessage, type ArtifactKind, type ArtifactPreview, type ArtifactSheet } from '../shared/artifacts.js';
+import { PAGE_ACTION_MESSAGE } from '../shared/pages.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { decodeWorkspaceText, editWorkspaceText, FileAccessError, listFiles, readWorkspaceFile, type WorkspaceSnapshot } from './files.js';
 
@@ -48,12 +49,16 @@ export function frameVisual(res: Response): void {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
 }
 
-/** Wraps a visual document: the trusted outer page only relays resize/theme messages to and from the untrusted inner frame. */
-export function visualDocument(source: string, theme: 'light' | 'dark'): string {
+/**
+ * Wraps a visual document: the trusted outer page only relays resize/theme messages to and from the untrusted inner frame.
+ * A 맞춤 화면 (`page`) also forwards its button presses (`{type: PAGE_ACTION_MESSAGE, actionId}`) to the app, which
+ * decides whether to honour them; nothing else leaves the frame.
+ */
+export function visualDocument(source: string, theme: 'light' | 'dark', page = false): string {
   const bootstrap = `<script>(()=>{const root=document.documentElement;let last=0;const apply=t=>{root.dataset.theme=t;root.style.colorScheme=t;dispatchEvent(new CustomEvent('my-bot-theme',{detail:t}))};apply(${JSON.stringify(theme)});const report=()=>{const h=Math.ceil(Math.max(root.scrollHeight,document.body?document.body.scrollHeight:0));if(h!==last){last=h;parent.postMessage({type:${JSON.stringify(visualResizeMessage)},height:h},'*')}};addEventListener('message',e=>{const d=e.data;if(e.source===parent&&d&&d.type===${JSON.stringify(visualThemeMessage)}&&(d.theme==='light'||d.theme==='dark'))apply(d.theme)});new ResizeObserver(report).observe(root);addEventListener('load',report)})();</script>`;
   const anchor = /<head\b[^>]*>/i.exec(source) ?? /<html\b[^>]*>/i.exec(source) ?? /<!doctype\b[^>]*>/i.exec(source);
   const inner = anchor ? source.slice(0, anchor.index + anchor[0].length) + bootstrap + source.slice(anchor.index + anchor[0].length) : bootstrap + source;
-  const relay = `<script>(()=>{const frame=document.getElementById('visual');addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')return;if(e.source===frame.contentWindow&&d.type===${JSON.stringify(visualResizeMessage)}&&typeof d.height==='number'&&isFinite(d.height))parent.postMessage({type:d.type,height:Math.max(0,Math.min(100000,Math.round(d.height)))},'*');else if(e.source===parent&&d.type===${JSON.stringify(visualThemeMessage)}&&(d.theme==='light'||d.theme==='dark'))frame.contentWindow.postMessage({type:d.type,theme:d.theme},'*')})})();</script>`;
+  const relay = `<script>(()=>{const frame=document.getElementById('visual');addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')return;if(e.source===frame.contentWindow&&d.type===${JSON.stringify(visualResizeMessage)}&&typeof d.height==='number'&&isFinite(d.height))parent.postMessage({type:d.type,height:Math.max(0,Math.min(100000,Math.round(d.height)))},'*');${page ? `else if(e.source===frame.contentWindow&&d.type===${JSON.stringify(PAGE_ACTION_MESSAGE)}&&typeof d.actionId==='string'&&d.actionId.length<=64)parent.postMessage({type:d.type,actionId:d.actionId},'*');` : ''}else if(e.source===parent&&d.type===${JSON.stringify(visualThemeMessage)}&&(d.theme==='light'||d.theme==='dark'))frame.contentWindow.postMessage({type:d.type,theme:d.theme},'*')})})();</script>`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><iframe id="visual" title="visual document" sandbox="allow-scripts" srcdoc="${inner.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"></iframe>${relay}</body></html>`;
 }
 

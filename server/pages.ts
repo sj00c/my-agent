@@ -1,8 +1,9 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { PAGE_ACTIONS_MAX, PAGE_LIMIT_BYTES, type Page, type PageAction } from '../shared/pages.js';
+import { PAGE_ACTIONS_MAX, PAGE_LIMIT_BYTES, PAGE_PRESSES_PER_MINUTE, ROUTINE_MISSING, type Page, type PageAction } from '../shared/pages.js';
 import { frameVisual, visualDocument } from './artifacts.js';
+import { automationApi } from './automation.js';
 import { cleanFileName } from './cabinet.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { decodeWorkspaceText, readWorkspaceFile } from './files.js';
@@ -34,11 +35,16 @@ export function installPages(context: FeatureContext): FeatureService {
   /** The page's current file: the deliverable of its task, bot and requested name (survives `(2)` suffixes and cabinet moves). */
   const currentFile = (row: PageRow) => db.prepare(`SELECT id, path, state FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable'
     AND COALESCE(requested_name, name) = ? AND path IS NOT NULL ORDER BY created_at DESC LIMIT 1`).get(row.task_id, row.owner, row.requested_name) as { id: string; path: string; state: string } | undefined;
+  /** The button's routine while it still exists and belongs to the page's bot. */
+  const ownRoutine = (row: PageRow, action: PageAction) => {
+    const routine = row.session_id ? automationApi(context).routine(action.routineId) : undefined;
+    return routine?.sessionId === row.session_id ? routine : undefined;
+  };
   const toPage = (row: PageRow): Page => {
     const file = currentFile(row);
     return {
       id: row.id, sessionId: row.session_id, owner: row.owner, ownerTitle: store.get(row.owner)?.title ?? row.owner_title, title: row.title, taskId: row.task_id, requestedName: row.requested_name,
-      version: row.version, actions: JSON.parse(row.actions) as PageAction[], requestTaskId: row.request_task_id, requestTitle: row.request_task_id ? registry.task(row.request_task_id)?.title ?? null : null, updatedBy: row.updated_by,
+      version: row.version, actions: (JSON.parse(row.actions) as PageAction[]).map(action => ({ ...action, routineName: ownRoutine(row, action)?.name ?? null })), requestTaskId: row.request_task_id, requestTitle: row.request_task_id ? registry.task(row.request_task_id)?.title ?? null : null, updatedBy: row.updated_by,
       createdAt: row.created_at, updatedAt: row.updated_at, file: file ? { fileId: file.id, path: file.path, state: file.state } : null,
     };
   };
@@ -53,8 +59,8 @@ export function installPages(context: FeatureContext): FeatureService {
       if (!action || typeof action !== 'object' || typeof action.label !== 'string' || typeof action.routineId !== 'string') throw new FeatureError(400, 'Each action needs a label and a routineId.');
       const label = action.label.trim();
       if (!label || label.length > 40) throw new FeatureError(400, 'An action label must be 1 to 40 characters.');
-      const routine = db.prepare('SELECT session_id FROM automation_routines WHERE id = ?').get(action.routineId) as { session_id: string } | undefined;
-      if (!routine || routine.session_id !== owner) throw new FeatureError(400, `Routine ${action.routineId} is not one of this bot's routines.`);
+      const routine = automationApi(context).routine(action.routineId);
+      if (!routine || routine.sessionId !== owner) throw new FeatureError(400, `Routine ${action.routineId} is not one of this bot's routines.`);
       const id = typeof action.id === 'string' && /^[\w-]{1,40}$/.test(action.id) ? action.id : randomUUID();
       if (seen.has(id)) throw new FeatureError(400, 'Action ids must be unique.');
       seen.add(id);
@@ -72,7 +78,7 @@ export function installPages(context: FeatureContext): FeatureService {
   const tools: LocalTool[] = [
     {
       name: 'page_save',
-      description: `Save a 맞춤 화면 (a page): a report, dashboard or tracker the user comes back to, kept in their 서류함 and opened in the app. Write a self-contained HTML file in the workspace first (inline CSS/JS; images as data: URLs; no network, it is blocked), then call this. Without pageId it makes a new page; with pageId it updates that page in place (the user keeps one page; the old version goes to .이전 판). Mark each part the user may comment on with data-part="<id>" data-part-label="<이름>". actions are buttons that run one of this bot's routines (the user confirms each press). Keep quick answers in chat; use a page when the result will be revisited or kept current by a routine. Requires approval.`,
+      description: `Save a 맞춤 화면 (a page): a report, dashboard or tracker the user comes back to, kept in their 서류함 and opened in the app. Write a self-contained HTML file in the workspace first (inline CSS/JS; images as data: URLs; no network, it is blocked), then call this. Without pageId it makes a new page; with pageId it updates that page in place (the user keeps one page; the old version goes to .이전 판). Mark each part the user may comment on with data-part="<id>" data-part-label="<이름>". actions are buttons that run one of this bot's routines (the user confirms each press): give each an id and have its element call parent.postMessage({type:'mybot-page-action',actionId:'<id>'},'*') when clicked. Keep quick answers in chat; use a page when the result will be revisited or kept current by a routine. Requires approval.`,
       risk: 'write',
       writesDeliverable: true,
       inputSchema: objectSchema({
@@ -109,7 +115,7 @@ export function installPages(context: FeatureContext): FeatureService {
           db.prepare('UPDATE cabinet_pages SET title = ?, version = version + 1, actions = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(title, JSON.stringify(actions), by, at, existing.id);
           context.changed('pages', owner); context.changed('artifacts', owner);
           const page = toPage(row(existing.id)!);
-          return textResult(JSON.stringify({ pageId: page.id, version: page.version, path: saved.path ? registry.absolute(saved.path) : null, instruction: `답변에 맞춤 화면 '${page.title}'을 갱신했다고 짧게 알려 주세요.` }));
+          return textResult(JSON.stringify({ pageId: page.id, version: page.version, path: saved.path ? registry.absolute(saved.path) : null, actions, instruction: `답변에 맞춤 화면 '${page.title}'을 갱신했다고 짧게 알려 주세요.` }));
         }
         // A new page lives in today's chat day folder (output/<today>), so later updates stay beside it.
         const task = registry.taskFor(owner, undefined);
@@ -121,7 +127,7 @@ export function installPages(context: FeatureContext): FeatureService {
           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`).run(id, owner, store.get(owner)?.title ?? owner, owner, title, task.id, requestedName, JSON.stringify(actions), bound && bound.kind !== 'chat' ? bound.id : null, by, at, at);
         context.changed('pages', owner); context.changed('artifacts', owner);
         const page = toPage(row(id)!);
-        return textResult(JSON.stringify({ pageId: id, version: 1, path: page.file ? registry.absolute(page.file.path) : null, instruction: `답변에 [${title}](page:${id}) 링크를 보여 주세요. 사용자는 앱에서 이 화면을 엽니다.` }));
+        return textResult(JSON.stringify({ pageId: id, version: 1, path: page.file ? registry.absolute(page.file.path) : null, actions, instruction: `답변에 [${title}](page:${id}) 링크를 보여 주세요. 사용자는 앱에서 이 화면을 엽니다.` }));
       },
     },
     {
@@ -158,7 +164,7 @@ export function installPages(context: FeatureContext): FeatureService {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     frameVisual(res);
-    res.send(visualDocument(text, req.query.theme === 'dark' ? 'dark' : 'light'));
+    res.send(visualDocument(text, req.query.theme === 'dark' ? 'dark' : 'light', true));
   }));
   app.patch('/api/pages/:id', express.json({ limit: '16kb' }), route((req, res) => {
     const found = pageOf(String(req.params.id));
@@ -169,5 +175,20 @@ export function installPages(context: FeatureContext): FeatureService {
     if (found.session_id) context.changed('pages', found.session_id);
     res.json({ page: toPage(row(found.id)!) });
   }));
-  return { close() {} };
+  // Presses per page in the last minute; the app already allows one press per 2 s, this bounds a page that keeps asking.
+  const presses = new Map<string, number[]>();
+  app.post('/api/pages/:id/actions/:actionId', express.json({ limit: '1kb' }), route((req, res) => {
+    const found = pageOf(String(req.params.id));
+    if (req.body?.confirmed !== true) throw new FeatureError(400, '버튼은 앱에서 확인한 뒤에만 실행합니다.');
+    if (!found.session_id) throw new FeatureError(409, '봇이 삭제되어 이 화면의 버튼은 꺼져 있습니다.');
+    const action = (JSON.parse(found.actions) as PageAction[]).find(item => item.id === String(req.params.actionId));
+    if (!action) throw new FeatureError(404, '이 화면에 없는 버튼입니다.');
+    const now = Date.now(), recent = (presses.get(found.id) ?? []).filter(at => now - at < 60_000);
+    if (recent.length >= PAGE_PRESSES_PER_MINUTE) { presses.set(found.id, recent); throw new FeatureError(429, '버튼을 너무 자주 눌렀습니다. 1분 뒤에 다시 누르세요.'); }
+    presses.set(found.id, [...recent, now]);
+    const routine = ownRoutine(found, action);
+    if (!routine) throw new FeatureError(404, ROUTINE_MISSING);
+    res.status(202).json({ run: automationApi(context).runManually(routine) });
+  }));
+  return { close() { presses.clear(); } };
 }
