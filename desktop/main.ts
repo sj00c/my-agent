@@ -17,6 +17,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
+import { activityNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
@@ -153,6 +154,8 @@ function updateBadge(): void {
 }
 
 function markRead(sessionId: string): void {
+  // Read in the app: its delivered notifications leave Notification Center too.
+  if (process.platform === 'darwin') Notification.removeGroup(sessionId);
   if (!unread.delete(sessionId)) return;
   updateBadge();
   void persistState().catch(() => undefined);
@@ -249,12 +252,16 @@ async function refreshPreferences(): Promise<void> {
   updateBadge();
 }
 
-/** Shows one native notification, with the OS notification sound when sound is on. */
-function showNotification(body: string, onClick?: () => void): void {
-  const notification = new Notification({ title: 'My-bot', body, silent: !preferences.sound.enabled });
-  if (onClick) notification.on('click', onClick);
+/** Shows one native notification, with the OS notification sound when sound is on. A newer one with the same `id` replaces the older. */
+function showNotification(options: { title: string; body: string; groupId: string; id?: string; onClick?: () => void }): void {
+  if (options.id && process.platform === 'darwin') Notification.remove(options.id);
+  const notification = new Notification({ title: options.title, body: options.body, groupId: options.groupId, ...(options.id ? { id: options.id } : {}), silent: !preferences.sound.enabled });
+  if (options.onClick) notification.on('click', options.onClick);
   notification.show();
 }
+
+/** Update, setup and sign-in notices are not about one bot: they share the 'my-bot' group. */
+const appNotification = (body: string, onClick?: () => void) => showNotification({ title: 'My-bot', body, groupId: 'my-bot', onClick });
 
 async function notifyActivity(sessionId: string, kind: 'completed' | 'approval', turnId?: string): Promise<void> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
@@ -266,14 +273,24 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
   if (mainWindow?.isFocused() || panelWindow?.isFocused() || !preferences.notifications.enabled || !preferences.notifications[kind] || !Notification.isSupported()) return;
   const query = kind === 'completed' && turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
   const response = await serverFetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}${query}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
-  const setting = response.ok ? await response.json() as { enabled?: boolean; mail?: { title: string; deadline: string | null } | null } : undefined;
+  const setting = response.ok ? await response.json() as NotificationSetting : undefined;
   if (!setting?.enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
-  const ko = preferences.locale === 'ko';
-  // A mail request names its title and deadline only — never the mail or the reply.
-  const mail = setting.mail;
-  const body = mail ? `${ko ? '회신 초안 준비' : 'Reply draft ready'}: ${mail.title}${mail.deadline ? ` · ${ko ? '마감' : 'due'} ${formatDeadline(mail.deadline, resolveTimezone(preferences))}` : ''}`
-    : kind === 'completed' ? (ko ? '작업이 완료되었습니다.' : 'Your task is complete.') : (ko ? '승인이 필요합니다.' : 'A task needs your approval.');
-  showNotification(body, () => { markRead(sessionId); handoffSession(sessionId); });
+  const timezone = resolveTimezone(preferences);
+  const notice = activityNotice(sessionId, kind, setting, preferences.locale === 'ko', deadline => formatDeadline(deadline, timezone));
+  if (notice) showNotification({ ...notice, onClick: () => { markRead(sessionId); handoffSession(sessionId); } });
+}
+
+let notifiedSweep = '';
+/** One notification per auto-cleanup of 받은 요청 (`cabinet-sweep` feature event): what was closed and why. */
+async function notifySweep(): Promise<void> {
+  const response = await serverFetch(`${origin}/api/cabinet/sweeps/latest`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) return;
+  const { sweep } = await response.json() as { sweep: CabinetSweepNotice | null };
+  if (!sweep || sweep.at === notifiedSweep) return;
+  notifiedSweep = sweep.at;
+  if (!preferences.notifications.enabled || !Notification.isSupported()) return;
+  const notice = sweepNotice(sweep, preferences.locale === 'ko');
+  if (notice) showNotification({ ...notice, onClick: () => showMain() });
 }
 
 let notifiedUpdate = '';
@@ -285,7 +302,7 @@ async function notifyUpdate(): Promise<void> {
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
   notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  showNotification(preferences.locale === 'ko' ? '업데이트 있음 · 머리글의 업데이트 버튼을 누르면 받아서 설치함' : 'Update available · press the header update button to download and install it', () => { mainWindow?.show(); mainWindow?.focus(); });
+  appNotification(preferences.locale === 'ko' ? '업데이트 있음 · 머리글의 업데이트 버튼을 누르면 받아서 설치함' : 'Update available · press the header update button to download and install it', () => { mainWindow?.show(); mainWindow?.focus(); });
 }
 
 /** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
@@ -299,7 +316,7 @@ async function notifySetup(): Promise<void> {
   const notice = setupNotification(await response.json() as SetupStatus);
   if (!notice || notice.key === notifiedSetup) return;
   notifiedSetup = notice.key;
-  if (awayFromMain()) showNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => dispatchCommand('setup'));
+  if (awayFromMain()) appNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => dispatchCommand('setup'));
 }
 
 const logins = new Map<string, OAuthStatus>();
@@ -310,7 +327,7 @@ async function notifyLogin(): Promise<void> {
   for (const status of (await response.json() as { providers: OAuthStatus[] }).providers) {
     const notice = loginNotification(logins.get(status.provider), status);
     logins.set(status.provider, status);
-    if (notice && awayFromMain()) showNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => showMain());
+    if (notice && awayFromMain()) appNotification(preferences.locale === 'ko' ? notice.ko : notice.en, () => showMain());
   }
 }
 
@@ -343,6 +360,7 @@ async function consumeActivity(): Promise<void> {
                 if (payload.topic === 'preferences') await refreshPreferences();
                 if (payload.topic === 'local-update') await notifyUpdate().catch(() => undefined);
                 if (payload.topic === 'setup-run') await notifySetup().catch(() => undefined);
+                if (payload.topic === 'cabinet-sweep') await notifySweep().catch(() => undefined);
                 if (payload.topic === 'auth') await notifyLogin().catch(() => undefined);
                 scheduleTray();
               } else if (typeof payload.sessionId === 'string' && payload.event) {
@@ -1377,7 +1395,7 @@ function registerIPC(): void {
   ipcMain.handle('desktop:testNotification', async event => {
     authorize(event, 'main');
     if (!Notification.isSupported()) throw new Error('This OS does not support native notifications.');
-    showNotification(preferences.locale === 'ko' ? '알림 테스트입니다. 대화 내용은 표시되지 않습니다.' : 'Test notification. Conversation content is never shown.');
+    appNotification(preferences.locale === 'ko' ? '알림 테스트입니다. 대화 내용은 표시되지 않습니다.' : 'Test notification. Conversation content is never shown.');
     return nativeStatus();
   });
   registerCaptureIPC();
