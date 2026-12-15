@@ -17,6 +17,7 @@ import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, remo
 import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthError, AuthManager } from './auth.js';
+import { apiErrorHandler } from './api-error.js';
 import type { RunCredential } from './auth.js';
 import { modelCatalog, saveClaudeModels } from './models.js';
 import { isEffort, isModelInput, type Effort } from '../shared/models.js';
@@ -470,12 +471,7 @@ const services: FeatureService[] = [
   installInitiative(context),
 ];
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API를 찾을 수 없습니다.' }); });
-app.use((error: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {
-  if (res.headersSent) { res.destroy(error); return; }
-  if (error instanceof SyntaxError && error.status === 400) { res.status(400).json({ error: '올바른 JSON 요청을 보내세요.' }); return; }
-  const status = error instanceof AuthError ? error.status : error instanceof FileAccessError ? 400 : error.code === 'ENOENT' ? 404 : error.code === 'EEXIST' ? 409 : error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
-  res.status(status).json({ error: status === 500 ? '서버 처리 중 오류가 발생했습니다.' : error.code === 'EEXIST' ? '같은 이름의 파일이 이미 있습니다. 다른 이름으로 업로드하세요.' : status === 413 ? '파일 크기는 20MB 이하여야 합니다.' : error.message });
-});
+app.use(apiErrorHandler);
 
 if (process.env.NODE_ENV === 'production') {
   const web = resourcePath('dist', 'web');
