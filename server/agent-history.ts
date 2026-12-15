@@ -9,6 +9,7 @@ import { historyRoles, isHarnessHomeSource, historySourceLabels, historySources,
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { agentHomeTools } from './agent-home.js';
 import { isMailTurn } from './mail-turn.js';
+import { redactTokenPatterns } from './secrets.js';
 import { sourceCheckout } from './resources.js';
 
 /**
@@ -300,6 +301,32 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       INSERT INTO feature_history_messages_fts(feature_history_messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
     END;`);
   if (!indexed) db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
+  // Imported history is read back to bots (agent_history_search/read), so credentials pasted into past sessions are masked
+  // before they are stored. `redacted` marks sessions written that way; older rows are masked once here, the index with them.
+  if (!(db.prepare('PRAGMA table_info(feature_history_sessions)').all() as { name: string }[]).some(column => column.name === 'redacted')) {
+    db.exec('ALTER TABLE feature_history_sessions ADD COLUMN redacted INTEGER NOT NULL DEFAULT 0');
+  }
+  db.exec(`CREATE TRIGGER IF NOT EXISTS feature_history_messages_au AFTER UPDATE OF text ON feature_history_messages BEGIN
+      INSERT INTO feature_history_messages_fts(feature_history_messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+      INSERT INTO feature_history_messages_fts(rowid, text) VALUES (new.rowid, new.text);
+    END;`);
+  {
+    const pending = db.prepare('SELECT key, title, first_prompt FROM feature_history_sessions WHERE redacted=0').all() as { key: string; title: string; first_prompt: string }[];
+    const messages = db.prepare('SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=?');
+    const setText = db.prepare('UPDATE feature_history_messages SET text=? WHERE rowid=?');
+    const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=1 WHERE key=?');
+    for (const row of pending) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const message of messages.all(row.key) as { id: number; text: string }[]) {
+          const masked = redactTokenPatterns(message.text);
+          if (masked !== message.text) setText.run(masked, message.id);
+        }
+        done.run(redactTokenPatterns(row.title), redactTokenPatterns(row.first_prompt), row.key);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
+  }
 
   // Local work on this computer is read by default (read-only); a source is off only when turned off. The claude.ai
   // export has nothing to read until a file is uploaded, which turns it on.
@@ -350,12 +377,14 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
 
   const selectFile = db.prepare('SELECT * FROM feature_history_sessions WHERE key=?');
   const lastMessage = db.prepare('SELECT role, text FROM feature_history_messages WHERE session_key=? ORDER BY seq DESC LIMIT 1');
-  const insertMessage = db.prepare('INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES (?, ?, ?, ?, ?)');
-  const upsertSession = db.prepare(`INSERT INTO feature_history_sessions(key, source, path, native_id, title, first_prompt, cwd, branch, started_at, updated_at, message_count, missing, size, mtime_ms, offset, skip)
-    VALUES (:key, :source, :path, :native_id, :title, :first_prompt, :cwd, :branch, :started_at, :updated_at, :message_count, 0, :size, :mtime_ms, :offset, :skip)
+  const insertRow = db.prepare('INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES (?, ?, ?, ?, ?)');
+  const insertMessage = (key: string, seq: number, role: string, text: string, at: string) => insertRow.run(key, seq, role, redactTokenPatterns(text), at);
+  const upsertRow = db.prepare(`INSERT INTO feature_history_sessions(key, source, path, native_id, title, first_prompt, cwd, branch, started_at, updated_at, message_count, missing, size, mtime_ms, offset, skip, redacted)
+    VALUES (:key, :source, :path, :native_id, :title, :first_prompt, :cwd, :branch, :started_at, :updated_at, :message_count, 0, :size, :mtime_ms, :offset, :skip, 1)
     ON CONFLICT(key) DO UPDATE SET native_id=excluded.native_id, title=excluded.title, first_prompt=excluded.first_prompt, cwd=excluded.cwd, branch=excluded.branch,
       started_at=excluded.started_at, updated_at=excluded.updated_at, message_count=excluded.message_count, missing=0, size=excluded.size,
       mtime_ms=excluded.mtime_ms, offset=excluded.offset, skip=excluded.skip`);
+  const upsertSession = (row: Record<string, string | number>) => upsertRow.run({ ...row, title: redactTokenPatterns(String(row.title)), first_prompt: redactTokenPatterns(String(row.first_prompt)) });
 
   /** Reads what the file gained since the last pass; false when it is unchanged. */
   async function indexFile(source: FolderHistorySource, file: string): Promise<boolean> {
@@ -405,12 +434,12 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       if (state.skip) { count = 0; added.length = 0; }
       const start = count;
       count += added.length;
-      upsertSession.run({
+      upsertSession({
         key, source, path: file, native_id: state.native_id || path.basename(file, '.jsonl'), title: state.title, first_prompt: state.first_prompt,
         cwd: state.cwd, branch: state.branch, started_at: state.started_at || new Date(info.birthtimeMs || info.mtimeMs).toISOString(),
         updated_at: state.updated_at || new Date(info.mtimeMs).toISOString(), message_count: count, size: info.size, mtime_ms: info.mtimeMs, offset, skip: state.skip ? 1 : 0,
       });
-      added.forEach((message, index) => insertMessage.run(key, start + index, message.role, message.text, message.at));
+      added.forEach((message, index) => insertMessage(key, start + index, message.role, message.text, message.at));
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return true;
@@ -496,11 +525,11 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
         const key = sessionKey(`claude-web:${session.nativeId}`);
         clear.run(key);
         const first = session.messages.find(message => message.role === 'user')?.text ?? '';
-        upsertSession.run({
+        upsertSession({
           key, source: 'claude-web', path: session.url, native_id: session.nativeId, title: clip(session.title, 300), first_prompt: clip(first.replace(/\s+/g, ' '), 200),
           cwd: '', branch: '', started_at: session.startedAt, updated_at: session.updatedAt, message_count: session.messages.length, size: 0, mtime_ms: 0, offset: 0, skip: 0,
         });
-        session.messages.forEach((message, index) => insertMessage.run(key, index, message.role, message.text, message.at));
+        session.messages.forEach((message, index) => insertMessage(key, index, message.role, message.text, message.at));
       }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
