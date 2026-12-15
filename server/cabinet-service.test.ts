@@ -17,16 +17,18 @@ import { taskRegistry } from './tasks.js';
 async function fixture(t: TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'mybot-cabinet-service-'));
   const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'cabinet') });
+  const changes: string[] = [];
+  const listeners = new Set<(sessionId: string, event: unknown) => void>();
   const context = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: () => undefined, changed() {}, submission: () => undefined, onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
+    publish: () => undefined, changed(topic: string) { changes.push(topic); }, submission: () => undefined, onEvent(listener: (sessionId: string, event: unknown) => void) { listeners.add(listener); return () => listeners.delete(listener); }, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('no models'); }, async approve() { return true; }, async review(request: { input: unknown }) { return { status: 'allowed', input: request.input }; },
   } as unknown as FeatureContext;
   store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   (context.app as express.Express).use(express.json());
   const cabinet = installCabinet(context);
   t.after(async () => { await cabinet.close(); store.close(); await rm(base, { recursive: true, force: true }); });
-  return { store, context, cabinet };
+  return { store, context, cabinet, changes, emit: (sessionId: string, event: unknown) => { for (const listener of listeners) listener(sessionId, event); } };
 }
 
 test('prepare clears partial writes and flags files changed on disk; the migration note reaches the bot once', async t => {
@@ -123,7 +125,7 @@ test('a successful send of a registered file marks its request delivered with th
   const done = registry.ensureTask(bot.id, { kind: 'message', key: 'm:3', title: '끝난 요청' });
   const first = await registry.saveDeliverable(bot.id, { task, name: '결과.txt', bytes: Buffer.from('결과'), tool: 'deliver', source: 'deliver' });
   const closed = await registry.saveDeliverable(bot.id, { task: done, name: '끝.txt', bytes: Buffer.from('끝'), tool: 'deliver', source: 'deliver' });
-  registry.updateTask(done.id, { status: 'done' });
+  registry.updateTask(done.id, { status: 'done' }, { actor: 'user', reason: '직접 변경' });
   let fail = false;
   context.tools.set('send_probe', { name: 'send_probe', description: 'probe', risk: 'write', sends: ['attachments'], inputSchema: { type: 'object' }, async execute() { return { content: [{ type: 'text', text: fail ? 'no' : 'sent' }], ...(fail ? { isError: true } : {}) }; } });
   const run = bridge.openRun(bot.id, 'turn-send', new AbortController().signal);
@@ -171,7 +173,7 @@ test('requests_search finds earlier requests of every bot by title, mail key or 
   const registry = taskRegistry(store);
   const first = registry.ensureTask(mailBot.id, { kind: 'mail', key: 'mail:111', title: '[과총] 정책 제안서 제출 요청' });
   await registry.saveDeliverable(mailBot.id, { task: first, name: '정책제안서_KIST.hwpx', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
-  registry.updateTask(first.id, { status: 'delivered', replyDraft: 'https://dooray/draft/1' });
+  registry.updateTask(first.id, { status: 'delivered', replyDraft: 'https://dooray/draft/1' }, { actor: `bot:${mailBot.id}`, reason: '회신 보냄' });
   registry.ensureTask(other.id, { kind: 'message', key: 'turn:y', title: '주간 보고' });
   const search = async (input: Record<string, unknown>) => JSON.parse(((await context.tools.get('requests_search')!.execute(input, { sessionId: other.id, turnId: 't', signal: new AbortController().signal })).content[0] as { text: string }).text);
 
@@ -201,4 +203,78 @@ test('requests_search finds earlier requests of every bot by title, mail key or 
   await registry.saveDeliverable(other.id, { turnId: 't9', name: '채팅.txt', bytes: Buffer.from('c'), tool: 'deliver', source: 'deliver' });
   const chatTurn = JSON.parse(((await context.tools.get('requests_search')!.execute({ query: '채팅.txt' }, { sessionId: other.id, turnId: 't9', signal: new AbortController().signal })).content[0] as { text: string }).text);
   assert.deepEqual([chatTurn.requests.length, chatTurn.requests[0].thisRequest], [1, undefined]);
+});
+
+test('the user changes a status through PATCH: recorded as 나 with the given or default reason, and shown in the detail history', async t => {
+  const { store, base } = await served(t);
+  const bot = store.create('claude', undefined, '두레이 봇').session;
+  const registry = taskRegistry(store);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: '공문' });
+  const patch = (body: object) => fetch(`${base}/api/cabinet/tasks/${task.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await patch({ status: 'done', reason: 7 })).status, 400);
+  assert.equal((await patch({ status: 'in_progress' })).status, 200);
+  assert.equal((await patch({ status: 'done', reason: '이미 처리함' })).status, 200);
+  assert.equal((await patch({ status: 'done' })).status, 200, 'the same status again records nothing');
+  const detail = await (await fetch(`${base}/api/cabinet/tasks/${task.id}`)).json() as { history: { actor: string; actorName: string; action: string; from: string | null; to: string | null; reason: string }[] };
+  assert.deepEqual(detail.history.map(({ actor, actorName, action, from, to, reason }) => ({ actor, actorName, action, from, to, reason })), [
+    { actor: `bot:${bot.id}`, actorName: '두레이 봇', action: 'created', from: null, to: 'received', reason: '메일 받음' },
+    { actor: 'user', actorName: '나', action: 'status', from: 'received', to: 'in_progress', reason: '직접 변경' },
+    { actor: 'user', actorName: '나', action: 'status', from: 'in_progress', to: 'done', reason: '이미 처리함' },
+  ]);
+});
+
+test('a quiet completed mail turn closes its request and tells the user; other turns are left alone', async t => {
+  const { store, base, changes, emit } = await served(t);
+  const bot = store.create('claude', undefined, '두레이 봇').session;
+  const registry = taskRegistry(store);
+  const mail = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:2', title: '결재 알림' });
+  const chat = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:z', title: '대화' });
+  registry.bindTurn('mail-turn', mail.id, bot.id);
+  registry.bindTurn('chat-turn', chat.id, bot.id);
+  changes.length = 0;
+  emit(bot.id, { type: 'status', status: 'completed', turnId: 'mail-turn' });
+  emit(bot.id, { type: 'status', status: 'completed', quiet: true, turnId: 'chat-turn' });
+  emit(bot.id, { type: 'status', status: 'completed', quiet: true, turnId: 'unbound' });
+  assert.equal(registry.task(mail.id)!.status, 'received', 'a normal completion closes nothing');
+  assert.equal(registry.task(chat.id)!.status, 'received', 'only mail requests close');
+  assert.deepEqual(changes, []);
+  emit(bot.id, { type: 'status', status: 'completed', quiet: true, turnId: 'mail-turn' });
+  assert.equal(registry.task(mail.id)!.status, 'done');
+  assert.deepEqual(changes, ['cabinet', 'cabinet-sweep']);
+  const latest = await (await fetch(`${base}/api/cabinet/sweeps/latest`)).json() as { sweep: { closed: { taskId: string; title: string; ownerTitle: string; reason: string }[] } };
+  assert.deepEqual(latest.sweep.closed, [{ taskId: mail.id, title: '결재 알림', ownerTitle: '두레이 봇', reason: '할 일 없는 메일(봇 판단)' }]);
+  const history = registry.detail(mail.id)!.history.at(-1)!;
+  assert.deepEqual([history.actor, history.actorName, history.from, history.to, history.reason], ['auto', '자동 정리', 'received', 'done', '할 일 없는 메일(봇 판단)']);
+  emit(bot.id, { type: 'status', status: 'completed', quiet: true, turnId: 'mail-turn' });
+  assert.equal(changes.length, 2, 'an already closed request is not announced again');
+});
+
+test('the sweep runs at startup: stale requests close, the user is told, and the latest route returns the record', async t => {
+  const base = await mkdtemp(path.join(tmpdir(), 'mybot-cabinet-sweep-'));
+  const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'cabinet') });
+  const changes: string[] = [];
+  const context = { app: express(), store, tools: new Map(), promptTransforms: new Set(), changed(topic: string) { changes.push(topic); }, onEvent: () => () => {} } as unknown as FeatureContext;
+  store.db.exec('CREATE TABLE IF NOT EXISTS preferences_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const bot = store.create('claude', undefined, '두레이 봇').session;
+  const registry = taskRegistry(store);
+  const old = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:old', title: '오래된 메일' });
+  const fresh = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:new', title: '새 메일' });
+  const longAgo = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  store.db.prepare('UPDATE cabinet_tasks SET updated_at = ? WHERE id = ?').run(longAgo, old.id);
+  (context.app as express.Express).use(express.json());
+  const cabinet = installCabinet(context);
+  const app = context.app as express.Express;
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); await cabinet.close(); store.close(); await rm(base, { recursive: true, force: true }); });
+  assert.equal(registry.task(old.id)!.status, 'done');
+  assert.equal(registry.task(fresh.id)!.status, 'received');
+  assert.deepEqual(changes, ['cabinet', 'cabinet-sweep']);
+  const latest = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/cabinet/sweeps/latest`)).json() as { sweep: { closed: { reason: string }[] } };
+  assert.deepEqual(latest.sweep.closed.map(item => item.reason), ['14일 동안 변화 없음']);
+});
+
+test('without anything to close the startup sweep announces nothing and latest is null', async t => {
+  const f = await served(t);
+  assert.deepEqual(f.changes, []);
+  assert.deepEqual(await (await fetch(`${f.base}/api/cabinet/sweeps/latest`)).json(), { sweep: null });
 });

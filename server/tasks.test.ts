@@ -525,3 +525,126 @@ test('two bots filing the same attachment concurrently leave one copy in the cab
   assert.deepEqual(await readdir(path.join(cabinet, task.folder, '받은 파일')), ['서식.hwp']);
   assert.equal([a, b].filter(file => file.path).length, 1);
 });
+
+const DAY = 86_400_000;
+const NOW = new Date('2026-12-15T03:00:00Z');
+const ago = (days: number) => new Date(NOW.getTime() - days * DAY).toISOString();
+/** Sets the stored times and status of a request directly (tests the sweep, not the writers). */
+function stamp(store: Store, id: string, fields: { updated?: string; created?: string; deadline?: string; status?: string }) {
+  if (fields.updated) store.db.prepare('UPDATE cabinet_tasks SET updated_at = ? WHERE id = ?').run(fields.updated, id);
+  if (fields.created) store.db.prepare('UPDATE cabinet_tasks SET created_at = ? WHERE id = ?').run(fields.created, id);
+  if (fields.deadline) store.db.prepare('UPDATE cabinet_tasks SET deadline = ? WHERE id = ?').run(fields.deadline, id);
+  if (fields.status) store.db.prepare('UPDATE cabinet_tasks SET status = ? WHERE id = ?').run(fields.status, id);
+}
+
+test('history: creation, every status change with its actor and reason, deliverable start; unchanged status adds nothing', async t => {
+  const { bot, registry } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:h', title: '이력' });
+  registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:h' });
+  const message = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:h', title: '요청' });
+  assert.equal(registry.detail(message.id)!.history[0]!.reason, '요청 등록');
+  await registry.saveDeliverable(bot.id, { task, name: 'a.txt', bytes: Buffer.from('a'), tool: 'deliver', source: 'deliver' });
+  registry.updateTask(task.id, { status: 'in_progress', summary: '그대로' }, { actor: 'user', reason: '직접 변경' });
+  registry.updateTask(task.id, { status: 'delivered' }, { actor: `bot:${bot.id}`, reason: '회신 보냄' });
+  assert.throws(() => registry.updateTask(task.id, { status: 'done' } as never), /변경한 쪽과 이유/);
+  assert.equal(registry.task(task.id)!.status, 'delivered', 'a refused status write changes nothing');
+  assert.deepEqual(registry.detail(task.id)!.history.map(h => [h.action, h.actorName, h.from, h.to, h.reason]), [
+    ['created', '두레이 봇', null, 'received', '메일 받음'],
+    ['status', '두레이 봇', 'received', 'in_progress', '결과물 저장'],
+    ['status', '두레이 봇', 'in_progress', 'delivered', '회신 보냄'],
+  ]);
+});
+
+test('sweep closes open requests whose deadline passed more than a day ago, boundary included', async t => {
+  const { bot, registry, store } = await fixture(t);
+  const past = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:a', title: '행사 안내' });
+  const edge = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:b', title: '마감 하루 전' });
+  const delivered = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:c', title: '이미 전달' });
+  const chat = registry.ensureTask(bot.id, { kind: 'chat', key: 'chat:2026-12-01', title: '결과물' });
+  stamp(store, past.id, { deadline: '2026-12-03T10:00:00Z', updated: ago(1) });
+  stamp(store, edge.id, { deadline: ago(1), updated: ago(1) });
+  stamp(store, delivered.id, { deadline: '2026-12-01T10:00:00Z', status: 'delivered', updated: ago(1) });
+  stamp(store, chat.id, { deadline: '2026-12-01T10:00:00Z', updated: ago(30) });
+  const record = registry.sweep(NOW)!;
+  assert.deepEqual(record.closed, [{ taskId: past.id, title: '행사 안내', ownerTitle: '두레이 봇', reason: '마감 12/3 지남' }]);
+  assert.equal(registry.task(edge.id)!.status, 'received', 'exactly one day past is not yet more than a day');
+  assert.equal(registry.task(delivered.id)!.status, 'delivered');
+  assert.equal(registry.task(chat.id)!.status, 'received', 'chat folders are never swept');
+  const entry = registry.detail(past.id)!.history.at(-1)!;
+  assert.deepEqual([entry.actor, entry.actorName, entry.action, entry.from, entry.to, entry.reason, entry.at], ['auto', '자동 정리', 'status', 'received', 'done', '마감 12/3 지남', NOW.toISOString()]);
+  assert.equal(registry.sweep(NOW), null, 'nothing left to close, nothing recorded');
+});
+
+test('sweep: delivered requests close after 3 idle days, open ones after 14; exactly at the limit stays; done and legacy stay', async t => {
+  const { bot, registry, store } = await fixture(t);
+  const make = (key: string, kind: 'mail' | 'message' | 'imap' | 'legacy', status: string, days: number) => {
+    const task = registry.ensureTask(bot.id, { kind, key, title: key });
+    stamp(store, task.id, { status, updated: ago(days) });
+    return task.id;
+  };
+  const d3 = make('mail:d3', 'mail', 'delivered', 3), d4 = make('mail:d4', 'mail', 'delivered', 3.01);
+  const o14 = make('turn:o14', 'message', 'in_progress', 14), o15 = make('turn:o15', 'message', 'in_progress', 14.01);
+  const imap = make('imap:1', 'imap', 'received', 20), done = make('mail:done', 'mail', 'done', 40), legacy = make('legacy', 'legacy', 'received', 90);
+  const record = registry.sweep(NOW)!;
+  const reasons = Object.fromEntries(record.closed.map(item => [item.taskId, item.reason]));
+  assert.deepEqual(reasons, { [d4]: '회신 전달 후 3일 동안 변화 없음', [o15]: '14일 동안 변화 없음', [imap]: '14일 동안 변화 없음' });
+  for (const id of [d3, o14]) assert.notEqual(registry.task(id)!.status, 'done', id);
+  assert.equal(registry.task(done)!.status, 'done');
+  assert.equal(registry.task(legacy)!.status, 'received');
+  assert.equal(registry.detail(done)!.history.length, 1, 'a request already done is not touched');
+});
+
+test('sweep merges later duplicates (RE:/전달: prefixes, spaces) into the earliest within 7 days; files stay; the earliest stays open', async t => {
+  const { bot, registry, store, cabinet } = await fixture(t);
+  const other = store.create('claude', undefined, '다른 봇').session;
+  const first = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: '2차 평가 일정 안내', dated: new Date(ago(6)) });
+  const second = registry.ensureTask(other.id, { kind: 'gmail', key: 'gmail:2', title: 'RE:  2차 평가   일정 안내' });
+  const third = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:3', title: '전달: RE: 2차 평가 일정 안내' });
+  const late = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:4', title: '2차 평가 일정 안내' });
+  const unrelated = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:5', title: '다른 메일' });
+  const msg = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:6', title: '2차 평가 일정 안내' });
+  const file = await registry.saveDeliverable(bot.id, { task: second, name: 'r.txt', bytes: Buffer.from('r'), tool: 'deliver', source: 'deliver' });
+  stamp(store, first.id, { created: ago(6), updated: ago(1) });
+  stamp(store, second.id, { created: ago(4), updated: ago(1) });
+  stamp(store, third.id, { created: ago(0.5), updated: ago(1) });
+  stamp(store, late.id, { created: ago(-2), updated: ago(1) });
+  stamp(store, unrelated.id, { created: ago(2), updated: ago(1) });
+  stamp(store, msg.id, { created: ago(1), updated: ago(1) });
+  stamp(store, second.id, { status: 'in_progress' });
+  const record = registry.sweep(NOW)!;
+  assert.deepEqual(record.closed.map(item => item.taskId), [second.id, third.id]);
+  assert.ok(record.closed.every(item => item.reason === '같은 요청과 중복: 2차 평가 일정 안내 (12/9)'), record.closed.map(item => item.reason).join());
+  assert.equal(registry.task(first.id)!.status, 'received');
+  assert.equal(registry.task(late.id)!.status, 'received', 'created more than 7 days after the earliest: its own request');
+  assert.equal(registry.task(unrelated.id)!.status, 'received');
+  assert.equal(registry.task(msg.id)!.status, 'received', 'message requests are not merged by title');
+  const entry = registry.detail(second.id)!.history.at(-1)!;
+  assert.deepEqual([entry.action, entry.actor, entry.from, entry.to], ['merged', 'auto', 'in_progress', 'done']);
+  assert.ok(existsSync(path.join(cabinet, file.path!)), 'merged requests keep their files');
+});
+
+test('sweeps are stored (the last 20 stay) and the latest is the newest', async t => {
+  const { bot, registry, store } = await fixture(t);
+  assert.equal(registry.latestSweep(), null);
+  for (let n = 0; n < 22; n++) {
+    const task = registry.ensureTask(bot.id, { kind: 'mail', key: `mail:s${n}`, title: `메일 ${n}` });
+    registry.updateTask(task.id, { deadline: '2026-12-01T00:00:00Z' });
+    registry.sweep(new Date(NOW.getTime() + n * 1000));
+  }
+  assert.equal(registry.latestSweep()!.closed[0]!.title, '메일 21');
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM cabinet_sweeps').get() as { n: number }).n, 20);
+});
+
+test('quiet mail turn closes only an open mail request bound to the turn', async t => {
+  const { bot, registry } = await fixture(t);
+  const mail = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:q', title: '광고' });
+  const doneMail = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:r', title: '끝난 메일' });
+  registry.updateTask(doneMail.id, { status: 'done' }, { actor: 'user', reason: '직접 변경' });
+  registry.bindTurn('t-mail', mail.id, bot.id);
+  registry.bindTurn('t-done', doneMail.id, bot.id);
+  assert.equal(registry.closeQuietTurn('t-unbound'), null);
+  assert.equal(registry.closeQuietTurn('t-done'), null);
+  assert.equal(registry.closeQuietTurn('t-mail', NOW)!.closed[0]!.reason, '할 일 없는 메일(봇 판단)');
+  assert.equal(registry.task(mail.id)!.status, 'done');
+  assert.equal(registry.latestSweep()!.at, NOW.toISOString());
+});
