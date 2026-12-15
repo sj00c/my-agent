@@ -9,7 +9,8 @@ import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
 import type { GithubOptions, Run } from './dev-updates.js';
-import { errorFingerprint, installIssueReports, issueDraft } from './issue-reports.js';
+import { errorFingerprint, installIssueReports, issueDraft, REPORT_INSTRUCTIONS, REPORT_REQUEST, REPORT_SECTIONS, replyDraft } from './issue-reports.js';
+import type { SubmitOptions } from './feature-context.js';
 import type { IssueDraft, IssueReport } from '../shared/issues.js';
 
 interface GhCall { method: 'GET' | 'POST'; path: string; body?: Record<string, unknown> }
@@ -44,11 +45,12 @@ async function fixture(t: TestContext, options: { github?: GithubOptions; root?:
   const store = new Store(data); const app = express(); app.use(express.json({ limit: '1mb' }));
   await writeFile(path.join(data, 'package.json'), '{"version":"9.8.7"}');
   const changes: string[] = [];
+  const submits: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed: topic => { changes.push(topic); }, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { return { turnId: 'turn', queued: false }; }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
+    async submit(sessionId, text, options) { submits.push({ sessionId, text, ...(options ? { options } : {}) }); return { turnId: 'turn-report', queued: false }; }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
   const service = installIssueReports(context, { root: options.root === undefined ? data : options.root, home: '/Users/tester', ...(options.github ? { github: options.github } : {}) });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
@@ -63,7 +65,7 @@ async function fixture(t: TestContext, options: { github?: GithubOptions; root?:
   store.append(session.id, 'turn-1', { type: 'tool', toolId: 'a', name: 'dooray_mail_read', status: 'completed', output: '비공개 메일 본문' });
   store.append(session.id, 'turn-1', { type: 'tool', toolId: 'b', name: 'office_form_fill', status: 'failed' });
   const error = store.append(session.id, 'turn-1', { type: 'error', message: failure });
-  return { store, context, session, error, request, changes };
+  return { store, context, session, error, request, changes, submits };
 }
 
 test('errorFingerprint groups one error across runs and keeps different errors apart', () => {
@@ -207,4 +209,57 @@ test('deleting the conversation removes its report records', async t => {
   assert.equal((store.db.prepare('SELECT COUNT(*) AS count FROM issue_reports').get() as { count: number }).count, 1);
   store.deleteIdle(session.id);
   assert.equal((store.db.prepare('SELECT COUNT(*) AS count FROM issue_reports').get() as { count: number }).count, 0);
+});
+
+/** A thread where the bot wrote a draft in turn `turn-report`: one early message, then the final one, rewritten once. */
+function writeReply(store: Store, sessionId: string) {
+  store.append(sessionId, 'turn-report', { type: 'user', text: REPORT_REQUEST });
+  store.append(sessionId, 'turn-report', { type: 'text', messageId: 'first', mode: 'delta', text: '정리해 볼게요.' });
+  const reply = store.append(sessionId, 'turn-report', { type: 'text', messageId: 'final', mode: 'delta', text: 'old' });
+  store.append(sessionId, 'turn-report', { type: 'text', messageId: 'final', mode: 'replace', text: '# 스레드 창이 대화를 가림\n\n## 문제 요약\n- 창 X와 겹침 (/Users/tester/dev/app, token=ghp_abcdefghijklmnopqrstuvwx)\n' });
+  store.append(sessionId, 'turn-report', { type: 'text', messageId: 'final', mode: 'delta', text: '\n## 관련 파일\n- 확인하지 못함' });
+  return reply;
+}
+
+test('the report request asks for the contribute-pr sections and a draft only', () => {
+  for (const section of REPORT_SECTIONS) assert.match(REPORT_INSTRUCTIONS, new RegExp(`^## ${section}$`, 'm'));
+  assert.match(REPORT_INSTRUCTIONS, /Do not create the issue/);
+});
+
+test('replyDraft takes the last message of the turn, its heading as the title, and adds the app version', async t => {
+  const { store, session } = await fixture(t);
+  const reply = writeReply(store, session.id);
+  const draft = replyDraft(store.events(session.id), 'turn-report', { version: '9.8.7', commit: 'abc1234', platform: 'darwin 24.6.0 arm64', home: '/Users/tester' });
+  assert.equal(draft.eventId, reply.id);
+  assert.equal(draft.title, '스레드 창이 대화를 가림');
+  assert.equal(draft.body, '## 문제 요약\n- 창 X와 겹침 (~/dev/app, token=[REDACTED]\n\n## 관련 파일\n- 확인하지 못함\n\n## 환경\n\n- My-bot 9.8.7 (소스 abc1234)\n- darwin 24.6.0 arm64');
+  assert.throws(() => replyDraft(store.events(session.id), 'turn-1-missing', { version: '1', platform: 'p' }), /받은 답변이 없습니다/);
+});
+
+test('a thread report asks the bot for a draft, then posts the edited draft once as a new issue', async t => {
+  const github = fakeGithub();
+  const { store, session, error, request, submits } = await fixture(t, { github });
+  const turn = await request('/api/issues/report-turn', 'POST', { sessionId: session.id });
+  assert.equal(turn.status, 202);
+  assert.deepEqual(await turn.json(), { turnId: 'turn-report', queued: false });
+  assert.deepEqual(submits, [{ sessionId: session.id, text: REPORT_REQUEST, options: { source: 'user', modelInstructions: REPORT_INSTRUCTIONS } }]);
+  assert.equal((await request('/api/issues/report-turn', 'POST', { sessionId: session.id, text: 'other' })).status, 400);
+
+  const reply = writeReply(store, session.id);
+  const drafted = await (await request(`/api/issues/reply-draft?sessionId=${session.id}&turnId=turn-report`)).json() as { eventId: number; draft: IssueDraft };
+  assert.equal(drafted.eventId, reply.id);
+  assert.equal(drafted.draft.repo, 'sj00c/my-agent');
+  assert.equal(drafted.draft.existing, undefined);
+
+  assert.equal((await request('/api/issues/reply', 'POST', { sessionId: session.id, eventId: error.id, title: 't', body: 'b' })).status, 404);
+  assert.deepEqual(github.posts(), []);
+  const posted = await request('/api/issues/reply', 'POST', { sessionId: session.id, eventId: reply.id, title: drafted.draft.title, body: 'edited ghp_abcdefghijklmnopqrstuvwx' });
+  assert.equal(posted.status, 201);
+  const { report } = await posted.json() as { report: IssueReport };
+  assert.deepEqual({ eventId: report.eventId, number: report.number, duplicate: report.duplicate }, { eventId: reply.id, number: 41, duplicate: false });
+  // No duplicate lookup, marker or label: a thread report is always its own issue.
+  assert.deepEqual(github.calls, [{ method: 'POST', path: 'repos/sj00c/my-agent/issues', body: { title: '스레드 창이 대화를 가림', body: 'edited [REDACTED]' } }]);
+  assert.equal((await request('/api/issues/reply', 'POST', { sessionId: session.id, eventId: reply.id, title: 't', body: 'b' })).status, 409);
+  const listed = await (await request(`/api/issues?sessionId=${session.id}`)).json() as { reports: IssueReport[] };
+  assert.deepEqual(listed.reports.map(item => item.eventId), [reply.id]);
 });

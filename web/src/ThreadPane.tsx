@@ -6,6 +6,7 @@ import { threadLimits } from '../../shared/threads';
 import type { Provider } from '../../shared/types';
 import { Icon } from './Icon';
 import InlineTool, { hiddenTool } from './InlineTool';
+import IssueDialog, { useIssueReports } from './IssueDialog';
 import MessageMarkdown from './MessageMarkdown';
 import type { Locale, Translate } from './shell-locale';
 import { api, errorMessage, useSession } from './use-session';
@@ -30,6 +31,11 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
   const scroll = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const lock = useRef(false);
+  /** The "GitHub에 제보" turn the bot is writing the draft in, then the finished one whose draft is open. */
+  const [reportTurn, setReportTurn] = useState<string | null>(null);
+  const [issueTurn, setIssueTurn] = useState<string | null>(null);
+  const issues = useIssueReports(branchId, 0);
+  const issueByEvent = useMemo(() => new Map(issues.reports.map(report => [report.eventId, report])), [issues.reports]);
   const running = state.session?.status === 'running';
   const providerName = provider === 'codex' ? 'Codex' : 'Claude Agent';
   const transcript = useMemo(() => [
@@ -41,6 +47,13 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
   const openArtifact = useCallback((path: string) => { if (branchId) onArtifact(branchId, path); }, [branchId, onArtifact]);
   useEffect(() => { setDraft(''); setError(''); lock.current = false; setSending(false); input.current?.focus(); }, [branchId, rootEventId]);
   useEffect(() => { if (!running) setStopping(false); }, [running]);
+  const reportStatus = reportTurn ? state.turnStatuses[reportTurn] : undefined;
+  useEffect(() => {
+    if (!reportTurn || !reportStatus || reportStatus === 'running') return;
+    if (reportStatus === 'completed') setIssueTurn(reportTurn);
+    else setError(t('이슈 초안을 쓰지 못했습니다. 스레드의 오류를 확인하고 다시 누르세요.', 'The issue draft was not written. Check the thread for the error and try again.'));
+    setReportTurn(null);
+  }, [reportTurn, reportStatus, t]);
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [state.messages, state.tools]);
 
   useEscapeLayer(true, onClose, 'thread');
@@ -65,6 +78,18 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
     finally { lock.current = false; setSending(false); }
   }
 
+  async function report() {
+    if (!branchId || running || reportTurn || lock.current) return;
+    if (sendBlocker) { setError(sendBlocker); return; }
+    lock.current = true; setError('');
+    try {
+      const result = await api<{ turnId: string; queued: boolean }>('/api/issues/report-turn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: branchId }) });
+      if (!result.queued) acceptTurn(branchId, result.turnId);
+      setReportTurn(result.turnId);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { lock.current = false; }
+  }
+
   async function stop() {
     if (!branchId || stopping) return;
     setStopping(true); setError('');
@@ -80,6 +105,7 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
     <header className="thread-heading">
       <Icon name="chat-bubbles" size={16} />
       <div><h2>{t('스레드', 'Thread')}</h2><small>{parentTitle}</small></div>
+      {branchId && <button className="sand-icon-button" onClick={() => void report()} disabled={running || Boolean(reportTurn)} aria-label={t('GitHub에 제보', 'Report to GitHub')} title={t('GitHub에 제보: 봇이 이 스레드로 이슈 초안을 쓰고, 확인한 뒤 등록합니다', 'Report to GitHub: the bot drafts an issue from this thread for you to check and post')}><Icon name="bug" size={16} /></button>}
       {branchId && <button className="sand-icon-button" onClick={() => onOpenFull(branchId)} aria-label={t('독립 대화로 열기', 'Open as conversation')} title={t('독립 대화로 열기', 'Open as conversation')}><Icon name="link-external" size={16} /></button>}
       <button className="sand-icon-button" onClick={onClose} aria-label={t('스레드 닫기', 'Close thread')}><Icon name="close" size={16} /></button>
     </header>
@@ -97,9 +123,10 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
           <div className="message-body">
             <div className={`message-meta${entry.value.role === 'user' ? ' sr-only' : ''}`}><span>{entry.value.role === 'user' ? t('나', 'You') : entry.value.role === 'error' ? t('실행 오류', 'Execution error') : providerName}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></div>
             {entry.value.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={entry.value.text} sessionId={branchId} onArtifact={openArtifact} streaming={entry.value.key === streamingKey} t={t} /> : <div className="message-content message-text">{entry.value.text}</div>}
+            {issueByEvent.get(entry.value.order) && <a className="reply-link" href={issueByEvent.get(entry.value.order)!.url} target="_blank" rel="noopener noreferrer"><Icon name="bug" size={12} />{t(`이슈 #${issueByEvent.get(entry.value.order)!.number}로 등록됨`, `Reported as issue #${issueByEvent.get(entry.value.order)!.number}`)}</a>}
           </div>
         </article>)}
-      {running && <p className="thread-status" role="status"><Icon name="loading" size={14} />{stopping ? t('실행을 중지하고 있습니다', 'Stopping execution') : state.statusMessage || t('응답 중', 'Responding')}</p>}
+      {running && <p className="thread-status" role="status"><Icon name="loading" size={14} />{stopping ? t('실행을 중지하고 있습니다', 'Stopping execution') : reportTurn ? t('GitHub 이슈 초안을 쓰는 중', 'Writing the GitHub issue draft') : state.statusMessage || t('응답 중', 'Responding')}</p>}
     </div>
     {error && <p className="feature-error thread-error" role="alert">{error}</p>}
     <form className="thread-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
@@ -110,5 +137,6 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
         <button type="submit" className="send-button" disabled={!draft.trim() || sending} aria-label={t('스레드에 보내기', 'Send to thread')}>{sending ? <Icon name="loading" size={16} /> : <Icon name="arrow-up" size={16} />}</button>
       </div>
     </form>
+    {issueTurn && branchId && <IssueDialog key={issueTurn} sessionId={branchId} source={{ kind: 'reply', turnId: issueTurn }} onClose={() => setIssueTurn(null)} onReported={report => { issues.add(report); setIssueTurn(null); }} t={t} />}
   </aside>;
 }
