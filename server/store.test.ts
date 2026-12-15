@@ -124,3 +124,19 @@ test('the database syncs with NORMAL under WAL, and iterateEvents streams the sa
   const first = store.events(id)[0];
   assert.equal(first?.type === 'text' ? first.text : '', 'abc');
 });
+
+test('the data folder and its database are readable by this user only, also when they were created with looser modes', async () => {
+  if (process.platform === 'win32') return;
+  const { chmodSync, statSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(path.join(tmpdir(), 'my-bot-modes-'));
+  try {
+    new Store(root).close();
+    chmodSync(root, 0o755); chmodSync(path.join(root, 'sessions.sqlite'), 0o644);
+    const store = new Store(root);
+    store.create('claude');
+    assert.equal(statSync(root).mode & 0o777, 0o700);
+    for (const file of ['sessions.sqlite', 'sessions.sqlite-wal']) assert.equal(statSync(path.join(root, file)).mode & 0o777, 0o600, file);
+    store.close();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

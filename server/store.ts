@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { EventPayload, Provider, Session, SessionDetail, SessionEvent } from '../shared/types.js';
@@ -64,6 +64,9 @@ export class Store {
   private readonly sql: Record<'insertEvent' | 'setStatus' | 'setSdkSession' | 'setResolvedModel' | 'setModel' | 'resetContext' | 'touchUser' | 'turnRows' | 'updatePayload' | 'deleteEvent', StatementSync>;
   constructor(readonly root: string, options: StoreOptions = {}) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
+    // The data folder holds conversations and the history index: only this user, also for a folder created or copied
+    // with looser modes. The database files get the same (SQLite creates its -wal/-shm with the database's mode).
+    if (process.platform !== 'win32') chmodSync(root, 0o700);
     this.cabinetRoot = path.resolve(options.cabinetRoot ?? path.join(root, 'cabinet'));
     const hadDb = existsSync(path.join(root, 'sessions.sqlite'));
     const instance = readInstanceFile(root);
@@ -75,6 +78,7 @@ export class Store {
       writeInstanceFile(root, { instanceKey: this.instanceKey, createdAt: new Date().toISOString() });
     }
     this.db = new DatabaseSync(path.join(root, 'sessions.sqlite'));
+    if (process.platform !== 'win32') for (const file of ['sessions.sqlite', 'sessions.sqlite-wal', 'sessions.sqlite-shm']) if (existsSync(path.join(root, file))) chmodSync(path.join(root, file), 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
