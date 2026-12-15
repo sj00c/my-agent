@@ -4,6 +4,7 @@ import { FeatureError, route, type FeatureContext, type FeatureService } from '.
 import { platformSecrets, type SecretStorage } from './secrets.js';
 import { ghCliToken } from './gh-cli.js';
 import { automationApi } from './automation.js';
+import { eventsApi } from './events.js';
 import type { GithubPluginAccount } from './connectors.js';
 import { providerEvents, type ListenerConnection, type ProviderEvent, type Routine } from '../shared/automation.js';
 
@@ -263,13 +264,14 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
         try {
           const events = await fetchEvents(fetcher, token, group.event, group.source, row.cursor);
           let cursor = row.cursor;
-          const automation = automationApi(context);
+          const queue = eventsApi(context);
+          // Every event is queued for its routines (a busy routine runs it afterwards), so the cursor always moves on;
+          // only shutting down leaves it on an event for the next start.
           deliver: for (const event of events) {
             for (const routine of group.routines) {
-              const outcome = automation.deliverEvent(routine, event, 'defer');
-              // Keep the cursor on this event so it is re-offered (dedupe protects routines that already received it).
-              if (outcome === 'busy' || outcome === 'retry') break deliver;
-              if (outcome === 'delivered') lastEventAt = now();
+              const outcome = queue.enqueue(routine, event);
+              if (outcome === 'closed') break deliver;
+              if (outcome === 'queued') lastEventAt = now();
             }
             if (Date.parse(event.occurredAt) > Date.parse(cursor)) cursor = event.occurredAt;
           }

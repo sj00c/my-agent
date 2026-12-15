@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityNotice, sweepNotice } from '../desktop/notification-text.js';
+import { activityNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
 
 const due = (deadline: string) => `D(${deadline})`;
 
@@ -33,4 +33,9 @@ test('a sweep lists up to three closed requests with reasons, then the count of 
   assert.equal(sweepNotice({ at: 'a', closed: closed(3) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)');
   assert.equal(sweepNotice({ at: 'a', closed: closed(5) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)\n외 2건');
   assert.equal(sweepNotice({ at: 'a', closed: closed(4) }, false)?.body.split('\n').pop(), '+1 more');
+});
+
+test('a routine event notice is titled with the bot and replaces the bot\'s older one', () => {
+  assert.deepEqual(routineEventNotice({ sessionId: 's1', bot: '현황 봇', text: 'Mentions: 이벤트 3건을 실행하지 않음 (조건을 확인하지 못했습니다)' }), { title: '현황 봇', body: 'Mentions: 이벤트 3건을 실행하지 않음 (조건을 확인하지 못했습니다)', groupId: 's1', id: 's1:routine-events' });
+  assert.equal(routineEventNotice({ sessionId: 's1', bot: '', text: 'x' }).title, 'My-bot');
 });

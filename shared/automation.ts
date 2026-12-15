@@ -14,13 +14,23 @@ export type RoutineSchedule =
   /** Provider-connected trigger: a locally polled event source. `source` is a repository ('' = all where supported). */
   | { kind: 'provider'; timezone: string; provider: EventProvider; connectionId: string; event: string; source: string };
 export interface RoutineEventFilter {
-  provider: 'generic' | 'github'; types: string[]; senders: string[];
+  provider: 'generic' | 'github'; types: string[];
+  /** Exact senders, or `*@domain` for anyone at that domain (case-insensitive). */
+  senders: string[];
   matches: { path: string; equals: string | number | boolean | null }[];
+  /** Any of these words anywhere in the event (case-insensitive); empty = no keyword condition. */
+  keywords: string[];
+  /** `exclude`: skip events marked `automated` (newsletters, notification mail). */
+  automated: 'include' | 'exclude';
+  /** Plain-language condition (≤500 chars) a model checks before an event run; '' = none. Event and webhook routines only. */
+  description: string;
 }
 export interface Routine {
   id: string; name: string; sessionId: string; prompt: string; enabled: boolean;
   schedule: RoutineSchedule; eventFilter: RoutineEventFilter; nextRunAt: string | null;
   webhookEnabled: boolean; createdAt: string; updatedAt: string; owner: string | null;
+  /** When the routine was last turned on (null while paused): events from before it are not run. */
+  enabledAt: string | null;
 }
 export interface RoutineRun {
   id: string; routineId: string; sessionId: string; trigger: 'schedule' | 'manual' | 'webhook' | 'test' | 'event';
@@ -36,6 +46,16 @@ export interface ProviderEvent {
   key: string; provider: EventProvider; type: string; sender: string | null; source: string; occurredAt: string;
   payload: Record<string, unknown>;
 }
+/**
+ * What happened to one incoming event of a routine (last 100 per routine). `run`: a run was started (`runId`);
+ * `filtered`: its filters or condition said no; `before_enable`: it happened before the routine was turned on;
+ * `limit`/`dropped`/`judge_failed`/`rejected`: not run, and the user is told (at most once an hour per routine);
+ * `stopped`: the routine was paused before its turn came.
+ */
+export type RoutineEventOutcome = 'queued' | 'run' | 'filtered' | 'before_enable' | 'limit' | 'dropped' | 'judge_failed' | 'rejected' | 'stopped';
+export interface RoutineEventLogEntry { id: number; routineId: string; at: string; summary: string; outcome: RoutineEventOutcome; reason: string | null; runId: string | null }
+/** A native notification about events a routine did not run, newest last. */
+export interface RoutineEventNotice { id: number; routineId: string; sessionId: string; bot: string; at: string; text: string }
 export interface ProviderEventKind { id: string; label: string; source: 'required' | 'optional' | 'none'; description: string }
 export const providerEvents: Record<EventProvider, ProviderEventKind[]> = {
   github: [

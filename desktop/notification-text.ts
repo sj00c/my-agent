@@ -40,3 +40,8 @@ export function sweepNotice(sweep: CabinetSweepNotice, ko: boolean): Notice | nu
   if (rest > 0) lines.push(ko ? `외 ${rest}건` : `+${rest} more`);
   return { title: ko ? '받은 요청 정리' : 'Requests cleaned up', body: lines.join('\n'), groupId: SWEEP_GROUP };
 }
+
+/** Events a routine did not run (over a limit, condition not checked…): titled with the bot, one per bot replacing the older. */
+export function routineEventNotice(notice: { sessionId: string; bot: string; text: string }): Notice {
+  return { title: notice.bot || 'My-bot', body: notice.text, groupId: notice.sessionId, id: `${notice.sessionId}:routine-events` };
+}
