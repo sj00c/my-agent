@@ -579,8 +579,8 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     if (!await options.providerConfigured?.(provider)) throw new FeatureError(409, `${provider === 'claude' ? 'Claude' : 'Codex'}에 로그인하지 않았습니다. 설정 → 계정에서 먼저 로그인하세요.`);
     // Checked again: the sign-in check above waited.
     if (context.isBusy(id) || store.get(id)!.status === 'running') throw new FeatureError(409, '받은 요청 봇이 일하는 중이거나 대기 중인 작업이 있습니다. 끝난 뒤 바꿀 수 있습니다.');
-    // The model name and the SDK conversation belong to the old provider.
-    db.prepare('UPDATE sessions SET provider = ?, model = NULL, resolved_model = NULL WHERE id = ?').run(provider, id);
+    // The model name, its effort and the SDK conversation belong to the old provider.
+    db.prepare('UPDATE sessions SET provider = ?, model = NULL, effort = NULL, resolved_model = NULL WHERE id = ?').run(provider, id);
     context.publish(id, randomUUID(), { type: 'context-reset' });
     changed(id); res.json({ session: store.get(id) });
   }));

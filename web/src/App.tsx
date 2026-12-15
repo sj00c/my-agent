@@ -2,6 +2,7 @@ import { openActivity } from './activity';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { Health, Provider, Session, SessionDetail, SessionStatus, WorkspaceFile } from '../../shared/types';
+import type { Effort } from '../../shared/models';
 import type { DesktopState } from '../../shared/desktop';
 import type { Skill } from '../../shared/automation';
 import type { ThreadBranch } from '../../shared/threads';
@@ -507,7 +508,7 @@ export default function App() {
     selectSession(id);
   }
 
-  async function changeModel(model: string | undefined) {
+  async function changeModel(model: string | undefined, effort: Effort | undefined) {
     if (!selectedId || !session || running || sending || loading || uploading || modelLock.current) return;
     const id = selectedId;
     const controller = new AbortController();
@@ -518,7 +519,7 @@ export default function App() {
     try {
       const result = await api<{ session: Session }>(`/api/sessions/${encodeURIComponent(id)}/model`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: model ?? null }), signal: controller.signal,
+        body: JSON.stringify({ model: model ?? null, effort: effort ?? null }), signal: controller.signal,
       });
       if (controller.signal.aborted || selectedRef.current !== id) return;
       setSessions(current => current.map(item => item.id === id ? { ...item, ...result.session } : item));
@@ -938,7 +939,7 @@ export default function App() {
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon /><span>My-bot</span></span>}
-        {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} disabled={!session || running || sending || uploading || loading || changingModel} onChange={model => void changeModel(model)} /></div>}
+        {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} effort={currentBot.effort} disabled={!session || running || sending || uploading || loading || changingModel} onChange={(model, effort) => void changeModel(model, effort)} /></div>}
         {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
           <SetupNotice setup={setup} serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />

@@ -18,8 +18,8 @@ import { taskRegistry } from './tasks.js';
 import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthError, AuthManager } from './auth.js';
 import type { RunCredential } from './auth.js';
-import { modelCatalog } from './models.js';
-import { isModelInput } from '../shared/models.js';
+import { modelCatalog, saveClaudeModels } from './models.js';
+import { isEffort, isModelInput, type Effort } from '../shared/models.js';
 import { DATA_MIGRATION_LOG_PREFIX } from '../shared/startup-wait.js';
 import { FeatureError, type FeatureContext, type FeatureService } from './feature-context.js';
 import { TurnDispatcher } from './dispatcher.js';
@@ -213,8 +213,8 @@ const dispatcher = new TurnDispatcher({
     try {
       signal.throwIfAborted();
       const run = startContainer(session, job.turnId, store.workspace(session.id), store.state(session.id), {
-        provider: session.provider, prompt, model: session.model, sdkSessionId: session.sdkSessionId,
-      }, credential, onEvent, { bridge });
+        provider: session.provider, prompt, model: session.model, ...(session.effort ? { effort: session.effort } : {}), sdkSessionId: session.sdkSessionId,
+      }, credential, event => { if (event.type === 'models') saveClaudeModels(store.db, event.models); else onEvent(event); }, { bridge });
       credential = undefined;
       return run;
     } finally { await credential?.dispose(); }
@@ -292,15 +292,16 @@ app.post('/api/auth/:provider/:operation', asyncRoute(async (req, res) => {
 app.get('/api/models/:provider', asyncRoute(async (req, res) => {
   const provider = req.params.provider;
   if (provider !== 'claude' && provider !== 'codex') { res.status(400).json({ error: 'Claude 또는 Codex를 선택하세요.' }); return; }
-  res.json(await modelCatalog(provider));
+  res.json(await modelCatalog(provider, store.db));
 }));
 app.get('/api/sessions', (_req, res) => { res.json({ sessions: store.list() }); });
 app.post('/api/sessions', (req, res) => {
   const body = req.body as Record<string, unknown> | undefined;
   if (!body || !['claude', 'codex'].includes(String(body.provider))) { res.status(400).json({ error: 'Claude 또는 Codex를 선택하세요.' }); return; }
   if (body.model !== undefined && !isModelInput(body.model)) { res.status(400).json({ error: '올바른 모델 이름을 입력하세요.' }); return; }
+  if (body.effort !== undefined && !isEffort(body.provider as Provider, body.effort)) { res.status(400).json({ error: '사고 수준이 올바르지 않습니다.' }); return; }
   if (body.title !== undefined && (typeof body.title !== 'string' || body.title.length > 120)) { res.status(400).json({ error: '작업 제목은 120자 이내여야 합니다.' }); return; }
-  const detail = store.create(body.provider as 'claude' | 'codex', (body.model as string | undefined)?.trim() || undefined, (body.title as string | undefined)?.trim() || undefined);
+  const detail = store.create(body.provider as 'claude' | 'codex', (body.model as string | undefined)?.trim() || undefined, (body.title as string | undefined)?.trim() || undefined, body.effort as Effort | undefined);
   changed('bots', detail.session.id);
   res.status(201).json(detail);
 });
@@ -313,13 +314,16 @@ app.patch('/api/sessions/:id/model', (req, res) => {
   const id = req.params.id;
   const body: unknown = req.body;
   if (!req.is('application/json') || !body || typeof body !== 'object' || Array.isArray(body)
-    || Object.keys(body).some(key => key !== 'model') || !('model' in body)
-    || (body.model !== null && !isModelInput(body.model))) {
-    res.status(400).json({ error: 'model 문자열 또는 null이 포함된 JSON 객체가 필요합니다.' }); return;
+    || Object.keys(body).some(key => key !== 'model' && key !== 'effort') || !('model' in body)
+    || (body.model !== null && !isModelInput(body.model))
+    || ('effort' in body && body.effort !== null && !isEffort(store.get(id)!.provider, body.effort))) {
+    res.status(400).json({ error: 'model(문자열 또는 null)과 선택 항목 effort(이 봇의 사고 수준 또는 null)가 담긴 JSON 객체가 필요합니다.' }); return;
   }
   // This check and synchronous write cannot interleave with message reservation.
   if (deletingSessions.has(id) || context.isBusy(id)) { res.status(409).json({ error: '실행 준비·대기 또는 실행이 끝난 후 모델을 변경하세요.' }); return; }
-  const { session, event } = store.setModel(id, body.model?.trim() || undefined);
+  // Without an effort key the bot keeps its effort; null returns it to the model's default.
+  const effort = 'effort' in body ? (body.effort as Effort | null) ?? undefined : store.get(id)!.effort;
+  const { session, event } = store.setModel(id, body.model?.trim() || undefined, effort);
   if (event) broadcast(id, event);
   res.json({ session });
 });

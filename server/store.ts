@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { isEffort, type Effort } from '../shared/models.js';
 import type { EventPayload, Provider, Session, SessionDetail, SessionEvent } from '../shared/types.js';
 
 interface SessionRow {
   id: string; title: string; provider: Provider; model: string | null;
   resolved_model: string | null;
+  effort: string | null;
   created_at: string; updated_at: string; status: Session['status'];
   sdk_session_id: string | null; active_turn_id: string | null;
 }
@@ -14,6 +16,7 @@ const fromRow = (row: SessionRow): Session => ({
   id: row.id, title: row.title, provider: row.provider, createdAt: row.created_at,
   updatedAt: row.updated_at, status: row.status,
   ...(row.model ? { model: row.model } : {}),
+  ...(row.effort && isEffort(row.provider, row.effort) ? { effort: row.effort } : {}),
   ...(row.resolved_model ? { resolvedModel: row.resolved_model } : {}),
   ...(row.sdk_session_id ? { sdkSessionId: row.sdk_session_id } : {}),
   ...(row.active_turn_id ? { activeTurnId: row.active_turn_id } : {}),
@@ -95,13 +98,16 @@ export class Store {
     if (!columns.some(column => column.name === 'resolved_model')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN resolved_model TEXT');
     }
+    if (!columns.some(column => column.name === 'effort')) this.db.exec('ALTER TABLE sessions ADD COLUMN effort TEXT');
+    // The models an SDK listed for this account during a run (server/models.ts).
+    this.db.exec('CREATE TABLE IF NOT EXISTS model_catalogs(provider TEXT PRIMARY KEY, models TEXT NOT NULL, fetched_at TEXT NOT NULL)');
     this.eventRows = this.db.prepare('SELECT id, turn_id, at, payload FROM events WHERE session_id = ? AND id > ? ORDER BY id');
     this.sql = {
       insertEvent: this.db.prepare('INSERT INTO events(session_id, turn_id, at, payload) VALUES (?, ?, ?, ?)'),
       setStatus: this.db.prepare('UPDATE sessions SET status = ?, updated_at = ?, active_turn_id = ? WHERE id = ?'),
       setSdkSession: this.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?'),
       setResolvedModel: this.db.prepare('UPDATE sessions SET resolved_model = ? WHERE id = ?'),
-      setModel: this.db.prepare('UPDATE sessions SET model = ?, resolved_model = NULL, updated_at = ? WHERE id = ?'),
+      setModel: this.db.prepare('UPDATE sessions SET model = ?, effort = ?, resolved_model = NULL, updated_at = ? WHERE id = ?'),
       resetContext: this.db.prepare('UPDATE sessions SET sdk_session_id = NULL WHERE id = ?'),
       touchUser: this.db.prepare("UPDATE sessions SET updated_at = ?, title = CASE WHEN title = '새 작업' THEN ? ELSE title END WHERE id = ?"),
       turnRows: this.db.prepare("SELECT id, payload FROM events WHERE session_id = ? AND turn_id = ? AND json_extract(payload,'$.type') IN ('text','tool') ORDER BY id"),
@@ -124,20 +130,20 @@ export class Store {
     const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as unknown as SessionRow | undefined;
     return row && fromRow(row);
   }
-  create(provider: Provider, model?: string, title = '새 작업'): SessionDetail {
+  create(provider: Provider, model?: string, title = '새 작업', effort?: Effort): SessionDetail {
     const id = randomUUID();
     const at = new Date().toISOString();
     mkdirSync(this.workspace(id), { recursive: true, mode: 0o700 });
     mkdirSync(this.state(id), { recursive: true, mode: 0o700 });
-    this.db.prepare('INSERT INTO sessions (id, title, provider, model, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, title, provider, model ?? null, at, at, 'idle');
+    this.db.prepare('INSERT INTO sessions (id, title, provider, model, effort, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, title, provider, model ?? null, effort ?? null, at, at, 'idle');
     return { session: this.get(id)!, events: [] };
   }
-  setModel(id: string, model: string | undefined): { session: Session; event?: SessionEvent } {
+  setModel(id: string, model: string | undefined, effort: Effort | undefined): { session: Session; event?: SessionEvent } {
     const session = this.get(id);
     if (!session) throw new Error('Session not found.');
     if (session.status === 'running') throw new ModelChangeError('실행이 끝난 후 모델을 변경하세요.');
-    if (session.model === model) return { session };
-    const event = this.append(id, randomUUID(), { type: 'model-selection', model: model ?? null });
+    if (session.model === model && session.effort === effort) return { session };
+    const event = this.append(id, randomUUID(), { type: 'model-selection', model: model ?? null, effort: effort ?? null });
     return { session: this.get(id)!, event };
   }
   events(id: string, after = 0): SessionEvent[] { return [...this.iterateEvents(id, after)]; }
@@ -160,7 +166,7 @@ export class Store {
       } else if (payload.type === 'model') {
         this.sql.setResolvedModel.run(payload.model, id);
       } else if (payload.type === 'model-selection') {
-        this.sql.setModel.run(payload.model, at, id);
+        this.sql.setModel.run(payload.model, payload.effort ?? null, at, id);
       } else if (payload.type === 'context-reset') {
         this.sql.resetContext.run(id);
       } else if (payload.type === 'user') {
