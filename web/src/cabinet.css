@@ -36,5 +36,8 @@
 .page-meta { margin: 4px 0 0; color: var(--sand-text-tertiary); font-size: 12px; }
 .page-frame { flex: 1; width: 100%; min-height: 0; margin: 12px 0; border: 1px solid var(--sand-border-secondary, var(--line)); border-radius: var(--sand-radius-lg); background: var(--sand-bg-primary, #fff); }
 .page-missing { flex: 1; color: var(--sand-text-secondary); }
+.page-notice { margin: 8px 0 0; color: var(--sand-text-secondary); font-size: 13px; }
+.modal.page-confirm { width: min(420px, calc(100% - 32px)); }
+.page-confirm p { margin: 0 0 16px; font-size: 14px; }
 .page-list .cabinet-task { grid-template-columns: minmax(0, 1fr); }
 .page-list .cabinet-task > small { grid-column: 1; }
