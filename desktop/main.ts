@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
+import type { RoutineEventNotice } from '../shared/automation.js';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
 import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
@@ -17,7 +18,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, routineEventNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
@@ -298,6 +299,24 @@ async function notifySweep(): Promise<void> {
   if (notice) showNotification({ ...notice, onClick: () => showMain() });
 }
 
+let notifiedEventNotice = 0;
+/**
+ * Events a routine did not run (`routine-event-notices` feature event; the server already keeps it to one an hour per
+ * routine). The last notified id is kept in the app state, and every (re)connect checks, like the sweep.
+ */
+async function notifyRoutineEvents(): Promise<void> {
+  const response = await serverFetch(`${origin}/api/routine-event-notices?after=${notifiedEventNotice}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) return;
+  const { notices } = await response.json() as { notices: RoutineEventNotice[] };
+  if (!notices.length) return;
+  notifiedEventNotice = notices.at(-1)!.id;
+  await persistState();
+  if (!preferences.notifications.enabled || !Notification.isSupported()) return;
+  // One per bot: a newer notice of the same bot replaces the older one anyway.
+  const latest = new Map(notices.map(notice => [notice.sessionId, notice]));
+  for (const notice of latest.values()) showNotification({ ...routineEventNotice(notice), onClick: () => { markRead(notice.sessionId); handoffSession(notice.sessionId); } });
+}
+
 let notifiedUpdate = '';
 /** One notification per pushed dev commit whose CI passed and that this checkout can fast-forward to. */
 async function notifyUpdate(): Promise<void> {
@@ -342,6 +361,7 @@ async function consumeActivity(): Promise<void> {
       const response = await serverFetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
       if (!response.ok || !response.body) throw new Error('Activity stream unavailable.');
       void notifySweep().catch(() => undefined);
+      void notifyRoutineEvents().catch(() => undefined);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -367,6 +387,7 @@ async function consumeActivity(): Promise<void> {
                 if (payload.topic === 'local-update') await notifyUpdate().catch(() => undefined);
                 if (payload.topic === 'setup-run') await notifySetup().catch(() => undefined);
                 if (payload.topic === 'cabinet-sweep') await notifySweep().catch(() => undefined);
+                if (payload.topic === 'routine-event-notices') await notifyRoutineEvents().catch(() => undefined);
                 if (payload.topic === 'auth') await notifyLogin().catch(() => undefined);
                 scheduleTray();
               } else if (typeof payload.sessionId === 'string' && payload.event) {
@@ -678,7 +699,7 @@ function persistState(): Promise<void> {
   // migration is about to replace (or in the folder of a different, older server).
   if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
-  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, zoom });
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, notifiedEventNotice, zoom });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
     await mkdir(stateDirectory, { recursive: true });
     await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
@@ -1458,7 +1479,7 @@ function registerIPC(): void {
 }
 
 async function restoreState(): Promise<void> {
-  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; zoom?: unknown };
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; notifiedEventNotice?: unknown; zoom?: unknown };
   try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch { return; }
   if (!saved || typeof saved !== 'object') return;
@@ -1467,6 +1488,7 @@ async function restoreState(): Promise<void> {
   }
   if (typeof saved.activityCursor === 'string' && /^\d{1,20}$/.test(saved.activityCursor)) activityCursor = saved.activityCursor;
   if (typeof saved.notifiedSweep === 'string') notifiedSweep = saved.notifiedSweep;
+  if (Number.isSafeInteger(saved.notifiedEventNotice)) notifiedEventNotice = saved.notifiedEventNotice as number;
   if (typeof saved.zoom === 'number' && (ZOOM_FACTORS as readonly number[]).includes(saved.zoom)) { zoom = saved.zoom; applyZoom(); }
   updateBadge();
   if (saved.orb && typeof saved.orb === 'object') {

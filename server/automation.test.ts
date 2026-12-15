@@ -11,6 +11,7 @@ import type { FeatureContext, ReviewResult, SubmitOptions } from './feature-cont
 import type { SessionEvent } from '../shared/types.js';
 import type { Routine, RoutineRun } from '../shared/automation.js';
 import { installAutomation, type RoutineNetworkOptions } from './automation.js';
+import { installEvents } from './events.js';
 import { isOfflineError, offlineNotice } from './network.js';
 
 const SDK_OFFLINE = "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)";
@@ -43,10 +44,11 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     },
   };
   const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
+  const events = installEvents(context, { judge: async () => null });
   app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => {
-    automation.close();
+    events.close(); automation.close();
     const { promise, resolve } = Promise.withResolvers<void>(); server.close(() => resolve()); await promise;
     store.close(); await rm(root, { recursive: true, force: true });
   });
@@ -191,8 +193,7 @@ test('an event routine retried after going offline resends its incoming data as 
   const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: 'Mentions', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: 'c', event: 'notifications', source: '' } }] }).routines[0]!;
   const active = { ...routine, enabled: true };
   f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
-  const delivered = f.automation.api.deliverEvent(active, { key: 'k1', provider: 'github', type: 'notification.mention', sender: null, source: 'o/r', occurredAt: new Date().toISOString(), payload: { text: 'mention-xyz' } }, 'record');
-  assert.equal(delivered, 'delivered');
+  f.automation.api.startEvent(active, 'event', { text: 'mention-xyz', type: 'notification.mention' });
   await f.until(() => f.submissions.length === 1, 'event turn');
   f.emit('turn-1', { type: 'status', status: 'failed', message: SDK_OFFLINE });
   await f.until(() => f.submissions.length === 2, 'retried');
@@ -207,7 +208,7 @@ test('an event run deferred while offline says its incoming event was not proces
   const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: 'Mentions', prompt: 'Reply.', schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: 'c', event: 'notifications', source: '' } }] }).routines[0]!;
   const active = { ...routine, enabled: true };
   f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
-  f.automation.api.deliverEvent(active, { key: 'k1', provider: 'github', type: 'notification.mention', sender: null, source: 'o/r', occurredAt: new Date().toISOString(), payload: { text: 'x' } }, 'record');
+  f.automation.api.startEvent(active, 'event', { text: 'x' });
   await f.until(() => f.runs(routine.id)[0]?.status === 'deferred', 'event deferred');
   assert.match(f.runs(routine.id)[0]!.error!, /받은 이벤트는 처리하지 못했고/);
 

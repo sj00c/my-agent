@@ -1,8 +1,8 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CronExpressionParser } from 'cron-parser';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type SubmitOptions } from './feature-context.js';
-import type { EventProvider, ListenerGrant, ProviderEvent, Routine, RoutineEventFilter, RoutineRun, RoutineSchedule, Skill, SkillStep } from '../shared/automation.js';
+import type { EventProvider, ListenerGrant, Routine, RoutineEventFilter, RoutineRun, RoutineSchedule, Skill, SkillStep } from '../shared/automation.js';
 import { providerEvents } from '../shared/automation.js';
 import { BUILTIN_SKILL_EARLIER, BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
 import { QUIET_REPLY } from '../shared/types.js';
@@ -28,10 +28,14 @@ const routineSchema: z.ZodType<Routine> = z.object({
   eventFilter: z.object({
     provider: z.enum(['generic', 'github']), types: z.array(z.string()), senders: z.array(z.string()),
     matches: z.array(z.object({ path: z.string(), equals: z.union([z.string(), z.number(), z.boolean(), z.null()]) })),
+    // Routines saved before conditions existed have none.
+    keywords: z.array(z.string()).default([]), automated: z.enum(['include', 'exclude']).default('include'), description: z.string().default(''),
   }),
   nextRunAt: z.string().nullable(), webhookEnabled: z.boolean(), createdAt: z.string(), updatedAt: z.string(),
   owner: z.string().nullable().default(null),
-});
+  enabledAt: z.string().nullable().optional(),
+  // A routine saved before the baseline existed counts as turned on at its last change.
+}).transform(routine => ({ ...routine, enabledAt: routine.enabledAt === undefined ? routine.enabled ? routine.updatedAt : null : routine.enabledAt }));
 const routineRunSchema: z.ZodType<RoutineRun> = z.object({
   id: z.string(), routineId: z.string(), sessionId: z.string(), trigger: z.enum(['schedule', 'manual', 'webhook', 'test', 'event']),
   status: z.enum(['awaiting_approval', 'waiting_network', 'queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted', 'deferred', 'tested']),
@@ -91,8 +95,6 @@ const ownerTag = (value: unknown): string => {
   if (typeof value !== 'string' || !ownerPattern.test(value)) throw new FeatureError(400, 'Invalid owner tag (expected kind:id, e.g. plugin:example).');
   return value;
 };
-/** Upper bound for event/webhook payloads handed to a routine. */
-export const eventPayloadLimit = 65536;
 const recordingSchema = z.object({
   id: z.string(), sessionId: z.string(), startedAt: z.number(), stoppedAt: z.number().nullable(),
   steps: z.array(z.object({
@@ -145,31 +147,24 @@ function nextRun(value: RoutineSchedule, after = Date.now()): string | null {
   if (value.kind === 'interval') return new Date(after + value.minutes * 60000).toISOString();
   return CronExpressionParser.parse(value.expression, { currentDate: new Date(after), tz: value.timezone }).next().toISOString();
 }
+/** A condition is read by a model before an event run; a timed routine has no event to check it against. */
+const CONDITION_TIMED = '조건 설명은 이벤트·웹훅 루틴에만 쓸 수 있습니다. 정해진 시각에 도는 루틴은 루틴 내용에 적으세요.';
 function eventFilter(value: unknown): RoutineEventFilter {
   const input = value === undefined ? {} : object(value);
   const provider = input.provider ?? 'generic';
   if (provider !== 'generic' && provider !== 'github') throw new FeatureError(400, 'Unknown event provider.');
   const matches = input.matches ?? [];
   if (!Array.isArray(matches) || matches.length > 30) throw new FeatureError(400, 'At most 30 payload filters are allowed.');
-  return { provider, types: strings(input.types ?? [], 'Event types'), senders: strings(input.senders ?? [], 'Senders'), matches: matches.map(raw => {
+  const automated = input.automated ?? 'include';
+  if (automated !== 'include' && automated !== 'exclude') throw new FeatureError(400, 'automated must be include or exclude.');
+  const senders = strings(input.senders ?? [], 'Senders');
+  if (senders.some(sender => sender.startsWith('*') && !/^\*@[^@\s]+\.[^@\s]+$/.test(sender))) throw new FeatureError(400, '보낸 사람은 주소나 *@도메인 형식으로 적으세요.');
+  return { provider, types: strings(input.types ?? [], 'Event types'), senders, keywords: strings(input.keywords ?? [], 'Keywords'), automated, description: text(input.description ?? '', '조건 설명', 500, true), matches: matches.map(raw => {
     const item = object(raw); const path = text(item.path, 'Filter path', 200);
     if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(path) || path.split('.').some(part => ['__proto__', 'prototype', 'constructor'].includes(part))) throw new FeatureError(400, 'Invalid payload filter path.');
     if (item.equals !== null && !['string', 'number', 'boolean'].includes(typeof item.equals)) throw new FeatureError(400, 'Filter value must be a JSON primitive.');
     return { path, equals: item.equals as string | number | boolean | null };
   }) };
-}
-function valueAt(payload: Record<string, unknown>, path: string): unknown {
-  let value: unknown = payload;
-  for (const part of path.split('.')) {
-    if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return undefined;
-    value = Reflect.get(value, part);
-  }
-  return value;
-}
-function matchesEvent(filter: RoutineEventFilter, payload: Record<string, unknown>, githubType: string | undefined): boolean {
-  const type = filter.provider === 'github' ? githubType : payload.type;
-  const sender = filter.provider === 'github' ? valueAt(payload, 'sender.login') : payload.sender;
-  return (!filter.types.length || filter.types.includes(String(type ?? ''))) && (!filter.senders.length || filter.senders.includes(String(sender ?? ''))) && filter.matches.every(match => valueAt(payload, match.path) === match.equals);
 }
 
 function skillFields(input: Record<string, unknown>, old?: Skill) {
@@ -181,22 +176,17 @@ function skillFields(input: Record<string, unknown>, old?: Skill) {
   return { name, instructions: text(input.instructions ?? old?.instructions, 'Instructions'), requirements: text(input.requirements ?? old?.requirements ?? '', 'Requirements', 8000, true), approvalBoundaries: text(input.approvalBoundaries ?? old?.approvalBoundaries ?? '', 'Approval boundaries', 8000, true), steps };
 }
 function routineFields(input: Record<string, unknown>, old?: Routine) {
-  return {
+  const fields = {
     name: text(input.name ?? old?.name, 'Routine name', 120), prompt: text(input.prompt ?? old?.prompt, 'Prompt'),
     schedule: input.schedule === undefined && old ? old.schedule : schedule(input.schedule),
     eventFilter: input.eventFilter === undefined && old ? old.eventFilter : eventFilter(input.eventFilter),
   };
+  if (fields.eventFilter.description && ['cron', 'interval', 'once'].includes(fields.schedule.kind)) throw new FeatureError(400, CONDITION_TIMED);
+  return fields;
 }
 
 export interface TemplateSkillInput { name: string; instructions: string; requirements?: string; approvalBoundaries?: string; steps?: SkillStep[] }
 export interface TemplateRoutineInput { name: string; prompt: string; schedule: RoutineSchedule; eventFilter?: RoutineEventFilter }
-/**
- * Outcome of offering one provider event to one routine.
- * delivered: run created; duplicate: already delivered/filtered before; filtered: filters did not match (recorded, never re-offered);
- * busy: routine already has an active run (with onBusy 'defer' nothing is recorded so the caller can re-offer later);
- * retry: dispatcher not ready or transient failure (nothing recorded); rejected: event refused permanently (recorded).
- */
-export type EventDelivery = 'delivered' | 'duplicate' | 'filtered' | 'busy' | 'retry' | 'rejected';
 /** Credential-free connection summary for the editor and the event_sources_list tool. */
 export interface EventSourceSummary { connectionId: string; label: string; account: string | null; workspace: string | null; state: string; error: string | null; grants: ListenerGrant[] }
 /** The event source owner (listeners.ts) validates connection/source when a provider routine is enabled (error message or null) and describe their connections. */
@@ -215,8 +205,10 @@ export interface AutomationApi {
   registerEventSource(registration: EventSourceRegistration): () => void;
   /** Enabled routines with provider triggers. */
   eventRoutines(provider?: EventProvider): Routine[];
-  /** Dedupe → filter → 64 KiB bound → one-active-run → approval-gated dispatch. */
-  deliverEvent(routine: Routine, event: ProviderEvent, onBusy: 'defer' | 'record'): EventDelivery;
+  /** An approval-gated run carrying an incoming event (server/events.ts decides when); throws like the 실행 button (409 busy, 503 not ready). */
+  startEvent(routine: Routine, trigger: 'event' | 'webhook', payload: Record<string, unknown>): RoutineRun;
+  /** Called once when a run reaches a final status; `acted`: its turn had already used a tool. */
+  onRunSettled(listener: (run: RoutineRun, acted: boolean) => void): () => void;
   /** Pause enabled routines bound to a removed/forgotten connection; returns count. */
   pauseRoutinesForConnection(connectionId: string): number;
   routine(id: string): Routine | undefined;
@@ -244,8 +236,6 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL, turn_id TEXT, started_at TEXT NOT NULL, completed_at TEXT, error TEXT, trigger TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS automation_runs_routine ON automation_runs(routine_id,started_at DESC);
     CREATE INDEX IF NOT EXISTS automation_runs_turn ON automation_runs(turn_id);
-    CREATE TABLE IF NOT EXISTS automation_event_deliveries (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, delivered_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
-    CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);
     CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);`);
   if (!(db.prepare('PRAGMA table_info(automation_builtin_skills)').all() as { name: string }[]).some(column => column.name === 'hash')) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN hash TEXT');
   // Submitted queued work is owned by the durable dispatcher. Never replay a running or unsubmitted action.
@@ -324,7 +314,9 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       const problem = source.validate(timing.connectionId, timing.event, timing.source);
       if (problem) throw new FeatureError(409, problem);
     }
-    const routine: Routine = { id: old?.id ?? randomUUID(), ...fields, sessionId, enabled, nextRunAt: enabled ? recalculate ? nextRun(timing) : old!.nextRunAt : null, webhookEnabled: old?.webhookEnabled ?? false, createdAt: old?.createdAt ?? now(), updatedAt: now(), owner };
+    // Events count from when the routine was turned on, or from when its trigger changed while on.
+    const enabledAt = !enabled ? null : old?.enabled && input.schedule === undefined ? old.enabledAt : now();
+    const routine: Routine = { id: old?.id ?? randomUUID(), ...fields, sessionId, enabled, nextRunAt: enabled ? recalculate ? nextRun(timing) : old!.nextRunAt : null, webhookEnabled: old?.webhookEnabled ?? false, createdAt: old?.createdAt ?? now(), updatedAt: now(), owner, enabledAt };
     storeRoutine(routine);
     if (old?.enabled && !routine.enabled) for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) pending.get(String(row.id))?.abort();
     return routine;
@@ -348,10 +340,13 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}\n\n${prompt}`;
   };
   context.promptTransforms.add(transform);
+  const settled = new Set<(run: RoutineRun, acted: boolean) => void>();
   const finish = (id: string, status: RoutineRun['status'], error: string | null = null) => {
-    db.prepare(`UPDATE automation_runs SET status=?,completed_at=?,error=COALESCE(?,error) WHERE id=? AND status IN ${PENDING}`).run(status, now(), error, id);
+    const ended = db.prepare(`UPDATE automation_runs SET status=?,completed_at=?,error=COALESCE(?,error) WHERE id=? AND status IN ${PENDING}`).run(status, now(), error, id).changes > 0;
+    const used = acted.has(id);
     approved.delete(id); attempts.delete(id); acted.delete(id);
     context.changed('routines');
+    if (ended) { const run = getRun(id); for (const listener of settled) listener(run, used); }
   };
   /** Waits, backing off, until the bot's AI server resolves; false when the wait window passes or the run is stopped. */
   const waitOnline = async (sessionId: string, runId: string, signal: AbortSignal): Promise<boolean> => {
@@ -514,7 +509,6 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   const deleteRoutine = (routine: Routine) => {
     if (db.prepare("SELECT id FROM automation_runs WHERE routine_id=? AND status IN ('queued','running')").get(routine.id)) throw new FeatureError(409, 'Stop or cancel this routine’s queued/running conversation turn before deleting.');
     for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) { pending.get(String(row.id))?.abort(); finish(String(row.id), 'cancelled', 'Routine deleted.'); }
-    db.prepare('DELETE FROM automation_event_deliveries WHERE routine_id=?').run(routine.id);
     db.prepare('DELETE FROM automation_routines WHERE id=?').run(routine.id); context.changed('routines', routine.sessionId);
   };
   app.delete('/api/routines/:id', route((req, res) => { deleteRoutine(getRoutine(String(req.params.id))); res.json({ deleted: true }); }));
@@ -540,18 +534,6 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   app.delete('/api/routines/:id/token', route((req, res) => {
     const routine = getRoutine(String(req.params.id)); routine.webhookEnabled = false; routine.updatedAt = now(); storeRoutine(routine);
     db.prepare('UPDATE automation_routines SET token_hash=NULL WHERE id=?').run(routine.id); res.json({ disabled: true });
-  }));
-  app.post('/api/routines/:id/webhook', route((req, res) => {
-    const id = String(req.params.id); const row = db.prepare('SELECT token_hash FROM automation_routines WHERE id=?').get(id) as { token_hash: string | null } | undefined;
-    const authorization = req.get('authorization'); const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : req.get('x-webhook-token') ?? '';
-    const supplied = hash(token.length <= 1024 ? token : ''); const expected = row?.token_hash ? Buffer.from(row.token_hash, 'hex') : Buffer.alloc(32);
-    const valid = timingSafeEqual(supplied, expected);
-    if (!valid || !row?.token_hash || !token) throw new FeatureError(401, '웹훅 토큰이 올바르지 않습니다.');
-    const routine = getRoutine(id); if (!routine.enabled || !routine.webhookEnabled) throw new FeatureError(409, '루틴이 일시 중지됐거나 웹훅이 꺼져 있습니다.');
-    if (!req.is('application/json')) throw new FeatureError(415, 'Webhook requires application/json.');
-    const payload = object(req.body); if (Buffer.byteLength(JSON.stringify(payload)) > 65536) throw new FeatureError(413, 'Webhook payload exceeds 64 KiB.');
-    if (!matchesEvent(routine.eventFilter, payload, req.get('x-github-event'))) { res.json({ accepted: false, reason: 'Event did not match configured filters.' }); return; }
-    res.status(202).json({ accepted: true, run: start(routine, 'webhook', payload) });
   }));
 
   const toolNames = ['skills_list', 'skills_save', 'skills_use', 'routines_list', 'routines_create', 'routines_update', 'routines_pause', 'routines_resume', 'routines_run', 'routines_history', 'event_sources_list'];
@@ -589,7 +571,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       type: 'object', properties: { kind: { type: 'string', enum: ['cron', 'interval', 'once', 'webhook', 'provider'] }, timezone: { type: 'string', description: 'IANA timezone, e.g. Asia/Seoul.' }, expression: { type: 'string', description: 'Five-field cron.' }, minutes: { type: 'integer', minimum: 1, maximum: 525600 }, at: { type: 'string', description: 'ISO date including explicit UTC offset.' }, provider: { type: 'string', enum: ['github'], description: 'kind=provider only.' }, connectionId: { type: 'string', description: 'kind=provider: connection ID from event_sources_list.' }, event: { type: 'string', description: 'kind=provider: event ID from event_sources_list.' }, source: { type: 'string', description: 'kind=provider: repository owner/name from event_sources_list grants.' } }, required: ['kind', 'timezone'],
     },
     eventFilter: {
-      type: 'object', properties: { provider: { type: 'string', enum: ['generic', 'github'] }, types: { type: 'array', items: { type: 'string' } }, senders: { type: 'array', items: { type: 'string' } }, matches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, equals: { type: ['string', 'number', 'boolean', 'null'] } }, required: ['path', 'equals'] } } },
+      type: 'object', properties: { provider: { type: 'string', enum: ['generic', 'github'] }, types: { type: 'array', items: { type: 'string' } }, senders: { type: 'array', items: { type: 'string' }, description: 'Exact senders, or *@domain.' }, keywords: { type: 'array', items: { type: 'string' }, description: 'Run only when any of these words appears in the event.' }, automated: { type: 'string', enum: ['include', 'exclude'], description: 'exclude: skip automated mail/notifications.' }, description: { type: 'string', maxLength: 500, description: 'Plain-language condition checked by a model before each event run (event and webhook routines only), e.g. "only when a customer reports a bug".' }, matches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, equals: { type: ['string', 'number', 'boolean', 'null'] } }, required: ['path', 'equals'] } } },
       description: 'Optional filters. For kind=provider routines, types/senders match the normalized event type/sender and matches use payload paths. For webhook routines this is payload matching only and needs a trusted token-authenticated relay.',
     },
   };
@@ -709,27 +691,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       return () => { if (eventSources.get(registration.provider) === registration) eventSources.delete(registration.provider); };
     },
     eventRoutines: provider => db.prepare('SELECT data FROM automation_routines WHERE enabled=1').all().map(row => parse(row, routineSchema)).filter(routine => routine.schedule.kind === 'provider' && (!provider || routine.schedule.provider === provider)),
-    deliverEvent(routine, event, onBusy) {
-      if (closed) return 'retry';
-      const key = createHash('sha256').update(`${event.provider}\0${event.key}`).digest('hex');
-      if (db.prepare('SELECT 1 FROM automation_event_deliveries WHERE routine_id=? AND event_key=?').get(routine.id, key)) return 'duplicate';
-      const record = () => db.prepare('INSERT OR IGNORE INTO automation_event_deliveries(routine_id,event_key,delivered_at) VALUES(?,?,?)').run(routine.id, key, now());
-      const row = db.prepare('SELECT data FROM automation_routines WHERE id=?').get(routine.id);
-      const current = row ? parse(row, routineSchema) : undefined;
-      if (!current?.enabled || current.schedule.kind !== 'provider') return 'rejected';
-      const payload: Record<string, unknown> = { ...event.payload, provider: event.provider, type: event.type, sender: event.sender, source: event.source, occurredAt: event.occurredAt };
-      if (!matchesEvent({ ...current.eventFilter, provider: 'generic' }, payload, undefined)) { record(); return 'filtered'; }
-      if (Buffer.byteLength(JSON.stringify(payload)) > eventPayloadLimit) { record(); finish(newRun(current, 'event').id, 'failed', 'Event payload exceeds 64 KiB; not dispatched.'); return 'rejected'; }
-      if (!context.isReady() || context.deletingSessions.has(current.sessionId)) return 'retry';
-      if (db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${PENDING}`).get(current.id)) {
-        if (onBusy === 'defer') return 'busy';
-        record(); finish(newRun(current, 'event').id, 'cancelled', 'Skipped: this routine already had a pending or active run (one active run per routine).');
-        return 'busy';
-      }
-      try { start(current, 'event', payload); } catch { return 'retry'; }
-      record();
-      return 'delivered';
-    },
+    startEvent: (routine, trigger, payload) => start(routine, trigger, payload),
+    onRunSettled(listener) { settled.add(listener); return () => { settled.delete(listener); }; },
     pauseRoutinesForConnection(connectionId) {
       const bound = api.eventRoutines().filter(routine => routine.schedule.kind === 'provider' && routine.schedule.connectionId === connectionId);
       for (const routine of bound) saveRoutine({ enabled: false }, routine);
