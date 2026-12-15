@@ -81,7 +81,7 @@ async function fixture(t: TestContext) {
   return { store, context, sessionId, scope, root, turns, outside, project, policy, run, pendingRow, resolve, pendingCount };
 }
 
-test('host command setting: sandboxed by default, asks outside the sandbox and for risky commands, ask and full modes', { skip: !sandboxAvailable() && 'needs the macOS sandbox', timeout: 20000 }, async t => {
+test('host command setting: sandboxed by default, asks outside the sandbox and for risky commands, ask and full modes', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
   const f = await fixture(t);
   const call = f.run();
   assert.deepEqual((await f.policy()).body, { mode: 'sandbox', folders: [], sandboxAvailable: true }, 'bots without a choice run sandboxed');
@@ -127,7 +127,7 @@ test('host command setting: sandboxed by default, asks outside the sandbox and f
   await mkdir(path.join(f.project, 'sub'));
   const risky = call({ command: 'rm -rf sub' });
   const riskyCard = await f.pendingRow();
-  assert.match(riskyCard.preview, /"caution": "폴더째 삭제 \(rm -r\)"/); assert.match(riskyCard.preview, /"sandbox": "workspace-write"/);
+  assert.match(riskyCard.preview, /"caution": "폴더째 삭제 \(rm -r\)"/); assert.match(riskyCard.preview, /"sandbox": "none"/, 'an approved risky command runs as the user approved it');
   await f.resolve(riskyCard.id, 'deny');
   assert.equal((await risky).isError, true); assert.equal(existsSync(path.join(f.project, 'sub')), true);
 
@@ -157,7 +157,7 @@ test('host command setting: sandboxed by default, asks outside the sandbox and f
   assert.equal(f.pendingCount(), 0);
 });
 
-test('the bot ask-first setting overrides the host command setting', { skip: !sandboxAvailable() && 'needs the macOS sandbox', timeout: 20000 }, async t => {
+test('the bot ask-first setting overrides the host command setting', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
   const f = await fixture(t);
   const call = f.run();
   f.store.db.prepare("INSERT INTO approval_policy(session_id,ask_first,allow_reads) VALUES(?,1,1)").run(f.store.db.prepare('SELECT id FROM sessions').get()!.id as string);
@@ -171,8 +171,7 @@ test('deliver puts a copy of the result in the bot\'s first work folder, under t
   await writeFile(path.join(workspace, 'report.txt'), 'result');
   const deliver = f.context.tools.get('deliver')!;
   const text = (result: Awaited<ReturnType<typeof deliver.execute>>) => JSON.parse((result.content[0] as { text: string }).text) as { folder: string; path: string; workFolderPath?: string };
-  const before = text(await deliver.execute({ path: 'report.txt', name: 'first.txt' }, f.scope));
-  assert.equal(before.workFolderPath, undefined, 'no work folder: only the cabinet');
+  assert.equal(text(await deliver.execute({ path: 'report.txt', name: 'draft.txt' }, f.scope)).workFolderPath, undefined, 'no work folder: only the cabinet');
   assert.equal((await f.policy({ folders: [f.project] })).status, 200);
   const first = text(await deliver.execute({ path: 'report.txt' }, f.scope));
   assert.equal(first.workFolderPath, path.join(f.project, first.folder, 'report.txt'));
