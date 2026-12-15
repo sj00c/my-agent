@@ -33,6 +33,7 @@ import { installProduct } from './product.js';
 import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from './preferences.js';
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
+import { installPages } from './pages.js';
 import { installThreads } from './threads.js';
 import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
@@ -446,7 +447,7 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), installAutomation(context),
   // These depend on the automation service registered just above.
-  installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
 ];
