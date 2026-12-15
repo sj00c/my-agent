@@ -46,7 +46,13 @@ export interface MailSourceRegistration {
   /** Hands a mail that was handed back from a routine to the 받은 요청 bot, updating the mailbox's own record in place. */
   deliverByKey(mailKey: string, signal: AbortSignal): Promise<DeliverResult>;
 }
-export interface MailOwnerView { account: string; owner: MailOwner; state: MailOwnerState; routineId: string | null; inboxTurnId: string | null; taskId: string | null }
+export interface MailOwnerView {
+  account: string; owner: MailOwner; state: MailOwnerState; routineId: string | null; inboxTurnId: string | null; taskId: string | null;
+  /** The routine's run for it has started: the routine keeps it until the run ends. */
+  running: boolean;
+  /** The mail as its mailbox described it at intake (sanitized, one line each). */
+  mail: { from: string; subject: string; snippet: string; receivedAt: string };
+}
 export interface MailOwnersApi {
   /**
    * Decides who takes a new mail (the same answer when asked again). `inbox`: the mailbox delivers it as usual; `handed`:
@@ -58,6 +64,13 @@ export interface MailOwnersApi {
   transfer(mailKey: string, actor: MailOwnerActor, reason: string): boolean;
   /** Delivers every handed-back mail of this mailbox that has not reached the 받은 요청 bot yet (one at a time). */
   drain(source: MailSource): Promise<void>;
+  /**
+   * The user hands a routine's (or a parked, or a handed-back but undelivered) mail to the 받은 요청 bot now and waits for
+   * that delivery; `running` when the routine's run has started (its end decides). The view tells whether it got a turn.
+   */
+  handOver(mailKey: string, reason: string): Promise<MailOwnerView | 'running'>;
+  /** The 받은 요청 bot got a handed-back mail again in a new turn (its mailbox re-sent a failed one): the mail follows that turn. */
+  recordInboxTurn(mailKey: string, turnId: string): void;
 }
 export interface MailOwnersOptions {
   /** One tool-less model call on the routine bot's provider; null on failure. */
@@ -109,9 +122,16 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       state TEXT NOT NULL, reason TEXT NOT NULL, notify INTEGER NOT NULL);`);
   let closed = false;
   const controllers = new Set<AbortController>();
-  const delivering = new Set<string>();
+  /** One delivery per mail at a time; a second caller waits for the same one. */
+  const delivering = new Map<string, Promise<void>>();
 
   const row = (mailKey: string) => db.prepare(`${ownerSelect} WHERE mail_key=?`).get(mailKey) as OwnerRow | undefined;
+  const view = (mailKey: string): MailOwnerView | undefined => {
+    const current = row(mailKey);
+    if (!current) return undefined;
+    const meta = JSON.parse(current.meta) as Meta;
+    return { account: current.account, owner: current.owner, state: current.state, routineId: current.routineId, inboxTurnId: current.inboxTurnId, taskId: current.taskId, running: current.owner === 'routine' && events.mailRunning(mailKey), mail: { from: meta.from, subject: meta.subject, snippet: meta.snippet, receivedAt: current.receivedAt } };
+  };
   const history = (mailKey: string, actor: MailOwnerActor, from: MailOwner | null, to: MailOwner, state: MailOwnerState, reason: string, notify: boolean) => {
     db.prepare('INSERT INTO mail_owner_history(mail_key,at,actor,from_owner,to_owner,state,reason,notify) VALUES(?,?,?,?,?,?,?,?)').run(mailKey, now(), actor, from, to, state, reason, Number(notify));
   };
@@ -201,7 +221,8 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       const state: MailOwnerState = meta.automated ? 'skipped_automated' : 'transferred';
       const text = meta.automated ? `${reason}; ${REASON.automated}` : reason;
       db.prepare("UPDATE mail_owners SET owner='inbox',state=?,parked_at=NULL,updated_at=? WHERE mail_key=?").run(state, now(), mailKey);
-      history(mailKey, actor, current.owner, 'inbox', state, text, true);
+      // The user's own hand-over is not news to them.
+      history(mailKey, actor, current.owner, 'inbox', state, text, actor !== 'user');
       if (current.taskId) registry.recordHandOver(current.taskId, actor, text);
       return { source: current.source, state };
     });
@@ -211,11 +232,17 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     return true;
   };
   /** One handed-back mail to the 받은 요청 bot; exactly one delivery even when a drain and a transfer overlap. */
-  const deliver = async (mailKey: string): Promise<void> => {
+  const deliver = (mailKey: string): Promise<void> => {
+    const running = delivering.get(mailKey);
+    if (running) return running;
+    const once = deliverOnce(mailKey).finally(() => delivering.delete(mailKey));
+    delivering.set(mailKey, once);
+    return once;
+  };
+  const deliverOnce = async (mailKey: string): Promise<void> => {
     const current = row(mailKey);
     const source = current && sources.get(context)?.get(current.source);
-    if (closed || !current || !source || current.state !== 'transferred' || current.inboxTurnId || delivering.has(mailKey)) return;
-    delivering.add(mailKey);
+    if (closed || !current || !source || current.state !== 'transferred' || current.inboxTurnId) return;
     const controller = new AbortController(); controllers.add(controller);
     try {
       const result = await source.deliverByKey(mailKey, controller.signal);
@@ -232,11 +259,12 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     } catch (error) {
       // Left as it is: the mailbox's next poll drains it again.
       if (!closed) console.error('받은 요청 봇에 메일 넘기기 실패', error);
-    } finally { delivering.delete(mailKey); controllers.delete(controller); }
+    } finally { controllers.delete(controller); }
   };
   const drain = async (source: MailSource) => {
     const keys = (db.prepare("SELECT mail_key AS mailKey FROM mail_owners WHERE source=? AND owner='inbox' AND state='transferred' AND inbox_turn_id IS NULL ORDER BY received_at").all(source) as { mailKey: string }[]).map(item => item.mailKey);
-    for (const key of keys) { if (closed) return; await deliver(key); }
+    // A delivery already under way is waited for first: when it ended held, this drain tries again.
+    for (const key of keys) { if (closed) return; await delivering.get(key); await deliver(key); }
   };
   /** Ownership stays with the routine but its state changes (finished, refused, failed after acting). */
   const settle = (mailKey: string, state: MailOwnerState, actor: MailOwnerActor, reason: string, notify: boolean) => {
@@ -320,7 +348,17 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
 
   const api: MailOwnersApi = {
     intake,
-    owner(mailKey) { const current = row(mailKey); return current && { account: current.account, owner: current.owner, state: current.state, routineId: current.routineId, inboxTurnId: current.inboxTurnId, taskId: current.taskId }; },
+    owner: view,
+    async handOver(mailKey, reason) {
+      const current = row(mailKey);
+      if (!current) throw new Error(`No mail owner for ${mailKey}`);
+      if (current.owner !== 'inbox' && !transfer(mailKey, 'user', reason)) return 'running';
+      await deliver(mailKey);
+      return view(mailKey)!;
+    },
+    recordInboxTurn(mailKey, turnId) {
+      if (db.prepare("UPDATE mail_owners SET inbox_turn_id=?,updated_at=? WHERE mail_key=? AND owner='inbox' AND inbox_turn_id IS NOT NULL").run(turnId, now(), mailKey).changes) context.changed('mail-owners');
+    },
     transfer,
     drain,
   };

@@ -576,7 +576,9 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
         if (!mail) continue;
         const handed = await deliver(row, sessionId, mail, signal, { again: entry.turn_id });
         if (typeof handed === 'object' && 'failed' in handed) return { requeued, held: handed.failed };
-        if (handed !== 'skipped') requeued++;
+        if (handed === 'skipped') continue;
+        requeued++;
+        mailOwnersApi(context).recordInboxTurn(`gmail:${mail.messageId}`, handed.turnId);
       } catch (error) { return { requeued, held: error instanceof FeatureError ? error.message : NETWORK }; }
     }
     return { requeued, held: null };
