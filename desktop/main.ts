@@ -1081,7 +1081,8 @@ function showMain(): void {
     mainWindow = new BrowserWindow({
       title: 'My-bot', icon: path.join(root, 'dist/web/my-bot.png'), width: 1220, height: 850, minWidth: 760, minHeight: 540, show: false,
       titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-      ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 20 } } : { titleBarOverlay: titleBarOverlay() }),
+      // The native buttons are 14x16 frames placed `y` below the top, so their centre (y + 8) sits on the 52px header's centre (26).
+      ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 18 } } : { titleBarOverlay: titleBarOverlay() }),
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
       webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
     });
