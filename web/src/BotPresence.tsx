@@ -6,7 +6,7 @@ import './bot-presence.css';
 export type PresenceMood = 'idle' | 'thinking' | 'tool' | 'writing' | 'done' | 'failed';
 
 /**
- * dots-style floating presence at the top centre of the chat: the bot's own avatar bobs while idle, looks toward the
+ * Floating presence at the top centre of the chat: the bot's own avatar bobs while idle, looks toward the
  * pointer, and changes motion with the run (thinking, using a tool, writing, finished, failed) above a one-line status.
  */
 export function BotPresence({ profile, id, title, name, mood, status }: {
@@ -31,9 +31,9 @@ export function BotPresence({ profile, id, title, name, mood, status }: {
         const box = element.getBoundingClientRect();
         const dx = event.clientX - (box.left + box.width / 2), dy = event.clientY - (box.top + box.height / 2);
         const distance = Math.hypot(dx, dy) || 1, reach = Math.min(1, distance / 260);
-        // Eye offsets are in avatar viewBox units (canvas ≈ 228); 9 units reads as a clear glance without leaving the face.
-        element.style.setProperty('--gaze-x', `${(dx / distance) * reach * 9}px`);
-        element.style.setProperty('--gaze-y', `${(dy / distance) * reach * 7}px`);
+        // Eye offsets are in avatar viewBox units (canvas 100); 4 units reads as a clear glance without leaving the face.
+        element.style.setProperty('--gaze-x', `${(dx / distance) * reach * 4}px`);
+        element.style.setProperty('--gaze-y', `${(dy / distance) * reach * 3}px`);
       });
     };
     const rest = () => { element.style.setProperty('--gaze-x', '0px'); element.style.setProperty('--gaze-y', '0px'); };

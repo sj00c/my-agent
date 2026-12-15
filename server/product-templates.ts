@@ -4,7 +4,7 @@ import express from 'express';
 import { z } from 'zod';
 import { connectorCatalog } from '../shared/connectors.js';
 import {
-  avatarColors, avatarShapes, templateCategories, templateLimits,
+  avatarColors, avatarFaces, avatarShapes, templateCategories, templateLimits,
   type BotProfile, type BotTemplateRecipe, type MemoryFact, type StagedTemplateImport, type TemplateDraft, type TemplateInstall,
   type TemplatePreview, type TemplateRevisionInfo, type TemplateSkill, type TemplateRoutine, type TemplateSummary,
 } from '../shared/product.js';
@@ -18,7 +18,8 @@ export type ParsedRecipe = Omit<BotTemplateRecipe, 'references'> & { references:
 const memorySchema = z.object({ kind: z.enum(['fact', 'instruction']), tier: z.enum(['profile', 'log']).optional(), text: z.string().trim().min(1).max(4000) });
 const profileSchema = z.object({
   label: z.string().max(120), avatar: z.string().max(360000), color: z.string().regex(/^#[a-f0-9]{6}$/i),
-  avatarShape: z.enum(['', ...avatarShapes]).default(''), avatarColor: z.enum(['', ...avatarColors]).default(''),
+  // A value this app does not draw (another version's shape, face or colour) falls back to the automatic look instead of failing the import.
+  avatarShape: z.enum(['', ...avatarShapes]).catch(''), avatarFace: z.enum(['', ...avatarFaces]).catch(''), avatarColor: z.enum(['', ...avatarColors]).catch(''),
 });
 const baseSchema = {
   format: z.literal('my-bot-template'), title: z.string().trim().min(1).max(120),
@@ -190,7 +191,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     const api = automation(recipe);
     const bot = store.create(recipe.provider, recipe.model, title).session;
     try {
-      deps.updateProfile(bot.id, { label: recipe.profile.label, avatar: recipe.profile.avatar, color: recipe.profile.color, avatarShape: recipe.profile.avatarShape ?? '', avatarColor: recipe.profile.avatarColor ?? '' });
+      deps.updateProfile(bot.id, { label: recipe.profile.label, avatar: recipe.profile.avatar, color: recipe.profile.color, avatarShape: recipe.profile.avatarShape ?? '', avatarFace: recipe.profile.avatarFace ?? '', avatarColor: recipe.profile.avatarColor ?? '' });
       const source = templateId ? `template:${templateId}@${revision}` : 'template:file';
       db.exec('BEGIN IMMEDIATE');
       try { for (const memory of view.memories) deps.remember(bot.id, { ...memory, scope: 'bot' }, source); db.exec('COMMIT'); } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -301,7 +302,7 @@ export function installTemplates(context: FeatureContext, deps: Dependencies): F
     const recipe: Omit<ParsedRecipe, 'references'> = {
       format: 'my-bot-template', version: 2, title: bot.title, description: base?.description ?? '', category: base?.category ?? 'other',
       provider: bot.provider, ...(bot.model ? { model: bot.model } : {}),
-      profile: { label: profile.label, avatar: profile.avatar, color: profile.color, avatarShape: profile.avatarShape, avatarColor: profile.avatarColor }, memories,
+      profile: { label: profile.label, avatar: profile.avatar, color: profile.color, avatarShape: profile.avatarShape, avatarFace: profile.avatarFace, avatarColor: profile.avatarColor }, memories,
       skills: exported.skills.slice(0, templateLimits.skills), routines: exported.routines.slice(0, templateLimits.routines),
       connectors: base?.connectors ?? [],
       ...(base?.gettingStarted ? { gettingStarted: base.gettingStarted } : {}),
