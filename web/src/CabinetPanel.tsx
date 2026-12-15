@@ -3,6 +3,8 @@ import { formatDay, formatDeadline, isKoreanDocumentName, previewType, type Cabi
 import { resolveTimezone, type Preferences } from '../../shared/preferences';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
+import { PagesSection } from './PageView';
+import { useShellPreferences } from './shell-locale';
 import type { SessionDetail } from '../../shared/types';
 import { api, errorMessage } from './use-session';
 import './connectors.css';
@@ -219,6 +221,7 @@ function TaskDetail({ id, timeZone, onBack, onChanged }: { id: string; timeZone:
 }
 
 export function CabinetPanel() {
+  const { t, locale } = useShellPreferences();
   const [tasks, setTasks] = useState<CabinetTask[]>([]);
   const [root, setRoot] = useState('');
   const [error, setError] = useState('');
@@ -252,6 +255,7 @@ export function CabinetPanel() {
       <ul className="cabinet-sweep">{sweep.closed.map(item => <li key={item.taskId}>- {item.title} ({item.reason})</li>)}</ul>
       <div className="connector-actions"><button type="button" onClick={() => { window.localStorage.setItem(sweepSeenKey, sweep.at); setSweepSeen(sweep.at); }}>확인</button></div>
     </div>}
+    <PagesSection t={t} locale={locale} />
     {loaded && !error && !sorted.length && <p>서류함 비어 있음</p>}
     <ul className="cabinet-tasks">{sorted.map(task => <li key={task.id}>
       <button type="button" className="cabinet-task" onClick={() => setSelected(task.id)}>

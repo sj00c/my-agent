@@ -140,6 +140,8 @@ test('the page frame runs scripts only in an opaque origin with no network, and 
   assert.match(policy, /^sandbox allow-scripts;/);
   for (const forbidden of ['allow-same-origin', 'allow-top-navigation', 'allow-popups', 'allow-forms']) assert.equal(policy.includes(forbidden), false, forbidden);
   assert.match(policy, /connect-src 'none'/);
+  assert.match(policy, /frame-ancestors 'self'/);
+  assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN', 'only this app may embed the page');
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
