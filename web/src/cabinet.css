@@ -20,9 +20,21 @@
 .cabinet-deadline input { width: 11em; flex: none; }
 .cabinet-draft { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 .cabinet-panel .connector-card ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 14px; }
-.cabinet-panel .connector-card ul.cabinet-files { padding-left: 0; }
+.cabinet-panel .connector-card ul.cabinet-files, .cabinet-panel .connector-card ul.cabinet-tasks { padding-left: 0; }
 .cabinet-panel .connector-card ul.cabinet-sweep { padding-left: 0; max-height: 200px; overflow-y: auto; list-style: none; overflow-wrap: anywhere; }
 /* Card under a tool result that filed a deliverable. */
 .deliverable-card { display: grid; gap: 6px; margin: 6px 0; padding: 10px 14px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
 .deliverable-card > strong { font-size: 14px; overflow-wrap: anywhere; }
 .deliverable-card > small { color: var(--sand-text-tertiary); overflow-wrap: anywhere; }
+
+/* 맞춤 화면: the page fills a large modal; the trusted header sits above the sandboxed frame. */
+.modal.page-modal { flex-direction: column; width: min(1100px, calc(100% - 32px)); height: min(860px, calc(100% - 32px)); }
+.page-modal[open] { display: flex; }
+.page-heading h2 { margin: 0; }
+.page-title { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: text; text-align: left; }
+.page-title:hover { text-decoration: underline dotted; }
+.page-meta { margin: 4px 0 0; color: var(--sand-text-tertiary); font-size: 12px; }
+.page-frame { flex: 1; width: 100%; min-height: 0; margin: 12px 0; border: 1px solid var(--sand-border-secondary, var(--line)); border-radius: var(--sand-radius-lg); background: var(--sand-bg-primary, #fff); }
+.page-missing { flex: 1; color: var(--sand-text-secondary); }
+.page-list .cabinet-task { grid-template-columns: minmax(0, 1fr); }
+.page-list .cabinet-task > small { grid-column: 1; }

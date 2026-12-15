@@ -117,6 +117,8 @@ test('visual documents run scripts only in an opaque, network-less frame', async
   assert.doesNotMatch(policy, /allow-same-origin|allow-top-navigation|allow-popups|allow-forms/);
   for (const directive of ["default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", 'img-src data: blob:', "connect-src 'none'", "frame-src 'none'", "form-action 'none'", "base-uri 'none'"]) assert.ok(policy.includes(`${directive};`) || policy.endsWith(directive), directive);
   assert.equal(visual.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(visual.headers.get('x-frame-options'), 'SAMEORIGIN', 'the app embeds it; the global default DENY would blank the frame');
+  assert.ok(policy.includes("frame-ancestors 'self';"));
   assert.equal(visual.headers.get('referrer-policy'), 'no-referrer');
   const body = await visual.text();
   assert.match(body, /<iframe id="visual" title="visual document" sandbox="allow-scripts" srcdoc="/);

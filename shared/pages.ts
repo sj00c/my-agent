@@ -11,6 +11,8 @@ export interface Page {
   /** The bot that made it; null once that bot was deleted (the page and its file stay, its buttons are off). */
   sessionId: string | null;
   owner: string;
+  /** The bot's name (kept after the bot is deleted). */
+  ownerTitle: string;
   title: string;
   taskId: string;
   requestedName: string;
@@ -18,6 +20,7 @@ export interface Page {
   actions: PageAction[];
   /** The request the turn that first saved it was working on (shown as 관련 요청). */
   requestTaskId: string | null;
+  requestTitle: string | null;
   /** 'bot' or `routine:<id>`: who saved the current version. */
   updatedBy: string;
   createdAt: string;
