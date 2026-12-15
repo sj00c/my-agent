@@ -12,6 +12,7 @@ import './artifact-panel.css';
 import './bot-avatar.css';
 import './bot-presence.css';
 import './approval-panel.css';
+import './host-command-mode.css';
 import './automation-panel.css';
 import './product-panels.css';
 import './computer-panel.css';

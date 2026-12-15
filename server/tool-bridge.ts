@@ -331,7 +331,9 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             // An allowlist, not "everything but outbound": risk 'write' also covers connectors, cross-bot handoff, global memory and
             // mailbox changes, which mail content must not trigger unasked. `sends` provenance is enforced by outgoing() either way.
             const mailAutonomous = !requireHuman && risk !== 'external' && risk !== 'host' && tool.sendsMail !== true && tool.mailTurnAutonomous === true;
-            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman, mailAutonomous });
+            // Received mail is untrusted input: a host command it leads to always waits for the user.
+            const hostAutonomous = !requireHuman && risk === 'host' && !isMailTurn(context, turnId) ? prepared.hostAutonomous : undefined;
+            const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman, mailAutonomous, hostAutonomous });
             if (review.status !== 'allowed') return textResult(REVIEW_REFUSAL[review.status], true);
             callScope.signal.throwIfAborted();
             if (context.tools.get(tool.name) !== tool) return textResult('Tool changed during review; request it again.', true);
