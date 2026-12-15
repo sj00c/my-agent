@@ -128,14 +128,14 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
    * already closed stays done), keeps the sent text as its reply draft, and gets 요청.md rewritten. The message is already
    * out, so a cabinet failure is logged and never turned into a tool error.
    */
-  const markDelivered = async (sent: { taskId?: string }[], input: Record<string, unknown>) => {
+  const markDelivered = async (sessionId: string, sent: { taskId?: string }[], input: Record<string, unknown>) => {
     const registry = taskRegistry(context.store);
     const body = [input.body, input.text].find((value): value is string => typeof value === 'string' && value.trim() !== '');
     for (const id of new Set(sent.flatMap(item => item.taskId ? [item.taskId] : []))) {
       try {
         const task = registry.task(id);
         if (!task) continue;
-        const updated = registry.updateTask(id, { ...(task.status === 'done' ? {} : { status: 'delivered' as const }), ...(body ? { replyDraft: body } : {}) });
+        const updated = registry.updateTask(id, { ...(task.status === 'done' ? {} : { status: 'delivered' as const }), ...(body ? { replyDraft: body } : {}) }, { actor: `bot:${sessionId}`, reason: '회신 보냄' });
         await registry.writeRequestNote(updated);
       } catch (error) { console.error(`서류함 전달 기록 실패 (${id}): ${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -345,7 +345,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
               // Again on the approved input: the user may have edited it, and the files may have changed while the card was open.
               const sent = await outgoing(sessionId, tool, approved);
               const executed = await tool.execute(approved, callScope);
-              if (!executed.isError && sent.length) await markDelivered(sent, approved);
+              if (!executed.isError && sent.length) await markDelivered(sessionId, sent, approved);
               return executed;
             });
             // workspace_read images are workspace files already; copying them to screenshots/ would duplicate them.

@@ -52,7 +52,24 @@ export interface CabinetTask {
   updatedAt: string;
 }
 
-export interface CabinetTaskDetail { task: CabinetTask; files: CabinetFile[] }
+/** Who changed a request: the user, the automatic cleanup, or a bot (`bot:<session id>`). */
+export type CabinetActor = 'user' | 'auto' | `bot:${string}`;
+/** One recorded step of a request: its creation, a status change, or an automatic merge into an earlier duplicate. */
+export interface CabinetHistoryEntry {
+  at: string;
+  actor: CabinetActor;
+  /** `나` for the user, `자동 정리` for the cleanup, the bot's title for a bot. */
+  actorName: string;
+  action: 'created' | 'status' | 'merged';
+  from: CabinetStatus | null;
+  to: CabinetStatus | null;
+  reason: string;
+}
+/** A cleanup run (or a quiet mail turn) that closed requests by itself; the user is told about each one. */
+export interface CabinetSweep { at: string; closed: { taskId: string; title: string; ownerTitle: string; reason: string }[] }
+
+/** `history` is oldest first. */
+export interface CabinetTaskDetail { task: CabinetTask; files: CabinetFile[]; history: CabinetHistoryEntry[] }
 
 /** Subfolders of every request folder. */
 export const RECEIVED_DIR = '받은 파일';

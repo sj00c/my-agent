@@ -1,6 +1,6 @@
 import { access, constants } from 'node:fs/promises';
 import path from 'node:path';
-import { isKoreanDocumentName, previewType, type CabinetRole, type CabinetStatus } from '../shared/cabinet.js';
+import { isKoreanDocumentName, previewType, type CabinetRole, type CabinetStatus, type CabinetSweep } from '../shared/cabinet.js';
 import { resolveTimezone } from '../shared/preferences.js';
 import { readVerified, removeStalePartials } from './cabinet.js';
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool } from './feature-context.js';
@@ -8,6 +8,8 @@ import { readPreferences } from './preferences.js';
 import { takeMigrationNote } from './storage-migration.js';
 import { taskRegistry } from './tasks.js';
 
+/** How often stale requests are closed automatically (also once at startup). */
+const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const STATUSES: CabinetStatus[] = ['received', 'in_progress', 'delivered', 'done'];
 
 /** File names requests_search lists per request and role. */
@@ -41,12 +43,16 @@ export function installCabinet(context: FeatureContext): CabinetService {
     if (!detail) throw new FeatureError(404, '요청을 찾을 수 없습니다.');
     res.json(detail);
   }));
+  app.get('/api/cabinet/sweeps/latest', route((_req, res) => { res.json({ sweep: registry.latestSweep() }); }));
   app.patch('/api/cabinet/tasks/:id', route((req, res) => {
     const status = req.body?.status;
     if (status !== undefined && !STATUSES.includes(status)) throw new FeatureError(400, '알 수 없는 상태입니다.');
     const deadline = req.body?.deadline;
     if (deadline !== undefined && deadline !== null && (typeof deadline !== 'string' || Number.isNaN(new Date(deadline).getTime()))) throw new FeatureError(400, '마감은 ISO 날짜로 보내세요.');
-    const task = registry.updateTask(req.params.id, { ...(status ? { status } : {}), ...(deadline !== undefined ? { deadline: deadline === null ? null : new Date(deadline).toISOString() } : {}) });
+    const reason = req.body?.reason;
+    if (reason !== undefined && (typeof reason !== 'string' || reason.length > 200)) throw new FeatureError(400, '이유는 200자 이하 글자로 보내세요.');
+    const task = registry.updateTask(req.params.id, { ...(status ? { status } : {}), ...(deadline !== undefined ? { deadline: deadline === null ? null : new Date(deadline).toISOString() } : {}) },
+      { actor: 'user', reason: reason?.trim() || '직접 변경' });
     void registry.writeRequestNote(task).catch(error => console.error(`요청.md 기록 실패: ${error instanceof Error ? error.message : String(error)}`));
     context.changed('cabinet');
     res.json({ task });
@@ -146,6 +152,23 @@ export function installCabinet(context: FeatureContext): CabinetService {
   };
   context.tools.set(requestsSearch.name, requestsSearch);
 
+  // A mail turn whose bot found nothing to do ends quietly: its request is closed and the user is told.
+  const announce = (sweep: CabinetSweep | null) => {
+    if (!sweep) return;
+    context.changed('cabinet');
+    context.changed('cabinet-sweep');
+  };
+  const stopQuiet = context.onEvent((_sessionId, event) => {
+    if (event.type === 'status' && event.status === 'completed' && event.quiet) announce(registry.closeQuietTurn(event.turnId));
+  });
+  const runSweep = () => {
+    try { announce(registry.sweep()); }
+    catch (error) { console.error(`서류함 자동 정리 실패: ${error instanceof Error ? error.message : String(error)}`); }
+  };
+  runSweep();
+  const timer = setInterval(runSweep, SWEEP_INTERVAL_MS);
+  timer.unref();
+
   return {
     async prepare(onProgress) {
       const writable = await access(path.dirname(registry.cabinetRoot), constants.W_OK).then(() => true, () => false);
@@ -153,6 +176,6 @@ export function installCabinet(context: FeatureContext): CabinetService {
       const counts = await registry.reconcile(onProgress);
       return { partials, ...counts, writable };
     },
-    close() { context.promptTransforms.delete(transform); context.tools.delete(requestsSearch.name); },
+    close() { clearInterval(timer); stopQuiet(); context.promptTransforms.delete(transform); context.tools.delete(requestsSearch.name); },
   };
 }

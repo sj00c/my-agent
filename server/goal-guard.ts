@@ -48,6 +48,8 @@ const SOURCE_MAX = 60_000;
 const INSTRUCTIONS_MAX = 4000;
 const INSTRUCTIONS_LABEL = '[이 메일에 대한 사용자 지시]';
 const WORK_MAX = 60_000;
+/** A chat message joins the bot's open message request updated within this time (unless the goal says it is a new request). */
+const MESSAGE_CONTINUES_MS = 24 * 60 * 60 * 1000;
 const STAGES = ['plan', 'evidence', 'draft', 'final'] as const;
 /** Slash commands whose turns are request work: research there waits for goal_set and a plan check. */
 const GOAL_COMMANDS = /^\/(report|research|mail)(\s|$)/;
@@ -224,15 +226,18 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
    * turn's bound request, or a new one titled by the bot. Files that arrived in this turn move there, and 요청.md is
    * rewritten. Returns the folder (relative to the cabinet), or undefined when the cabinet could not be written.
    */
-  async function fileRequest(goal: Goal, title: string, deadline: Date | undefined, chosen: CabinetTask | undefined): Promise<string | undefined> {
+  async function fileRequest(goal: Goal, title: string, deadline: Date | undefined, chosen: CabinetTask | undefined, newRequest: boolean): Promise<string | undefined> {
     const registry = taskRegistry(context.store);
     const bound = chosen ? undefined : registry.taskFor(goal.sessionId, goal.turnId);
-    const task = chosen ?? registry.taskByKey(goal.sessionId, goal.key) ?? (bound!.kind === 'chat' ? undefined : bound)
+    // A chat message continues the bot's open message request of the last day instead of opening a request per message.
+    const continued = () => goal.source.kind === 'message' && !newRequest ? registry.recentMessageTask(goal.sessionId, MESSAGE_CONTINUES_MS) : undefined;
+    const task = chosen ?? registry.taskByKey(goal.sessionId, goal.key) ?? (bound!.kind === 'chat' ? undefined : bound) ?? continued()
       ?? registry.ensureTask(goal.sessionId, { kind: goal.source.kind, key: goal.key, title: title || goal.request.replace(/\s+/g, ' ').slice(0, 40) });
     registry.bindTurn(goal.turnId, task.id, goal.sessionId);
     try {
       await registry.refileTurn(goal.sessionId, goal.turnId, task);
-      const updated = registry.updateTask(task.id, { status: task.status === 'received' ? 'in_progress' : task.status, summary: goal.request, goalId: goal.id, ...(deadline ? { deadline: deadline.toISOString() } : {}) });
+      const updated = registry.updateTask(task.id, { status: task.status === 'received' ? 'in_progress' : task.status, summary: goal.request, goalId: goal.id, ...(deadline ? { deadline: deadline.toISOString() } : {}) },
+        { actor: `bot:${goal.sessionId}`, reason: '목표 설정으로 작업 시작' });
       await registry.writeRequestNote(updated);
       return updated.folder;
     } catch (error) {
@@ -259,6 +264,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
         constraints: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 500 }, description: 'Deadline, format, length, language, audience stated in the request.' },
         title: { type: 'string', maxLength: 60, description: 'Short title of the request for the user\'s 서류함 folder (e.g. "AI Co-Scientist RFP 서식"). Never the sender\'s name.' },
         deadline: { type: 'string', maxLength: 40, description: 'Deadline stated in the request as an ISO date/time (e.g. 2026-11-12T18:00:00+09:00).' },
+        newRequest: { type: 'boolean', description: 'Chat messages only: true only when the user starts a different request. Leave it out to continue the open request of the last 24 hours (follow-ups, corrections, more questions) instead of opening a new one.' },
         task: { type: 'string', description: 'Id of one of this bot\'s existing 서류함 requests to file this goal under (instead of the one this turn is bound to).' },
       },
     },
@@ -302,7 +308,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       }
       if (audit.verdict !== 'faithful') goal.auditFindings = audit;
       db.prepare('INSERT INTO task_goals(id,session_id,created_at,data) VALUES(?,?,?,?)').run(goal.id, goal.sessionId, goal.createdAt, JSON.stringify(goal));
-      const filed = await fileRequest(goal, title, deadline, chosen);
+      const filed = await fileRequest(goal, title, deadline, chosen, input.newRequest === true);
       return result({
         ...(filed ? { folder: filed } : {}),
         accepted: true, goal: summary(goal), source: goal.source.kind === 'message' ? 'this turn\'s message' : `${goal.source.kind} ${goal.source.mailId}`, note: audit.note,
