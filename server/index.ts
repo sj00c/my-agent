@@ -45,6 +45,7 @@ import { installInitiative } from './initiative.js';
 import { installWebLogins } from './logins.js';
 import { installGoogle } from './google.js';
 import { installDooray } from './dooray.js';
+import { installImap } from './imap.js';
 import { installWebSearch } from './web-search.js';
 import { installDeepSearch } from './deep-search.js';
 import { installChatImages } from './chat-images.js';
@@ -113,7 +114,7 @@ const auth = new AuthManager(root,
       if (change === 'settled') {
         setup.refresh();
         // Mail held for lack of a signed-in provider is handed over now, not at the next poll.
-        dooray.retryInbox(); google.retryInbox();
+        dooray.retryInbox(); google.retryInbox(); imap.retryInbox();
       }
     },
   });
@@ -443,6 +444,7 @@ const events = installEvents(context, { judge: judgeWith('Routine condition', 60
 const mailOwners = installMailOwners(context, { judge: judgeWith('Mail routine condition', 60_000, 4_000) });
 const dooray = installDooray(context, { inboxProvider, readiness: mailReadiness });
 const google = installGoogle(context, { inboxProvider, readiness: runReadiness });
+const imap = installImap(context, { inboxProvider, readiness: runReadiness });
 const cabinet = installCabinet(context);
 const goals = installGoalGuard(context, {
   judge: judgeWith('Goal check', 150_000, 16_000),
@@ -454,14 +456,14 @@ const goals = installGoalGuard(context, {
 const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
   // Docker answers: containers left from an interrupted run are removed now, and mail held for the missing images is handed over.
   // A docker/images/computer setup job that ended 'done' hands held mail over too: the image may be built while the engine was already up.
-  onDockerReady: () => { void cleanLeftoverContainers().catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); },
-  onImagesReady: () => { dooray.retryInbox(); google.retryInbox(); },
+  onDockerReady: () => { void cleanLeftoverContainers().catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); imap.retryInbox(); },
+  onImagesReady: () => { dooray.retryInbox(); google.retryInbox(); imap.retryInbox(); },
   cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
   bridge,
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
-  events, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  events, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.

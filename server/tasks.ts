@@ -126,8 +126,8 @@ const normalizeTitle = (title: string): string => {
 
 const registries = new WeakMap<Store, TaskRegistry>();
 /** Shared requests: one folder (and one row) for every bot, whichever bot got there first. */
-const sharedKinds = new Set<CabinetTaskKind>(['chat', 'mail', 'gmail']);
-const sharedKey = (key: string) => /^(?:chat|mail|gmail):/.test(key);
+const sharedKinds = new Set<CabinetTaskKind>(['chat', 'mail', 'gmail', 'imap']);
+const sharedKey = (key: string) => /^(?:chat|mail|gmail|imap):/.test(key);
 const leafOf = (folder: string) => path.basename(folder);
 const stripMount = (value: string) => value === workspaceMount ? '' : value.startsWith(`${workspaceMount}/`) ? value.slice(workspaceMount.length + 1) : value;
 

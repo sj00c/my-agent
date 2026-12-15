@@ -12,6 +12,7 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
   browser: { label: '봇 전용 브라우저', description: '이 봇의 브라우저로 웹페이지를 열고 클릭·입력합니다.' },
   host: { label: '이 컴퓨터 명령·파일 전달', description: '이 컴퓨터에서 명령 실행 (봇의 명령 실행 설정에 따라 샌드박스 자동 실행 또는 승인) · 파일을 작업 폴더와 주고받음 (항상 승인)' },
   google: { label: 'Google', description: 'Gmail 검색·읽기 · 초안·보내기' },
+  imap: { label: 'IMAP 메일', description: 'IMAP 메일함 메일 읽기 · 임시보관함에 초안 저장 (보내지 않음)' },
   dooray: { label: 'Dooray', description: '두레이 메일·업무·캘린더·메신저·위키' },
   logins: { label: '저장된 웹 로그인', description: '저장한 웹 로그인을 봇 브라우저에 입력 · 봇은 값을 보지 못함 (항상 승인)' },
   agent_history: { label: '지난 에이전트 대화', description: '이 컴퓨터의 Claude Code·Codex 등 지난 대화 검색 (읽기 전용) · 설정 > 지난 대화 기록에서 켠 출처만' },
@@ -27,7 +28,7 @@ const exact: Record<string, ToolGroupId> = {
 const prefixes: [string, ToolGroupId][] = [
   ['routines_', 'core'], ['skills_', 'core'], ['reference_', 'core'], ['connectors_', 'core'], ['hwp_', 'documents'], ['goal_', 'core'], ['office_', 'documents'],
   ['browser_', 'browser'],
-  ['gmail_', 'google'],
+  ['gmail_', 'google'], ['imap_', 'imap'],
   ['dooray_', 'dooray'], ['agent_history_', 'agent_history'],
 ];
 /** Names connectors.ts registers for MCP connector tools: `mcp_<account>_<tool hash>`. */
