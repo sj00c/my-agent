@@ -93,7 +93,7 @@ function applyEvent(state: SessionState, event: SessionEvent): SessionState {
       next.session = { ...state.session, resolvedModel: event.model };
       break;
     case 'model-selection':
-      next.session = { ...state.session, model: event.model ?? undefined, resolvedModel: undefined, updatedAt: event.at };
+      next.session = { ...state.session, model: event.model ?? undefined, effort: event.effort ?? undefined, resolvedModel: undefined, updatedAt: event.at };
       break;
     case 'context-reset':
       next.session = { ...state.session, sdkSessionId: undefined };

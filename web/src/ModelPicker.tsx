@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { Check, ChevronDown, CircleAlert, LoaderCircle, X } from 'lucide-react';
 import type { ModelCatalog, Provider } from '../../shared/types';
-import { isModelInput } from '../../shared/models';
+import { EFFORT_LABELS, isModelInput, type Effort } from '../../shared/models';
 import { api, errorMessage } from './use-session';
 import { useEscapeLayer } from './escapeStack';
 import './model-picker.css';
@@ -11,11 +11,12 @@ import { ProviderIcon } from './Icons';
 interface Props {
   provider: Provider;
   model?: string;
+  effort?: Effort;
   disabled?: boolean;
-  onChange: (model: string | undefined) => void;
+  onChange: (model: string | undefined, effort: Effort | undefined) => void;
 }
 
-export default function ModelPicker({ provider, model, disabled = false, onChange }: Props) {
+export default function ModelPicker({ provider, model, effort, disabled = false, onChange }: Props) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -29,7 +30,11 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
   const providerName = provider === 'claude' ? 'Claude' : 'Codex';
   const currentCatalog = catalog?.provider === provider ? catalog : null;
   const selected = currentCatalog?.models.find(option => option.id === model);
-  const label = model ? selected?.name ?? model : '자동 · SDK 기본값';
+  /** Effort levels of the chosen model; "자동" uses the SDK's `default` row when it lists one. */
+  const effortsOf = (id: string | undefined) => currentCatalog?.models.find(option => option.id === (id ?? 'default'))?.efforts ?? [];
+  const efforts = effortsOf(model);
+  const defaultEffort = currentCatalog?.models.find(option => option.id === (model ?? 'default'))?.defaultEffort;
+  const label = `${model ? selected?.name ?? model : '자동 · SDK 기본값'}${effort ? ` · 사고 ${EFFORT_LABELS[effort]}` : ''}`;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,7 +65,14 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
     if (disabled) return;
     setOpen(false);
     trigger.current?.focus();
-    if (value !== model) onChange(value);
+    // An effort the new model does not take is dropped instead of being sent to it.
+    const kept = effort && effortsOf(value).includes(effort) ? effort : undefined;
+    if (value !== model || kept !== effort) onChange(value, kept);
+  }
+
+  function chooseEffort(value: Effort | undefined) {
+    if (disabled || value === effort) return;
+    onChange(model, value);
   }
 
   useEscapeLayer(open && !disabled, () => { setOpen(false); trigger.current?.focus(); }, 'menu');
@@ -87,7 +99,7 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
     }}>
       <button ref={trigger} type="button" className={`model-picker-trigger ${open ? 'is-open' : ''}`} disabled={disabled}
         aria-label={`${providerName} 모델 선택: ${label}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={`${id}-panel`}
-        title={`${providerName} · ${model ?? 'SDK 자동 선택'} · 모델 변경`}
+        title={`${providerName} · ${model ?? 'SDK 자동 선택'}${effort ? ` · 사고 수준 ${EFFORT_LABELS[effort]}` : ''} · 모델 변경`}
         onClick={() => setOpen(value => !value)} onKeyDown={event => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
         }}>
@@ -102,10 +114,17 @@ export default function ModelPicker({ provider, model, disabled = false, onChang
           <button type="button" role="menuitemradio" aria-checked={!model} className="model-picker-option" onClick={() => choose(undefined)}>
             <span><strong>자동 <em>SDK 기본값</em></strong><small>모델을 지정하지 않습니다. SDK의 기본값 또는 이어진 대화 설정을 사용합니다.</small></span>{!model && <Check size={16} />}
           </button>
-          {currentCatalog?.models.map(option => <button type="button" role="menuitemradio" aria-checked={model === option.id} className="model-picker-option" key={option.id} title={option.description} onClick={() => choose(option.id)}>
+          {currentCatalog?.models.filter(option => option.id !== 'default').map(option => <button type="button" role="menuitemradio" aria-checked={model === option.id} className="model-picker-option" key={option.id} title={option.description} onClick={() => choose(option.id)}>
             <span><strong>{option.name}</strong><code>{option.id}</code></span>{model === option.id && <Check size={16} />}
           </button>)}
           {model && !selected && <button type="button" role="menuitemradio" aria-checked="true" className="model-picker-option" onClick={() => choose(model)}><span><strong>직접 지정한 모델</strong><code>{model}</code></span><Check size={16} /></button>}
+        </div>
+        <div className="model-picker-effort" role="radiogroup" aria-label="사고 수준">
+          <span>사고 수준</span>
+          {efforts.length ? <div>
+            <button type="button" role="radio" aria-checked={!effort} onClick={() => chooseEffort(undefined)} title="모델 기본값을 씁니다">기본{defaultEffort ? `(${EFFORT_LABELS[defaultEffort]})` : ''}</button>
+            {efforts.map(level => <button type="button" role="radio" key={level} aria-checked={effort === level} onClick={() => chooseEffort(level)}>{EFFORT_LABELS[level]}</button>)}
+          </div> : <small>{provider === 'claude' && !currentCatalog?.fetchedAt ? 'Claude 봇이 한 번 실행되면 정확한 모델 버전과 사고 수준을 고를 수 있습니다.' : '이 모델은 사고 수준을 고를 수 없습니다.'}</small>}
         </div>
         {loading && <p className="model-picker-feedback" role="status"><LoaderCircle size={14} className="spin" />모델 목록 불러오는 중</p>}
         {error && <p className="model-picker-feedback is-error" role="alert"><CircleAlert size={14} />목록을 불러오지 못했습니다: {error}</p>}

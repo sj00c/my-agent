@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { FeatureContext } from './feature-context.js';
 import type { ActionReviewer } from './approvals.js';
-import type { Health, RunnerEvent, RunnerInput, Session } from '../shared/types.js';
+import type { Health, ModelOption, RunnerEvent, RunnerInput, Session } from '../shared/types.js';
+import { isEffort, isModelInput } from '../shared/models.js';
 import { credentialRedactor } from './auth.js';
 import type { AuthManager, RunCredential } from './auth.js';
 import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
@@ -82,6 +83,19 @@ export function parseEvent(value: unknown): RunnerEvent | undefined {
       break;
     }
     case 'error': if (typeof e.message === 'string') return { type: e.type, message: e.message.slice(0, 8000) }; break;
+    case 'models': {
+      if (!Array.isArray(e.models) || e.models.length > 50) break;
+      const text = (value: unknown, max: number) => typeof value === 'string' && !/[\x00-\x1f]/.test(value) ? value.slice(0, max) : undefined;
+      const models: ModelOption[] = [];
+      for (const raw of e.models as unknown[]) {
+        const item = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+        const id = text(item.id, 150), name = text(item.name, 150);
+        if (!id || !name || !isModelInput(id)) continue;
+        const efforts = Array.isArray(item.efforts) ? item.efforts.filter(value => isEffort('claude', value)) : [];
+        models.push({ id, name, description: text(item.description, 400) ?? '', ...(efforts.length ? { efforts } : {}) });
+      }
+      return { type: e.type, models };
+    }
     case 'done': return { type: e.type };
   }
 }

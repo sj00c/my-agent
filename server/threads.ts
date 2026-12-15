@@ -118,7 +118,7 @@ export function installThreads(context: FeatureContext): FeatureService {
     let thread: ThreadBranch;
     let accepted: { turnId: string; queued: boolean };
     try {
-      branchId = store.create(parent.provider, parent.model, clip(`↳ ${preview || '스레드'}`, 120)).session.id;
+      branchId = store.create(parent.provider, parent.model, clip(`↳ ${preview || '스레드'}`, 120), parent.effort).session.id;
       hold(branchId);
       thread = { id: randomUUID(), parentSessionId: parentId, rootEventId, branchSessionId: branchId, rootPreview: preview, contextMessages: messages.length, createdAt: new Date().toISOString() };
       db.prepare('INSERT INTO thread_branches(id,parent_session_id,root_event_id,branch_session_id,root_preview,context_messages,created_at) VALUES (?,?,?,?,?,?,?)')
