@@ -28,7 +28,7 @@ export function InitiativeCards({ sessionId, onOpen, t }: { sessionId: string; o
       <header><Icon name="plug" size={14} /><strong>{card.title}</strong></header>
       <p>{card.reason}</p>
       <div>
-        <button type="button" className="sand-button" data-variant="primary" onClick={() => onOpen(card.target)}>{t('다시 연결', 'Reconnect')}</button>
+        <button type="button" className="sand-button" data-variant="primary" onClick={() => onOpen(card.target)}>{card.action === 'open' ? t('메일함 열기', 'Open mailbox') : t('다시 연결', 'Reconnect')}</button>
         <button type="button" className="sand-button" data-variant="ghost" onClick={() => void dismiss(card)}>{t('무시', 'Ignore')}</button>
       </div>
     </section>)}

@@ -8,7 +8,7 @@ import type { ReceivedMail } from '../shared/mail-owners.js';
  * Work that starts from a received message (Dooray mail or messenger alert, Gmail, IMAP: `source: 'mail'`) ends at a reply
  * saved in the drafts folder; a person checks and sends it. Such a turn therefore has no tool that sends mail or messages to other people.
  */
-export const MAIL_TURN_REFUSAL = 'This turn was started by a received message: its reply ends as a draft (dooray_mail_draft / gmail_draft) that your user checks and sends, so sending mail or messages to other people is not part of it. Put the text you would have sent and what your user must confirm in your report (with Dooray connected, also dooray_messenger_to_me). Nothing was sent.';
+export const MAIL_TURN_REFUSAL = 'This turn was started by a received message: its reply ends as a draft (dooray_mail_draft / gmail_draft / imap_draft) that your user checks and sends, so sending mail or messages to other people is not part of it. Put the text you would have sent and what your user must confirm in your report (with Dooray connected, also dooray_messenger_to_me). Nothing was sent.';
 
 /**
  * Every received request is checked against earlier work first: the same thread or project may already have a request, files
@@ -48,7 +48,7 @@ export function mailTurnFlags(name: string): Pick<LocalTool, 'sendsMail' | 'open
   };
 }
 
-export const savesReply = (name: string): boolean => name === 'dooray_mail_draft' || name === 'gmail_draft';
+export const savesReply = (name: string): boolean => name === 'dooray_mail_draft' || name === 'gmail_draft' || name === 'imap_draft';
 
 /** Every string of a tool input, at any depth (a path may sit in a list or a nested object), NFC. */
 export function inputStrings(value: unknown, found: string[] = []): string[] {

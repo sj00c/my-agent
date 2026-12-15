@@ -9,7 +9,7 @@ import type { InitiativeActor, InitiativeHistoryEntry, Suggestion, SuggestionSta
  */
 
 /** One broken connection, as its source sees it now. `fingerprint` names the problem, e.g. `google:<account>:reauth`. */
-export interface HealthItem { fingerprint: string; title: string; reason: string; target: SuggestionTarget }
+export interface HealthItem { fingerprint: string; title: string; reason: string; target: SuggestionTarget; action?: Suggestion['action'] }
 export interface HealthSource { id: string; probe(): HealthItem[] }
 
 const sources = new WeakMap<FeatureContext, Map<string, HealthSource>>();
@@ -28,8 +28,8 @@ const now = () => new Date().toISOString();
 
 interface Row { id: string; session_id: string | null; kind: string; fingerprint: string; status: SuggestionStatus; data: string; created_at: string; resolved_at: string | null }
 const toSuggestion = (row: Row): Suggestion => {
-  const data = JSON.parse(row.data) as Pick<Suggestion, 'title' | 'reason' | 'target'>;
-  return { id: row.id, sessionId: row.session_id, kind: 'reconnect', title: data.title, reason: data.reason, target: data.target, status: row.status, fingerprint: row.fingerprint, createdAt: row.created_at, resolvedAt: row.resolved_at };
+  const data = JSON.parse(row.data) as Pick<Suggestion, 'title' | 'reason' | 'target' | 'action'>;
+  return { id: row.id, sessionId: row.session_id, kind: 'reconnect', title: data.title, reason: data.reason, target: data.target, ...(data.action ? { action: data.action } : {}), status: row.status, fingerprint: row.fingerprint, createdAt: row.created_at, resolvedAt: row.resolved_at };
 };
 
 export function installInitiative(context: FeatureContext, options: { probeMs?: number; firstProbeMs?: number } = {}): FeatureService & { probe(): void } {
@@ -55,7 +55,7 @@ export function installInitiative(context: FeatureContext, options: { probeMs?: 
       try { items = source.probe(); } catch (error) { console.error(`연결 상태 확인 실패 (${source.id})`, error); continue; }
       const current = new Map(items.map(item => [`${source.id}:${item.fingerprint}`, item]));
       for (const [fingerprint, item] of current) {
-        const data = JSON.stringify({ title: item.title, reason: item.reason, target: item.target });
+        const data = JSON.stringify({ title: item.title, reason: item.reason, target: item.target, action: item.action });
         const row = db.prepare('SELECT * FROM initiative_suggestions WHERE fingerprint=?').get(fingerprint) as Row | undefined;
         if (!row) {
           const id = randomUUID();

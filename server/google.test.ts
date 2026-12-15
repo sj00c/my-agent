@@ -17,7 +17,7 @@ import { installAutomation } from './automation.js';
 import { installEvents } from './events.js';
 import { installMailOwners } from './mail-owners.js';
 import { installGoogle, type GoogleEndpoints, type GoogleOptions, type GoogleService } from './google.js';
-import { buildMimeMessage } from './google-tools.js';
+import { buildMimeMessage } from './mime.js';
 import { createToolBridge } from './tool-bridge.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
