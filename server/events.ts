@@ -58,6 +58,8 @@ export interface EventsApi {
   reserveMail(routine: Routine, summary: string, payload: Record<string, unknown>, mail: ReceivedMail): void;
   /** Takes a reserved mail out of the queue before its run starts (`released`); `running`: its run has started and keeps it. */
   releaseMail(mailKey: string, reason: string): 'released' | 'running' | 'none';
+  /** The run of a reserved mail has started (it keeps the mail until it ends). */
+  mailRunning(mailKey: string): boolean;
   /** Records a mail the routine's condition turned down. */
   logFiltered(routine: Routine, summary: string, reason: string): void;
   /** Takes one condition check from the hourly budget shared with events; false when it is used up. */
@@ -303,6 +305,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
       changed(routine);
       queueMicrotask(pump);
     },
+    mailRunning: mailKey => !!db.prepare("SELECT 1 FROM automation_event_queue WHERE received_mail IS NOT NULL AND json_extract(received_mail,'$.mailKey')=? AND run_id IS NOT NULL").get(mailKey),
     releaseMail(mailKey, reason) {
       const row = db.prepare("SELECT routine_id AS routineId,event_key AS eventKey,log_id AS logId,run_id AS runId FROM automation_event_queue WHERE received_mail IS NOT NULL AND json_extract(received_mail,'$.mailKey')=?").get(mailKey) as { routineId: string; eventKey: string; logId: number; runId: string | null } | undefined;
       if (!row) return 'none';

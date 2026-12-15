@@ -16,9 +16,13 @@ import { MAIL_RELATED_WORK, MAIL_REPLY_FORMAT } from './mail-turn.js';
 import { RESULTS_WINDOW_MS, isRetryable, mailResults } from './mail-results.js';
 import type { MailReprocessResult } from '../shared/mail-results.js';
 import { ensureInboxBot } from './product.js';
+import { automationApi } from './automation.js';
+import { mailOwnersApi, registerMailSource, type DeliverResult } from './mail-owners.js';
 import type { Provider } from '../shared/types.js';
 
 const TOKEN_KEY = 'dooray-token';
+/** The record of a mail a routine owns: never handed to the 받은 요청 bot by the poll (a hand-back goes through `deliverByKey`). */
+const ROUTINE_MAIL = '루틴 처리';
 /** Re-read this much before the cursor: list filters exclude both bounds to the second and clocks drift; dedupe absorbs the overlap. */
 const OVERLAP_MS = 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
@@ -235,6 +239,11 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     db.exec("ALTER TABLE dooray_account ADD COLUMN messenger_scope TEXT NOT NULL DEFAULT 'mentions_dm'");
   }
   const accountRow = () => db.prepare('SELECT * FROM dooray_account WHERE id = 1').get() as unknown as AccountRow | undefined;
+  const automation = automationApi(context);
+  /** An enabled Dooray mail routine listens to this account (its connection is the member ID). */
+  const subscribed = (row: AccountRow) => automation.eventRoutines('dooray').some(routine => routine.schedule.kind === 'provider' && routine.schedule.connectionId === row.member_id);
+  /** Someone takes the account's new mail: the 받은 요청 delivery, or a mail routine. */
+  const mailConsumer = (row: AccountRow) => !!row.deliver_mail || subscribed(row);
   const iso = (ms: number) => new Date(ms).toISOString();
   const resetCursors = (streams: Stream[]) => {
     for (const stream of streams) db.prepare(`UPDATE dooray_account SET ${stream}_cursor = NULL, ${stream}_floor = NULL, ${stream}_polled_at = NULL, ${stream}_error = NULL, ${stream}_delivered = 0 WHERE id = 1`).run();
@@ -593,17 +602,25 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     return { text, modelInstructions };
   }
 
-  /** New-mail notices from the "Dooray! News" room (channel id = my member id), one turn per mail so each request gets its own context and goal. */
+  /** A mail that goes no further than its record (a routine's, delivery off); the record keeps it from being looked at again. */
+  const recordMail = (key: string, reason: string) => {
+    db.prepare('INSERT OR IGNORE INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, NULL, ?, ?)').run(key, reason, iso(now()));
+  };
+  /**
+   * New-mail notices from the "Dooray! News" room (channel id = my member id), in the order every mailbox shares: the mail
+   * routines decide first (`mailOwners.intake`), and only the rest goes to the 받은 요청 delivery, one turn per mail so each
+   * request gets its own context and goal. A mail the 받은 요청 bot cannot take now holds the cursor in front of it; a
+   * routine's mail after it is still claimed.
+   */
   async function pollMail(row: AccountRow, sessionId: string | null, signal: AbortSignal, gate: Gate): Promise<StreamOutcome> {
-    // No bot yet (the request bot waits for a sign-in): only the starting point is kept, so mail that arrives meanwhile is delivered later.
-    const noBot = (): StreamOutcome => ({ delivered: 0, error: waiting('mail', 'Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어집니다.') });
-    if (!sessionId && row.mail_cursor) return noBot();
+    const owners = mailOwnersApi(context);
+    await owners.drain('dooray');
     const logs = (await request<DoorayLog[]>(`messenger/v1/channels/${row.member_id}/logs`, { query: { size: MAIL_LOGS } }, signal)).result ?? [];
     const top = Math.max(0, ...logs.map(log => typeof log.seq === 'number' ? log.seq : 0));
     // Baseline: remember the newest notice so nothing older is delivered.
     if (!row.mail_cursor) { setCursor('mail', String(top)); return { delivered: 0, error: null }; }
     const last = Number(row.mail_cursor);
-    if (!sessionId) return noBot();
+    const routines = subscribed(row);
     let delivered = 0, held: string | null = null;
     // A full page whose oldest notice is past the cursor: the notices between were pushed out of what the room returns, and are lost.
     const oldest = Math.min(...logs.map(log => typeof log.seq === 'number' ? log.seq : Infinity));
@@ -612,17 +629,30 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     // The cursor is the newest notice handed over or skipped; a held notice and everything after it is read again.
     let done = last;
     for (const log of [...logs].filter(item => typeof item.seq === 'number' && item.seq > last).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+      // Held with no routine listening: nothing after the hold can be decided this poll.
+      if (held && !routines) break;
       const alert = parseMailAlert(log);
-      if (alert && !isClaimed(`mail:${alert.mailId}`)) {
-        const reason = await gate();
-        if (reason) { held = waiting('mail', reason); break; }
-        const turn = mailTurn(alert);
-        if (!claim([`mail:${alert.mailId}`]).length) { done = log.seq!; continue; }
-        const failed = await deliver(sessionId, [`mail:${alert.mailId}`], turn.text, turn.modelInstructions);
-        if (failed) { held = `봇에 넘기지 못했습니다: ${failed}`; break; }
-        delivered++;
+      const key = alert && `mail:${alert.mailId}`;
+      if (alert && key && !isClaimed(key)) {
+        const owner = owners.intake({ source: 'dooray', account: row.member_id, address: row.email ?? row.name, mailKey: key, from: alert.from, subject: alert.subject, snippet: alert.preview, automated: false, receivedAt: alert.sentAt ?? iso(now()) });
+        // A routine's mail (or one it handed back, which reaches the 받은 요청 bot through the drain only) is never held by the inbox.
+        if (owner !== 'inbox') recordMail(key, ROUTINE_MAIL);
+        else if (!held) {
+          if (!row.deliver_mail) recordMail(key, '받은 요청 봇 전달 꺼짐 → 전달 안 함');
+          else if (!sessionId) held = waiting('mail', 'Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어집니다.');
+          else {
+            const reason = await gate();
+            if (reason) held = waiting('mail', reason);
+            else if (claim([key]).length) {
+              const turn = mailTurn(alert);
+              const failed = await deliver(sessionId, [key], turn.text, turn.modelInstructions);
+              if (failed) held = `봇에 넘기지 못했습니다: ${failed}`;
+              else delivered++;
+            }
+          }
+        }
       }
-      done = log.seq!;
+      if (!held) done = log.seq!;
     }
     setCursor('mail', String(done));
     return { delivered, error: held ?? gap };
@@ -783,10 +813,15 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const gates = new Map<string, Promise<string | null>>();
     for (const [stream, label] of streams) {
       const current = accountRow();
-      if (!current || !streamOn(current, stream)) continue;
+      if (!current) continue;
+      if (stream === 'mail' ? !mailConsumer(current) : !streamOn(current, stream)) {
+        // Nobody takes the mail: the position is dropped, so turning delivery or a routine on later does not replay.
+        if (stream === 'mail' && current.mail_cursor) resetCursors(['mail']);
+        continue;
+      }
       const sessionId = targetOf(current, stream) ?? null;
-      // Mail with no bot yet (the request bot waits for a sign-in) still keeps its starting point.
-      if (!sessionId && !(stream === 'mail' && options.inboxProvider)) continue;
+      // Mail with no bot yet (the request bot waits for a sign-in, or only routines take it) still keeps its starting point.
+      if (!sessionId && !(stream === 'mail' && (options.inboxProvider || subscribed(current)))) continue;
       // A stream that failed is left alone until its own backoff ends (a manual check always tries); the others keep their rhythm.
       if (scheduled && (backoff.get(stream)?.until ?? 0) > now()) continue;
       attempted++;
@@ -840,7 +875,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   function schedule(delayMs?: number): void {
     clearTimeout(timer); timer = undefined;
     const row = accountRow();
-    if (!autoPoll || closed || !row || row.status === 'auth_failed' || !STREAMS.some(stream => streamOn(row, stream) && (targetOf(row, stream) || stream === 'mail' && options.inboxProvider))) return;
+    if (!autoPoll || closed || !row || row.status === 'auth_failed' || !(subscribed(row) || STREAMS.some(stream => streamOn(row, stream) && (targetOf(row, stream) || stream === 'mail' && options.inboxProvider)))) return;
     timer = setTimeout(() => {
       timer = undefined;
       // Not ready (startup, Docker): look again soon instead of waiting a whole interval.
@@ -880,7 +915,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       // Another company address means another web sign-in: what was learned about the old one no longer applies.
       db.prepare("UPDATE dooray_account SET base_url = ?, tenant = ?, name = ?, email = ?, organization_id = ?, status = 'connected', error = NULL, login_origin = CASE WHEN web_url IS ? THEN login_origin END, web_ok_at = CASE WHEN web_url IS ? THEN web_ok_at END, web_url = ? WHERE id = 1").run(baseUrl, tenant, name, email, me.defaultOrganization?.id ?? null, webUrl, webUrl, webUrl);
     } else {
-      // A different Dooray member starts from scratch: routing and cursors belonged to the previous identity.
+      // A different Dooray member starts from scratch: routing, cursors and mail routines belonged to the previous identity.
+      if (existing) automation.pauseRoutinesForConnection(existing.member_id);
       db.prepare('DELETE FROM dooray_account').run(); db.prepare('DELETE FROM dooray_channels').run(); db.prepare('DELETE FROM dooray_delivered').run();
       db.prepare("INSERT INTO dooray_account (id, base_url, web_url, tenant, member_id, name, email, organization_id, status, error, route_session_id, deliver_tasks, deliver_messenger, poll_minutes, connected_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, NULL, 1, 1, 3, ?)")
         .run(baseUrl, webUrl, tenant, me.id, name, email, me.defaultOrganization?.id ?? null, iso(now()));
@@ -891,11 +927,14 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     res.json(status());
   }));
   app.delete('/api/dooray/account', route(async (_req, res) => {
-    if (!accountRow()) throw new FeatureError(404, NOT_CONNECTED);
+    const removed = accountRow();
+    if (!removed) throw new FeatureError(404, NOT_CONNECTED);
     await stopPolling();
     await vault.delete(TOKEN_KEY);
     token = null; names.clear(); forgetReads(); resetFailures();
     db.prepare('DELETE FROM dooray_account').run(); db.prepare('DELETE FROM dooray_channels').run(); db.prepare('DELETE FROM dooray_delivered').run();
+    // Its mail routines stop; their waiting mail is recorded as undeliverable (the account is gone). Requests and files stay.
+    automation.pauseRoutinesForConnection(removed.member_id);
     context.changed('dooray');
     res.json(status());
   }));
@@ -922,11 +961,13 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const nextRoute = routeSessionId === undefined ? row.route_session_id : routeSessionId;
     const nextMailRoute = mailRouteSessionId === undefined ? row.mail_route_session_id : mailRouteSessionId;
     // A stream left without a bot starts over from "now" when it gets one again; nothing missed in between is replayed.
-    const unrouted = STREAMS.filter(stream => !streamTarget(nextRoute, nextMailRoute, stream));
+    // A mail stream a routine still listens to keeps its position: it was read all along.
+    const listened = subscribed(row);
+    const unrouted = STREAMS.filter(stream => !streamTarget(nextRoute, nextMailRoute, stream) && !(stream === 'mail' && listened));
     if (unrouted.length) resetCursors(unrouted);
     if (deliverTasks === true && !row.deliver_tasks) resetCursors(['tasks']);
     if (deliverMessenger === true && !row.deliver_messenger) resetCursors(['messenger']);
-    if (deliverMail === true && !row.deliver_mail) resetCursors(['mail']);
+    if (deliverMail === true && !row.deliver_mail && !listened) resetCursors(['mail']);
     db.prepare(`UPDATE dooray_account SET route_session_id = ?, mail_route_session_id = ?, deliver_tasks = ?, deliver_messenger = ?, deliver_mail = ?, messenger_scope = ?, poll_minutes = ?, tenant = ?, login_origin = CASE WHEN web_url IS ? THEN login_origin END, web_ok_at = CASE WHEN web_url IS ? THEN web_ok_at END, web_url = ? WHERE id = 1`).run(
       nextRoute, nextMailRoute,
       deliverTasks === undefined ? row.deliver_tasks : Number(deliverTasks), deliverMessenger === undefined ? row.deliver_messenger : Number(deliverMessenger),
@@ -951,7 +992,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   app.post('/api/dooray/poll', route(async (_req, res) => {
     const row = accountRow();
     if (!row) throw new FeatureError(404, NOT_CONNECTED);
-    if (!STREAMS.some(stream => targetOf(row, stream)) && !inboxPending(row)) throw new FeatureError(409, '새 항목을 받을 봇을 먼저 고르세요.');
+    if (!STREAMS.some(stream => targetOf(row, stream)) && !inboxPending(row) && !subscribed(row)) throw new FeatureError(409, '새 항목을 받을 봇을 먼저 고르세요.');
     if (row.status === 'auth_failed') throw new FeatureError(401, TOKEN_REJECTED);
     // Errors reach the caller (the panel shows them); the schedule continues either way.
     const delivered = await poll().finally(() => schedule());
@@ -980,7 +1021,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       const scope = input.messengerScope === undefined ? row.messenger_scope : DOORAY_MESSENGER_SCOPES.find(item => item === input.messengerScope);
       if (!scope) throw new FeatureError(400, 'messengerScope must be mentions, mentions_dm or all.');
       await stopPolling();
-      for (const stream of STREAMS) if (next[stream] === true && !streamOn(row, stream)) resetCursors([stream]);
+      for (const stream of STREAMS) if (next[stream] === true && !streamOn(row, stream) && !(stream === 'mail' && subscribed(row))) resetCursors([stream]);
       const flag = (value: unknown, current: number) => value === undefined ? current : Number(value);
       db.prepare('UPDATE dooray_account SET deliver_tasks = ?, deliver_messenger = ?, deliver_mail = ?, messenger_scope = ? WHERE id = 1')
         .run(flag(next.tasks, row.deliver_tasks), flag(next.messenger, row.deliver_messenger), flag(next.mail, row.deliver_mail), scope);
@@ -1001,7 +1042,19 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const sessionId = targetOf(row, 'mail');
     if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
     const key = `mail:${mailId}`;
-    const earlier = db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(key) as { turn_id: string | null } | undefined;
+    // A routine's mail (or one handed back and not delivered yet) reaches the 받은 요청 bot through its ownership, on its own record.
+    const owned = mailOwnersApi(context).owner(key);
+    if (owned && (owned.owner !== 'inbox' || owned.state === 'transferred')) {
+      const busy = `루틴 '${automation.routine(owned.routineId ?? '')?.name ?? '지워진'}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`;
+      if (owned.running) throw new FeatureError(409, busy);
+      // Checked before ownership moves: with 메일 알림 off the 받은 요청 bot would not get it, and the routine would have lost it.
+      if (!row.deliver_mail) throw new FeatureError(409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
+      const handed = await mailOwnersApi(context).handOver(key, '직접 받은 요청으로 넘김');
+      if (handed === 'running') throw new FeatureError(409, busy);
+      if (!handed.inboxTurnId) throw new FeatureError(409, handed.state === 'orphaned' ? '두레이 계정이 바뀌어 받은 요청 봇에 넘기지 못했습니다.' : '받은 요청 봇이 지금은 받을 수 없습니다. 준비되면 자동으로 넘깁니다.');
+      return { sessionId, turnId: handed.inboxTurnId };
+    }
+    const earlier = db.prepare('SELECT turn_id, route_error FROM dooray_delivered WHERE item = ?').get(key) as { turn_id: string | null; route_error: string | null } | undefined;
     // A turn that failed or was cancelled did not do the work: the mail is handed over again, replacing its record.
     const again = !!earlier?.turn_id && isRetryable(db, earlier.turn_id);
     if (earlier?.turn_id && !again) throw new FeatureError(409, '이미 받은 요청으로 넘긴 메일입니다.');
@@ -1027,6 +1080,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       throw error;
     });
     db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL, delivered_at = ? WHERE item = ?').run(submitted.turnId, iso(now()), key);
+    if (again) mailOwnersApi(context).recordInboxTurn(key, submitted.turnId);
     context.changed('dooray');
     return { sessionId, turnId: submitted.turnId };
   }
@@ -1058,6 +1112,45 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       return { content: [{ type: 'text', text: JSON.stringify({ handedOver: true, bot: bot?.title ?? handed.sessionId, ...handed }) }] };
     },
   };
+  /** A mail a routine handed back reaches the 받은 요청 bot here, on its `루틴 처리` record (one submit even when called twice). */
+  async function deliverByKey(mailKey: string): Promise<DeliverResult> {
+    const owned = mailOwnersApi(context).owner(mailKey);
+    const row = accountRow();
+    if (!owned || !row || row.member_id !== owned.account) return 'gone';
+    if (!row.deliver_mail) return 'off';
+    const sessionId = targetOf(row, 'mail');
+    if (!sessionId || !store.get(sessionId) || row.status === 'auth_failed') return 'held';
+    if (await options.readiness?.(sessionId, true)) return 'held';
+    const current = db.prepare('SELECT turn_id FROM dooray_delivered WHERE item = ?').get(mailKey) as { turn_id: string | null } | undefined;
+    // Already handed over (the turn was recorded here but not yet as the mail's): that turn is the answer.
+    if (current?.turn_id) return current.turn_id.startsWith('pending:') ? 'held' : { turnId: current.turn_id };
+    const marker = `pending:${randomUUID()}`;
+    if (current) db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL WHERE item = ? AND turn_id IS NULL').run(marker, mailKey);
+    else db.prepare('INSERT INTO dooray_delivered (item, turn_id, route_error, delivered_at) VALUES (?, ?, NULL, ?)').run(mailKey, marker, iso(now()));
+    const { mail } = owned;
+    const turn = mailTurn({ mailId: mailKey.slice('mail:'.length), from: mail.from, subject: mail.subject, preview: mail.snippet, link: row.web_url ? `${row.web_url}/mail/mails/${mailKey.slice('mail:'.length)}` : mailKey, sentAt: mail.receivedAt });
+    try {
+      const submitted = await context.submit(sessionId, turn.text, { source: 'mail', quietable: true, modelInstructions: turn.modelInstructions });
+      db.prepare('UPDATE dooray_delivered SET turn_id = ?, delivered_at = ? WHERE item = ? AND turn_id = ?').run(submitted.turnId, iso(now()), mailKey, marker);
+      context.changed('dooray');
+      return { turnId: submitted.turnId };
+    } catch {
+      // Refused (queue full, busy): the routine's record is back as it was, for the next drain.
+      db.prepare('UPDATE dooray_delivered SET turn_id = NULL, route_error = ? WHERE item = ? AND turn_id = ?').run(ROUTINE_MAIL, mailKey, marker);
+      return 'held';
+    }
+  }
+  const unregisterMailSource = registerMailSource(context, { source: 'dooray', deliverByKey });
+  const unregisterEventSource = automation.registerEventSource({
+    provider: 'dooray',
+    validate: connectionId => {
+      const row = accountRow();
+      if (!row || row.member_id !== connectionId) return '두레이 계정 연결 없음. 플러그인 → 두레이에서 다시 연결합니다.';
+      return row.status === 'auth_failed' ? TOKEN_REJECTED : null;
+    },
+    describe: () => { const row = accountRow(); return row ? [{ connectionId: row.member_id, label: row.email ? `${row.name} (${row.email})` : row.name, account: row.email ?? row.name, workspace: null, state: row.status, error: row.error, grants: [] }] : []; },
+    enabled: () => schedule(0),
+  });
   for (const tool of [...tools, alertsTool, handOverTool]) { if (context.tools.has(tool.name)) throw new Error(`Duplicate tool ${tool.name}`); context.tools.set(tool.name, tool); }
   const cleanup = async (sessionId: string) => {
     const row = accountRow();
@@ -1066,7 +1159,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     db.prepare('UPDATE dooray_account SET route_session_id = NULLIF(route_session_id, ?), mail_route_session_id = NULLIF(mail_route_session_id, ?) WHERE id = 1').run(sessionId, sessionId);
     const after = accountRow()!;
     // Mail with no bot waits for the request bot with its cursor kept (the stream below hands it over); the others start over.
-    resetCursors(STREAMS.filter(stream => !targetOf(after, stream) && !(stream === 'mail' && options.inboxProvider)));
+    resetCursors(STREAMS.filter(stream => !targetOf(after, stream) && !(stream === 'mail' && (options.inboxProvider || subscribed(after)))));
     await ensureMailBot('unrouted');
     schedule();
     context.changed('dooray');
@@ -1109,7 +1202,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       ].join('\n');
     },
     async close() {
-      unregisterHealth();
+      unregisterHealth(); unregisterMailSource(); unregisterEventSource();
       clearImmediate(startup);
       closed = true; lifetime.abort();
       clearTimeout(timer); timer = undefined;

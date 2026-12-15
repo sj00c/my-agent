@@ -20,6 +20,9 @@ import type { SecretStorage } from './secrets.js';
 import type { DoorayStatus } from '../shared/dooray.js';
 import type { EventPayload, Provider, SessionEvent } from '../shared/types.js';
 import { installWebLogins } from './logins.js';
+import { installAutomation } from './automation.js';
+import { installEvents } from './events.js';
+import { installMailOwners } from './mail-owners.js';
 
 const TOKEN = 'synthetic-tenant:SyntheticDoorayToken0123456789';
 const ME = '1000000000000000001', KIM = '1000000000000000002', PARK = '1000000000000000003';
@@ -242,6 +245,10 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     async approve() { return false; }, async review(input) { return { status: 'allowed', input: input.input }; },
   };
   const bot = store.create('claude', undefined, 'Synthetic Dooray bot').session;
+  // Mail routines and mail ownership, which every mail poll consults (the app installs them before the mailboxes).
+  const automation = installAutomation(context, { network: { online: async () => true } });
+  const events = installEvents(context, { judge: async () => null });
+  const owners = installMailOwners(context, { judge: async (_sessionId, _prompt, signal) => new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true })), tickMs: 10 });
   let service: DoorayService = installDooray(context, { vault, fetch, autoPoll: false, now: () => clock, ...extra });
   const bridge = createToolBridge(context);
   errors(app);
@@ -251,7 +258,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     const closed = Promise.withResolvers<void>();
     listener.close(error => error ? closed.reject(error) : closed.resolve());
     listener.closeAllConnections();
-    await closed.promise; await bridge.close(); await service.close(); await dooray.close(); store.close(); await rm(root, { recursive: true, force: true });
+    await closed.promise; await bridge.close(); await service.close(); owners.close(); events.close(); automation.close(); await dooray.close(); store.close(); await rm(root, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`; // TCP listener
   const request = async (url: string, method = 'GET', body?: unknown) => {
@@ -278,7 +285,7 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
   };
   const sqlite = () => JSON.stringify(['dooray_account', 'dooray_channels', 'dooray_delivered'].map(table => store.db.prepare(`SELECT * FROM ${table}`).all()));
   return {
-    store, context, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite, topics,
+    store, context, bot, dooray, vault, submissions, request, status, connect, route, call, sqlite, topics, automation, owners,
     /** A turn of the bot as the dispatcher records it. */
     turn(turnId: string, state: string) { store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', '{}', ?, ?)").run(turnId, bot.id, state, new Date(clock).toISOString()); },
     approval(turnId: string, state: string) { store.db.prepare('INSERT INTO approval_requests (id, session_id, turn_id, tool, status) VALUES (?, ?, ?, ?, ?)').run(`approval-${approvals++}`, bot.id, turnId, 'dooray_mail_send', state); },
@@ -290,9 +297,9 @@ async function fixture(t: TestContext, extra: Partial<DoorayOptions> = {}) {
     setBusy(value: boolean) { busy = value; },
     failSubmits(message: string | undefined) { submitFailure = message; },
     /** A new-mail card in the "Dooray! News" room. */
-    mailNotice(mailId: string, subject: string, at: number) {
+    mailNotice(mailId: string, subject: string, at: number, from = '김동료 <kim@example.invalid>') {
       const list = dooray.logs.get(ME) ?? [];
-      list.unshift({ id: dooray.nextId('8'), seq: list.length + 1, sender: { type: 'member' }, sentAt: new Date(at).toISOString(), text: 'Mail 김동료 <kim@example.invalid>', type: 'WEBHOOK', attachments: [{ title: subject, titleLink: `https://acme.dooray.com/mail/mails/${mailId}`, text: '' }] } as never);
+      list.unshift({ id: dooray.nextId('8'), seq: list.length + 1, sender: { type: 'member' }, sentAt: new Date(at).toISOString(), text: `Mail ${from}`, type: 'WEBHOOK', attachments: [{ title: subject, titleLink: `https://acme.dooray.com/mail/mails/${mailId}`, text: '' }] } as never);
       dooray.logs.set(ME, list);
     },
     /** Simulates an app restart: a fresh service over the same database and Keychain. */
@@ -1613,4 +1620,107 @@ test('mailTurns reads the bot\'s own turns with one query', async t => {
   for (const [item, turn] of [['mail:1', 'turn-a'], ['mail:2', 'turn-b'], ['mail:3', 'turn-gone'], ['post:9', 'turn-a']] as const) insert.run(item, turn, at);
   assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['1', 'turn-a']]);
   assert.deepEqual([...f.service.mailTurns(other.id)], [['2', 'turn-b']]);
+});
+
+/** An enabled Dooray mail routine of the account, on since an hour before the clock. */
+function doorayRoutine(f: Awaited<ReturnType<typeof fixture>>, name: string, senders: string[] = []) {
+  const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name, prompt: '견적 메일 정리', schedule: { kind: 'provider', timezone: 'UTC', provider: 'dooray', connectionId: ME, event: 'mail', source: '' }, eventFilter: { provider: 'generic', types: [], senders, matches: [], keywords: [], automated: 'include', description: '' } }] }).routines[0]!;
+  const active = { ...routine, enabled: true, enabledAt: new Date(f.clock - 3_600_000).toISOString() };
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
+  return active;
+}
+async function settled(check: () => boolean, label: string) {
+  const end = Date.now() + 3000;
+  while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
+}
+const deliveredRow = (f: Awaited<ReturnType<typeof fixture>>, mailId: string) => f.store.db.prepare('SELECT turn_id AS turnId, route_error AS reason FROM dooray_delivered WHERE item = ?').all(`mail:${mailId}`).map(row => ({ ...row }));
+
+test('a Dooray mail routine claims its mail before the 받은 요청 bot, even with no bot to take the rest', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  // No bot at all (no route, no sign-in for the request bot): only the routine takes mail.
+  doorayRoutine(f, '견적 루틴', ['*@corp.example']);
+  assert.equal(await f.service.poll(), 0, 'baseline');
+  f.advance(3 * 60_000);
+  f.mailNotice('6000000000000000001', '문의', f.clock - 30_000, '최고객 <choi@example.com>');
+  f.mailNotice('6000000000000000002', '견적 요청', f.clock - 20_000, '김거래 <kim@corp.example>');
+  assert.equal(await f.service.poll(), 0);
+  assert.deepEqual(deliveredRow(f, '6000000000000000001'), [], 'held in front of the cursor, not recorded');
+  assert.deepEqual(deliveredRow(f, '6000000000000000002'), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.match((await f.status()).account?.mail.error ?? '', /로그인하면 받은 요청 봇이 만들어집니다/);
+  await settled(() => f.submissions.some(item => item.options?.source === 'routine'), 'routine run');
+  assert.equal(f.submissions.find(item => item.options?.source === 'routine')!.options?.receivedMail?.mailKey, 'mail:6000000000000000002');
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 0);
+});
+
+test('Dooray: a routine runs with 메일 알림 off; a manual hand-over waits for its run, then goes to the 받은 요청 bot once on its own record', async t => {
+  // The web read a re-sent mail needs (reprocess reads the mail again).
+  const f = await fixture(t, { web: async <T>(_sessionId: string, target: string): Promise<T> => ({ content: { id: target, subject: '견적 2', body: { mimeType: 'text/plain', content: '견적 부탁드립니다.' } } }) as T });
+  await f.connect();
+  await f.route({ deliverTasks: false, deliverMessenger: false, deliverMail: false, mailRouteSessionId: f.bot.id });
+  const routine = doorayRoutine(f, '견적 루틴', ['*@corp.example']);
+  assert.equal(await f.service.poll(), 0, 'baseline');
+  f.advance(3 * 60_000);
+  const [first, second, other] = ['6100000000000000001', '6100000000000000002', '6100000000000000003'];
+  f.mailNotice(first, '견적 1', f.clock - 30_000, '김거래 <kim@corp.example>');
+  f.mailNotice(second, '견적 2', f.clock - 20_000, '이거래 <lee@corp.example>');
+  f.mailNotice(other, '안내', f.clock - 10_000, '최고객 <choi@example.com>');
+  assert.equal(await f.service.poll(), 0);
+  assert.deepEqual(deliveredRow(f, other), [{ turnId: null, reason: '받은 요청 봇 전달 꺼짐 → 전달 안 함' }]);
+  await settled(() => f.submissions.filter(item => item.options?.source === 'routine').length === 1, 'first run');
+
+  // The first mail's run has started: the routine keeps it until the run ends.
+  const busy = await f.request(`/api/dooray/mail/${first}/request`, 'POST');
+  assert.deepEqual([busy.status, JSON.parse(busy.text).error], [409, `루틴 '${routine.name}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`]);
+
+  // With 메일 알림 off the 받은 요청 bot would not get it: refused before the routine loses it.
+  const off = await f.request(`/api/dooray/mail/${second}/request`, 'POST');
+  assert.deepEqual([off.status, JSON.parse(off.text).error], [409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.']);
+  assert.deepEqual([f.owners.api.owner(`mail:${second}`)!.owner, f.owners.api.owner(`mail:${second}`)!.state], ['routine', 'queued']);
+
+  // Mail alerts back on: the routine kept reading, so the position stays and nothing is replayed.
+  const cursor = () => (f.store.db.prepare('SELECT mail_cursor AS c FROM dooray_account').get() as { c: string | null }).c;
+  const before = cursor();
+  await f.route({ deliverMail: true, mailRouteSessionId: f.bot.id });
+  assert.equal(cursor(), before);
+  // The waiting second mail: taken back from the routine by the user; the bot refuses it at first, so the record is restored.
+  f.failSubmits('대기열이 가득 찼습니다.');
+  const refused = await f.request(`/api/dooray/mail/${second}/request`, 'POST');
+  assert.deepEqual([refused.status, JSON.parse(refused.text).error], [409, '받은 요청 봇이 지금은 받을 수 없습니다. 준비되면 자동으로 넘깁니다.']);
+  assert.deepEqual(deliveredRow(f, second), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.state, 'transferred');
+  f.failSubmits(undefined);
+  const handed = await f.request(`/api/dooray/mail/${second}/request`, 'POST');
+  assert.equal(handed.status, 202, handed.text);
+  const turnId = JSON.parse(handed.text).turnId as string;
+  assert.deepEqual(deliveredRow(f, second), [{ turnId, reason: null }]);
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.inboxTurnId, turnId);
+  const history = f.store.db.prepare(`SELECT actor, reason, notify FROM mail_owner_history WHERE mail_key='mail:${second}' AND to_owner='inbox'`).all().map(row => ({ ...row }));
+  assert.deepEqual(history, [{ actor: 'user', reason: '직접 받은 요청으로 넘김', notify: 0 }]);
+  await f.owners.api.drain('dooray');
+  assert.equal(await f.service.poll(), 0);
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 1, 'exactly one 받은 요청 turn');
+
+  // The first run finishes: the user may now hand that mail over too.
+  const run = f.submissions.find(item => item.options?.source === 'routine')!;
+  f.emit(`turn-${f.submissions.indexOf(run) + 1}`, { type: 'status', status: 'completed' });
+  await settled(() => f.owners.api.owner(`mail:${first}`)?.state === 'done', 'run done');
+  const after = await f.request(`/api/dooray/mail/${first}/request`, 'POST');
+  assert.equal(after.status, 202, after.text);
+  assert.equal(f.submissions.filter(item => item.options?.source === 'mail').length, 2);
+  assert.deepEqual(deliveredRow(f, first), [{ turnId: JSON.parse(after.text).turnId, reason: null }], 'the routine\'s record, now with the turn');
+  assert.equal(f.store.db.prepare(`SELECT actor FROM mail_owner_history WHERE mail_key='mail:${first}' AND to_owner='inbox'`).get()?.actor, 'user');
+
+  // Reprocess only touches the 받은 요청 bot's failed turns (the routine's own run is not one); the mail follows the new turn.
+  f.turn(`turn-${f.submissions.indexOf(run) + 1}`, 'failed');
+  f.turn(deliveredRow(f, first)[0]!.turnId as string, 'queued');
+  f.turn(turnId, 'failed');
+  assert.deepEqual(JSON.parse((await f.request('/api/dooray/mail/reprocess', 'POST')).text), { requeued: 1, held: null });
+  const resent = deliveredRow(f, second)[0]!.turnId as string;
+  assert.notEqual(resent, turnId);
+  assert.equal(f.owners.api.owner(`mail:${second}`)!.inboxTurnId, resent);
+
+  // Disconnecting pauses the account's routines.
+  assert.equal((await f.request('/api/dooray/account', 'DELETE')).status, 200);
+  assert.equal(f.automation.api.routine(routine.id)!.enabled, false);
 });
