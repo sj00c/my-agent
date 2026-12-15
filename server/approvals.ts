@@ -204,6 +204,10 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const human = input.requireHuman === true;
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
     let reason = status === 'pending' ? human ? '이 PC에서 실행되는 작업이라 직접 결정이 필요합니다' : '입력 내용 검토를 기다리는 중입니다' : rule ? '저장된 규칙(같은 입력)' : '읽기 전용 허용 정책';
+    // The bot's host-command setting runs a command without asking (sandboxed, or set to full). An exact ask rule and the
+    // bot's ask-first settings still win; the bridge never marks human-only calls or received-mail turns.
+    const hostAutonomy = status === 'pending' && !human && input.risk === 'host' && (input.hostAutonomous === 'sandbox' || input.hostAutonomous === 'full') && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0 ? input.hostAutonomous : undefined;
+    if (hostAutonomy) { status = 'allowed'; reason = hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '이 컴퓨터 명령 전부 자동 실행 설정 (위험 명령 제외)'; }
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
     // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
     // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.
@@ -239,6 +243,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     db.prepare('INSERT INTO approval_requests(id,session_id,turn_id,tool,risk,fingerprint,preview,status,reason,created_at,expires_at,resolved_at,draft,edited,proposal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.session_id,row.turn_id,row.tool,row.risk,row.fingerprint,row.preview,row.status,row.reason,row.created_at,row.expires_at,row.resolved_at,row.draft,row.edited,row.proposal);
     audit(row.session_id, row.id, row.status);
     if (mailAutonomy) audit(row.session_id, row.id, 'mail-autonomy:allowed');
+    if (hostAutonomy) audit(row.session_id, row.id, `host-autonomy:${hostAutonomy}`);
     if (status !== 'pending') { publish(row); return { status: status as ReviewResult['status'], input: input.input }; }
     return new Promise<ReviewResult>(resolve => {
       const onAbort = () => entry.finish('cancelled', '실행이 취소되었습니다');

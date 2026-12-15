@@ -8,6 +8,9 @@ import { useEscapeLayer } from './escapeStack';
 import ModelPicker from './ModelPicker';
 import { ProviderIcon } from './Icons';
 import type { Translate } from './shell-locale';
+import { defaultHostCommandMode, type HostCommandMode } from '../../shared/host-command';
+import { HostCommandModeField } from './HostCommandModeField';
+import { isWindows } from './platform';
 
 interface Props {
   health: Health | null;
@@ -28,6 +31,9 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [hostMode, setHostMode] = useState<HostCommandMode>(defaultHostCommandMode);
+  // Set when the bot exists but saving its host-command setting failed: the next submit only continues to it.
+  const [created, setCreated] = useState<SessionDetail | null>(null);
   const readiness = health?.providers.find(item => item.id === provider);
   useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
   // Health may arrive after the dialog opened: until the user picks one, the default follows the account that is signed in.
@@ -47,6 +53,7 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   async function createSession(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current) return;
+    if (created) { onCreated(created); return; }
     inFlight.current = true;
     setBusy(true);
     setError('');
@@ -57,7 +64,18 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
         body: JSON.stringify({ provider, ...(model && { model }), ...(effort && { effort }), title: title.trim() || (provider === 'claude' ? 'Claude' : 'Codex') }),
       });
-      if (!request.signal.aborted) onCreated(detail);
+      if (request.signal.aborted) return;
+      if (!isWindows && hostMode !== defaultHostCommandMode) {
+        try {
+          await api<unknown>(`/api/host/${encodeURIComponent(detail.session.id)}/policy`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, signal: request.signal, body: JSON.stringify({ mode: hostMode }) });
+        } catch (cause) {
+          if (request.signal.aborted) return;
+          setCreated(detail);
+          setError(t(`대화는 만들었지만 명령 실행 설정을 저장하지 못했습니다 (기본값: 작업 폴더 안에서 자동). 실행 승인 패널에서 다시 고르세요. ${errorMessage(cause)}`, `The conversation was created, but its command setting was not saved (default: automatic inside the work folder). Choose it again in the approval panel. ${errorMessage(cause)}`));
+          return;
+        }
+      }
+      onCreated(detail);
     } catch (cause) {
       if (!request.signal.aborted) setError(errorMessage(cause));
     } finally {
@@ -91,9 +109,10 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
         <ModelPicker key={provider} provider={provider} model={model} effort={effort} disabled={busy} onChange={(next, level) => { setModel(next); setEffort(level); }} />
         <p className="field-hint">{t('대화와 파일은 이 작업 공간에 저장됩니다. 모델은 실행이 끝난 뒤에도 변경할 수 있습니다.', 'Conversations and files remain in this workspace. You can change the model between turns.')}</p>
         <p className="field-hint">{t('명령·파일 도구는 Docker 컨테이너에서 실행됩니다. 추가 로컬 기능은 승인 정책에 따릅니다.', 'Command and file tools execute in Docker. Additional local capabilities follow the approval policy.')}</p>
+        {!isWindows && <HostCommandModeField name="new-bot-host-mode" mode={hostMode} sandboxAvailable={navigator.userAgent.includes('Mac')} disabled={busy || Boolean(created)} onChange={setHostMode} t={t} />}
         {readiness && !readiness.configured && <div className="notice warning"><CircleAlert size={16} /><p>{readiness.detail}<br />{t('실행 전 계정 인증이 필요합니다.', 'Authenticate your account before running.')}</p></div>}
         {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}
-        <div className="modal-actions"><button className="button secondary" type="button" onClick={onClose} disabled={busy}>{t('취소', 'Cancel')}</button><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}{busy ? t('만드는 중', 'Creating') : t('대화 시작', 'Start conversation')}</button></div>
+        <div className="modal-actions"><button className="button secondary" type="button" onClick={onClose} disabled={busy}>{t('취소', 'Cancel')}</button><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}{busy ? t('만드는 중', 'Creating') : created ? t('만든 대화로 계속', 'Continue to the conversation') : t('대화 시작', 'Start conversation')}</button></div>
       </form>
     </dialog>
   );
