@@ -1,0 +1,176 @@
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { PAGE_ACTIONS_MAX, PAGE_LIMIT_BYTES, type Page, type PageAction } from '../shared/pages.js';
+import { visualDocument, visualPolicy } from './artifacts.js';
+import { cleanFileName } from './cabinet.js';
+import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
+import { decodeWorkspaceText, readWorkspaceFile } from './files.js';
+import { isMailTurn } from './mail-turn.js';
+import { taskRegistry } from './tasks.js';
+import { workspaceMount } from './workspace-files.js';
+
+interface PageRow {
+  id: string; owner: string; session_id: string | null; title: string; task_id: string; requested_name: string; version: number;
+  actions: string; request_task_id: string | null; updated_by: string; created_at: string; updated_at: string;
+}
+
+const textResult = (text: string, isError = false): ToolResult => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
+const objectSchema = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
+const PAGE_SUFFIX = '.visual.html';
+export const UNTRUSTED_ACTIONS_REFUSAL = '외부 입력으로 시작한 작업은 화면 버튼을 바꿀 수 없습니다.';
+export const MAIL_PAGE_REFUSAL = 'Pages cannot be made or changed in a turn started by a received mail. Write the result as a file and deliver it instead.';
+
+export function installPages(context: FeatureContext): FeatureService {
+  const { app, store } = context;
+  const db = store.db;
+  const registry = taskRegistry(store);
+  // owner keeps the page with its bot's name after the bot is deleted; session_id then goes NULL and the buttons are off.
+  db.exec(`CREATE TABLE IF NOT EXISTS cabinet_pages(id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL, title TEXT NOT NULL, task_id TEXT NOT NULL, requested_name TEXT NOT NULL,
+    version INTEGER NOT NULL, actions TEXT NOT NULL, request_task_id TEXT, updated_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+  db.exec('CREATE INDEX IF NOT EXISTS cabinet_pages_owner ON cabinet_pages(owner, updated_at)');
+
+  /** The page's current file: the deliverable of its task, bot and requested name (survives `(2)` suffixes and cabinet moves). */
+  const currentFile = (row: PageRow) => db.prepare(`SELECT id, path, state FROM cabinet_files WHERE task_id = ? AND owner = ? AND role = 'deliverable'
+    AND COALESCE(requested_name, name) = ? AND path IS NOT NULL ORDER BY created_at DESC LIMIT 1`).get(row.task_id, row.owner, row.requested_name) as { id: string; path: string; state: string } | undefined;
+  const toPage = (row: PageRow): Page => {
+    const file = currentFile(row);
+    return {
+      id: row.id, sessionId: row.session_id, owner: row.owner, title: row.title, taskId: row.task_id, requestedName: row.requested_name,
+      version: row.version, actions: JSON.parse(row.actions) as PageAction[], requestTaskId: row.request_task_id, updatedBy: row.updated_by,
+      createdAt: row.created_at, updatedAt: row.updated_at, file: file ? { fileId: file.id, path: file.path, state: file.state } : null,
+    };
+  };
+  const row = (id: string) => db.prepare('SELECT * FROM cabinet_pages WHERE id = ?').get(id) as unknown as PageRow | undefined;
+  const pageOf = (id: string) => { const found = row(id); if (!found) throw new FeatureError(404, '맞춤 화면을 찾을 수 없습니다.'); return found; };
+
+  function validActions(owner: string, value: unknown): PageAction[] {
+    if (!Array.isArray(value) || value.length > PAGE_ACTIONS_MAX) throw new FeatureError(400, `actions must be a list of at most ${PAGE_ACTIONS_MAX} buttons.`);
+    const seen = new Set<string>();
+    return value.map((item: unknown) => {
+      const action = item as Record<string, unknown> | null;
+      if (!action || typeof action !== 'object' || typeof action.label !== 'string' || typeof action.routineId !== 'string') throw new FeatureError(400, 'Each action needs a label and a routineId.');
+      const label = action.label.trim();
+      if (!label || label.length > 40) throw new FeatureError(400, 'An action label must be 1 to 40 characters.');
+      const routine = db.prepare('SELECT session_id FROM automation_routines WHERE id = ?').get(action.routineId) as { session_id: string } | undefined;
+      if (!routine || routine.session_id !== owner) throw new FeatureError(400, `Routine ${action.routineId} is not one of this bot's routines.`);
+      const id = typeof action.id === 'string' && /^[\w-]{1,40}$/.test(action.id) ? action.id : randomUUID();
+      if (seen.has(id)) throw new FeatureError(400, 'Action ids must be unique.');
+      seen.add(id);
+      return { id, label, routineId: action.routineId };
+    });
+  }
+
+  /** Who saved this version: the routine whose run started the turn, else the bot. */
+  function updater(turnId: string): string {
+    const runId = context.submission(turnId)?.routineRunId;
+    const run = runId ? db.prepare('SELECT routine_id FROM automation_runs WHERE id = ?').get(runId) as { routine_id: string } | undefined : undefined;
+    return run ? `routine:${run.routine_id}` : 'bot';
+  }
+
+  const tools: LocalTool[] = [
+    {
+      name: 'page_save',
+      description: `Save a 맞춤 화면 (a page): a report, dashboard or tracker the user comes back to, kept in their 서류함 and opened in the app. Write a self-contained HTML file in the workspace first (inline CSS/JS; images as data: URLs; no network, it is blocked), then call this. Without pageId it makes a new page; with pageId it updates that page in place (the user keeps one page; the old version goes to .이전 판). Mark each part the user may comment on with data-part="<id>" data-part-label="<이름>". actions are buttons that run one of this bot's routines (the user confirms each press). Keep quick answers in chat; use a page when the result will be revisited or kept current by a routine. Requires approval.`,
+      risk: 'write',
+      writesDeliverable: true,
+      inputSchema: objectSchema({
+        path: { type: 'string', description: 'Workspace HTML file (.html), UTF-8, at most 2 MiB.' },
+        title: { type: 'string', description: 'Page title shown to the user (also the file name).' },
+        pageId: { type: 'string', description: 'Update this existing page of this bot.' },
+        actions: { type: 'array', maxItems: PAGE_ACTIONS_MAX, items: objectSchema({ id: { type: 'string' }, label: { type: 'string' }, routineId: { type: 'string' } }, ['label', 'routineId']) },
+      }, ['path', 'title']),
+      async execute(input, scope) {
+        scope.signal.throwIfAborted();
+        const owner = scope.sessionId;
+        if (isMailTurn(context, scope.turnId)) throw new FeatureError(403, MAIL_PAGE_REFUSAL);
+        if (typeof input.path !== 'string' || !input.path.trim()) throw new FeatureError(400, 'path is required.');
+        if (typeof input.title !== 'string' || !input.title.trim() || input.title.trim().length > 80) throw new FeatureError(400, 'title must be 1 to 80 characters.');
+        const relative = input.path.trim().replace(new RegExp(`^${workspaceMount}/`), '');
+        if (!/\.html?$/i.test(relative)) throw new FeatureError(400, 'A page must be an .html file.');
+        const file = readWorkspaceFile(store.workspace(owner), relative, PAGE_LIMIT_BYTES + 1);
+        if (file.bytes.length > PAGE_LIMIT_BYTES) throw new FeatureError(400, 'A page can be at most 2 MiB.');
+        if (decodeWorkspaceText(file.bytes) === null) throw new FeatureError(400, 'A page must be UTF-8 text.');
+        const title = input.title.trim();
+        const existing = input.pageId === undefined ? undefined : typeof input.pageId === 'string' ? row(input.pageId) : undefined;
+        if (input.pageId !== undefined && !existing) throw new FeatureError(404, 'Page not found.');
+        if (existing && existing.owner !== owner) throw new FeatureError(403, "That page belongs to another bot.");
+        const actions = input.actions === undefined ? existing ? JSON.parse(existing.actions) as PageAction[] : [] : validActions(owner, input.actions);
+        if (context.submission(scope.turnId)?.untrustedInput && input.actions !== undefined
+          && JSON.stringify(actions.map(a => [a.label, a.routineId])) !== JSON.stringify((existing ? JSON.parse(existing.actions) as PageAction[] : []).map(a => [a.label, a.routineId]))) {
+          throw new FeatureError(403, UNTRUSTED_ACTIONS_REFUSAL);
+        }
+        const at = new Date().toISOString(), by = updater(scope.turnId);
+        if (existing) {
+          const task = registry.task(existing.task_id);
+          if (!task) throw new FeatureError(409, "The page's folder record is gone; make a new page.");
+          const saved = await registry.saveDeliverable(owner, { task, name: existing.requested_name, bytes: file.bytes, tool: 'page_save', source: '맞춤 화면', turnId: scope.turnId });
+          db.prepare('UPDATE cabinet_pages SET title = ?, version = version + 1, actions = ?, updated_by = ?, updated_at = ? WHERE id = ?').run(title, JSON.stringify(actions), by, at, existing.id);
+          context.changed('pages', owner); context.changed('artifacts', owner);
+          const page = toPage(row(existing.id)!);
+          return textResult(JSON.stringify({ pageId: page.id, version: page.version, path: saved.path ? registry.absolute(saved.path) : null, instruction: `답변에 맞춤 화면 '${page.title}'을 갱신했다고 짧게 알려 주세요.` }));
+        }
+        // A new page lives in today's chat day folder (output/<today>), so later updates stay beside it.
+        const task = registry.taskFor(owner, undefined);
+        const requestedName = cleanFileName(`${title}${PAGE_SUFFIX}`);
+        const bound = registry.boundTask(owner, scope.turnId);
+        await registry.saveDeliverable(owner, { task, name: requestedName, bytes: file.bytes, tool: 'page_save', source: '맞춤 화면', turnId: scope.turnId });
+        const id = randomUUID();
+        db.prepare(`INSERT INTO cabinet_pages(id, owner, session_id, title, task_id, requested_name, version, actions, request_task_id, updated_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`).run(id, owner, owner, title, task.id, requestedName, JSON.stringify(actions), bound && bound.kind !== 'chat' ? bound.id : null, by, at, at);
+        context.changed('pages', owner); context.changed('artifacts', owner);
+        const page = toPage(row(id)!);
+        return textResult(JSON.stringify({ pageId: id, version: 1, path: page.file ? registry.absolute(page.file.path) : null, instruction: `답변에 [${title}](page:${id}) 링크를 보여 주세요. 사용자는 앱에서 이 화면을 엽니다.` }));
+      },
+    },
+    {
+      name: 'pages_list',
+      description: "List this bot's 맞춤 화면 (pages): id, title, version, buttons and when each was last updated. Use the id with page_save to update a page instead of making a new one.",
+      risk: 'read',
+      inputSchema: objectSchema({}, []),
+      async execute(_input, scope) {
+        const rows = db.prepare('SELECT * FROM cabinet_pages WHERE owner = ? ORDER BY updated_at DESC LIMIT 100').all(scope.sessionId) as unknown as PageRow[];
+        return textResult(JSON.stringify(rows.map(toPage).map(page => ({ pageId: page.id, title: page.title, version: page.version, updatedAt: page.updatedAt, actions: page.actions, fileMissing: !page.file }))));
+      },
+    },
+  ];
+  for (const tool of tools) {
+    if (context.tools.has(tool.name)) throw new Error(`Duplicate tool ${tool.name}`);
+    context.tools.set(tool.name, tool);
+  }
+
+  app.get('/api/pages', route((req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
+    if (sessionId) requireSession(context, sessionId);
+    const rows = (sessionId ? db.prepare('SELECT * FROM cabinet_pages WHERE owner = ? ORDER BY updated_at DESC').all(sessionId)
+      : db.prepare('SELECT * FROM cabinet_pages ORDER BY updated_at DESC LIMIT 500').all()) as unknown as PageRow[];
+    res.json({ pages: rows.map(toPage) });
+  }));
+  app.get('/api/pages/:id', route((req, res) => { res.json({ page: toPage(pageOf(String(req.params.id))) }); }));
+  app.get('/api/pages/:id/visual', route((req, res) => {
+    const page = toPage(pageOf(String(req.params.id)));
+    if (!page.file) throw new FeatureError(404, '이 화면의 파일이 서류함에 없습니다.');
+    const bytes = readFileSync(registry.absolute(page.file.path));
+    if (bytes.length > PAGE_LIMIT_BYTES) throw new FeatureError(413, '화면 파일이 2MB보다 큽니다.');
+    const text = decodeWorkspaceText(bytes);
+    if (text === null) throw new FeatureError(415, '화면 파일을 읽을 수 없습니다.');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', visualPolicy);
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(visualDocument(text, req.query.theme === 'dark' ? 'dark' : 'light'));
+  }));
+  app.patch('/api/pages/:id', express.json({ limit: '16kb' }), route((req, res) => {
+    const found = pageOf(String(req.params.id));
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!title || title.length > 80) throw new FeatureError(400, '제목은 1~80자로 적어 주세요.');
+    // Only the shown title changes; the file keeps its name, so the page still finds it.
+    db.prepare('UPDATE cabinet_pages SET title = ? WHERE id = ?').run(title, found.id);
+    if (found.session_id) context.changed('pages', found.session_id);
+    res.json({ page: toPage(row(found.id)!) });
+  }));
+  return { close() {} };
+}
