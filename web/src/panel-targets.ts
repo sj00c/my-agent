@@ -3,11 +3,12 @@ import type { IconName } from './Icon';
 import { isWindows } from './platform';
 
 /** Plugins pages, Settings pages and bot detail tabs as plain data: the shell, the command palette and the lazily loaded panels share it without importing each other. */
-export type PluginsPage = ConnectorView | 'google' | 'dooray' | 'templates' | 'cabinet';
+export type PluginsPage = ConnectorView | 'google' | 'imap' | 'dooray' | 'templates' | 'cabinet';
 export const pluginsPages: { id: PluginsPage; ko: string; en: string; icon: IconName }[] = [
   { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
   { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
   { id: 'google', ko: 'Google', en: 'Google', icon: 'globe' },
+  { id: 'imap', ko: 'IMAP 메일', en: 'IMAP mail', icon: 'mail' },
   { id: 'catalog', ko: '앱', en: 'Apps', icon: 'extensions' },
   { id: 'installed', ko: '설치됨', en: 'Installed', icon: 'plug' },
   { id: 'templates', ko: '템플릿', en: 'Templates', icon: 'robot' },
