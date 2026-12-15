@@ -57,7 +57,7 @@ after(async () => { if (materialDir) await rm(materialDir, { recursive: true, fo
 /** One part of a multipart mail: text, or a file (`data` is the file; the server sends it base64). `declaredSize` is what the structure claims; such a part has no content to send. */
 interface FakePart { type: string; text?: string; filename?: string; data?: Buffer; declaredSize?: number }
 interface FakeMail { parts?: FakePart[]; uid: number; raw: string; flags: Set<string>; date: Date; from: { name?: string; address: string }; subject: string; messageId: string }
-interface MailOptions { from?: { name?: string; address: string }; automated?: boolean; body?: string; extraRaw?: (boundary: string) => string; raw?: string; headers?: string[]; parts?: FakePart[] }
+interface MailOptions { receivedAt?: Date; from?: { name?: string; address: string }; automated?: boolean; body?: string; extraRaw?: (boundary: string) => string; raw?: string; headers?: string[]; parts?: FakePart[] }
 
 const quoted = (value: string) => `"${value.replace(/["\\]/g, '\\$&')}"`;
 /** A quoted string for ASCII text, a literal for anything else. */
@@ -137,7 +137,7 @@ class FakeImap {
       ...(options.automated ? ['Auto-Submitted: auto-replied'] : []), ...(options.headers ?? []),
       'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', options.body ?? `Body of ${subject}`, '',
     ].join('\r\n');
-    this.mails.set(uid, { parts: options.parts, uid, raw, flags: new Set(), date: new Date(), from, subject, messageId });
+    this.mails.set(uid, { parts: options.parts, uid, raw, flags: new Set(), date: options.receivedAt ?? new Date(), from, subject, messageId });
     return uid;
   }
   /** The mailbox was rebuilt: new UIDVALIDITY, numbering starts again. */
@@ -945,4 +945,174 @@ test('an unreachable server is an error shown on the account, polling retries; d
   assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { routeSessionId: other.id })).status, 200);
   for (const cleanup of f.context.beforeDeleteSession) await cleanup(other.id);
   assert.equal((await f.status()).accounts[0]!.routeSessionId, null);
+});
+
+// ---------- M2 acceptance ----------
+
+const mailRoutine = (f: Fixture, accountId: string) => f.store.db.prepare('SELECT 1 FROM automation_routines WHERE enabled=1 AND data LIKE ?').get(`%${accountId}%`);
+const historyOf = (f: Fixture, mailKey: string) => f.store.db.prepare("SELECT state, notify FROM mail_owner_history WHERE mail_key=? AND to_owner='inbox' ORDER BY id").all(mailKey).map(row => ({ ...row }));
+
+test('an IMAP mail routine takes its mail first: polled with delivery off and the position kept, automated mail reaches it, older and own mail are left out, no inbox turn', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  imapRoutine(f, account.id, '견적 루틴', ['*@corp.example']);
+  assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { deliver: false })).status, 200);
+  assert.equal((await f.status()).accounts[0]!.lastUid, 0, 'delivery off while a routine listens: the position is kept');
+  const quote = f.imap.addMail('견적 요청', { from: { address: 'kim@corp.example' } });
+  const other = f.imap.addMail('Other', { from: { address: 'carol@example.com' } });
+  const news = f.imap.addMail('Newsletter', { from: { address: 'news@corp.example' }, automated: true });
+  const mine = f.imap.addMail('Note to self', { from: { address: USER } });
+  const old = f.imap.addMail('Old corp mail', { from: { address: 'park@corp.example' }, receivedAt: new Date(Date.now() - 2 * 3_600_000) });
+  assert.equal(await f.service.poll(account.id), 0, 'nothing reaches the 받은 요청 bot');
+  const reasonOf = (uid: number) => f.routed().filter(row => row.mailKey === f.key(account, uid)).map(row => [row.turnId, row.reason]);
+  assert.deepEqual(reasonOf(quote), [[null, '루틴 처리']]);
+  assert.deepEqual(reasonOf(other), [[null, '받은 요청 봇 전달 꺼짐 → 전달 안 함']]);
+  assert.deepEqual(reasonOf(news), [[null, '루틴 처리']], 'automated mail reaches a routine that includes it');
+  assert.deepEqual(reasonOf(mine), [[null, '내가 보낸 메일 → 전달 안 함']]);
+  assert.deepEqual(reasonOf(old), [[null, '받은 요청 봇 전달 꺼짐 → 전달 안 함']], 'mail from before the routine was turned on never triggers it');
+  assert.equal(f.owners.api.owner(f.key(account, mine)), undefined, 'own mail is never offered to anyone');
+  assert.equal(f.owners.api.owner(f.key(account, old))!.owner, 'inbox');
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'the routine runs the first mail; the next waits for it');
+  const run = f.submissions.find(item => item.options?.source === 'routine')!;
+  assert.equal(run.options?.receivedMail?.mailKey, f.key(account, quote));
+  assert.equal(subjectsOf(f, 'mail').length, 0);
+  assert.equal((await f.status()).accounts[0]!.lastUid, old);
+
+  // Nobody listens any more: the next poll drops the position again.
+  f.store.db.prepare('UPDATE automation_routines SET enabled=0').run();
+  assert.equal(await f.service.poll(account.id), 0);
+  assert.equal((await f.status()).accounts[0]!.lastUid, null);
+});
+
+test('IMAP: an unmatched mail is exactly one inbox turn, a matched one is a routine run with a 루틴 처리 row; automated mail is skipped by the inbox; no 받은 요청 bot holds only inbox mail', async t => {
+  const f = await fixture(t);
+  const account = await f.add({ routeSessionId: null });
+  imapRoutine(f, account.id, '견적 루틴', ['*@corp.example']);
+  const held = f.imap.addMail('Inbox mail', { from: { address: 'carol@example.com' } });
+  const claimed = f.imap.addMail('견적 요청', { from: { address: 'kim@corp.example' } });
+  const behind = f.imap.addMail('Later inbox', { from: { address: 'dan@example.com' } });
+  assert.equal(await f.service.poll(account.id), 0, 'no bot for the inbox yet');
+  assert.deepEqual(f.routed().map(row => [row.mailKey, row.reason]), [[f.key(account, claimed), '루틴 처리']]);
+  assert.equal(f.owners.api.owner(f.key(account, claimed))!.owner, 'routine');
+  assert.equal(f.owners.api.owner(f.key(account, behind))!.owner, 'inbox');
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'the routine ran');
+  assert.equal(subjectsOf(f, 'mail').length, 0);
+  assert.equal((await f.status()).accounts[0]!.lastUid, held - 1);
+
+  assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { routeSessionId: f.bot.id })).status, 200);
+  const robot = f.imap.addMail('Robot', { from: { address: 'robot@example.com' }, automated: true });
+  assert.equal(await f.service.poll(account.id), 2);
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Inbox mail', 'Later inbox']);
+  assert.equal(f.routed().find(row => row.mailKey === f.key(account, robot))!.reason, '자동 발송 메일 → 전달 안 함', 'the inbox skips automated mail');
+  assert.equal(await f.service.poll(account.id), 0);
+  assert.equal(subjectsOf(f, 'mail').length, 2, 'each mail is handed over once');
+  assert.equal(subjectsOf(f, 'routine').length, 1);
+});
+
+test('IMAP: turning a routine on takes the starting point at once on an account with no position, and the account is checked and listed', async t => {
+  // Polling on its own timers (as in the app): turning the routine on checks the mailbox now instead of after the interval.
+  const f = await fixture(t, { autoPoll: true });
+  const account = await f.add();
+  assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { deliver: false })).status, 200);
+  assert.equal(await f.service.poll(account.id), 0);
+  assert.equal((await f.status()).accounts[0]!.lastUid, null, 'nobody takes the mail');
+  const routine = imapRoutine(f, account.id, '견적 루틴', ['*@corp.example']);
+  f.store.db.prepare('UPDATE automation_routines SET enabled=0, data=? WHERE id=?').run(JSON.stringify({ ...routine, enabled: false, enabledAt: null }), routine.id);
+  const before = f.imap.addMail('While off', { from: { address: 'kim@corp.example' } });
+  assert.equal((await f.request(`/api/routines/${routine.id}`, 'PATCH', { enabled: true })).status, 200);
+  await settle(() => (f.store.db.prepare('SELECT last_uid AS lastUid FROM imap_accounts').get() as { lastUid: number | null }).lastUid === before, 'baseline taken on enable');
+  assert.equal(await f.service.poll(account.id), 0);
+  assert.equal(f.routed().length, 0, 'mail from before the routine was turned on is not replayed');
+  // The mailbox dates mail to the second: a mail dated just after the routine was turned on.
+  f.imap.addMail('견적 요청', { from: { address: 'kim@corp.example' }, receivedAt: new Date(Date.now() + 2000) });
+  await f.service.poll(account.id);
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'new mail runs the routine');
+
+  const orphan = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: '없는 계정', prompt: 'x', schedule: { kind: 'provider', timezone: 'UTC', provider: 'imap', connectionId: 'gone', event: 'mail', source: '' } }] }).routines[0]!;
+  const refused = await f.request(`/api/routines/${orphan.id}`, 'PATCH', { enabled: true });
+  assert.deepEqual([refused.status, JSON.parse(refused.text).error], [409, 'IMAP 메일함 연결 없음. 플러그인 → IMAP 메일에서 연결합니다.']);
+  // A refused login: turning a routine on is refused with the reason, and no connection is tried.
+  f.imap.users.set(USER, 'rotated');
+  await assert.rejects(f.service.poll(account.id), /로그인 실패/);
+  const logins = f.imap.logins.length;
+  const paused = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: '비밀번호 바뀐 계정', prompt: 'x', schedule: { kind: 'provider', timezone: 'UTC', provider: 'imap', connectionId: account.id, event: 'mail', source: '' } }] }).routines[0]!;
+  const blocked = await f.request(`/api/routines/${paused.id}`, 'PATCH', { enabled: true });
+  assert.deepEqual([blocked.status, JSON.parse(blocked.text).error], [409, '로그인 실패: 아이디 또는 앱 비밀번호 확인. 플러그인 → IMAP 메일에서 앱 비밀번호를 다시 넣으세요.']);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(f.imap.logins.length, logins, 'no login attempt with the refused password');
+  const sources = JSON.parse((await f.call('event_sources_list', {})).text) as { sources: { provider: string; connections: { connectionId: string; label: string; account: string; state: string }[] }[] };
+  assert.deepEqual(sources.sources.find(item => item.provider === 'imap')!.connections.map(item => [item.connectionId, item.label, item.account, item.state]), [[account.id, account.label, USER, 'error']]);
+  assert.ok(mailRoutine(f, account.id));
+});
+
+test('IMAP: a mail handed back goes to the request bot exactly once in place; a gated or refusing inbox holds it with the routine row restored; automated mail is not delivered; the request stays the same', async t => {
+  let reason: string | null = null;
+  let refuse = false;
+  const f = await fixture(t, { readiness: async () => reason });
+  const submit = f.context.submit;
+  f.context.submit = async (sessionId, text, options) => { if (refuse && options?.source === 'mail') throw new Error('대기열 가득'); return submit(sessionId, text, options); };
+  const account = await f.add();
+  imapRoutine(f, account.id, '견적 루틴', ['*@corp.example']);
+  f.imap.addMail('First', { from: { address: 'kim@corp.example' } });
+  const handed = f.imap.addMail('Handed back', { from: { address: 'lee@corp.example' } });
+  const robot = f.imap.addMail('Robot', { from: { address: 'bot@corp.example' }, automated: true });
+  const mailKey = f.key(account, handed);
+  assert.equal(await f.service.poll(account.id), 0);
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'first run');
+  const taskBefore = taskRegistry(f.store).taskByKey(f.bot.id, mailKey)!;
+  assert.equal(taskBefore.kind, 'imap', 'the routine claimed the request');
+
+  // The routine is paused while both mails still wait: they go back to the inbox, which is gated.
+  reason = 'Docker 이미지 없음';
+  assert.equal(f.automation.api.pauseRoutinesForConnection(account.id), 1);
+  const first = f.submissions.findIndex(item => item.options?.source === 'routine');
+  f.emit(`turn-${first + 1}`, { type: 'status', status: 'completed' });
+  await settle(() => f.owners.api.owner(mailKey)?.state === 'transferred' && f.owners.api.owner(f.key(account, robot))?.state === 'skipped_automated', 'handed back');
+  assert.equal(subjectsOf(f, 'mail').length, 0, 'gated: held');
+  assert.deepEqual(f.routed().filter(row => row.mailKey === mailKey).map(row => [row.turnId, row.reason]), [[null, '루틴 처리']]);
+
+  // Open but refusing: the record is restored and the mail stays held.
+  reason = null; refuse = true;
+  await f.service.poll(account.id);
+  assert.deepEqual(f.routed().filter(row => row.mailKey === mailKey).map(row => [row.turnId, row.reason]), [[null, '루틴 처리']], 'row restored after the refusal');
+  assert.equal(f.owners.api.owner(mailKey)!.state, 'transferred');
+  assert.equal(subjectsOf(f, 'mail').length, 0);
+
+  refuse = false;
+  await f.service.poll(account.id);
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Handed back']);
+  const turnId = `turn-${f.submissions.findIndex(item => item.options?.source === 'mail') + 1}`;
+  assert.deepEqual(f.routed().filter(row => row.mailKey === mailKey), [{ mailKey, turnId, reason: null }], 'the same row, now with the turn');
+  assert.equal(f.owners.api.owner(mailKey)!.inboxTurnId, turnId);
+  await f.owners.api.drain('imap');
+  assert.equal(await f.service.poll(account.id), 0);
+  assert.equal(subjectsOf(f, 'mail').length, 1, 'exactly one inbox turn');
+  assert.equal(f.owners.api.owner(f.key(account, robot))!.state, 'skipped_automated');
+  assert.equal(f.submissions.some(item => item.text.includes('Robot')), false, 'automated mail is not delivered');
+  // The inbox turn itself is bound to the request the routine had: not a new one.
+  const inbox = f.submissions.find(item => item.options?.source === 'mail')!;
+  assert.equal(taskRegistry(f.store).boundTask(inbox.sessionId, turnId)?.id, taskBefore.id, 'the inbox works on the same shared request');
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM cabinet_tasks WHERE key=?").get(mailKey)!.n, 1, 'one request for the mail');
+  assert.ok(taskRegistry(f.store).detail(taskBefore.id)!.history.some(entry => entry.action === 'handed'));
+});
+
+test('IMAP: with delivery off a mail handed back is lost quietly (no notice for the user own setting)', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  imapRoutine(f, account.id, '견적 루틴', ['*@corp.example']);
+  f.imap.addMail('First', { from: { address: 'kim@corp.example' } });
+  const second = f.imap.addMail('Second', { from: { address: 'lee@corp.example' } });
+  const mailKey = f.key(account, second);
+  assert.equal(await f.service.poll(account.id), 0);
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'first run');
+  assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { deliver: false })).status, 200);
+  assert.equal(f.automation.api.pauseRoutinesForConnection(account.id), 1);
+  const first = f.submissions.findIndex(item => item.options?.source === 'routine');
+  f.emit(`turn-${first + 1}`, { type: 'status', status: 'completed' });
+  await settle(() => f.owners.api.owner(mailKey)?.state === 'transferred' || f.owners.api.owner(mailKey)?.state === 'orphaned', 'handed back');
+  await f.owners.api.drain('imap');
+  await settle(() => f.owners.api.owner(mailKey)?.state === 'orphaned', 'orphaned');
+  assert.equal(subjectsOf(f, 'mail').length, 0);
+  const orphaned = historyOf(f, mailKey).filter(row => row.state === 'orphaned');
+  assert.deepEqual(orphaned.map(row => row.notify), [0], 'delivery off is the user own setting: no notice');
 });

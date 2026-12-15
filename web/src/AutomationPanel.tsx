@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { providerEvents, providerTriggerLabel, type AutomationPreview, type EventProvider, type ListenerConnection, type Routine, type RoutineEventFilter, type RoutineEventLogEntry, type RoutineEventOutcome, type RoutineRun, type RoutineSchedule } from '../../shared/automation';
 import type { GoogleAccountInfo, GoogleStatus } from '../../shared/google';
 import type { DoorayAccountInfo, DoorayStatus } from '../../shared/dooray';
+import type { ImapAccountInfo, ImapStatus } from '../../shared/imap';
 import { resolveTimezone, type Preferences } from '../../shared/preferences';
 import { EventSourcesPanel, listenerStateLabel } from './EventSourcesPanel';
 import type { Translate } from './shell-locale';
@@ -22,7 +23,7 @@ const triggerLabel = (schedule: RoutineSchedule) => schedule.kind === 'provider'
 const dateLabel = (value: string | null, none: string, timeZone?: string) => value ? new Date(value).toLocaleString(undefined, timeZone ? { timeZone } : undefined) : none;
 const commaList = (value: string) => value.split(',').map(item => item.trim()).filter(Boolean);
 /** Event triggers offered in the editor; the mail ones take the account's new mail before the 받은 요청 bot. */
-const triggerProviders: EventProvider[] = ['github', 'gmail', 'dooray'];
+const triggerProviders: EventProvider[] = ['github', 'gmail', 'dooray', 'imap'];
 const isMail = (provider: EventProvider) => provider !== 'github';
 const googleState: Record<GoogleAccountInfo['status'], [string, string]> = { connected: ['연결됨', 'Connected'], error: ['오류', 'Error'], reauth_required: ['다시 로그인 필요', 'Sign in again'] };
 interface JudgingMail { subject: string; from: string; parkedAt: string }
@@ -46,6 +47,7 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
   const [connections, setConnections] = useState<ListenerConnection[]>([]);
   const [gmailAccounts, setGmailAccounts] = useState<GoogleAccountInfo[]>([]);
   const [doorayAccount, setDoorayAccount] = useState<DoorayAccountInfo | null>(null);
+  const [imapAccounts, setImapAccounts] = useState<ImapAccountInfo[]>([]);
   const [eventLog, setEventLog] = useState<{ events: RoutineEventLogEntry[]; waiting: number; judging: JudgingMail[] }>({ events: [], waiting: 0, judging: [] });
   const outcomeLabel: Record<RoutineEventOutcome, string> = { queued: t('대기', 'Waiting'), run: t('실행', 'Run'), filtered: t('조건 불일치', 'Condition not met'), before_enable: t('켜기 전 이벤트', 'Before activation'), limit: t('한도 초과', 'Over the limit'), dropped: t('대기열 가득', 'Queue full'), judge_failed: t('조건 확인 실패', 'Condition check failed'), rejected: t('시작 못 함', 'Could not start'), stopped: t('루틴 꺼짐', 'Routine off') };
   const selected = routines.find(routine => routine.id === editing);
@@ -54,10 +56,11 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
   const load = async () => { const data = await request<{ routines: Routine[] }>(`/api/routines${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`); setRoutines(data.routines); };
   const loadRuns = async (id: string, offset = 0) => { const data = await request<{ runs: RoutineRun[] }>(`/api/routines/${id}/runs?limit=30&offset=${offset}`); setRuns(data.runs); setRunOffset(offset); };
   const loadSources = useCallback(async () => {
-    const [listeners, google, dooray] = await Promise.all([request<{ connections: ListenerConnection[] }>('/api/listeners'), request<GoogleStatus>('/api/google/status'), request<DoorayStatus>('/api/dooray/status')]);
+    const [listeners, google, dooray, imap] = await Promise.all([request<{ connections: ListenerConnection[] }>('/api/listeners'), request<GoogleStatus>('/api/google/status'), request<DoorayStatus>('/api/dooray/status'), request<ImapStatus>('/api/imap/accounts')]);
     setConnections(listeners.connections);
     setGmailAccounts(google.accounts.filter(account => account.gmail));
     setDoorayAccount(dooray.account);
+    setImapAccounts(imap.accounts);
   }, []);
   useEffect(() => {
     let alive = true;
@@ -67,7 +70,7 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
     window.addEventListener('my-bot:preferences', changed);
     void loadSources().catch(reason => { if (alive) setError(String(reason)); });
     const reloadSources = () => { void loadSources().catch(() => {}); };
-    const stop = watchFeatures(topic => { if (topic === 'listeners' || topic === 'google' || topic === 'dooray') reloadSources(); }, reloadSources);
+    const stop = watchFeatures(topic => { if (topic === 'listeners' || topic === 'google' || topic === 'dooray' || topic === 'imap') reloadSources(); }, reloadSources);
     return () => { alive = false; window.removeEventListener('my-bot:preferences', changed); stop(); };
   }, [loadSources]);
   useEffect(() => {
@@ -124,6 +127,7 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
     ...connections.map(connection => ({ id: connection.id, label: connection.label, provider: connection.provider, state: listenerStateLabel[connection.state], grants: connection.grants, truncated: connection.grantsTruncated })),
     ...gmailAccounts.map(account => ({ id: account.id, label: account.email, provider: 'gmail' as const, state: t(...googleState[account.status]), grants: [], truncated: false })),
     ...(doorayAccount ? [{ id: doorayAccount.memberId, label: doorayAccount.email ? `${doorayAccount.name} (${doorayAccount.email})` : doorayAccount.name, provider: 'dooray' as const, state: doorayAccount.status === 'connected' ? t('연결됨', 'Connected') : t('토큰 거부됨', 'Token rejected'), grants: [], truncated: false }] : []),
+    ...imapAccounts.map(account => ({ id: account.id, label: `${account.label} (${account.user})`, provider: 'imap' as const, state: account.status === 'connected' ? t('연결됨', 'Connected') : t('오류', 'Error'), grants: [], truncated: false })),
   ];
   const accountOptions = sourceOptions.filter(option => option.provider === draft.eventProvider);
   const mailTrigger = draft.kind === 'provider' && isMail(draft.eventProvider);
@@ -162,9 +166,9 @@ export function AutomationPanel({ sessionId, initialRoutineId, botName, t }: { s
       <label>{t('지시 (또는 /스킬 명령)', 'Instruction (or /skill command)')}<textarea rows={6} required maxLength={24000} value={draft.prompt} onChange={event => setDraft({ ...draft, prompt: event.target.value })} /></label>
       <div className="gk-section-label">{t('실행 시점', 'When to run')}</div>
       <div className="gk-card routine-when">
-      <div className="automation-row"><label>{t('일정 종류', 'Schedule')}<select value={draft.kind === 'provider' ? `provider:${draft.eventProvider}` : draft.kind} onChange={event => { const value = event.target.value; if (value.startsWith('provider:')) { const provider = value.slice('provider:'.length) as EventProvider; setDraft({ ...draft, kind: 'provider', eventProvider: provider, event: draft.eventProvider === provider ? draft.event : providerEvents[provider][0]!.id, connectionId: draft.eventProvider === provider ? draft.connectionId : '', source: draft.eventProvider === provider ? draft.source : '' }); } else setDraft({ ...draft, kind: value as RoutineSchedule['kind'] }); }}><option value="cron">{t('요일·시각 반복', 'Calendar schedule (cron)')}</option><option value="interval">{t('일정 간격', 'Fixed interval')}</option><option value="once">{t('1회 실행', 'One-time')}</option>{triggerProviders.map(provider => <option key={provider} value={`provider:${provider}`}>{provider === 'github' ? t('GitHub 이벤트', 'GitHub event') : provider === 'gmail' ? t('Gmail 새 메일', 'New Gmail mail') : t('두레이 새 메일', 'New Dooray mail')}</option>)}<option value="webhook">{t('웹훅·이벤트 수신만', 'Webhook/event only')}</option></select></label><label>{t('시간대', 'Time zone')}<input required value={draft.timezone} placeholder="Asia/Seoul" onChange={event => setDraft({ ...draft, timezone: event.target.value })} /></label></div>
+      <div className="automation-row"><label>{t('일정 종류', 'Schedule')}<select value={draft.kind === 'provider' ? `provider:${draft.eventProvider}` : draft.kind} onChange={event => { const value = event.target.value; if (value.startsWith('provider:')) { const provider = value.slice('provider:'.length) as EventProvider; setDraft({ ...draft, kind: 'provider', eventProvider: provider, event: draft.eventProvider === provider ? draft.event : providerEvents[provider][0]!.id, connectionId: draft.eventProvider === provider ? draft.connectionId : '', source: draft.eventProvider === provider ? draft.source : '' }); } else setDraft({ ...draft, kind: value as RoutineSchedule['kind'] }); }}><option value="cron">{t('요일·시각 반복', 'Calendar schedule (cron)')}</option><option value="interval">{t('일정 간격', 'Fixed interval')}</option><option value="once">{t('1회 실행', 'One-time')}</option>{triggerProviders.map(provider => <option key={provider} value={`provider:${provider}`}>{provider === 'github' ? t('GitHub 이벤트', 'GitHub event') : provider === 'gmail' ? t('Gmail 새 메일', 'New Gmail mail') : provider === 'dooray' ? t('두레이 새 메일', 'New Dooray mail') : t('IMAP 새 메일', 'New IMAP mail')}</option>)}<option value="webhook">{t('웹훅·이벤트 수신만', 'Webhook/event only')}</option></select></label><label>{t('시간대', 'Time zone')}<input required value={draft.timezone} placeholder="Asia/Seoul" onChange={event => setDraft({ ...draft, timezone: event.target.value })} /></label></div>
       {draft.kind === 'provider' && <fieldset className="automation-trigger"><legend>{t('이벤트 트리거', 'Event trigger')}</legend>
-        {!accountOptions.length && <p>{draft.eventProvider === 'github' ? t('연결된 계정 없음 → 아래 “이벤트 소스 연결”에서 GitHub 연결', 'No connected account → connect GitHub under “Event source connections” below') : draft.eventProvider === 'dooray' ? t('연결된 두레이 계정 없음 → 플러그인 → 두레이에서 연결', 'No Dooray account → connect under Plugins → Dooray') : t('연결된 Gmail 계정 없음 → 연결 → Gmail에서 로그인', 'No Gmail account → sign in under Connections → Gmail')}</p>}
+        {!accountOptions.length && <p>{draft.eventProvider === 'github' ? t('연결된 계정 없음 → 아래 “이벤트 소스 연결”에서 GitHub 연결', 'No connected account → connect GitHub under “Event source connections” below') : draft.eventProvider === 'dooray' ? t('연결된 두레이 계정 없음 → 플러그인 → 두레이에서 연결', 'No Dooray account → connect under Plugins → Dooray') : draft.eventProvider === 'imap' ? t('연결된 IMAP 메일함 없음 → 플러그인 → IMAP 메일에서 연결', 'No IMAP mailbox → connect under Plugins → IMAP mail') : t('연결된 Gmail 계정 없음 → 연결 → Gmail에서 로그인', 'No Gmail account → sign in under Connections → Gmail')}</p>}
         <div className="automation-row">
           <label>{t('계정', 'Account')}<select value={draft.connectionId} onChange={event => setDraft({ ...draft, connectionId: event.target.value })}><option value="">{t('계정 선택…', 'Choose an account…')}</option>{accountOptions.map(option => <option key={option.id} value={option.id}>{option.label} ({option.state})</option>)}</select></label>
           {!mailTrigger && <label>{t('이벤트', 'Event')}<select value={draft.event} onChange={event => setDraft({ ...draft, event: event.target.value, source: providerEvents[draft.eventProvider].find(item => item.id === event.target.value)?.source === 'none' ? '' : draft.source })}>{providerEvents[draft.eventProvider].map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
