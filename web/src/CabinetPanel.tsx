@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { formatDay, formatDeadline, isKoreanDocumentName, previewType, type CabinetFile, type CabinetOpenRequest, type CabinetRole, type CabinetStatus, type CabinetTask, type CabinetTaskDetail, type FileState } from '../../shared/cabinet';
+import { formatDay, formatDeadline, isKoreanDocumentName, previewType, type CabinetFile, type CabinetHistoryEntry, type CabinetOpenRequest, type CabinetRole, type CabinetStatus, type CabinetSweep, type CabinetTask, type CabinetTaskDetail, type FileState } from '../../shared/cabinet';
 import { resolveTimezone, type Preferences } from '../../shared/preferences';
 import { openActivity } from './activity';
 import { Icon } from './Icon';
@@ -16,6 +16,20 @@ const sections: { role: CabinetRole; title: string }[] = [
 ];
 
 const formatSize = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
+const sweepSeenKey = 'mybot.cabinetSweepSeen';
+/** `12/9 18:00` in the user's time zone. */
+const formatMoment = (iso: string, timeZone: string) => {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
+  const part = (type: string) => parts.find(item => item.type === type)?.value ?? '';
+  return `${part('month')}/${part('day')} ${part('hour')}:${part('minute')}`;
+};
+const historyLine = (entry: CabinetHistoryEntry, timeZone: string) => {
+  const change = entry.action === 'created' ? '등록'
+    : entry.action === 'merged' ? '중복으로 정리'
+      : `${entry.from ? statusLabels[entry.from] : '-'} → ${entry.to ? statusLabels[entry.to] : '-'}`;
+  const tail = entry.action === 'status' ? [change, entry.reason] : [`${change}${entry.reason ? ` · ${entry.reason}` : ''}`];
+  return [formatMoment(entry.at, timeZone), entry.actorName, ...tail].filter(Boolean).join(' · ');
+};
 const toDateInput = (iso: string, timeZone: string) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
 
 /** Native open buttons for one 서류함 file or request folder; a plain browser shows the absolute path instead. */
@@ -199,6 +213,7 @@ function TaskDetail({ id, timeZone, onBack, onChanged }: { id: string; timeZone:
         : <div key={role} className="connector-card"><h3>{title}</h3>{list}</div>;
     })}
     {!files.length && <p><small>파일 없음</small></p>}
+    {detail.history.length > 0 && <div className="connector-card"><h3>변경 기록</h3><ul>{[...detail.history].reverse().map((entry, index) => <li key={index}>{historyLine(entry, timeZone)}</li>)}</ul></div>}
   </section>;
 }
 
@@ -208,25 +223,34 @@ export function CabinetPanel() {
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [sweep, setSweep] = useState<CabinetSweep | null>(null);
+  const [sweepSeen, setSweepSeen] = useState(() => window.localStorage.getItem(sweepSeenKey) ?? '');
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const load = useCallback(() => api<{ cabinetRoot: string; tasks: CabinetTask[] }>('/api/cabinet/tasks').then(result => { setRoot(result.cabinetRoot); setTasks(result.tasks); setError(''); setLoaded(true); }).catch(reason => { setError(errorMessage(reason)); setLoaded(true); }), []);
+  const loadSweep = useCallback(() => api<{ sweep: CabinetSweep | null }>('/api/cabinet/sweeps/latest').then(result => setSweep(result.sweep)).catch(() => undefined), []);
   useEffect(() => {
     let alive = true;
     void load();
+    void loadSweep();
     void api<Preferences>('/api/preferences').then(preferences => { if (alive) setTimeZone(resolveTimezone(preferences)); }).catch(() => undefined);
     const events = openActivity();
     events.addEventListener('feature', event => {
-      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'cabinet') void load(); } catch { /* Ignore malformed frames. */ }
+      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'cabinet') void load(); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'cabinet-sweep') void loadSweep(); } catch { /* Ignore malformed frames. */ }
     });
     const onFocus = () => void load();
     window.addEventListener('focus', onFocus);
     return () => { alive = false; events.close(); window.removeEventListener('focus', onFocus); };
-  }, [load]);
+  }, [load, loadSweep]);
   if (selected) return <TaskDetail id={selected} timeZone={timeZone} onBack={() => setSelected(null)} onChanged={() => void load()} />;
   const sorted = [...tasks].sort((a, b) => b.dated.localeCompare(a.dated) || b.updatedAt.localeCompare(a.updatedAt));
   return <section className="connections-panel cabinet-panel" aria-label="서류함">
     <header><h2>서류함</h2><p>요청마다 폴더 1개 (받은 파일 + 봇이 만든 결과물)<br />※ 봇을 삭제해도 폴더는 유지됨{root ? <><br />위치: <code>{root}</code></> : null}</p></header>
     {error && <p className="connector-error" role="alert">{error}</p>}
+    {sweep && sweep.at > sweepSeen && <div className="connector-card" role="status">
+      <h3>자동 정리 {sweep.closed.length}건 · {formatMoment(sweep.at, timeZone)}</h3>
+      <ul className="cabinet-sweep">{sweep.closed.map(item => <li key={item.taskId}>- {item.title} ({item.reason})</li>)}</ul>
+      <div className="connector-actions"><button type="button" onClick={() => { window.localStorage.setItem(sweepSeenKey, sweep.at); setSweepSeen(sweep.at); }}>확인</button></div>
+    </div>}
     {loaded && !error && !sorted.length && <p>서류함 비어 있음</p>}
     <ul className="cabinet-tasks">{sorted.map(task => <li key={task.id}>
       <button type="button" className="cabinet-task" onClick={() => setSelected(task.id)}>

@@ -21,6 +21,7 @@
 .cabinet-draft { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 .cabinet-panel .connector-card ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 14px; }
 .cabinet-panel .connector-card ul.cabinet-files { padding-left: 0; }
+.cabinet-panel .connector-card ul.cabinet-sweep { padding-left: 0; max-height: 200px; overflow-y: auto; list-style: none; overflow-wrap: anywhere; }
 /* Card under a tool result that filed a deliverable. */
 .deliverable-card { display: grid; gap: 6px; margin: 6px 0; padding: 10px 14px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); background: var(--sand-bg-elevated); }
 .deliverable-card > strong { font-size: 14px; overflow-wrap: anywhere; }
