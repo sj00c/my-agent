@@ -281,13 +281,18 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
 }
 
 let notifiedSweep = '';
-/** One notification per auto-cleanup of 받은 요청 (`cabinet-sweep` feature event): what was closed and why. */
+/**
+ * One notification per auto-cleanup of 받은 요청 (`cabinet-sweep` feature event): what was closed and why. The server
+ * sweeps at start-up, before this app's activity stream is connected, so every (re)connect also checks the latest sweep;
+ * the last notified sweep is kept in the app state so a restart does not repeat it.
+ */
 async function notifySweep(): Promise<void> {
   const response = await serverFetch(`${origin}/api/cabinet/sweeps/latest`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) return;
   const { sweep } = await response.json() as { sweep: CabinetSweepNotice | null };
   if (!sweep || sweep.at === notifiedSweep) return;
   notifiedSweep = sweep.at;
+  await persistState();
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
   const notice = sweepNotice(sweep, preferences.locale === 'ko');
   if (notice) showNotification({ ...notice, onClick: () => showMain() });
@@ -336,6 +341,7 @@ async function consumeActivity(): Promise<void> {
     try {
       const response = await serverFetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
       if (!response.ok || !response.body) throw new Error('Activity stream unavailable.');
+      void notifySweep().catch(() => undefined);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -672,7 +678,7 @@ function persistState(): Promise<void> {
   // migration is about to replace (or in the folder of a different, older server).
   if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
-  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, zoom });
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, zoom });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
     await mkdir(stateDirectory, { recursive: true });
     await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
@@ -1470,7 +1476,7 @@ function registerIPC(): void {
 }
 
 async function restoreState(): Promise<void> {
-  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; zoom?: unknown };
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; zoom?: unknown };
   try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch { return; }
   if (!saved || typeof saved !== 'object') return;
@@ -1478,6 +1484,7 @@ async function restoreState(): Promise<void> {
     if (/^[a-zA-Z0-9_-]{1,128}$/.test(id) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) unread.set(id, count);
   }
   if (typeof saved.activityCursor === 'string' && /^\d{1,20}$/.test(saved.activityCursor)) activityCursor = saved.activityCursor;
+  if (typeof saved.notifiedSweep === 'string') notifiedSweep = saved.notifiedSweep;
   if (typeof saved.zoom === 'number' && (ZOOM_FACTORS as readonly number[]).includes(saved.zoom)) { zoom = saved.zoom; applyZoom(); }
   updateBadge();
   if (saved.orb && typeof saved.orb === 'object') {
