@@ -57,7 +57,7 @@ function RequestedSecret({ request, disabled, submit, t }: { request: SecretRequ
     <h3>{t(`${request.title} 입력`, `Enter ${request.title}`)}</h3>
     <p>{request.purpose}</p>
     {request.steps.length > 0 && <ol className="secret-request-steps">{request.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
-    {request.link && <p><a href={request.link} target="_blank" rel="noreferrer">{t('발급 페이지 열기', 'Open the page')} ↗</a></p>}
+    {request.link && <p><a href={request.link} target="_blank" rel="noreferrer">{t('발급 페이지 열기', 'Open the page')} ↗</a> <code>{new URL(request.link).host}</code></p>}
     <label>{request.title}<input required type="password" autoComplete="new-password" value={value} onChange={event => setValue(event.target.value)} /></label>
     <div className="connector-actions"><button disabled={disabled}>{t('저장', 'Save')}</button><button type="button" disabled={disabled} onClick={() => void submit(request.id)}>{t('필요 없음', 'Not needed')}</button></div>
     <small>{t(`이 봇만 쓰고, 대화에는 보이지 않습니다. ${new Date(request.createdAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} 요청`, `Only this bot uses it; it never shows in the chat. Requested ${new Date(request.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`)}</small>
