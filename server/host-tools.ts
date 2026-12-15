@@ -70,19 +70,20 @@ export function installHostTools(context: FeatureContext): FeatureService {
   /**
    * Decides before review how a model's host_command call runs; the card and execute() see the result, a model-supplied
    * `sandbox` or `caution` is replaced. Without a cwd the command runs in the bot's first work folder. Sandbox mode runs
-   * `workspace-write`, full mode `read-protect` (credentials unreadable either way), both without asking. The user decides
-   * risky commands, `outsideSandbox` runs (then without a sandbox), every call in ask mode, and any call without a sandbox
-   * (not macOS); the bridge still asks in mail turns and turns carrying outside data.
+   * `workspace-write`, full mode `read-protect` (credentials unreadable either way), both without asking. The user decides,
+   * and an approved run has no sandbox: risky commands (most need the network or keys: push, publish, upload), `outsideSandbox`
+   * runs, every call in ask mode, and any call where no sandbox exists (not macOS). The bridge still asks in mail turns and
+   * turns carrying outside data; those approved runs keep the sandbox shown on the card.
    */
   const prepareCommand = (raw: Record<string, unknown>, scope: ToolContext): PreparedCall => {
     const { mode, folders } = hostSettings(db, scope.sessionId);
     const caution = typeof raw.command === 'string' ? hostCommandCaution(raw.command) : undefined;
-    const level: SandboxLevel | undefined = raw.outsideSandbox === true || !sandboxAvailable() ? undefined : mode === 'sandbox' ? 'workspace-write' : mode === 'full' ? 'read-protect' : undefined;
+    const level: SandboxLevel | undefined = caution || raw.outsideSandbox === true || mode === 'ask' || !sandboxAvailable() ? undefined : mode === 'sandbox' ? 'workspace-write' : 'read-protect';
     const { sandbox: _sandbox, caution: _caution, ...rest } = raw;
     const cwd = rest.cwd === undefined || rest.cwd === '' ? folders[0] : rest.cwd;
     if (cwd === undefined) throw new FeatureError(400, 'No cwd was given and this bot has no work folder. Pass an absolute cwd, or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).');
     const input = { ...rest, cwd, sandbox: level ?? 'none', ...(caution ? { caution } : {}) };
-    if (caution || !level) return { input, requireHuman: true };
+    if (!level) return { input, requireHuman: true };
     return { input, hostAutonomous: mode === 'full' ? 'full' : 'sandbox' };
   };
   const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
