@@ -5,35 +5,66 @@ import path from 'node:path';
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 export const sandboxAvailable = (): boolean => process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
 
-/** Folders under the home folder that grant persistence or credentials when written, even when they hold the working folder. */
-const protectedHomeFolders = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.config', '.claude', '.codex', '.gjc', 'Library/LaunchAgents'];
+/** Home-relative files and folders holding credentials or other people's data: never readable by an automatic command. */
+const credentialHome = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config/gh', '.config/gcloud', '.config/op', '.netrc', '.npmrc', '.pypirc', '.git-credentials',
+  '.claude.json', '.claude/.credentials.json', '.codex/auth.json', '.gjc/agent', 'Library/Keychains', 'Library/Cookies', 'Library/Safari', 'Library/Application Support/Google/Chrome',
+  'Library/Application Support/Arc', 'Library/Application Support/BraveSoftware', 'Library/Application Support/Firefox', 'Library/Application Support/Microsoft Edge', 'Library/Application Support/1Password'];
+/** Home-relative paths an automatic command never writes: credentials, agent settings, login items and shell startup files. */
+const protectedHome = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.config', '.claude', '.claude.json', '.codex', '.gjc', 'Library/LaunchAgents',
+  '.zshrc', '.zprofile', '.zshenv', '.bashrc', '.bash_profile', '.profile', '.gitconfig'];
+export const credentialHomePaths = (home: string): string[] => credentialHome.map(item => path.join(home, item));
+/** Secret files by name anywhere: .env files and private keys/certificates. */
+const SECRET_FILES = '(regex #"/\\.env(\\.[^/]*)?$") (regex #"\\.(pem|key|p12|pfx|keystore|jks)$") (regex #"/id_(rsa|ecdsa|ed25519|dsa)[^/]*$")';
 
 /**
- * Seatbelt profile for a sandboxed host command. Reads stay open (the bot reads the user's projects); writes go only to the
- * working folder and temp folders; a later deny wins, so the app's folders, git hook/config files (run later outside the
- * sandbox) and credential folders stay read-only even inside the working folder. Apple events and LaunchServices `open`
- * would let another app act outside the sandbox, so both are denied. Internet is blocked; localhost stays reachable.
- * Every path is passed with -D as a resolved real path (seatbelt matches real paths: /tmp is /private/tmp).
+ * How an automatic host command runs (seatbelt, as Codex uses it):
+ * - `workspace-write` (sandbox mode): writes only in the bot's work folders and temp folders; internet blocked (localhost works).
+ * - `read-protect` (full mode): writes anywhere and uses the internet.
+ * Both: credentials, secret files and the app's data are unreadable; the app's data, 서류함 and protected home paths are not
+ * writable; the Docker socket (a container could mount any host path), Apple events and LaunchServices `open` (another
+ * app would act outside the sandbox) are denied. In workspace-write, git hook/config files are not writable either: git
+ * runs them later outside the sandbox. A later rule wins in seatbelt. Paths are passed with -D as real paths
+ * (seatbelt matches real paths: /tmp is /private/tmp).
  */
-export const SANDBOX_PROFILE = `(version 1)
-(allow default)
-(deny file-write*)
-(allow file-write* (subpath (param "CWD")) (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))
-(deny file-write* (subpath (param "DATA")) (subpath (param "CABINET")) (regex #"/\\.git/(hooks|config)(/|$)")
-${protectedHomeFolders.map((_, index) => `  (subpath (param "PROTECTED_${index}"))`).join('\n')})
-(deny appleevent-send)
-(deny lsopen)
-(deny network-outbound (remote ip "*:*"))
-(allow network-outbound (remote ip "localhost:*"))`;
+export type SandboxLevel = 'workspace-write' | 'read-protect';
+export interface SandboxPaths { writable: string[]; data: string; cabinet: string; home: string }
 
-/** sandbox-exec arguments that run `/bin/sh -c command` inside the profile. All paths must already be real paths. */
-export function sandboxArgs(command: string, paths: { cwd: string; data: string; cabinet: string; home: string }): string[] {
-  const defines = [['CWD', paths.cwd], ['DATA', paths.data], ['CABINET', paths.cabinet], ...protectedHomeFolders.map((folder, index) => [`PROTECTED_${index}`, path.join(paths.home, folder)])];
-  return ['-p', SANDBOX_PROFILE, ...defines.flatMap(([name, value]) => ['-D', `${name}=${value}`]), '/bin/sh', '-c', command];
+export function sandboxProfile(level: SandboxLevel, writableCount: number): string {
+  const params = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => `(subpath (param "${prefix}_${index}"))`).join(' ');
+  return [
+    '(version 1)',
+    '(allow default)',
+    `(deny file-read* (subpath (param "DATA")) ${params('CREDENTIAL', credentialHome.length)} ${SECRET_FILES})`,
+    ...(level === 'workspace-write' ? [
+      '(deny file-write*)',
+      `(allow file-write* ${params('WRITE', writableCount)} (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))`,
+      '(deny file-write* (regex #"/\\.git/(hooks|config)(/|$)"))',
+      '(deny network-outbound (remote ip "*:*"))',
+      '(allow network-outbound (remote ip "localhost:*"))',
+    ] : []),
+    `(deny file-write* (subpath (param "DATA")) (subpath (param "CABINET")) ${params('PROTECTED', protectedHome.length)})`,
+    '(deny network-outbound (remote unix-socket (path-regex #"docker\\.sock$")))',
+    '(deny appleevent-send)',
+    '(deny lsopen)',
+  ].join('\n');
 }
 
-/** Appended to a failed sandboxed command so the model can ask for the run it needs instead of working around the sandbox. */
-export const sandboxFailureNote = (cwd: string) => `[sandbox] This command ran in the sandbox: writes are allowed only in ${cwd} and temp folders (not in .git/hooks or .git/config), and the internet is blocked (localhost works). If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a short justification; the user is asked to approve that run. Do not work around the sandbox another way.`;
+/** sandbox-exec arguments that run `/bin/sh -c command` inside the profile. All paths must already be real paths. */
+export function sandboxArgs(command: string, level: SandboxLevel, paths: SandboxPaths): string[] {
+  const writable = level === 'workspace-write' ? paths.writable : [];
+  const defines = [['DATA', paths.data], ['CABINET', paths.cabinet],
+    ...credentialHome.map((item, index) => [`CREDENTIAL_${index}`, path.join(paths.home, item)]),
+    ...protectedHome.map((item, index) => [`PROTECTED_${index}`, path.join(paths.home, item)]),
+    ...writable.map((folder, index) => [`WRITE_${index}`, folder])];
+  return ['-p', sandboxProfile(level, writable.length), ...defines.flatMap(([name, value]) => ['-D', `${name}=${value}`]), '/bin/sh', '-c', command];
+}
+
+/** Appended to a failed automatic command so the model asks for the run it needs instead of working around the sandbox. */
+export function sandboxFailureNote(level: SandboxLevel, writable: string[]): string {
+  const where = level === 'read-protect' ? 'This command ran automatically: credential files, .env files and private keys are unreadable'
+    : `This command ran in the sandbox: writes are allowed only in ${writable.length ? writable.join(', ') : '(no work folder is set for this bot)'} and temp folders (not in .git/hooks or .git/config), the internet is blocked (localhost works), and credential files, .env files and private keys are unreadable`;
+  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; the user is asked to approve that run.${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).' : ''} Do not work around the sandbox another way.`;
+}
 
 const segment = '[^;&|\\n]*';
 const cautions: [RegExp, string][] = [
@@ -59,6 +90,15 @@ const cautions: [RegExp, string][] = [
   [/(?:^|[;&|(\n]\s*)open\s/, '다른 앱 열기 (open)'],
   [/(?:^|[^\w.-])security\s+(?:find|dump|export|unlock|delete|add|set|import)-?/, '키체인 접근'],
   [/\bkill\s+-\S+\s+-1\b/, '모든 프로세스 종료'],
+  // Leaks: source made public, files sent out, credentials read or printed.
+  [new RegExp(`\\bgh\\s+(?:repo\\s+(?:create|edit|fork)|gist\\b|release\\s+create|api\\b${segment}\\s(?:-X|--method)\\s*(?:POST|PUT|PATCH|DELETE))`), 'GitHub 저장소·gist 공개·변경'],
+  [/\b(?:npm|pnpm|yarn|bun)\s+publish\b|\btwine\s+upload\b|\b(?:poetry|uv|cargo|gem)\s+publish\b|\bgem\s+push\b|\b(?:docker|podman)\s+push\b/, '패키지·이미지 공개 배포'],
+  [new RegExp(`\\bgit\\b${segment}\\bremote\\s+(?:add|set-url)\\b`), 'git 원격 저장소 변경'],
+  [new RegExp(`\\b(?:curl|wget|http|https|xh)\\b${segment}(?:\\s(?:-T|--upload-file|-F|--form|--post-file|--body-file)\\b|\\s(?:-d|--data(?:-binary|-raw|-urlencode)?)\\s*['"]?@)`), '파일 업로드·전송'],
+  [/(?:^|[^\w.-])(?:scp|sftp|rsync|nc|ncat|netcat|socat|ftp)\s/, '다른 컴퓨터로 파일 전송'],
+  [/(?:^|[^\w.-])(?:docker|podman|colima|kubectl)\s/, '컨테이너·클러스터 제어'],
+  [/(?:^|[\s"'=:/])(?:~|\$HOME|\/Users\/[^/\s]+)\/(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.docker\/config|\.kube|\.config\/(?:gh|gcloud|op)|\.codex\/auth|\.claude\/\.credentials|Library\/Keychains)/, '자격 증명 파일 접근'],
+  [/(?:^|[\s"'=/])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.(?:pem|p12|pfx)|id_(?:rsa|ecdsa|ed25519))(?:[\s"';|&)]|$)/, '비밀 파일 접근 (.env·개인 키)'],
 ];
 
 /**
