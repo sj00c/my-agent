@@ -1,6 +1,7 @@
 import type { Express, RequestHandler, Request, Response, NextFunction } from 'express';
 import type { Store } from './store.js';
 import type { EventPayload, SessionEvent } from '../shared/types.js';
+import type { ReceivedMail } from '../shared/mail-owners.js';
 
 export interface ToolContext {
   sessionId: string;
@@ -84,6 +85,8 @@ export interface SubmitOptions {
   quietable?: boolean;
   /** The prompt carries data from outside (a routine's event or webhook payload): its text is no trusted URL source, and outbound calls always need a human decision. */
   untrustedInput?: boolean;
+  /** A routine run working on a received mail it owns (server/mail-owners.ts): a mail turn like `source: 'mail'`, bound to that request. */
+  receivedMail?: ReceivedMail;
   mode?: 'queue' | 'interrupt';
   handoffDepth?: number;
 }

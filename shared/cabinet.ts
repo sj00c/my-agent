@@ -53,14 +53,14 @@ export interface CabinetTask {
 }
 
 /** Who changed a request: the user, the automatic cleanup, or a bot (`bot:<session id>`). */
-export type CabinetActor = 'user' | 'auto' | `bot:${string}`;
-/** One recorded step of a request: its creation, a status change, an automatic merge into an earlier duplicate, or its results moved to `output/`. */
+export type CabinetActor = 'user' | 'auto' | `bot:${string}` | `routine:${string}`;
+/** One recorded step of a request: its creation, a status change, an automatic merge into an earlier duplicate, its results moved to `output/`, or its mail handed from a routine to the 받은 요청 bot. */
 export interface CabinetHistoryEntry {
   at: string;
   actor: CabinetActor;
-  /** `나` for the user, `자동 정리` for the cleanup, the bot's title for a bot. */
+  /** `나` for the user, `자동 정리` for the cleanup, `루틴` for a routine (named in the reason), the bot's title for a bot. */
   actorName: string;
-  action: 'created' | 'status' | 'merged' | 'moved';
+  action: 'created' | 'status' | 'merged' | 'moved' | 'handed';
   from: CabinetStatus | null;
   to: CabinetStatus | null;
   reason: string;

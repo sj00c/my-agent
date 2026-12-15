@@ -5,7 +5,8 @@ export interface Skill {
   /** Package/template that installed and manages this skill (e.g. `plugin:<id>`), or null for user-authored. */
   owner: string | null;
 }
-export type EventProvider = 'github';
+/** `gmail`/`dooray`/`imap`: new mail in a connected mailbox (event `mail`); one mail goes to one routine or to the 받은 요청 bot (server/mail-owners.ts). */
+export type EventProvider = 'github' | 'gmail' | 'dooray' | 'imap';
 export type RoutineSchedule =
   | { kind: 'cron'; expression: string; timezone: string }
   | { kind: 'interval'; minutes: number; timezone: string }
@@ -65,6 +66,9 @@ export const providerEvents: Record<EventProvider, ProviderEventKind[]> = {
     { id: 'repo_events', label: '저장소 활동 피드 (push, release 등)', source: 'required', description: 'type: GitHub event type, e.g. PushEvent, ReleaseEvent' },
     { id: 'notifications', label: '내 GitHub 알림', source: 'none', description: 'type: notification.<reason>, e.g. notification.review_requested (classic token with notifications scope)' },
   ],
+  gmail: [{ id: 'mail', label: '새 메일', source: 'none', description: 'type: mail; sender: the From address' }],
+  dooray: [{ id: 'mail', label: '새 메일', source: 'none', description: 'type: mail; sender: the From address' }],
+  imap: [{ id: 'mail', label: '새 메일', source: 'none', description: 'type: mail; sender: the From address' }],
 };
 
 export type ListenerState = 'listening' | 'idle' | 'error' | 'disconnected';

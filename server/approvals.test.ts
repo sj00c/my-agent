@@ -407,29 +407,32 @@ test('a received-mail turn drafts and writes without asking; anything outbound, 
       await f.resolve(id, 'deny'); return (await promise as { status: string }).status;
     };
     assert.equal((await review({ risk: 'write' })).status, 'allowed'); assert.equal(audits(), 1);
+    // A routine run working on a received mail it owns drafts the same way.
+    f.turns['routine-mail-turn'] = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
+    assert.equal((await review({ risk: 'write' }, 'routine-mail-turn')).status, 'allowed'); assert.equal(audits(), 2);
     // Reads follow the user's read policy: with read approval turned on, a mail turn asks for reads too.
     const policy = (value: Record<string, unknown>) => f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: false, reviewProvider: 'claude', ...value }, 'PUT');
     assert.equal((await policy({ allowReads: false })).status, 200);
     assert.equal(await waits(review({ risk: 'read' })), 'denied', 'allowReads off still asks');
     assert.equal((await policy({})).status, 200);
-    assert.equal((await review({ risk: 'read' })).status, 'allowed'); assert.equal(audits(), 1, 'reads allowed by the read policy are not mail autonomy');
+    assert.equal((await review({ risk: 'read' })).status, 'allowed'); assert.equal(audits(), 2, 'reads allowed by the read policy are not mail autonomy');
     // The bridge marks only opted-in write tools mailAutonomous (never external/host/sendsMail/requireHuman); an unset flag is never trusted.
     for (const extra of [{ risk: 'external', mailAutonomous: true }, { risk: 'host', mailAutonomous: true }, { risk: 'write', mailAutonomous: false }, { risk: 'write', requireHuman: true }, { risk: 'write', mailAutonomous: undefined }] as Partial<ApprovalInput>[]) {
       assert.equal(await waits(review(extra)), 'denied', JSON.stringify(extra));
     }
     assert.equal(await waits(review({ risk: 'write' }, 'user-turn')), 'denied', 'a user turn still asks for writes');
-    assert.equal(audits(), 1);
+    assert.equal(audits(), 2);
     // A deny rule wins; an exact ask rule and ask-first policies keep the human in the loop.
     const exact = f.input({ to: ['x@example.invalid'] });
     const denied = f.approvals.review({ ...exact, turnId: 'user-turn', mailAutonomous: true });
     await f.call('/api/approvals/rules', { sessionId: f.sessionId, requestId: f.pending(), decision: 'deny' }); await f.resolve(f.pending(), 'deny'); await denied;
     assert.equal((await f.approvals.review({ ...exact, turnId: 'mail-turn', mailAutonomous: true })).status, 'denied', 'the deny rule wins');
-    assert.equal(audits(), 1);
+    assert.equal(audits(), 2);
     assert.equal((await policy({ askFirst: true })).status, 200);
     assert.equal(await waits(review({ risk: 'write' })), 'denied', 'ask-first');
     assert.equal((await policy({ askFirstInstructions: ['Ask before saving any draft'] })).status, 200);
     assert.equal(await waits(review({ risk: 'read' })), 'denied', 'ask-first instructions');
-    assert.equal(audits(), 1);
+    assert.equal(audits(), 2);
   } finally { await f.close(); }
 });
 

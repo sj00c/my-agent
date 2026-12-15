@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import type { RoutineEventNotice } from '../shared/automation.js';
 import type { InitiativeHistoryEntry } from '../shared/initiative.js';
+import type { MailOwnerHistoryEntry } from '../shared/mail-owners.js';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
 import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
@@ -19,7 +20,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, initiativeNotice, routineEventNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
@@ -332,6 +333,22 @@ async function notifyInitiative(): Promise<void> {
   if (notice) showNotification({ ...notice, onClick: () => showMain() });
 }
 
+let notifiedMailOwners = 0;
+/** Mail handed from a routine back to the 받은 요청 bot, or kept by a routine whose run failed after acting (`mail-owners` feature event). */
+async function notifyMailOwners(): Promise<void> {
+  const response = await serverFetch(`${origin}/api/mail-owners/history?after=${notifiedMailOwners}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) return;
+  const { history } = await response.json() as { history: MailOwnerHistoryEntry[] };
+  if (!history.length) return;
+  notifiedMailOwners = history.at(-1)!.id;
+  await persistState();
+  if (!preferences.notifications.enabled || !Notification.isSupported()) return;
+  // Newest first, one line per mail (handed back and then found gone is one change).
+  const seen = new Set<string>();
+  const notice = mailOwnerNotice(history.filter(entry => entry.notify).reverse().filter(entry => !seen.has(entry.mailKey) && seen.add(entry.mailKey)), preferences.locale === 'ko');
+  if (notice) showNotification({ ...notice, onClick: () => showMain() });
+}
+
 let notifiedUpdate = '';
 /** One notification per pushed dev commit whose CI passed and that this checkout can fast-forward to. */
 async function notifyUpdate(): Promise<void> {
@@ -378,6 +395,7 @@ async function consumeActivity(): Promise<void> {
       void notifySweep().catch(() => undefined);
       void notifyRoutineEvents().catch(() => undefined);
       void notifyInitiative().catch(() => undefined);
+      void notifyMailOwners().catch(() => undefined);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -405,6 +423,7 @@ async function consumeActivity(): Promise<void> {
                 if (payload.topic === 'cabinet-sweep') await notifySweep().catch(() => undefined);
                 if (payload.topic === 'routine-event-notices') await notifyRoutineEvents().catch(() => undefined);
                 if (payload.topic === 'initiative') await notifyInitiative().catch(() => undefined);
+                if (payload.topic === 'mail-owners') await notifyMailOwners().catch(() => undefined);
                 if (payload.topic === 'auth') await notifyLogin().catch(() => undefined);
                 scheduleTray();
               } else if (typeof payload.sessionId === 'string' && payload.event) {
@@ -716,7 +735,7 @@ function persistState(): Promise<void> {
   // migration is about to replace (or in the folder of a different, older server).
   if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
-  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, notifiedEventNotice, notifiedInitiative, zoom });
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, notifiedEventNotice, notifiedInitiative, notifiedMailOwners, zoom });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
     await mkdir(stateDirectory, { recursive: true });
     await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
@@ -1496,7 +1515,7 @@ function registerIPC(): void {
 }
 
 async function restoreState(): Promise<void> {
-  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; notifiedEventNotice?: unknown; notifiedInitiative?: unknown; zoom?: unknown };
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; notifiedEventNotice?: unknown; notifiedInitiative?: unknown; notifiedMailOwners?: unknown; zoom?: unknown };
   try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch { return; }
   if (!saved || typeof saved !== 'object') return;
@@ -1507,6 +1526,7 @@ async function restoreState(): Promise<void> {
   if (typeof saved.notifiedSweep === 'string') notifiedSweep = saved.notifiedSweep;
   if (Number.isSafeInteger(saved.notifiedEventNotice)) notifiedEventNotice = saved.notifiedEventNotice as number;
   if (Number.isSafeInteger(saved.notifiedInitiative)) notifiedInitiative = saved.notifiedInitiative as number;
+  if (Number.isSafeInteger(saved.notifiedMailOwners)) notifiedMailOwners = saved.notifiedMailOwners as number;
   if (typeof saved.zoom === 'number' && (ZOOM_FACTORS as readonly number[]).includes(saved.zoom)) { zoom = saved.zoom; applyZoom(); }
   updateBadge();
   if (saved.orb && typeof saved.orb === 'object') {

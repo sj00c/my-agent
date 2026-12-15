@@ -48,7 +48,7 @@ const ATTEMPT_KEEP_MS = 60 * 60_000;
 const POLL_MS = 60_000;
 const MAX_BACKOFF_MS = 6 * 60 * 60_000;
 const MAX_PER_POLL = 50;
-const ROUTED_KEEP_MS = 30 * 24 * 60 * 60_000;
+export const ROUTED_KEEP_MS = 30 * 24 * 60 * 60_000;
 const WAITING_INBOX = '받은 요청 봇 대기';
 const WAITING_BOT = '봇 대기';
 /** Mail is held, not dropped, while the bot cannot work; Gmail keeps a mailbox position for only about a week. */

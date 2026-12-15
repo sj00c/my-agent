@@ -29,7 +29,7 @@ const LOGS_PER_CHANNEL = 50;
 /** The notice room carries every Dooray notice, not just mail; the API accepts up to 200 logs per read. */
 const MAIL_LOGS = 200;
 const PROJECTS_CACHE_MS = 30 * 60_000;
-const DELIVERED_KEEP_MS = 30 * 24 * 60 * 60_000;
+export const DELIVERED_KEEP_MS = 30 * 24 * 60 * 60_000;
 const MAX_PROMPT_ITEM = 2_000;
 /** Held items are re-read from the cursor, but Dooray's notice room and chat logs only return their newest entries. */
 const limitNote = (stream: Stream) => ` 오래 기다리면 두레이가 최근 ${stream === 'mail' ? MAIL_LOGS : LOGS_PER_CHANNEL}건만 돌려주므로 그 밖의 메일·메신저 알림은 놓칠 수 있습니다.`;

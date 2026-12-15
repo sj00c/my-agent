@@ -37,7 +37,8 @@ const toFile = (row: FileRow): CabinetFile => ({
   sha256: row.sha256, size: row.size, tool: row.tool, source: row.source, turnId: row.turn_id, state: row.state, createdAt: row.created_at,
 });
 
-export interface TaskInput { kind: CabinetTaskKind; key: string; title?: string | null; dated?: Date }
+/** `createdBy`: who the creation is recorded under (default the owning bot), with `reason` instead of the kind's default. */
+export interface TaskInput { kind: CabinetTaskKind; key: string; title?: string | null; dated?: Date; createdBy?: { actor: CabinetActor; reason: string } }
 export interface ReceivedInput {
   turnId?: string; task?: CabinetTask; name: string; bytes: Uint8Array; source: string; tool: string;
   /** The file is already in the workspace here (upload, download); no `in/` copy is made. */
@@ -64,6 +65,8 @@ export interface TaskRegistry {
   /** The request this turn is bound to, if any (creates nothing). */
   boundTask(owner: string, turnId: string): CabinetTask | undefined;
   task(id: string): CabinetTask | undefined;
+  /** Records that the request's mail moved from a routine to the 받은 요청 bot (history action `handed`; the status stays). */
+  recordHandOver(taskId: string, actor: CabinetActor, reason: string): void;
   /** The request named by a tool's optional `task` input; it must belong to `owner` or be a shared request `owner` takes part in (400 bad id, 404 unknown, 403 another bot's). */
   ownedTask(owner: string, value: unknown): CabinetTask | undefined;
   /** A `chat:`, `mail:` or `gmail:` key names the one shared request (the oldest row); any other key is `owner`'s own. */
@@ -197,6 +200,7 @@ export function taskRegistry(store: Store): TaskRegistry {
   const actorName = (actor: CabinetActor, task: CabinetTask) => {
     if (actor === 'user') return '나';
     if (actor === 'auto') return '자동 정리';
+    if (actor.startsWith('routine:')) return '루틴';
     const id = actor.slice('bot:'.length);
     return id === task.owner && task.ownerTitle ? task.ownerTitle : botName(id);
   };
@@ -278,7 +282,7 @@ export function taskRegistry(store: Store): TaskRegistry {
     const id = randomUUID(), at = now();
     db.prepare(`INSERT INTO cabinet_tasks(id, owner, session_id, kind, key, title, folder, status, dated, created_at, updated_at, owner_title)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, sessionRef(owner), input.kind, input.key, title, folder, 'received', dated.toISOString(), at, at, ownerTitle);
-    recordHistory(id, `bot:${owner}`, 'created', null, 'received', createdReason[input.kind], at);
+    recordHistory(id, input.createdBy?.actor ?? `bot:${owner}`, 'created', null, 'received', input.createdBy?.reason ?? createdReason[input.kind], at);
     return getTask(id)!;
   }
 
@@ -405,6 +409,10 @@ export function taskRegistry(store: Store): TaskRegistry {
     taskFor,
     boundTask,
     task: getTask,
+    recordHandOver(taskId, actor, reason) {
+      const task = getTask(taskId);
+      if (task) recordHistory(task.id, actor, 'handed', task.status, task.status, reason);
+    },
     taskByKey(owner, key) {
       const row = (sharedKey(key)
         ? db.prepare(`${taskSelect} WHERE t.key = ? ORDER BY t.created_at LIMIT 1`).get(key)

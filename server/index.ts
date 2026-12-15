@@ -40,6 +40,7 @@ import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
 import { installListeners } from './listeners.js';
 import { installEvents } from './events.js';
+import { installMailOwners } from './mail-owners.js';
 import { installInitiative } from './initiative.js';
 import { installWebLogins } from './logins.js';
 import { installGoogle } from './google.js';
@@ -457,7 +458,7 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), installAutomation(context),
   // These depend on the automation service registered just above (listeners also on the event queue).
-  installEvents(context, { judge: judgeWith('Routine condition', 60_000, 4_000) }), installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  installEvents(context, { judge: judgeWith('Routine condition', 60_000, 4_000) }), installMailOwners(context, { judge: judgeWith('Mail routine condition', 60_000, 4_000) }), installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.
