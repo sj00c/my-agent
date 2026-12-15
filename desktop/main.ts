@@ -20,7 +20,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
@@ -329,8 +329,15 @@ async function notifyInitiative(): Promise<void> {
   notifiedInitiative = Math.max(...history.map(entry => entry.id));
   await persistState();
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  const notice = initiativeNotice(history.filter(entry => entry.to === 'pending').reverse().map(entry => entry.title), preferences.locale === 'ko');
+  const ko = preferences.locale === 'ko';
+  const notice = initiativeNotice(history.filter(entry => entry.to === 'pending' && entry.kind === 'reconnect').reverse().map(entry => entry.title), ko);
   if (notice) showNotification({ ...notice, onClick: () => showMain() });
+  // New 제안 cards only (a created card has no earlier status): one notice per bot.
+  const created = history.filter(entry => entry.from === '' && entry.kind !== 'reconnect' && entry.sessionId).reverse();
+  for (const sessionId of new Set(created.map(entry => entry.sessionId!))) {
+    const suggestion = suggestionNotice(sessionId, created.filter(entry => entry.sessionId === sessionId).map(entry => entry.title), ko);
+    if (suggestion) showNotification({ ...suggestion, onClick: () => handoffSession(sessionId) });
+  }
 }
 
 let notifiedMailOwners = 0;

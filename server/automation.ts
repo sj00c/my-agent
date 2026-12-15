@@ -204,7 +204,9 @@ export interface TemplateRoutineInput { name: string; prompt: string; schedule: 
 /** How a run ended beyond its status: `acted`: its turn had already used a tool; `denied`: the user refused its approval. */
 export interface RunEnd { acted: boolean; denied: boolean }
 /** Credential-free connection summary for the editor and the event_sources_list tool. */
-export interface EventSourceSummary { connectionId: string; label: string; account: string | null; workspace: string | null; state: string; error: string | null; grants: ListenerGrant[] }
+export interface EventSourceSummary { connectionId: string; label: string; account: string | null; workspace: string | null; state: string; error: string | null; grants: ListenerGrant[];
+  /** Whether the mailbox hands its new mail to the 받은 요청 봇. Absent for sources that have no inbox, such as GitHub listeners. */
+  inboxDelivery?: boolean }
 /** The event source owner (listeners.ts) validates connection/source when a provider routine is enabled (error message or null) and describe their connections. */
 export interface EventSourceRegistration {
   provider: EventProvider;
@@ -254,6 +256,12 @@ export interface AutomationApi {
   /** Pause enabled routines bound to a removed/forgotten connection; returns count. */
   pauseRoutinesForConnection(connectionId: string): number;
   routine(id: string): Routine | undefined;
+  /** Routines of one bot, or of all bots. */
+  routines(sessionId?: string): Routine[];
+  /** Create (or, with `old`, change) a routine through the checks of the editor and the routine tools: provider connection, watch room and page. Throws FeatureError. */
+  saveRoutine(input: Record<string, unknown>, old?: Routine): Promise<Routine>;
+  /** Connected mailboxes (gmail, dooray, imap) a routine can be triggered by for new mail now. */
+  mailConnections(): { provider: 'gmail' | 'dooray' | 'imap'; connectionId: string; label: string; inboxDelivery: boolean }[];
   /** A manual run, asking approval like the 실행 button (409 while one is unfinished). */
   runManually(routine: Routine): RoutineRun;
 }
@@ -788,6 +796,9 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       return bound.length;
     },
     routine(id) { const row = db.prepare('SELECT data FROM automation_routines WHERE id=?').get(id); return row ? parse(row, routineSchema) : undefined; },
+    routines: sessionId => (sessionId === undefined ? db.prepare('SELECT data FROM automation_routines ORDER BY rowid') : db.prepare('SELECT data FROM automation_routines WHERE session_id=? ORDER BY rowid')).all(...sessionId === undefined ? [] : [sessionId]).map(row => parse(row, routineSchema)),
+    saveRoutine: saveRoutineChecked,
+    mailConnections: () => (['gmail', 'dooray', 'imap'] as const).flatMap(provider => { const source = eventSources.get(provider); return source ? source.describe().filter(item => source.validate(item.connectionId, 'mail', '') === null).map(item => ({ provider, connectionId: item.connectionId, label: item.label, inboxDelivery: item.inboxDelivery !== false })) : []; }),
     runManually: routine => start(routine, 'manual'),
   };
   apis.set(context, api);

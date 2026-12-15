@@ -15,6 +15,8 @@ export interface Preferences {
   /** A bot that waits for mail all day: the desktop app starts at sign-in and keeps the computer from idle sleep (the screen may still turn off). */
   standby: { openAtLogin: boolean; keepAwake: boolean };
   budget: { monthlyUsd: number | null; monthlyTokens: number | null };
+  /** 봇이 먼저 제안: off by default. `times`: the two daily check-in times (HH:MM, the timezone above). */
+  initiative: { checkins: boolean; botId: string | null; times: [string, string] };
 }
 export const defaultPreferences: Preferences = {
   theme: 'system', locale: 'ko',
@@ -27,6 +29,7 @@ export const defaultPreferences: Preferences = {
   hardwareAcceleration: true,
   standby: { openAtLogin: true, keepAwake: true },
   budget: { monthlyUsd: null, monthlyTokens: null },
+  initiative: { checkins: false, botId: null, times: ['09:00', '14:00'] },
 };
 export const shortcutPattern = /^(?:(?:CommandOrControl|CmdOrCtrl|Command|Control|Alt|Option|Shift|Super)\+)+(?:[A-Z0-9]|Space|F(?:[1-9]|1[0-9]|2[0-4]))$/i;
 

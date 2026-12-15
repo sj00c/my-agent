@@ -361,7 +361,7 @@ test('Google sign-in uses PKCE with single-use state, and tokens land only in th
 
 test('access tokens refresh once on expiry; invalid_grant asks for a new login (one 다시 연결 card until it works)', async t => {
   const f = await fixture(t);
-  const initiative = installInitiative(f.context, { firstProbeMs: 3_600_000 });
+  const initiative = installInitiative(f.context, { model: async () => null, firstProbeMs: 3_600_000 });
   t.after(() => initiative.close());
   const cards = () => f.context.store.db.prepare('SELECT status FROM initiative_suggestions').all().map(row => String(row.status));
   const history = () => f.context.store.db.prepare('SELECT actor, from_status AS "from", to_status AS "to", reason FROM initiative_history ORDER BY id').all().map(row => `${row.actor} ${row.from}→${row.to} ${row.reason}`);

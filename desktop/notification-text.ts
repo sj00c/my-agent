@@ -64,3 +64,11 @@ export function initiativeNotice(titles: string[], ko: boolean): Notice | null {
   if (titles.length > SWEEP_LINES) lines.push(ko ? `외 ${titles.length - SWEEP_LINES}건` : `+${titles.length - SWEEP_LINES} more`);
   return { title: ko ? `다시 연결 필요 ${titles.length}건` : `${titles.length} to reconnect`, body: lines.join('\n'), groupId: 'my-bot', id: 'my-bot:initiative' };
 }
+
+/** New cards a bot proposed on its own (routine or trigger suggestions): up to three titles, then a count; one notice per bot replacing the older. */
+export function suggestionNotice(sessionId: string, titles: string[], ko: boolean): Notice | null {
+  if (!titles.length) return null;
+  const lines = titles.slice(0, SWEEP_LINES).map(title => `- ${title}`);
+  if (titles.length > SWEEP_LINES) lines.push(ko ? `외 ${titles.length - SWEEP_LINES}건` : `+${titles.length - SWEEP_LINES} more`);
+  return { title: ko ? `제안 ${titles.length}건` : `${titles.length} suggestions`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
+}

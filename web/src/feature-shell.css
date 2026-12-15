@@ -128,3 +128,7 @@
 .initiative-card header { display: flex; align-items: center; gap: 6px; color: var(--sand-text-primary); font-size: 14px; }
 .initiative-card p { margin: 4px 0 0; color: var(--sand-text-secondary); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .initiative-card > div { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.initiative-card dl { margin: 8px 0 0; font-size: 12px; line-height: 18px; }
+.initiative-card dt { color: var(--sand-text-tertiary); }
+.initiative-card dd { margin: 0 0 6px; color: var(--sand-text-secondary); overflow-wrap: anywhere; }
+.initiative-card pre { margin: 0; white-space: pre-wrap; font: inherit; max-height: 240px; overflow: auto; }

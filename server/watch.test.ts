@@ -39,7 +39,7 @@ async function fixture(t: TestContext, options?: WatchOptions) {
   const page = { shows: items('a', 'b') as WatchSnapshot | Error, reads: 0 };
   const automation = installAutomation(context, { network: { online: async () => true } });
   const events = installEvents(context, { judge: async () => null });
-  const initiative = installInitiative(context, { firstProbeMs: 3_600_000, probeMs: 3_600_000 });
+  const initiative = installInitiative(context, { model: async () => null, firstProbeMs: 3_600_000, probeMs: 3_600_000 });
   const read: WatchReader = async () => { page.reads++; if (page.shows instanceof Error) throw page.shows; return page.shows; };
   let watch = installWatch(context, options ?? { read });
   app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });

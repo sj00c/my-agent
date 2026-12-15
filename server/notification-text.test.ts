@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice } from '../desktop/notification-text.js';
 
 const due = (deadline: string) => `D(${deadline})`;
 
@@ -44,6 +44,13 @@ test('new 다시 연결 cards are one app notice: up to three titles, then a cou
   assert.equal(initiativeNotice([], true), null);
   assert.deepEqual(initiativeNotice(['Google 다시 로그인 필요: a@b.c'], true), { title: '다시 연결 필요 1건', body: '- Google 다시 로그인 필요: a@b.c', groupId: 'my-bot', id: 'my-bot:initiative' });
   assert.equal(initiativeNotice(['1', '2', '3', '4', '5'], true)?.body, '- 1\n- 2\n- 3\n외 2건');
+});
+
+test('new 제안 cards are one notice per bot: up to three titles, then a count', () => {
+  assert.equal(suggestionNotice('bot-1', [], true), null);
+  assert.deepEqual(suggestionNotice('bot-1', ['아침 요약'], true), { title: '제안 1건', body: '- 아침 요약', groupId: 'bot-1', id: 'bot-1:initiative' });
+  assert.equal(suggestionNotice('bot-1', ['1', '2', '3', '4'], false)?.title, '4 suggestions');
+  assert.equal(suggestionNotice('bot-1', ['1', '2', '3', '4'], true)?.body, '- 1\n- 2\n- 3\n외 1건');
 });
 
 test('mail handed back to the inbox is one app notice: subject and reason, up to three, then a count', () => {

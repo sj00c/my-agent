@@ -786,7 +786,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
       return row.status === 'reauth_required' ? GOOGLE_REAUTH_MESSAGE : null;
     },
     enabled: connectionId => { void watchFrom(connectionId); },
-    describe: () => allAccounts().filter(row => !removing.has(row.id) && hasGmail(row.scopes)).map(row => ({ connectionId: row.id, label: row.email, account: row.email, workspace: null, state: row.status, error: publicAccount(row).error, grants: [] })),
+    describe: () => allAccounts().filter(row => !removing.has(row.id) && hasGmail(row.scopes)).map(row => ({ connectionId: row.id, label: row.email, account: row.email, workspace: null, state: row.status, error: publicAccount(row).error, grants: [], inboxDelivery: !!row.deliver })),
   });
   for (const row of allAccounts()) schedule(row.id, 5000);
   return {

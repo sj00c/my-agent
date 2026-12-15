@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { defaultPreferences, resolveTimezone, type Preferences, type LocalUsage, type LocalUpdateStatus } from '../../shared/preferences';
 import type { DesktopNativeStatus, NotificationPermission, ScreenPermission } from '../../shared/desktop';
 import { isWindows } from './platform';
+import { InitiativeSettings } from './InitiativeCards';
 import { api, errorMessage } from './use-session';
 import './native-features.css';
 
@@ -129,6 +130,7 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
           {native.notificationPermission === 'not-determined' && <small>{label('Permission is asked at the first notification · send a test to allow now', '첫 알림 때 권한을 묻습니다 · 테스트 알림으로 지금 허용 가능')}</small>}
         </>}
       </fieldset>
+      <InitiativeSettings preferences={preferences} change={change} disabled={busy} label={label} />
       </>}
       {section === 'usage' && <>
       <fieldset disabled={busy}><legend>{label('Monthly limits', '월간 한도')}</legend>

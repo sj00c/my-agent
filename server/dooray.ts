@@ -1148,7 +1148,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       if (!row || row.member_id !== connectionId) return '두레이 계정 연결 없음. 플러그인 → 두레이에서 다시 연결합니다.';
       return row.status === 'auth_failed' ? TOKEN_REJECTED : null;
     },
-    describe: () => { const row = accountRow(); return row ? [{ connectionId: row.member_id, label: row.email ? `${row.name} (${row.email})` : row.name, account: row.email ?? row.name, workspace: null, state: row.status, error: row.error, grants: [] }] : []; },
+    describe: () => { const row = accountRow(); return row ? [{ connectionId: row.member_id, label: row.email ? `${row.name} (${row.email})` : row.name, account: row.email ?? row.name, workspace: null, state: row.status, error: row.error, grants: [], inboxDelivery: !!row.deliver_mail }] : []; },
     enabled: () => schedule(0),
   });
   for (const tool of [...tools, alertsTool, handOverTool]) { if (context.tools.has(tool.name)) throw new Error(`Duplicate tool ${tool.name}`); context.tools.set(tool.name, tool); }
