@@ -439,3 +439,29 @@ test('claude desktop reads only the transcripts at the Cowork depth and titles t
   const all = await f.json<{ sessions: HistorySessionSummary[] }>('/api/history/sessions?source=claude-desktop');
   assert.deepEqual(all.sessions.map(session => session.title), ['견적 작업']);
 });
+
+test('credentials in imported history are masked when stored, in the search index, and once in rows stored before masking', async t => {
+  const f = await fixture(t);
+  const project = path.join(f.claude, 'projects', '-Users-kim-dev-shop');
+  await mkdir(project, { recursive: true });
+  const key = `sk-ant-api03-${'A'.repeat(40)}`;
+  await writeFile(path.join(project, 'c-1.jsonl'), claudeUser(`이 키 써: ${key} 그리고 password=hunter2hunter2`, '2026-10-01T01:00:00Z') + claudeAssistant('설정했습니다.', '2026-10-01T01:01:00Z'));
+  const [session] = (await f.json<{ sessions: HistorySessionSummary[] }>('/api/history/sessions')).sessions;
+  const detail = await f.json<HistorySessionDetail>(`/api/history/sessions/${session.id}`);
+  const stored = detail.messages.map(message => message.text).join('\n');
+  assert.ok(!stored.includes(key) && !stored.includes('hunter2'), stored);
+  assert.match(stored, /\[REDACTED\]/);
+  assert.equal((await f.json<{ sessions: unknown[] }>(`/api/history/sessions?q=${encodeURIComponent('hunter2')}`)).sessions.length, 0, 'the index holds the masked text');
+  const read = await f.tool('agent_history_read', { id: session.id });
+  assert.ok(!JSON.stringify(read).includes(key), 'the bot never reads the key');
+
+  // A row written before masking existed is masked on the next start, together with its index entry.
+  const { db } = f.context.store;
+  db.prepare('UPDATE feature_history_messages SET text=? WHERE session_key=? AND seq=0').run(`old token: ghp_${'b'.repeat(36)}`, session.id);
+  db.prepare('UPDATE feature_history_sessions SET redacted=0 WHERE key=?').run(session.id);
+  const again = installAgentHistory(f.context, { roots: { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp } });
+  t.after(() => again.close());
+  const row = db.prepare('SELECT text FROM feature_history_messages WHERE session_key=? AND seq=0').get(session.id) as { text: string };
+  assert.equal(row.text, 'old token: [REDACTED]');
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'bbbbbbbb'").get() as { n: number }).n, 0);
+});
