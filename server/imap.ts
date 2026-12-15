@@ -189,8 +189,8 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
   const inboxPending = (): 'login' | null => options.inboxProvider && !findInboxBot(store) && allAccounts().some(row => row.deliver && !row.route_session_id) ? 'login' : null;
   const mailOwners = () => mailOwnersApi(context);
   const automation = automationApi(context);
-  /** Someone takes the account's new mail: the 받은 요청 delivery. */
-  const hasConsumer = (row: AccountRow) => !!row.deliver;
+  /** Someone takes the account's new mail: the 받은 요청 delivery, or an enabled routine. */
+  const hasConsumer = (row: AccountRow) => !!row.deliver || subscribed(row.id);
   /** An enabled IMAP mail routine listens to this account. */
   const subscribed = (id: string) => automation.eventRoutines('imap').some(routine => routine.schedule.kind === 'provider' && routine.schedule.connectionId === id);
   /** A wrong password stops polling (it would only lock the account) until it is changed. */
@@ -529,14 +529,14 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     const secret = body.password === undefined ? undefined : passwordField(body.password);
     // A new password is checked against the server first; a mailbox with no position (delivery was off) takes its starting point again now.
     let start: { uidValidity: string; lastUid: number } | undefined;
-    if (secret !== undefined || deliverNow && row.last_uid === null) {
+    if (secret !== undefined || (deliverNow || subscribed(id)) && row.last_uid === null) {
       start = await connectAndRun(row, secret ?? await password(id), AbortSignal.any([lifetime.signal, AbortSignal.timeout(60_000)]), client => startingPoint(client, row.mailbox));
     }
     if (!accountRow(id) || removing.has(id)) throw new FeatureError(404, 'IMAP 메일함 없음');
     pollAborts.get(id)?.abort();
     if (secret !== undefined) await vault.set(passwordKey(id), { password: secret });
     db.prepare('UPDATE imap_accounts SET label = ?, poll_seconds = ?, deliver = ?, route_session_id = ? WHERE id = ?').run(label, seconds, deliverNow ? 1 : 0, routeSessionId, id);
-    if (start && row.last_uid === null) db.prepare('UPDATE imap_accounts SET uid_validity = ?, last_uid = ? WHERE id = ?').run(start.uidValidity, start.lastUid, id);
+    if (start && row.last_uid === null) db.prepare('UPDATE imap_accounts SET uid_validity = ?, last_uid = ? WHERE id = ? AND last_uid IS NULL').run(start.uidValidity, start.lastUid, id);
     if (secret !== undefined) setStatus(id, 'connected', null);
     failures.delete(id);
     schedule(id);
@@ -591,6 +591,18 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     return 'held';
   }
   const unregisterMailSource = registerMailSource(context, { source: 'imap', deliverByKey });
+  const unregisterEventSource = automation.registerEventSource({
+    provider: 'imap',
+    validate: connectionId => {
+      const row = accountRow(connectionId);
+      if (!row || removing.has(connectionId)) return 'IMAP 메일함 연결 없음. 플러그인 → IMAP 메일에서 연결합니다.';
+      return loginFailed(row) ? `${LOGIN_FAILED}. 플러그인 → IMAP 메일에서 앱 비밀번호를 다시 넣으세요.` : null;
+    },
+    // Checked now instead of at the next interval: a mailbox with no position (delivery was off) takes its starting point then, so mail from
+    // before the routine was turned on is never replayed. schedule() keeps its rules (refused login, not ready yet, being removed).
+    enabled: connectionId => schedule(connectionId, 0),
+    describe: () => allAccounts().filter(row => !removing.has(row.id)).map(row => ({ connectionId: row.id, label: row.label, account: row.user, workspace: null, state: row.status, error: publicAccount(row).error, grants: [] })),
+  });
   for (const row of allAccounts()) schedule(row.id, 5000);
   return {
     poll,
@@ -599,6 +611,7 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     },
     async close() {
       unregisterMailSource();
+      unregisterEventSource();
       unregisterHealth();
       closed = true; lifetime.abort();
       for (const timer of timers.values()) clearTimeout(timer);
