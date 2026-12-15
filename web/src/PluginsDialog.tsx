@@ -4,6 +4,7 @@ import { CabinetPanel } from './CabinetPanel';
 import { DoorayPanel } from './DoorayPanel';
 import { GooglePanel } from './GooglePanel';
 import { Icon } from './Icon';
+import { ImapPanel } from './ImapPanel';
 import { TemplateGallery } from './TemplateGallery';
 import type { Translate } from './shell-locale';
 import { pluginsPages, type PluginsPage } from './panel-targets';
@@ -39,6 +40,7 @@ function PluginsSheet({ onClose, initialPage, sessionId, onBotCreated, t }: { on
       </nav>
       {connectorView && <ConnectorsPanel sessionId={sessionId ?? undefined} view={connectorView} onView={setPage} />}
       {page === 'google' && <GooglePanel sessionId={sessionId} />}
+      {page === 'imap' && <ImapPanel sessionId={sessionId} t={t} />}
       {page === 'dooray' && <DoorayPanel sessionId={sessionId} />}
       {page === 'templates' && <TemplateGallery onCreated={botId => { onClose(); onBotCreated(botId); }} />}
       {page === 'cabinet' && <CabinetPanel />}
