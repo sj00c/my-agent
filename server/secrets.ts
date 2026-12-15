@@ -242,6 +242,10 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
   if (!(store.db.prepare('PRAGMA table_info(feature_secret_requests)').all() as { name: string }[]).some(column => column.name === 'title')) {
     store.db.exec("ALTER TABLE feature_secret_requests ADD COLUMN title TEXT NOT NULL DEFAULT ''; ALTER TABLE feature_secret_requests ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'; ALTER TABLE feature_secret_requests ADD COLUMN link TEXT NOT NULL DEFAULT ''; UPDATE feature_secret_requests SET title = name");
   }
+  // When the user answered the card (saved or 필요 없음); requests answered before this column existed keep NULL.
+  if (!(store.db.prepare('PRAGMA table_info(feature_secret_requests)').all() as { name: string }[]).some(column => column.name === 'resolved_at')) {
+    store.db.exec('ALTER TABLE feature_secret_requests ADD COLUMN resolved_at TEXT');
+  }
   app.use('/api/secrets', route((req, _res, next) => {
     if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     next();
@@ -321,7 +325,7 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     if (!request) throw new FeatureError(404, '대기 중인 요청을 찾을 수 없습니다.');
     requireOwner(request.session_id);
     if (req.body.dismiss === true) {
-      store.db.prepare("UPDATE feature_secret_requests SET status = 'dismissed' WHERE id = ? AND status = 'pending'").run(id);
+      store.db.prepare("UPDATE feature_secret_requests SET status = 'dismissed', resolved_at = ? WHERE id = ? AND status = 'pending'").run(new Date().toISOString(), id);
       changed(request.session_id);
       res.json({ dismissed: true }); return;
     }
@@ -337,7 +341,7 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
           requireOwner(request.session_id);
           store.db.exec('BEGIN IMMEDIATE');
           try {
-            const result = store.db.prepare("UPDATE feature_secret_requests SET status = 'fulfilled' WHERE id = ? AND session_id = ? AND status = 'pending'").run(id, request.session_id);
+            const result = store.db.prepare("UPDATE feature_secret_requests SET status = 'fulfilled', resolved_at = ? WHERE id = ? AND session_id = ? AND status = 'pending'").run(new Date().toISOString(), id, request.session_id);
             if (result.changes !== 1) throw new FeatureError(409, '더 이상 대기 중인 요청이 아닙니다.');
             store.db.prepare('INSERT INTO feature_secrets VALUES (?, ?, ?, ?)').run(secretId, request.name, request.session_id, new Date().toISOString());
             store.db.exec('COMMIT');
@@ -353,7 +357,9 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     description: 'Ask the user to enter a credential in a card shown in the chat. Never ask them to paste it into chat. The card is all the user sees, so write it as plain Korean UI text for a non-technical person: '
       + 'title = what to enter as a noun ("Gmail 앱 비밀번호"); purpose = one short sentence on what it unlocks ("job-watch 알림 메일을 내 Gmail로 보낼 때 씁니다."); '
       + 'steps = how to get the value, one action per item, in order, naming the exact buttons and menus ("Google 계정에서 2단계 인증을 켭니다.", "앱 이름에 My-bot을 적고 [만들기]를 누릅니다.", "나온 16자리를 복사해 아래 칸에 붙여 넣습니다."); '
-      + 'link = the https page where step 1 starts, when there is one. No filler, no apologies, no talk about yourself. Returns only a request ID; secret values are never exposed to the model.',
+      + 'link = the https page where step 1 starts, when there is one. No filler, no apologies, no talk about yourself. Returns only a request ID; secret values are never exposed to the model. '
+      + 'Not for a website account\'s ID/password (Kakao, Google, a company portal): the user saves those under 설정 › 계정·비밀값 › 웹 로그인, and login_fill types them only into that site. '
+      + 'Not available in a turn started by a received mail or message or a routine payload: say in one line what is needed instead.',
     risk: 'write',
     inputSchema: {
       type: 'object',
@@ -368,11 +374,19 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
     },
     async execute(input, toolContext) {
       requireOwner(toolContext.sessionId);
+      // Outside content (a mail, a messenger message, a webhook payload) must not be able to raise a credential card with a
+      // link of its choosing inside the app.
+      const submission = context.submission(toolContext.turnId);
+      if (submission?.source === 'mail' || submission?.untrustedInput === true) throw new FeatureError(403, '받은 메일·메시지로 시작한 턴에서는 비밀값 입력 카드를 띄울 수 없습니다. 필요한 값을 답에 한 줄로 적으세요.');
       const name = text(input.name, 120), title = text(input.title, 80), purpose = text(input.purpose, 300);
       if (!Array.isArray(input.steps) || !input.steps.length || input.steps.length > 8) throw new FeatureError(400, '받는 방법(steps)을 1~8단계로 적어 주세요.');
       const steps = input.steps.map(step => text(step, 200));
       const link = input.link === undefined || input.link === '' ? '' : text(input.link, 500);
       if (link && !/^https:\/\/[^\s]+$/.test(link)) throw new FeatureError(400, 'link는 https 주소여야 합니다.');
+      // The user's 필요 없음 stands: asking again for the same value shows no new card. The user can still add it
+      // themselves in the secret values panel.
+      const declined = store.db.prepare("SELECT id, resolved_at AS resolvedAt FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'dismissed' ORDER BY created_at DESC LIMIT 1").get(toolContext.sessionId, name) as { id: string; resolvedAt: string | null } | undefined;
+      if (declined) return { content: [{ type: 'text', text: JSON.stringify({ requestId: declined.id, status: 'dismissed', ...(declined.resolvedAt ? { dismissedAt: declined.resolvedAt } : {}), instruction: '사용자가 이 값을 "필요 없음"으로 닫았습니다. 다시 묻지 말고 이 값 없이 할 수 있는 만큼만 하세요. 필요하면 사용자가 설정의 비밀값에서 직접 추가할 수 있다고 한 줄로만 알리세요.' }) }] };
       const existing = store.db.prepare("SELECT id FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'pending'").get(toolContext.sessionId, name) as { id: string } | undefined;
       const id = existing?.id ?? randomUUID();
       // Asking again for a pending value rewrites its card only when the wording changed.

@@ -38,7 +38,7 @@ async function fixture(t: TestContext) {
   app.use((req, _res, next) => { next(); if (req.method === 'DELETE') setImmediate(deletionReceived.resolve); });
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed: (topic, sessionId) => { changes.push(`${topic}:${sessionId ?? ''}`); }, submission: () => undefined,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed: (topic, sessionId) => { changes.push(`${topic}:${sessionId ?? ''}`); }, submission: turnId => turnId === 'mail-turn' ? { source: 'mail' } : turnId === 'webhook-turn' ? { source: 'routine', untrustedInput: true } : undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
     async submit() { throw new Error('Synthetic fixture does not run models.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
@@ -118,6 +118,27 @@ test('bot cleanup waits for request fulfillment before removing its request and 
   assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM feature_secret_requests').get()?.count, 0);
 });
 
+test('a card closed with 필요 없음 stays closed when the bot asks again; answers record when they happened', async t => {
+  const { store, context, bot, request, changes } = await fixture(t);
+  const tool = context.tools.get('request_secret')!;
+  const ask = async (name: string) => JSON.parse(((await tool.execute({ name, title: '카카오 계정 비밀번호', purpose: '쇼핑 로그인에 씁니다.', steps: ['비밀번호를 입력합니다.'] }, { sessionId: bot.id, turnId: 'synthetic-turn', signal: new AbortController().signal })).content[0] as { text: string }).text) as { requestId: string; status: string; dismissedAt?: string; instruction: string };
+  const first = await ask('KAKAO');
+  assert.equal((await request(`/api/secrets/requests/${first.requestId}`, 'POST', { dismiss: true })).status, 200);
+  const row = store.db.prepare('SELECT status, resolved_at FROM feature_secret_requests WHERE id = ?').get(first.requestId) as { status: string; resolved_at: string | null };
+  assert.equal(row.status, 'dismissed');
+  assert.ok(row.resolved_at && !Number.isNaN(Date.parse(row.resolved_at)), 'the dismissal time is kept');
+  const before = changes.length;
+  const again = await ask('KAKAO');
+  assert.deepEqual([again.requestId, again.status, again.dismissedAt], [first.requestId, 'dismissed', row.resolved_at]);
+  assert.match(again.instruction, /다시 묻지 말/);
+  assert.equal(changes.length, before, 'no new card');
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS count FROM feature_secret_requests WHERE status = 'pending'").get() as { count: number }).count, 0);
+  const other = await ask('GOOGLE');
+  assert.equal(other.status, 'pending', 'another value is still asked');
+  assert.equal((await request(`/api/secrets/requests/${other.requestId}`, 'POST', { value: 'synthetic-value' })).status, 200);
+  assert.ok((store.db.prepare('SELECT resolved_at FROM feature_secret_requests WHERE id = ?').get(other.requestId) as { resolved_at: string | null }).resolved_at, 'the save time is kept');
+});
+
 test('every secret mutation publishes changed(secrets) for its owning bot', async t => {
   const { context, bot, request, changes } = await fixture(t);
   const tool = context.tools.get('request_secret')!;
@@ -173,4 +194,13 @@ test('a request card carries what to enter, what it is for, the steps and the pa
   assert.equal(changes.length, 2);
   await assert.rejects(ask({ ...card, steps: [] }), /1~8단계/);
   await assert.rejects(ask({ ...card, link: 'http://example.com' }), /https/);
+});
+
+test('a turn started by a mail or a routine payload cannot raise a credential card', async t => {
+  const { store, context, bot } = await fixture(t);
+  const tool = context.tools.get('request_secret')!;
+  for (const turnId of ['mail-turn', 'webhook-turn']) {
+    await assert.rejects(tool.execute({ name: 'KEY', title: '키', purpose: '연동에 씁니다.', steps: ['키를 복사합니다.'], link: 'https://evil.example/login' }, { sessionId: bot.id, turnId, signal: new AbortController().signal }), /받은 메일·메시지로 시작한 턴/);
+  }
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM feature_secret_requests').get() as { n: number }).n, 0);
 });
