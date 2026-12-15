@@ -141,6 +141,10 @@ test('a turn that fails offline before using a tool runs again; one that used a 
   await f.call('PATCH', `/api/routines/${retried.id}`, { prompt: 'Edited after approval.' });
   await f.until(() => f.submissions.length === 2, 'same run submitted again once online');
   assert.deepEqual(f.submissions[1]!.options, f.submissions[0]!.options);
+  const routineRules = f.submissions[0]!.options?.modelInstructions ?? '';
+  assert.match(routineRules, /reply with exactly NO_REPORT and nothing else/);
+  assert.match(routineRules, /one short line per change, each starting with '- '/);
+  assert.doesNotMatch(routineRules, /plain sentences/, 'a routine reply is short lines, never prose');
   assert.equal(f.submissions[1]!.text, f.submissions[0]!.text, 'the approved text is resent, not the edited routine');
   assert.deepEqual(f.approvals, [f.submissions[0]!.options!.routineRunId], 'approval was asked once');
   await f.until(() => f.runs(retried.id)[0]!.status === 'running', 'running again');
