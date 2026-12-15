@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import type { Routine } from '../../shared/automation';
+import { providerTriggerLabel, type Routine } from '../../shared/automation';
 import type { ComputerStatus } from '../../shared/computer';
 import type { ProductBot } from '../../shared/product';
 import { ApprovalPanel } from './ApprovalPanel';
@@ -77,7 +77,7 @@ function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessio
   const cost = state.session?.provider === 'claude' ? latestCost : latestCost === undefined ? undefined : usage.cost;
   const when = (routine: Routine) => {
     const schedule = routine.schedule;
-    if (schedule.kind === 'provider') return t(`${schedule.provider} · ${schedule.event} 이벤트 시`, `On ${schedule.provider} · ${schedule.event}`);
+    if (schedule.kind === 'provider') return t(`${providerTriggerLabel(schedule)} 때`, `On ${providerTriggerLabel(schedule)}`);
     if (schedule.kind === 'webhook') return t('웹훅 이벤트 시', 'On webhook events');
     const next = routine.nextRunAt ? new Date(routine.nextRunAt).toLocaleString(t('ko-KR', 'en-US'), { timeZone: schedule.timezone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : t('예정 없음', 'Not scheduled');
     return schedule.kind === 'interval' ? t(`${schedule.minutes}분마다 · 다음 ${next}`, `Every ${schedule.minutes} min · next ${next}`) : t(`다음 실행 ${next}`, `Next ${next}`);

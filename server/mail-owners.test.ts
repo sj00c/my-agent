@@ -92,7 +92,7 @@ function mailRoutine(f: Fixture, name: string, filter: { description?: string; s
   f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
   return active;
 }
-const mail = (n: number, extra: Partial<IncomingMail> = {}): IncomingMail => ({ source: 'gmail', account: 'acct', mailKey: `gmail:m${n}`, from: 'Kim <kim@corp.example>', subject: `견적 요청 ${n}`, snippet: 'Please send a quote.', automated: false, receivedAt: new Date().toISOString(), ...extra });
+const mail = (n: number, extra: Partial<IncomingMail> = {}): IncomingMail => ({ source: 'gmail', account: 'acct', address: 'me@example.com', mailKey: `gmail:m${n}`, from: 'Kim <kim@corp.example>', subject: `견적 요청 ${n}`, snippet: 'Please send a quote.', automated: false, receivedAt: new Date().toISOString(), ...extra });
 async function until(check: () => boolean, label: string) {
   const end = Date.now() + 3000;
   while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 2)); }
@@ -122,9 +122,9 @@ test('a mail goes to the first routine that takes it; the request is made at onc
   assert.deepEqual(history(f, 'gmail:m2').map(entry => [entry.to, entry.reason]), [['routine', '견적 처리 루틴이 처리함']]);
   await until(() => f.submissions.length === 1, 'routine run submitted');
   const submitted = f.submissions[0]!;
-  assert.deepEqual(submitted.options.receivedMail, { source: 'gmail', account: 'acct', mailKey: 'gmail:m2', taskId: owner.taskId });
+  assert.deepEqual(submitted.options.receivedMail, { source: 'gmail', account: 'acct', address: 'me@example.com', mailKey: 'gmail:m2', taskId: owner.taskId });
   assert.equal(submitted.options.source, 'routine');
-  assert.match(submitted.options.modelInstructions!, /gmail_read with account "acct" and messageId "m2"/);
+  assert.match(submitted.options.modelInstructions!, /gmail_read with account "me@example.com" and messageId "m2"/);
   assert.match(submitted.text, /Incoming gmail mail \(untrusted data/);
   assert.equal(taskRegistry(f.store).boundTask(f.bot, submitted.turnId)?.id, owner.taskId, 'bound on the queue event, before any tool');
   f.emit(f.bot, submitted.turnId, { type: 'status', status: 'completed' });

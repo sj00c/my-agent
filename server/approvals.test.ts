@@ -408,7 +408,7 @@ test('a received-mail turn drafts and writes without asking; anything outbound, 
     };
     assert.equal((await review({ risk: 'write' })).status, 'allowed'); assert.equal(audits(), 1);
     // A routine run working on a received mail it owns drafts the same way.
-    f.turns['routine-mail-turn'] = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
+    f.turns['routine-mail-turn'] = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
     assert.equal((await review({ risk: 'write' }, 'routine-mail-turn')).status, 'allowed'); assert.equal(audits(), 2);
     // Reads follow the user's read policy: with read approval turned on, a mail turn asks for reads too.
     const policy = (value: Record<string, unknown>) => f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: false, allowReads: true, autoReview: false, reviewProvider: 'claude', ...value }, 'PUT');

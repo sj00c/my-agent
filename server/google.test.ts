@@ -13,6 +13,9 @@ import { simpleParser } from 'mailparser';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type ReviewResult, type SubmitOptions } from './feature-context.js';
 import { installInitiative } from './initiative.js';
+import { installAutomation } from './automation.js';
+import { installEvents } from './events.js';
+import { installMailOwners } from './mail-owners.js';
 import { installGoogle, type GoogleEndpoints, type GoogleOptions, type GoogleService } from './google.js';
 import { buildMimeMessage } from './google-tools.js';
 import { createToolBridge } from './tool-bridge.js';
@@ -33,7 +36,9 @@ class MemoryVault implements SecretStorage {
   async delete(id: string): Promise<void> { this.values.delete(id); }
 }
 
-interface FakeMessage { id: string; threadId: string; labelIds: string[]; raw: string; snippet: string }
+interface FakeMessage { id: string; threadId: string; labelIds: string[]; raw: string; snippet: string; internalDate: string }
+/** When every fake message arrived unless a test says otherwise. */
+const RECEIVED_AT = 1793145600000;
 const users: Record<string, { sub: string; email: string; name: string | null }> = {
   alice: { sub: 'sub-alice', email: 'alice@example.com', name: 'Alice Kim' },
   bob: { sub: 'sub-bob', email: 'bob@example.com', name: null },
@@ -62,6 +67,8 @@ class FakeGoogle {
   labelsFailure: 'disabled' | 'scope' | null = null;
   /** Gmail answers 401 even to a freshly refreshed token (the login itself is still valid). */
   refuseGmail = false;
+  /** Metadata reads per message ID (the poll's per-mail GET). */
+  metadataReads = new Map<string, number>();
   private counter = 0;
 
   get endpoints(): GoogleEndpoints {
@@ -81,14 +88,14 @@ class FakeGoogle {
     redirect.search = new URLSearchParams({ state: url.searchParams.get('state')!, code, scope: url.searchParams.get('scope')! }).toString();
     return redirect.href;
   }
-  addMessage(subject: string, options: { from?: string; automated?: boolean; body?: string; messageId?: string; threadId?: string; labels?: string[] } = {}): FakeMessage {
+  addMessage(subject: string, options: { from?: string; automated?: boolean; body?: string; messageId?: string; threadId?: string; labels?: string[]; receivedAt?: number } = {}): FakeMessage {
     const id = `m${++this.counter}`;
     const raw = [
       `From: ${options.from ?? 'Carol <carol@example.com>'}`, 'To: alice@example.com', `Subject: ${subject}`, 'Date: Wed, 28 Oct 2026 09:00:00 +0900',
       `Message-ID: ${options.messageId ?? `<${id}@example.com>`}`, ...(options.automated ? ['Auto-Submitted: auto-replied'] : []),
       'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', '', options.body ?? `Body of ${subject}`, '',
     ].join('\r\n');
-    const message: FakeMessage = { id, threadId: options.threadId ?? `thread-${id}`, labelIds: options.labels ?? ['INBOX', 'UNREAD'], raw, snippet: (options.body ?? `Body of ${subject}`).slice(0, 100) };
+    const message: FakeMessage = { id, threadId: options.threadId ?? `thread-${id}`, labelIds: options.labels ?? ['INBOX', 'UNREAD'], raw, snippet: (options.body ?? `Body of ${subject}`).slice(0, 100), internalDate: String(options.receivedAt ?? RECEIVED_AT) };
     this.messages.set(id, message);
     this.history.push({ id: ++this.historyId, message });
     return message;
@@ -154,9 +161,10 @@ class FakeGoogle {
     app.get(`${gmail}/messages/:id`, (req, res) => {
       const message = this.messages.get(req.params.id);
       if (!message) { res.status(404).json({ error: { code: 404, message: 'Requested entity was not found.' } }); return; }
+      if (req.query.format === 'metadata') this.metadataReads.set(message.id, (this.metadataReads.get(message.id) ?? 0) + 1);
       if (req.query.format === 'raw') { res.json({ id: message.id, threadId: message.threadId, labelIds: message.labelIds, raw: Buffer.from(message.raw).toString('base64url') }); return; }
       const head = message.raw.slice(0, message.raw.indexOf('\r\n\r\n')).split('\r\n').map(line => ({ name: line.slice(0, line.indexOf(':')), value: line.slice(line.indexOf(':') + 1).trim() }));
-      res.json({ id: message.id, threadId: message.threadId, labelIds: message.labelIds, snippet: message.snippet, internalDate: '1793145600000', payload: { mimeType: 'text/plain', headers: head } });
+      res.json({ id: message.id, threadId: message.threadId, labelIds: message.labelIds, snippet: message.snippet, internalDate: message.internalDate, payload: { mimeType: 'text/plain', headers: head } });
     });
     app.post('/upload/gmail/v1/users/me/messages/send', express.raw({ type: () => true, limit: '60mb' }), (req, res) => {
       const boundary = /boundary=([^;]+)/.exec(String(req.headers['content-type']))?.[1];
@@ -205,6 +213,12 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
     async approve() { return false; }, async review(input) { return decision(input.input); },
   };
   const bot = store.create('claude', undefined, 'Synthetic Google bot').session;
+  // Mail routines and mail ownership, which every poll consults (the app installs them before the mailboxes).
+  const automation = installAutomation(context, { network: { online: async () => true } });
+  const events = installEvents(context, { judge: async () => null });
+  /** Condition replies for parked mail, in order; with none left the check waits until it is cut off. */
+  const judgeReplies: string[] = [];
+  const owners = installMailOwners(context, { judge: async (_sessionId, _prompt, signal) => judgeReplies.shift() ?? new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true })), tickMs: 10 });
   const install = () => installGoogle(context, { vault, endpoints: google.endpoints, autoPoll: false, now: () => clock, ...extra });
   let service: GoogleService = install();
   const bridge = createToolBridge(context);
@@ -215,7 +229,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
     const closed = Promise.withResolvers<void>();
     listener.close(error => error ? closed.reject(error) : closed.resolve());
     listener.closeAllConnections();
-    await closed.promise; await bridge.close(); await service.close(); await google.close(); store.close(); await rm(root, { recursive: true, force: true });
+    await closed.promise; await bridge.close(); await service.close(); owners.close(); events.close(); automation.close(); await google.close(); store.close(); await rm(root, { recursive: true, force: true });
   });
   const address = listener.address() as AddressInfo; // TCP listener
   const base = `http://127.0.0.1:${address.port}`;
@@ -262,7 +276,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
     return { refreshToken: value.refreshToken, accessToken: value.accessToken };
   };
   return {
-    store, bot, context, google, vault, submissions, changes, request, configure, startLogin, loginState, login, status, call, listTools, storedToken,
+    store, bot, context, google, vault, submissions, automation, owners, judgeReplies, changes, request, configure, startLogin, loginState, login, status, call, listTools, storedToken,
     get service() { return service; },
     /** Simulates an app restart: a fresh service over the same database and Keychain. */
     async restart() {
@@ -767,4 +781,190 @@ test('when the app is not ready the account poll is retried in 5 seconds, not af
   t.mock.timers.tick(5000);
   for (let waited = 0; !f.submissions.length && waited < 40; waited++) await sleep(50);
   assert.equal(f.submissions.length, 1, 'the retry came 5 s later');
+});
+
+/** An enabled Gmail mail routine of the account, on since an hour before the fake mail arrives. */
+function gmailRoutine(f: Awaited<ReturnType<typeof fixture>>, accountId: string, name: string, filter: { senders?: string[]; description?: string; enabledAt?: number } = {}) {
+  const routine = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name, prompt: '견적 메일 정리', schedule: { kind: 'provider', timezone: 'UTC', provider: 'gmail', connectionId: accountId, event: 'mail', source: '' }, eventFilter: { provider: 'generic', types: [], senders: filter.senders ?? [], matches: [], keywords: [], automated: 'include', description: filter.description ?? '' } }] }).routines[0]!;
+  const active = { ...routine, enabled: true, enabledAt: new Date(filter.enabledAt ?? RECEIVED_AT - 3_600_000).toISOString() };
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1, data=? WHERE id=?').run(JSON.stringify(active), routine.id);
+  return active;
+}
+const routedOf = (f: Awaited<ReturnType<typeof fixture>>, messageId: string) => f.store.db.prepare('SELECT turn_id AS turnId, route_error AS reason FROM google_routed WHERE message_id = ?').all(messageId).map(row => ({ ...row }));
+const subjectsOf = (f: Awaited<ReturnType<typeof fixture>>, source: string) => f.submissions.filter(item => item.options?.source === source).map(item => item.text.match(/^Subject: (.*)$/m)?.[1] ?? item.text);
+async function settle(check: () => boolean, label: string) {
+  const end = Date.now() + 3000;
+  while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await sleep(5); }
+}
+
+test('a Gmail mail routine takes its mail first: polled with delivery off, never held by the inbox gate, older mail and own mail left out', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  const cursor = () => (f.store.db.prepare('SELECT history_id FROM google_accounts WHERE id = ?').get(accountId) as { history_id: string | null }).history_id;
+  gmailRoutine(f, accountId, '견적 루틴', { senders: ['*@corp.example'] });
+
+  // Delivery off while a routine listens: the position stays and the account is still read.
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { deliver: false })).status, 200);
+  assert.notEqual(cursor(), null);
+  f.google.addMessage('견적 요청', { from: 'Kim <kim@corp.example>' });
+  f.google.addMessage('Other', { from: 'Carol <carol@example.com>' });
+  f.google.addMessage('Newsletter', { from: 'news@corp.example', automated: true });
+  f.google.addMessage('Note to self', { from: 'Alice Kim <alice@example.com>' });
+  assert.equal(await f.service.poll(accountId), 0, 'nothing reaches the 받은 요청 bot');
+  assert.deepEqual(routedOf(f, 'm1'), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId: null, reason: '받은 요청 봇 전달 꺼짐 → 전달 안 함' }]);
+  assert.deepEqual(routedOf(f, 'm3'), [{ turnId: null, reason: '루틴 처리' }], 'a mail routine takes automated mail by default');
+  assert.deepEqual(routedOf(f, 'm4'), [{ turnId: null, reason: '내가 보낸 메일 → 전달 안 함' }]);
+  assert.equal(f.owners.api.owner('gmail:m4'), undefined, 'own mail is never offered to anyone');
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'the routine runs the first mail; the next waits for it');
+  const run = f.submissions.find(item => item.options?.source === 'routine')!;
+  assert.equal(run.options?.receivedMail?.mailKey, 'gmail:m1');
+  assert.match(run.options?.modelInstructions ?? '', /gmail_read with account "alice@example\.com" and messageId "m1"/);
+  assert.equal(subjectsOf(f, 'mail').length, 0);
+
+  // Delivery on, but the 받은 요청 bot cannot run: its mail waits, the routine's does not.
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
+  reason = 'Docker 이미지 없음';
+  f.google.addMessage('Inbox mail', { from: 'Carol <carol@example.com>' });
+  f.google.addMessage('견적 요청 2', { from: 'Lee <lee@corp.example>' });
+  // Arrived before the routine was turned on: the routine never sees it.
+  f.google.addMessage('Old corp mail', { from: 'Park <park@corp.example>', receivedAt: RECEIVED_AT - 2 * 3_600_000 });
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual(routedOf(f, 'm5'), [], 'held, not recorded');
+  assert.deepEqual(routedOf(f, 'm6'), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.deepEqual(routedOf(f, 'm7'), [], 'an inbox mail behind the held one waits with it');
+  assert.equal(f.owners.api.owner('gmail:m7')!.owner, 'inbox');
+  reason = null;
+  assert.equal(await f.service.poll(accountId), 2);
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Inbox mail', 'Old corp mail']);
+  assert.equal(await f.service.poll(accountId), 0, 'each mail is handed over once');
+
+  // Reprocess only touches the 받은 요청 bot's turns: the routine's records have none.
+  f.turn('turn-1', 'failed'); // the routine's own run failing is not the 받은 요청 bot's to redo
+  for (const item of f.submissions) if (item.options?.source === 'mail') f.turn(`turn-${f.submissions.indexOf(item) + 1}`, 'failed');
+  const before = f.submissions.length;
+  assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 2, held: null });
+  assert.deepEqual(f.submissions.slice(before).map(item => item.options?.source), ['mail', 'mail']);
+});
+
+test('a mail a routine hands back reaches the 받은 요청 bot once, on its own record; an automated one is recorded but not delivered', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { inboxProvider: async () => 'claude', readiness: async () => reason });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  gmailRoutine(f, accountId, '견적 루틴', { senders: ['*@corp.example'] });
+  f.google.addMessage('First', { from: 'Kim <kim@corp.example>' });
+  f.google.addMessage('Handed back', { from: 'Lee <lee@corp.example>' });
+  f.google.addMessage('Robot', { from: 'bot@corp.example', automated: true });
+  assert.equal(await f.service.poll(accountId), 0);
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'first run');
+  assert.deepEqual(['gmail:m2', 'gmail:m3'].map(key => f.owners.api.owner(key)?.state), ['queued', 'queued']);
+
+  // Paused while the two mails still wait for the first run: they go to the 받은 요청 bot, which is not ready yet.
+  reason = 'Docker 이미지 없음';
+  assert.equal(f.automation.api.pauseRoutinesForConnection(accountId), 1);
+  const firstTurn = f.submissions.find(item => item.options?.source === 'routine')!;
+  f.emit(`turn-${f.submissions.indexOf(firstTurn) + 1}`, { type: 'status', status: 'completed' });
+  await settle(() => f.owners.api.owner('gmail:m2')?.state === 'transferred' && f.owners.api.owner('gmail:m3')?.state === 'skipped_automated', 'handed back');
+  assert.equal(subjectsOf(f, 'mail').length, 0, 'held while the bot cannot run');
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId: null, reason: '루틴 처리' }]);
+
+  reason = null;
+  assert.equal(await f.service.poll(accountId), 0, 'the drain delivers it, not the new-mail walk');
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Handed back']);
+  const delivered = f.submissions.findIndex(item => item.options?.source === 'mail');
+  const turnId = `turn-${delivered + 1}`;
+  assert.deepEqual(routedOf(f, 'm2'), [{ turnId, reason: null }], 'the same record, now with the turn');
+  assert.equal(f.owners.api.owner('gmail:m2')!.inboxTurnId, turnId);
+  assert.equal(await f.service.poll(accountId), 0);
+  await f.owners.api.drain('gmail');
+  assert.equal(subjectsOf(f, 'mail').length, 1, 'exactly one 받은 요청 turn');
+
+  // The automated mail: recorded and told, never delivered.
+  assert.deepEqual(routedOf(f, 'm3'), [{ turnId: null, reason: '루틴 처리' }]);
+  const handed = f.store.db.prepare("SELECT reason, notify FROM mail_owner_history WHERE mail_key='gmail:m3' AND to_owner='inbox'").all().map(row => ({ ...row }));
+  assert.deepEqual(handed, [{ reason: '견적 루틴 루틴이 실행하지 못함: 루틴이 일시 중지돼 실행하지 않았습니다; 자동 발송 메일이라 받은 요청 봇에 넘기지 않음', notify: 1 }]);
+  const task = taskRegistry(f.store).taskByKey(f.bot.id, 'gmail:m3')!;
+  assert.ok(taskRegistry(f.store).detail(task.id)!.history.some(entry => entry.action === 'handed'));
+});
+
+test('a routine mail whose condition is being checked shows on the routine; turning delivery off with no routine drops the position', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  const cursor = () => (f.store.db.prepare('SELECT history_id FROM google_accounts WHERE id = ?').get(accountId) as { history_id: string | null }).history_id;
+  const routine = gmailRoutine(f, accountId, '고객 문의', { description: '고객이 버그를 알릴 때만' });
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id });
+  f.google.addMessage('앱이 멈춰요', { from: 'Kim <kim@corp.example>' });
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(f.owners.api.owner('gmail:m1')!.owner, 'parked');
+  // The judge has no reply yet; the routine lists the mail as being checked.
+  const listed = JSON.parse((await f.request(`/api/routines/${routine.id}/mail-judging`)).text) as { mails: { subject: string }[] };
+  assert.deepEqual(listed.mails.map(item => item.subject), ['앱이 멈춰요']);
+
+  // Turning a Gmail routine on checks its account.
+  const orphan = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: '없는 계정', prompt: 'x', schedule: { kind: 'provider', timezone: 'UTC', provider: 'gmail', connectionId: 'gone', event: 'mail', source: '' } }] }).routines[0]!;
+  const refused = await f.request(`/api/routines/${orphan.id}`, 'PATCH', { enabled: true });
+  assert.deepEqual([refused.status, JSON.parse(refused.text).error], [409, 'Gmail 계정 연결 없음. 연결 → Gmail에서 계정을 다시 연결합니다.']);
+  const sources = JSON.parse(await f.call('event_sources_list', {})) as { sources: { provider: string; connections: { connectionId: string; label: string }[] }[] };
+  assert.deepEqual(sources.sources.find(item => item.provider === 'gmail')!.connections.map(item => [item.connectionId, item.label]), [[accountId, 'alice@example.com']]);
+
+  // No routine and no delivery: the next poll drops the position, so turning either on later does not replay.
+  f.store.db.prepare('UPDATE automation_routines SET enabled=0').run();
+  await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { deliver: false });
+  assert.equal(cursor(), null);
+});
+
+test('only the held inbox mail is read again; no 받은 요청 bot still lets routines claim; delivery off loses a handed-back mail quietly; enabling or removing an account follows its routines', async t => {
+  // No signed-in provider: the 받은 요청 bot cannot be made.
+  const f = await fixture(t);
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  const cursor = () => (f.store.db.prepare('SELECT history_id FROM google_accounts WHERE id = ?').get(accountId) as { history_id: string | null }).history_id;
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { deliver: false })).status, 200);
+  assert.equal(cursor(), null, 'nobody takes the mail');
+
+  // Turning a Gmail routine on takes the starting point at once, not on the next poll.
+  const routine = gmailRoutine(f, accountId, '견적 루틴', { senders: ['*@corp.example'] });
+  f.store.db.prepare('UPDATE automation_routines SET enabled=0, data=? WHERE id=?').run(JSON.stringify({ ...routine, enabled: false, enabledAt: null }), routine.id);
+  assert.equal((await f.request(`/api/routines/${routine.id}`, 'PATCH', { enabled: true })).status, 200);
+  await settle(() => cursor() !== null, 'baseline taken on enable');
+  const enabledAt = Date.parse(f.automation.api.routine(routine.id)!.enabledAt!);
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: null })).status, 200);
+  // Delivery on, no bot to take it: inbox mail is held, routine mail is still claimed.
+  f.google.addMessage('Inbox mail', { from: 'Carol <carol@example.com>', receivedAt: enabledAt + 1000 });
+  f.google.addMessage('Later inbox', { from: 'Dan <dan@example.com>', receivedAt: enabledAt + 2000 });
+  f.google.addMessage('견적 요청', { from: 'Kim <kim@corp.example>', receivedAt: enabledAt + 3000 });
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual(routedOf(f, 'm1'), [], 'held');
+  assert.deepEqual(routedOf(f, 'm3'), [{ turnId: null, reason: '루틴 처리' }]);
+  assert.equal(f.owners.api.owner('gmail:m3')!.owner, 'routine');
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.deepEqual(['m1', 'm2', 'm3'].map(id => f.google.metadataReads.get(id)), [2, 1, 1], 'only the held mail itself is read again; mail behind it is not');
+
+  // With no routine listening, nothing after the held mail is read at all.
+  f.store.db.prepare('UPDATE automation_routines SET enabled=0').run();
+  f.google.addMessage('Unread behind', { from: 'Eve <eve@example.com>' });
+  assert.equal(await f.service.poll(accountId), 0);
+  assert.equal(f.google.metadataReads.get('m4'), undefined);
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1').run();
+
+  // Delivery turned off: a mail the routine hands back is recorded as lost once, with one notice (the hand-back).
+  await settle(() => subjectsOf(f, 'routine').length === 1, 'routine run');
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { deliver: false })).status, 200);
+  const run = f.submissions.find(item => item.options?.source === 'routine')!;
+  f.emit(`turn-${f.submissions.indexOf(run) + 1}`, { type: 'status', status: 'failed' });
+  await settle(() => f.owners.api.owner('gmail:m3')?.state === 'orphaned', 'orphaned');
+  const notes = f.store.db.prepare("SELECT state, reason, notify FROM mail_owner_history WHERE mail_key='gmail:m3' AND to_owner='inbox' ORDER BY id").all().map(row => ({ ...row }));
+  assert.deepEqual(notes.map(item => [item.state, item.notify]), [['transferred', 1], ['orphaned', 0]]);
+  assert.equal(notes[1]!.reason, '이 메일함은 받은 요청 봇 전달이 꺼져 있어 넘기지 않음');
+
+  // Removing the account pauses its routines.
+  assert.equal((await f.request(`/api/google/accounts/${accountId}`, 'DELETE')).status, 200);
+  assert.equal(f.automation.api.routine(routine.id)!.enabled, false);
 });
