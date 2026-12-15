@@ -9,29 +9,34 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext, type SubmitOptions } from './feature-context.js';
+import { installAutomation } from './automation.js';
 import { installPages, MAIL_PAGE_REFUSAL, UNTRUSTED_ACTIONS_REFUSAL } from './pages.js';
+import { ROUTINE_MISSING } from '../shared/pages.js';
 import { taskRegistry } from './tasks.js';
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-pages-'));
   const store = new Store(root); const app = express();
   const submissions = new Map<string, SubmitOptions>();
+  const reviews: Record<string, unknown>[] = [];
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: turnId => submissions.get(turnId),
     onEvent: () => () => {}, isReady: () => true, isBusy: () => false,
-    async submit() { return { turnId: 'x', queued: false }; }, async approve() { return true; }, async review(input) { return { status: 'allowed', input: input.input }; },
+    async submit(_sessionId, _text, options) { const turnId = `run-turn-${submissions.size + 1}`; submissions.set(turnId, options ?? {}); return { turnId, queued: false }; },
+    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, ...input.input }); return { status: 'allowed', input: input.input }; },
   };
-  // The routines the page buttons point at (owned by server/automation.ts in the app).
-  store.db.exec(`CREATE TABLE IF NOT EXISTS automation_routines (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT, token_hash TEXT, data TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL, turn_id TEXT, started_at TEXT NOT NULL)`);
+  // The routines the page buttons point at live in server/automation.ts.
+  const automation = installAutomation(context, { builtinSkills: [], network: { online: async () => true } });
   const bot = store.create('claude', undefined, '보고서 봇').session;
   const other = store.create('claude', undefined, '다른 봇').session;
-  store.db.prepare("INSERT INTO automation_routines VALUES ('r-mine', ?, 1, NULL, NULL, '{}'), ('r-other', ?, 1, NULL, NULL, '{}')").run(bot.id, other.id);
+  const routineInput = { name: '다시 수집', prompt: '특허를 다시 모아 화면을 갱신해.', schedule: { kind: 'cron' as const, expression: '0 9 * * *', timezone: 'Asia/Seoul' } };
+  const [mine] = automation.api.installForBot(bot.id, { skills: [], routines: [routineInput] }).routines;
+  const [theirs] = automation.api.installForBot(other.id, { skills: [], routines: [{ ...routineInput, name: '남의 루틴' }] }).routines;
   const service = installPages(context);
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(async () => { mock.timers.reset(); await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { mock.timers.reset(); await new Promise<void>(resolve => server.close(() => resolve())); await service.close(); automation.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const request = (url: string, init?: RequestInit) => fetch(base + url, init);
   const workspaceFile = async (sessionId: string, name: string, content: string | Buffer) => {
@@ -44,7 +49,7 @@ async function fixture(t: TestContext) {
     const out = await save(sessionId, input, turnId);
     return JSON.parse((out.content[0] as { text: string }).text) as { pageId: string; version: number; path: string | null };
   };
-  return { root, store, bot, other, submissions, request, workspaceFile, save, saveJson, registry: taskRegistry(store) };
+  return { root, store, bot, other, mine: mine!, theirs: theirs!, automation: automation.api, submissions, reviews, request, workspaceFile, save, saveJson, registry: taskRegistry(store) };
 }
 
 const status = (expected: number) => (error: unknown) => error instanceof FeatureError && error.status === expected;
@@ -107,12 +112,12 @@ test('a page made in a request-bound turn records the request; a user file with 
 });
 
 test('page_save refuses another bot\'s page or routine, non-HTML, oversize, mail turns and button changes from untrusted turns', async t => {
-  const { bot, other, submissions, workspaceFile, save, saveJson } = await fixture(t);
+  const { bot, other, mine: routine, theirs, submissions, workspaceFile, save, saveJson } = await fixture(t);
   await workspaceFile(bot.id, 'p.html', '<p>x</p>');
   await workspaceFile(other.id, 'p.html', '<p>x</p>');
-  const mine = await saveJson(bot.id, { path: 'p.html', title: '내 화면', actions: [{ label: '다시 수집', routineId: 'r-mine' }] });
+  const mine = await saveJson(bot.id, { path: 'p.html', title: '내 화면', actions: [{ label: '다시 수집', routineId: routine.id }] });
   await assert.rejects(save(other.id, { path: 'p.html', title: '남의 화면', pageId: mine.pageId }), status(403));
-  await assert.rejects(save(bot.id, { path: 'p.html', title: 'x', actions: [{ label: '남의 루틴', routineId: 'r-other' }] }), status(400));
+  await assert.rejects(save(bot.id, { path: 'p.html', title: 'x', actions: [{ label: '남의 루틴', routineId: theirs.id }] }), status(400));
   await workspaceFile(bot.id, 'p.txt', 'text');
   await assert.rejects(save(bot.id, { path: 'p.txt', title: 'x' }), status(400));
   await workspaceFile(bot.id, 'big.html', Buffer.alloc(2 * 1024 * 1024 + 1, 0x61));
@@ -168,4 +173,50 @@ test('renaming changes only the shown title; deleting the bot keeps the page and
   assert.equal(after.title, '새 제목');
   assert.ok(existsSync(path.join(store.cabinetRoot, after.file.path)));
   assert.equal((await (await request('/api/pages')).json()).pages.length, 1);
+});
+
+test('a page button runs its routine manually after the app confirms; at most 10 presses a minute', async t => {
+  const { bot, mine, reviews, submissions, workspaceFile, saveJson, request } = await fixture(t);
+  await workspaceFile(bot.id, 'b.html', '<button onclick="parent.postMessage({type:\'mybot-page-action\',actionId:\'again\'},\'*\')">다시</button>');
+  const saved = await saveJson(bot.id, { path: 'b.html', title: '버튼 화면', actions: [{ id: 'again', label: '다시 수집', routineId: mine.id }] }) as { pageId: string; actions?: { id: string }[] };
+  assert.deepEqual(saved.actions?.map(action => action.id), ['again'], 'the bot learns the ids it wires into the HTML');
+  const page = (await (await request(`/api/pages/${saved.pageId}`)).json()).page;
+  assert.deepEqual(page.actions, [{ id: 'again', label: '다시 수집', routineId: mine.id, routineName: '다시 수집' }]);
+  // Only the page relay forwards button presses; plain visual documents do not.
+  assert.match(await (await request(`/api/pages/${saved.pageId}/visual`)).text(), /mybot-page-action/);
+
+  const press = (body: unknown = { confirmed: true }, actionId = 'again') => request(`/api/pages/${saved.pageId}/actions/${actionId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await press({})).status, 400, 'no press without the in-app confirm');
+  assert.equal((await press(undefined, 'nope')).status, 404);
+  const first = await press();
+  assert.equal(first.status, 202);
+  const run = (await first.json()).run;
+  assert.equal(run.trigger, 'manual');
+  assert.equal(run.routineId, mine.id);
+  await t.waitFor(() => assert.equal(reviews.length, 1));
+  assert.equal(reviews[0]!.tool, 'automation_run', 'the run asks approval like the routine 실행 button');
+
+  // The routine's turn saves the page: the page says a routine updated it.
+  const turnId = await t.waitFor(() => { const found = [...submissions].find(([, options]) => options.routineRunId === run.id); assert.ok(found); return found[0]; });
+  const updated = await saveJson(bot.id, { path: 'b.html', title: '버튼 화면', pageId: saved.pageId }, turnId);
+  assert.equal(updated.version, 2);
+  assert.equal((await (await request(`/api/pages/${saved.pageId}`)).json()).page.updatedBy, `routine:${mine.id}`);
+
+  // Presses 2..10 reach the routine (409 while its run is unfinished), the 11th within the minute is refused.
+  for (let index = 2; index <= 10; index++) assert.notEqual((await press()).status, 429, `press ${index}`);
+  const eleventh = await press();
+  assert.equal(eleventh.status, 429);
+  assert.match((await eleventh.json()).error, /너무 자주/);
+
+});
+
+test('a button whose routine is gone answers 이 버튼의 루틴이 없습니다.', async t => {
+  const { bot, mine, workspaceFile, saveJson, request } = await fixture(t);
+  await workspaceFile(bot.id, 'g.html', '<p>g</p>');
+  const { pageId } = await saveJson(bot.id, { path: 'g.html', title: '루틴 없는 화면', actions: [{ id: 'go', label: '실행', routineId: mine.id }] });
+  assert.equal((await request(`/api/routines/${mine.id}`, { method: 'DELETE' })).status, 200);
+  const response = await request(`/api/pages/${pageId}/actions/go`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }) });
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).error, ROUTINE_MISSING);
+  assert.equal((await (await request(`/api/pages/${pageId}`)).json()).page.actions[0].routineName, null, 'the app can say so before asking to confirm');
 });

@@ -219,6 +219,9 @@ export interface AutomationApi {
   deliverEvent(routine: Routine, event: ProviderEvent, onBusy: 'defer' | 'record'): EventDelivery;
   /** Pause enabled routines bound to a removed/forgotten connection; returns count. */
   pauseRoutinesForConnection(connectionId: string): number;
+  routine(id: string): Routine | undefined;
+  /** A manual run, asking approval like the 실행 button (409 while one is unfinished). */
+  runManually(routine: Routine): RoutineRun;
 }
 const apis = new WeakMap<FeatureContext, AutomationApi>();
 /** Non-throwing accessor; undefined until installAutomation has run for this context. */
@@ -732,6 +735,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       for (const routine of bound) saveRoutine({ enabled: false }, routine);
       return bound.length;
     },
+    routine(id) { const row = db.prepare('SELECT data FROM automation_routines WHERE id=?').get(id); return row ? parse(row, routineSchema) : undefined; },
+    runManually: routine => start(routine, 'manual'),
   };
   apis.set(context, api);
   return { api, close() { closed = true; apis.delete(context); clearInterval(timer); for (const controller of pending.values()) controller.abort(); unsubscribe(); context.promptTransforms.delete(transform); context.beforeDeleteSession.delete(beforeDelete); for (const name of toolNames) context.tools.delete(name); } };
