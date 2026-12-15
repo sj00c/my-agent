@@ -59,7 +59,7 @@ test('phase B files forms/reports as legacy and mail attachments as received, no
   assert.equal(row.role, 'legacy');
   await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${row.id}`, 1e6), (error: unknown) => error instanceof FeatureError && error.status === 404);
   const confirmed = await registry.reregister(row.id);
-  assert.equal(confirmed.path, path.join(legacy.folder, '결과물', 'RFP_완성본.hwp'));
+  assert.match(confirmed.path!, /^output[\\/]\d{4}-\d{2}-\d{2}[\\/]RFP_완성본\.hwp$/, 'a confirmed legacy file becomes a result in output/<day>/');
   assert.equal(registry.file(row.id)!.role, 'legacy', 'the legacy row stays');
   assert.match(registry.assertSendable(bot.id, 'x.hwp', HWP), /등록된 결과물/);
   // The received mail attachment is sendable from its new workspace path.

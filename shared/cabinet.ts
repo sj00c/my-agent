@@ -54,13 +54,13 @@ export interface CabinetTask {
 
 /** Who changed a request: the user, the automatic cleanup, or a bot (`bot:<session id>`). */
 export type CabinetActor = 'user' | 'auto' | `bot:${string}`;
-/** One recorded step of a request: its creation, a status change, or an automatic merge into an earlier duplicate. */
+/** One recorded step of a request: its creation, a status change, an automatic merge into an earlier duplicate, or its results moved to `output/`. */
 export interface CabinetHistoryEntry {
   at: string;
   actor: CabinetActor;
   /** `나` for the user, `자동 정리` for the cleanup, the bot's title for a bot. */
   actorName: string;
-  action: 'created' | 'status' | 'merged';
+  action: 'created' | 'status' | 'merged' | 'moved';
   from: CabinetStatus | null;
   to: CabinetStatus | null;
   reason: string;
@@ -71,11 +71,11 @@ export interface CabinetSweep { at: string; closed: { taskId: string; title: str
 /** `history` is oldest first. */
 export interface CabinetTaskDetail { task: CabinetTask; files: CabinetFile[]; history: CabinetHistoryEntry[] }
 
-/** Subfolders of every request folder. */
+/** Subfolder of every request folder for the files it came with. */
 export const RECEIVED_DIR = '받은 파일';
-export const DELIVERABLE_DIR = '결과물';
+/** Beside a result: the versions it replaced. */
 export const PREVIOUS_DIR = '.이전 판';
-/** Top-level cabinet folder of chat results: `output/YYYY-MM-DD/`. */
+/** Top-level cabinet folder of every result, chat or request: `output/YYYY-MM-DD/`. */
 export const OUTPUT_DIR = 'output';
 export const LEGACY_DIR = '이전 작업';
 /** Prefix of a bot-facing reference to one of its own deliverables (`deliverable:<fileId>`). */

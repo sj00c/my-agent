@@ -21,9 +21,9 @@ const PREVIEW_MAX_BYTES = 30 * 1024 * 1024;
 const PREVIEW_TEXT_BYTES = 64 * 1024;
 
 export interface CabinetService extends FeatureService {
-  /** Startup work before the server reports ready: fold old records, clear partial writes, check files on disk. */
+  /** Startup work before the server reports ready: clear partial writes, move old results to `output/<day>/`, check files on disk. */
   /** `onProgress` reports the reconcile pass (files checked of total). */
-  prepare(onProgress?: (done: number, total: number) => void): Promise<{ partials: number; checked: number; changed: number; missing: number; evicted: number; conflict: number; writable: boolean }>;
+  prepare(onProgress?: (done: number, total: number) => void): Promise<{ partials: number; relocated: number; checked: number; changed: number; missing: number; evicted: number; conflict: number; writable: boolean }>;
 }
 
 export function installCabinet(context: FeatureContext): CabinetService {
@@ -173,8 +173,10 @@ export function installCabinet(context: FeatureContext): CabinetService {
     async prepare(onProgress) {
       const writable = await access(path.dirname(registry.cabinetRoot), constants.W_OK).then(() => true, () => false);
       const partials = await removeStalePartials(registry.cabinetRoot);
+      const relocated = await registry.relocateResults();
+      if (relocated) { console.log(`서류함: 결과물 ${relocated}개를 output/<날짜>/로 옮김`); context.changed('cabinet'); }
       const counts = await registry.reconcile(onProgress);
-      return { partials, ...counts, writable };
+      return { partials, relocated, ...counts, writable };
     },
     close() { clearInterval(timer); stopQuiet(); context.promptTransforms.delete(transform); context.tools.delete(requestsSearch.name); },
   };

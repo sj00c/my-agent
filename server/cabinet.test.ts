@@ -133,7 +133,7 @@ test('reconcile marks a sync conflict and an evicted placeholder', async t => {
   const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: 't' });
   const a = await registry.saveDeliverable(bot.id, { task, name: 'a.hwp', bytes: Buffer.from('a'), tool: 'deliver', source: 'deliver' });
   const b = await registry.saveDeliverable(bot.id, { task, name: 'b.hwp', bytes: Buffer.from('b'), tool: 'deliver', source: 'deliver' });
-  await writeFile(path.join(store.cabinetRoot, task.folder, '결과물', 'a 2.hwp'), 'other side');
+  await writeFile(path.join(path.dirname(registry.absolute(a.path!)), 'a 2.hwp'), 'other side');
   const restore = setCabinetRuntime({ platform: 'darwin', exec: async (_command, args) => ({ stdout: args.slice(3).map(file => `${file.endsWith('b.hwp') ? '40000000' : '0'} ${file}\n`).join(''), stderr: '' }) });
   try {
     const counts = await registry.reconcile();
@@ -142,7 +142,7 @@ test('reconcile marks a sync conflict and an evicted placeholder', async t => {
   } finally { restore(); }
   assert.equal(registry.file(a.id)!.state, 'conflict');
   assert.equal(registry.file(b.id)!.state, 'evicted');
-  await rm(path.join(store.cabinetRoot, task.folder, '결과물', 'a 2.hwp'));
+  await rm(path.join(path.dirname(registry.absolute(a.path!)), 'a 2.hwp'));
   await registry.reconcile();
   assert.equal(registry.file(a.id)!.state, 'ok');
   assert.equal(registry.file(b.id)!.state, 'ok', 'once the placeholder is filled the row is ok again without a hash');

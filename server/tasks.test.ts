@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { mock, type TestContext } from 'node:test';
@@ -71,13 +71,14 @@ test('deliverables: only registered results are sendable; a re-save keeps the ol
   const { bot, registry, cabinet } = await fixture(t);
   const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:2', title: '보고서' });
   const first = await registry.saveDeliverable(bot.id, { task, name: '보고서.hwp', bytes: HWP, tool: 'office_fill', source: 'office_fill' });
-  assert.equal(first.path, path.join(task.folder, '결과물', '보고서.hwp'));
+  // A request's result goes to the cabinet's output/<day>/, not into the request folder.
+  assert.match(first.path!, /^output[\\/]\d{4}-\d{2}-\d{2}[\\/]보고서\.hwp$/);
   const second = Buffer.concat([HWP, Buffer.from('v2')]);
   const replaced = await registry.saveDeliverable(bot.id, { task, name: '보고서.hwp', bytes: second, tool: 'office_fill', source: 'office_fill' });
   assert.equal(replaced.path, first.path);
   const old = registry.file(first.id)!;
   assert.equal(old.role, 'previous');
-  assert.match(old.path!, /\.이전 판/);
+  assert.equal(old.path, path.join(path.dirname(first.path!), '.이전 판', path.basename(old.path!)));
   assert.deepEqual(await readFile(path.join(cabinet, old.path!)), HWP);
   assert.equal(registry.task(task.id)!.status, 'in_progress');
 
@@ -117,15 +118,16 @@ test('reconcile marks hand-edited and missing files; stale partials are removed'
   const b = await registry.saveDeliverable(bot.id, { task, name: 'b.txt', bytes: Buffer.from('b'), tool: 'deliver', source: 'deliver' });
   await writeFile(path.join(cabinet, a.path!), 'changed');
   await unlink(path.join(cabinet, b.path!));
-  await writeFile(path.join(cabinet, task.folder, '결과물', '.c.txt.partial'), 'x');
+  const out = path.join(cabinet, path.dirname(a.path!));
+  await writeFile(path.join(out, '.c.txt.partial'), 'x');
   assert.deepEqual(await registry.reconcile(), { checked: 2, changed: 1, missing: 1, evicted: 0, conflict: 0 });
   const c = await registry.saveDeliverable(bot.id, { task, name: 'c.hwp', bytes: Buffer.from('c'), tool: 'office_fill', source: 'office_fill' });
-  await writeFile(path.join(cabinet, task.folder, '결과물', 'c 2.hwp'), 'other side');
+  await writeFile(path.join(out, 'c 2.hwp'), 'other side');
   assert.equal((await registry.reconcile()).conflict, 1);
   assert.equal(registry.file(c.id)!.state, 'conflict');
-  await unlink(path.join(cabinet, task.folder, '결과물', 'c 2.hwp'));
+  await unlink(path.join(out, 'c 2.hwp'));
   assert.equal(await removeStalePartials(cabinet), 1);
-  assert.deepEqual((await readdir(path.join(cabinet, task.folder, '결과물'))).sort(), ['a.txt', 'c.hwp']);
+  assert.deepEqual((await readdir(out)).sort(), ['a.txt', 'c.hwp']);
 });
 
 test('the request note lists the request, its proposed values and what to confirm', async t => {
@@ -177,21 +179,23 @@ test('a failed re-save leaves the last good deliverable in place and its row ok'
   const { bot, registry, cabinet, store } = await fixture(t);
   const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:7', title: 't' });
   const first = await registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
-  const folder = path.join(cabinet, task.folder, '결과물');
+  const folder = path.join(cabinet, path.dirname(first.path!));
+  const previous = path.join(folder, '.이전 판');
+  const visible = async () => (await readdir(folder)).filter(name => name !== '.이전 판');
   store.db.exec("CREATE TRIGGER boom BEFORE INSERT ON cabinet_files WHEN NEW.role = 'deliverable' BEGIN SELECT RAISE(ABORT, 'boom'); END");
   await assert.rejects(registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v2'), tool: 'deliver', source: 'deliver' }), /boom/);
   store.db.exec('DROP TRIGGER boom');
-  assert.deepEqual(await readdir(folder), ['r.txt'], 'no partial, no extra copy');
+  assert.deepEqual(await visible(), ['r.txt'], 'no partial, no extra copy');
   assert.equal(await readFile(path.join(folder, 'r.txt'), 'utf8'), 'v1');
   assert.equal(registry.file(first.id)!.role, 'deliverable');
   assert.equal(registry.file(first.id)!.state, 'ok');
-  assert.equal(existsSync(path.join(cabinet, task.folder, '.이전 판')) ? (await readdir(path.join(cabinet, task.folder, '.이전 판'))).length : 0, 0, 'the moved version went back');
+  assert.equal(existsSync(previous) ? (await readdir(previous)).length : 0, 0, 'the moved version went back');
 
   // A blocked .이전 판 stops the save before anything moved; the staged file is removed.
-  await rm(path.join(cabinet, task.folder, '.이전 판'), { recursive: true, force: true });
-  await writeFile(path.join(cabinet, task.folder, '.이전 판'), 'not a folder');
+  await rm(previous, { recursive: true, force: true });
+  await writeFile(previous, 'not a folder');
   await assert.rejects(registry.saveDeliverable(bot.id, { task, name: 'r.txt', bytes: Buffer.from('v3'), tool: 'deliver', source: 'deliver' }), (error: unknown) => error instanceof FeatureError && /실제 폴더가 아닙니다/.test(error.message));
-  assert.deepEqual(await readdir(folder), ['r.txt']);
+  assert.deepEqual(await visible(), ['r.txt']);
   assert.equal(await readFile(path.join(folder, 'r.txt'), 'utf8'), 'v1');
 });
 
@@ -223,10 +227,15 @@ test('registry paths must resolve inside the cabinet', async t => {
   try { await registry.reconcile(); } finally { restore(); }
   assert.equal(warnings.length, 1, 'a bad row is logged and skipped, not followed');
   assert.match(warnings[0]!, /outside\.txt/);
-  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(path.join(task.folder, '결과물', 'r.txt'), file.id);
+  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(file.path, file.id);
+  // A request folder (received files) and a chat day folder (its results) outside the cabinet are refused.
   store.db.prepare('UPDATE cabinet_tasks SET folder = ? WHERE id = ?').run(path.join('..', 'elsewhere'), task.id);
-  await assert.rejects(registry.saveDeliverable(bot.id, { task: registry.task(task.id)!, name: 'x.txt', bytes: Buffer.from('x'), tool: 'deliver', source: 'deliver' }), forbidden(409));
+  await assert.rejects(registry.fileReceived(bot.id, { task: registry.task(task.id)!, name: 'x.txt', bytes: Buffer.from('x'), tool: 'upload', source: 'upload' }), forbidden(409));
+  const chat = registry.ensureTask(bot.id, { kind: 'chat', key: 'chat:2026-12-02' });
+  store.db.prepare('UPDATE cabinet_tasks SET folder = ? WHERE id = ?').run(path.join('..', 'elsewhere-chat'), chat.id);
+  await assert.rejects(registry.saveDeliverable(bot.id, { task: registry.task(chat.id)!, name: 'x.txt', bytes: Buffer.from('x'), tool: 'deliver', source: 'deliver' }), forbidden(409));
   assert.equal(existsSync(path.join(path.dirname(cabinet), 'elsewhere')), false);
+  assert.equal(existsSync(path.join(path.dirname(cabinet), 'elsewhere-chat')), false);
 });
 
 test('uploads that came in without a turn are claimed by the next user message and refiled at goal_set', async t => {
@@ -458,7 +467,7 @@ test('two bots on one mail: one folder and row, the attachment filed once, each 
   const note = await readFile(path.join(cabinet, task.folder, '요청.md'), 'utf8');
   assert.match(note, /- 봇: 두레이 봇, 둘째 봇/);
   assert.match(note, /- 서식\.hwp \(두레이 봇\)/);
-  assert.match(note, /- 검토의견\.txt \(둘째 봇\)/);
+  assert.match(note, /## 결과물\n\n- output\/\d{4}-\d{2}-\d{2}\/검토의견\.txt \(둘째 봇\)/, 'results are listed by their path from the cabinet root');
   assert.equal(note.match(/서식\.hwp/g)!.length, 1, 'the attachment is listed once');
 });
 
@@ -665,4 +674,32 @@ test('quiet mail turn closes only an open mail request bound to the turn', async
   assert.equal(registry.closeQuietTurn('t-mail', NOW)!.closed[0]!.reason, '할 일 없는 메일(봇 판단)');
   assert.equal(registry.task(mail.id)!.status, 'done');
   assert.equal(registry.latestSweep()!.at, NOW.toISOString());
+});
+
+test('results filed under a request or a chat bot folder move to output/<the day they were saved>/, and the request says so', async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:old', title: '옛 요청' });
+  const saved = await registry.saveDeliverable(bot.id, { task, name: '보고서.txt', bytes: Buffer.from('v1'), tool: 'deliver', source: 'deliver' });
+  await registry.saveDeliverable(bot.id, { task, name: '보고서.txt', bytes: Buffer.from('v2'), tool: 'deliver', source: 'deliver' });
+  const current = registry.detail(task.id)!.files.find(file => file.role === 'deliverable')!;
+  // Put both versions where older builds kept them: <request>/결과물/ and <request>/.이전 판/, saved on 11/26 (KST).
+  const oldResult = path.join(task.folder, '결과물', '보고서.txt'), oldPrevious = path.join(task.folder, '.이전 판', '보고서 (2026-11-26 0900).txt');
+  for (const [file, rel, bytes] of [[current, oldResult, 'v2'], [registry.file(saved.id)!, oldPrevious, 'v1']] as const) {
+    await rm(path.join(cabinet, file.path!));
+    await mkdir(path.join(cabinet, path.dirname(rel)), { recursive: true });
+    await writeFile(path.join(cabinet, rel), bytes);
+    store.db.prepare('UPDATE cabinet_files SET path = ?, created_at = ? WHERE id = ?').run(rel, '2026-11-26T00:30:00.000Z', file.id);
+  }
+  // A file the user put in the old results folder keeps that folder.
+  await writeFile(path.join(cabinet, task.folder, '.이전 판', '내 메모.txt'), 'mine');
+
+  assert.equal(await registry.relocateResults(), 2);
+  assert.equal(registry.file(current.id)!.path, path.join('output', '2026-11-26', '보고서.txt'));
+  assert.equal(registry.file(saved.id)!.path, path.join('output', '2026-11-26', '.이전 판', '보고서 (2026-11-26 0900).txt'));
+  assert.equal(await readFile(path.join(cabinet, 'output', '2026-11-26', '보고서.txt'), 'utf8'), 'v2');
+  assert.equal(existsSync(path.join(cabinet, task.folder, '결과물')), false, 'the emptied results folder is gone');
+  assert.deepEqual(await readdir(path.join(cabinet, task.folder, '.이전 판')), ['내 메모.txt']);
+  const moved = registry.detail(task.id)!.history.filter(entry => entry.action === 'moved');
+  assert.deepEqual(moved.map(entry => [entry.actorName, entry.reason]), [['자동 정리', 'output/2026-11-26/보고서.txt']]);
+  assert.equal(await registry.relocateResults(), 0, 'nothing left to move on the next start');
 });
