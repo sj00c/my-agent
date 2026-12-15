@@ -188,24 +188,44 @@ test('avatar shape/color migration keeps existing profiles with empty defaults',
   });
   const { bot } = await (await request(`/api/product/bots/${a.id}`)).json();
   assert.deepEqual({ label: bot.profile.label, avatar: bot.profile.avatar, color: bot.profile.color, pinned: bot.profile.pinned }, { label: 'Legacy label', avatar: 'AI', color: '#ff6700', pinned: true });
-  assert.equal(bot.profile.avatarShape, ''); assert.equal(bot.profile.avatarColor, '');
-  const updated = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'cloud', avatarColor: 'violet' })).json();
-  assert.deepEqual({ shape: updated.bot.profile.avatarShape, color: updated.bot.profile.avatarColor, label: updated.bot.profile.label }, { shape: 'cloud', color: 'violet', label: 'Legacy label' });
-  assert.deepEqual({ ...store.db.prepare('SELECT avatar_shape,avatar_color FROM product_profiles WHERE session_id=?').get(a.id) }, { avatar_shape: 'cloud', avatar_color: 'violet' });
-  const reset = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: '', avatarColor: '' })).json();
-  assert.deepEqual([reset.bot.profile.avatarShape, reset.bot.profile.avatarColor], ['', '']);
+  assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarFace, bot.profile.avatarColor], ['', '', '']);
+  const updated = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'acorn', avatarFace: 'wink', avatarColor: 'violet' })).json();
+  assert.deepEqual({ shape: updated.bot.profile.avatarShape, face: updated.bot.profile.avatarFace, color: updated.bot.profile.avatarColor, label: updated.bot.profile.label }, { shape: 'acorn', face: 'wink', color: 'violet', label: 'Legacy label' });
+  assert.deepEqual({ ...store.db.prepare('SELECT avatar_shape,avatar_face,avatar_color FROM product_profiles WHERE session_id=?').get(a.id) }, { avatar_shape: 'acorn', avatar_face: 'wink', avatar_color: 'violet' });
+  const reset = await (await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: '', avatarFace: '', avatarColor: '' })).json();
+  assert.deepEqual([reset.bot.profile.avatarShape, reset.bot.profile.avatarFace, reset.bot.profile.avatarColor], ['', '', '']);
+});
+
+test('stored avatar values this app no longer draws read back as the automatic look', async t => {
+  const { a, store, request } = await fixture(t);
+  store.db.prepare("UPDATE product_profiles SET avatar_shape='cloud',avatar_face='grin',avatar_color='gray' WHERE session_id=?").run(a.id);
+  const { bot } = await (await request(`/api/product/bots/${a.id}`)).json();
+  assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarFace, bot.profile.avatarColor], ['', '', '']);
 });
 
 test('unknown avatar shapes and colors are rejected without changing the profile', async t => {
   const { a, request } = await fixture(t);
-  await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'hex', avatarColor: 'green' });
-  for (const body of [{ avatarShape: 'pumpkin' }, { avatarShape: 'circle' }, { avatarShape: 3 }, { avatarShape: null }, { avatarColor: '#ff0000' }, { avatarColor: 'Green' }, { avatarColor: 'pink' }, { avatarShape: 'blob', avatarColor: 'teal' }]) {
+  await request(`/api/product/bots/${a.id}`, 'PATCH', { avatarShape: 'bell', avatarFace: 'keen', avatarColor: 'green' });
+  for (const body of [{ avatarShape: 'cloud' }, { avatarShape: 'circle' }, { avatarShape: 3 }, { avatarShape: null }, { avatarFace: 'grin' }, { avatarFace: 'Wink' }, { avatarColor: '#ff0000' }, { avatarColor: 'Green' }, { avatarColor: 'gray' }, { avatarShape: 'twin', avatarColor: 'teal' }]) {
     const response = await request(`/api/product/bots/${a.id}`, 'PATCH', body);
     assert.equal(response.status, 400, JSON.stringify(body));
     assert.match((await response.json()).error, /Unknown avatar/);
   }
   const { bot } = await (await request(`/api/product/bots/${a.id}`)).json();
-  assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarColor], ['hex', 'green']);
+  assert.deepEqual([bot.profile.avatarShape, bot.profile.avatarFace, bot.profile.avatarColor], ['bell', 'keen', 'green']);
+});
+
+test('a template saved with avatar values this app does not draw imports with the automatic look', async t => {
+  const { request, upload } = await fixture(t, undefined, { automation: true });
+  const recipe = { ...plannerRecipe, skills: [], routines: [], profile: { ...plannerRecipe.profile, avatarShape: 'cloud', avatarFace: 'grin', avatarColor: 'gray' } };
+  const imported = await upload('/api/product/templates/import?name=old.json', JSON.stringify(recipe));
+  assert.equal(imported.status, 201);
+  const id = (await imported.json()).template.id as string;
+  const { preview } = await (await request(`/api/product/templates/${id}/revisions/1/preview`)).json();
+  const created = await request(`/api/product/templates/${id}/revisions/1/create`, 'POST', { expected: { skills: preview.skills.map((skill: { installName: string }) => skill.installName) } });
+  assert.equal(created.status, 201);
+  const { bot } = await created.json();
+  assert.deepEqual([bot.profile.label, bot.profile.avatarShape, bot.profile.avatarFace, bot.profile.avatarColor], ['Planner', '', '', '']);
 });
 
 

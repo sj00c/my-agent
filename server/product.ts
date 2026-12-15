@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { avatarColors, avatarShapes, toolGroupIds, type AvatarColor, type AvatarShape, type BotPreview, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
+import { avatarColors, avatarFaces, avatarShapes, toolGroupIds, type AvatarColor, type AvatarFace, type AvatarShape, type BotPreview, type BotProfile, type BotSection, type GroupAttachment, type GroupMessage, type GroupPendingReply, type MemoryFact, type SearchResult, type ToolGroupId, type ToolGroupInfo } from '../shared/product.js';
 import { messagePreviewText } from '../shared/attachments.js';
 import type { Provider, SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
@@ -35,6 +35,7 @@ const avatarValue = (value: unknown): string => {
   return value;
 };
 const isAvatarShape = (value: unknown): value is AvatarShape | '' => value === '' || avatarShapes.includes(value as AvatarShape);
+const isAvatarFace = (value: unknown): value is AvatarFace | '' => value === '' || avatarFaces.includes(value as AvatarFace);
 const isAvatarColor = (value: unknown): value is AvatarColor | '' => value === '' || avatarColors.includes(value as AvatarColor);
 const toolText = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 
@@ -108,6 +109,7 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
   if (!memoryColumns.some(column => column.name === 'tier')) db.exec("ALTER TABLE product_memories ADD COLUMN tier TEXT NOT NULL DEFAULT 'profile'");
   const profileColumns = db.prepare('PRAGMA table_info(product_profiles)').all();
   if (!profileColumns.some(column => column.name === 'avatar_shape')) db.exec("ALTER TABLE product_profiles ADD COLUMN avatar_shape TEXT NOT NULL DEFAULT ''");
+  if (!profileColumns.some(column => column.name === 'avatar_face')) db.exec("ALTER TABLE product_profiles ADD COLUMN avatar_face TEXT NOT NULL DEFAULT ''");
   if (!profileColumns.some(column => column.name === 'avatar_color')) db.exec("ALTER TABLE product_profiles ADD COLUMN avatar_color TEXT NOT NULL DEFAULT ''");
   if (!profileColumns.some(column => column.name === 'position')) db.exec('ALTER TABLE product_profiles ADD COLUMN position INTEGER');
   if (!profileColumns.some(column => column.name === 'inbox')) db.exec('ALTER TABLE product_profiles ADD COLUMN inbox INTEGER NOT NULL DEFAULT 0');
@@ -130,7 +132,7 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
     const unread = unreadTurns.get(id, Number(row.last_read_event))!;
     const notification = notificationRow.get(id);
     return { sessionId: id, label: String(row.label), avatar: String(row.avatar), color: String(row.color),
-      avatarShape: isAvatarShape(row.avatar_shape) ? row.avatar_shape : '', avatarColor: isAvatarColor(row.avatar_color) ? row.avatar_color : '', sectionId: row.section_id as string | null,
+      avatarShape: isAvatarShape(row.avatar_shape) ? row.avatar_shape : '', avatarFace: isAvatarFace(row.avatar_face) ? row.avatar_face : '', avatarColor: isAvatarColor(row.avatar_color) ? row.avatar_color : '', sectionId: row.section_id as string | null,
       pinned: Boolean(row.pinned), hidden: Boolean(row.hidden), notifications: notification ? Boolean(notification.enabled) : true, lastReadEvent: Number(row.last_read_event), unreadCount: Number(unread.count),
       position: row.position === null || row.position === undefined ? null : Number(row.position), inbox: Boolean(row.inbox) };
   }
@@ -141,6 +143,7 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
     if (input.avatar !== undefined) current.avatar = avatarValue(input.avatar);
     if (input.color !== undefined) { if (typeof input.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(input.color)) throw new FeatureError(400, 'Use a six-digit hex color.'); current.color = input.color; }
     if (input.avatarShape !== undefined) { if (!isAvatarShape(input.avatarShape)) throw new FeatureError(400, 'Unknown avatar shape.'); current.avatarShape = input.avatarShape; }
+    if (input.avatarFace !== undefined) { if (!isAvatarFace(input.avatarFace)) throw new FeatureError(400, 'Unknown avatar face.'); current.avatarFace = input.avatarFace; }
     if (input.avatarColor !== undefined) { if (!isAvatarColor(input.avatarColor)) throw new FeatureError(400, 'Unknown avatar color.'); current.avatarColor = input.avatarColor; }
     if (input.sectionId !== undefined) {
       if (input.sectionId !== null && (typeof input.sectionId !== 'string' || !db.prepare('SELECT id FROM product_sections WHERE id=?').get(input.sectionId))) throw new FeatureError(400, 'Section not found.');
@@ -152,8 +155,8 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
       current[key] = input[key] as boolean;
     }
     if (title !== undefined) store.rename(id, title);
-    db.prepare('UPDATE product_profiles SET label=?,avatar=?,color=?,avatar_shape=?,avatar_color=?,section_id=?,pinned=?,hidden=? WHERE session_id=?')
-      .run(current.label, current.avatar, current.color, current.avatarShape, current.avatarColor, current.sectionId, Number(current.pinned), Number(current.hidden), id);
+    db.prepare('UPDATE product_profiles SET label=?,avatar=?,color=?,avatar_shape=?,avatar_face=?,avatar_color=?,section_id=?,pinned=?,hidden=? WHERE session_id=?')
+      .run(current.label, current.avatar, current.color, current.avatarShape, current.avatarFace, current.avatarColor, current.sectionId, Number(current.pinned), Number(current.hidden), id);
     if (input.notifications !== undefined) {
       db.prepare('INSERT INTO preferences_notifications(session_id,enabled) VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET enabled=excluded.enabled').run(id, Number(current.notifications));
       context.changed('preferences', id);

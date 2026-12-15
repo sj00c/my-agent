@@ -1,15 +1,16 @@
 import type { RoutineEventFilter, RoutineSchedule, SkillStep } from './automation.js';
 import type { Session } from './types.js';
 
-/** Grok-style avatar shapes; '' in a profile means "derive deterministically from the bot id". */
-export const avatarShapes = ['blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder', 'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop', 'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star'] as const;
+/** Bot avatar = shape × face × colour; '' in a profile means "derive deterministically from the bot id". */
+export const avatarShapes = ['twin', 'peanut', 'pail', 'lean', 'tuck', 'acorn', 'bell', 'mushroom', 'step', 'scoop', 'slip', 'hook', 'sway', 'ledge', 'lilt', 'cleft', 'drift', 'turn'] as const;
 export type AvatarShape = typeof avatarShapes[number];
-/** The eight shapes offered by the avatar editor. */
-export const avatarPickerShapes = ['blob', 'pebble', 'squircle', 'tablet', 'wedge', 'hex', 'cloud', 'teardrop'] as const satisfies readonly AvatarShape[];
-export const avatarColors = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'] as const;
+/** Eyes with optional brows; avatars have no mouth. */
+export const avatarFaces = ['plain', 'happy', 'rest', 'wink', 'glance', 'up', 'wide', 'keen', 'hopeful', 'wry', 'drowsy'] as const;
+export type AvatarFace = typeof avatarFaces[number];
+export const avatarColors = ['red', 'orange', 'yellow', 'lime', 'green', 'cyan', 'blue', 'violet', 'magenta', 'pink'] as const;
 export type AvatarColor = typeof avatarColors[number];
 export interface BotProfile {
-  sessionId: string; label: string; avatar: string; color: string; avatarShape: AvatarShape | ''; avatarColor: AvatarColor | ''; sectionId: string | null;
+  sessionId: string; label: string; avatar: string; color: string; avatarShape: AvatarShape | ''; avatarFace: AvatarFace | ''; avatarColor: AvatarColor | ''; sectionId: string | null;
   pinned: boolean; hidden: boolean; notifications: boolean; lastReadEvent: number; unreadCount: number;
   /** Manual order inside its roster group (drag and drop); null = not placed yet, shown first by recent activity. */
   position: number | null;
@@ -67,7 +68,7 @@ export interface TemplateMemory { kind: MemoryFact['kind']; tier?: MemoryFact['t
 export interface BotTemplateRecipe {
   format: 'my-bot-template'; version: 2; title: string; description: string; category: TemplateCategory;
   provider: 'claude' | 'codex'; model?: string;
-  profile: Pick<BotProfile, 'label' | 'avatar' | 'color'> & Partial<Pick<BotProfile, 'avatarShape' | 'avatarColor'>>;
+  profile: Pick<BotProfile, 'label' | 'avatar' | 'color'> & Partial<Pick<BotProfile, 'avatarShape' | 'avatarFace' | 'avatarColor'>>;
   memories: TemplateMemory[]; skills: TemplateSkill[]; routines: TemplateRoutine[];
   /** Connector catalog IDs the user must connect; never account data. */
   connectors: { id: string; reason?: string }[];

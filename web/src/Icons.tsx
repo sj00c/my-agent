@@ -1,8 +1,10 @@
 import type { Provider } from '../../shared/types';
+import { BotAvatar } from './BotAvatar';
 import './icons.css';
 
-export function MyBotIcon({ className = '' }: { className?: string }) {
-  return <img className={`my-bot-icon ${className}`} src="/my-bot.svg" width="40" height="40" alt="" aria-hidden="true" draggable={false} />;
+/** The app mascot: the orange twin-ear avatar with the plain face (same figure as web/public/my-bot.svg). */
+export function MyBotIcon({ className = '', size = 40 }: { className?: string; size?: number }) {
+  return <BotAvatar className={`my-bot-icon ${className}`} shape="twin" face="plain" color="orange" size={size} decorative />;
 }
 
 export function ProviderIcon({ provider, size = 28 }: { provider: Provider; size?: number }) {

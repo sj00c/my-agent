@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, KeyboardEvent, PointerEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -7,6 +7,7 @@ import type { BotProfile, ProductBot } from '../../shared/product';
 import type { Health, SessionStatus } from '../../shared/types';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 import { BotAvatar } from './BotAvatar';
+import { AVATAR_INK, AVATAR_VIEWBOX, avatarFaceParts, avatarPalette, avatarPath } from './avatar-shapes';
 import { useSetupStatus } from './SetupPanel';
 import { blockerSummary, environmentBlocker } from '../../shared/setup';
 import { Icon } from './Icon';
@@ -33,50 +34,29 @@ function CaptureGlyph() {
   return <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.5 7.5V6a2 2 0 0 1 2-2H7m6 0h1.5a2 2 0 0 1 2 2v1.5m0 5V14a2 2 0 0 1-2 2H13m-6 0H5.5a2 2 0 0 1-2-2v-1.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /><circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.6" /></svg>;
 }
 
-/** The mascot bear of the app icon (web/public/my-bot.svg), in its 240-unit grid: body silhouette and two eye capsules tilted 10°. */
-const bearBody = 'M60 70 C60 44 92 40 100 62 C112 58 128 58 140 62 C148 40 180 44 180 70 C204 88 212 112 212 140 C212 192 176 216 120 216 C64 216 28 192 28 140 C28 112 36 88 60 70 Z';
-const bearEyes = [[101, 134], [139, 134]] as const;
-const bearView = { x: 24, y: 32, size: 192 };
+/** The app mascot (web/public/my-bot.svg): the orange twin-ear avatar with the plain face, in the 100-unit avatar grid. */
+const mascot = { shape: 'twin', face: 'plain', color: 'orange' } as const;
+const mascotBody = avatarPath(mascot.shape);
+const mascotEyes = avatarFaceParts(mascot.shape, mascot.face).flatMap(part => part.kind === 'ellipse' ? [part] : []);
 /** The silhouette with eye holes in orb pixels: CSS clip-path cannot scale a path, so it is precomputed for the orb size. */
-const bearClip = (() => {
-  const scale = desktopPanelMetrics.orb / bearView.size;
-  const point = (x: number, y: number) => `${((x - bearView.x) * scale).toFixed(2)} ${((y - bearView.y) * scale).toFixed(2)}`;
-  const body = bearBody.replace(/(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)/g, (_, x: string, y: string) => point(Number(x), Number(y)));
-  const angle = 10 * Math.PI / 180, radius = (8 * scale).toFixed(2);
-  const eyes = bearEyes.map(([cx, cy]) => {
-    const at = (dx: number, dy: number) => point(cx + dx * Math.cos(angle) - dy * Math.sin(angle), cy + dx * Math.sin(angle) + dy * Math.cos(angle));
-    return `M${at(-8, -9)} L${at(-8, 9)} A${radius} ${radius} 0 0 0 ${at(8, 9)} L${at(8, -9)} A${radius} ${radius} 0 0 0 ${at(-8, -9)} Z`;
+const mascotClip = (() => {
+  const scale = desktopPanelMetrics.orb / 100;
+  const point = (x: number, y: number) => `${(x * scale).toFixed(2)} ${(y * scale).toFixed(2)}`;
+  // Absolute commands without arcs, origin 0 0: scaling every number scales the path (H/V included).
+  const body = mascotBody.replace(/-?\d+(?:\.\d+)?/g, value => (Number(value) * scale).toFixed(2));
+  const eyes = mascotEyes.map(({ cx, cy, rx, ry }) => {
+    const radii = `${(rx * scale).toFixed(2)} ${(ry * scale).toFixed(2)}`;
+    return `M ${point(cx - rx, cy)} A ${radii} 0 1 0 ${point(cx + rx, cy)} A ${radii} 0 1 0 ${point(cx - rx, cy)} Z`;
   }).join(' ');
   return `path(evenodd, '${body} ${eyes}')`;
 })();
 
-/** Graphite glass bear: gradient body with inner shading, cool caustic and rim hairline; dark glass eyes with a glint. */
-function Bear() {
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const box = { x: bearView.x, y: bearView.y, width: bearView.size, height: bearView.size };
-  return <svg className="dp-bear" viewBox={`${bearView.x} ${bearView.y} ${bearView.size} ${bearView.size}`} aria-hidden="true">
-    <defs>
-      <linearGradient id={`${id}fill`} x1="0" y1="0" x2="0" y2="1"><stop stopColor="#7A8090" /><stop offset="1" stopColor="#262930" /></linearGradient>
-      <radialGradient id={`${id}light`} cx=".38" cy=".4" r=".5"><stop stopColor="#fff" stopOpacity=".2" /><stop offset="1" stopColor="#fff" stopOpacity="0" /></radialGradient>
-      <radialGradient id={`${id}shade`} cx=".5" cy="1.04" r=".6"><stop stopColor="#000" stopOpacity=".42" /><stop offset="1" stopColor="#000" stopOpacity="0" /></radialGradient>
-      <radialGradient id={`${id}caustic`} cx=".6" cy=".96" r=".32"><stop stopColor="#8fb4ff" stopOpacity=".45" /><stop offset="1" stopColor="#8fb4ff" stopOpacity="0" /></radialGradient>
-      <linearGradient id={`${id}rim`} x1="0" y1="0" x2="0" y2="1"><stop stopColor="#fff" stopOpacity=".45" /><stop offset=".55" stopColor="#fff" stopOpacity=".08" /><stop offset="1" stopColor="#fff" stopOpacity=".2" /></linearGradient>
-      <clipPath id={`${id}clip`}><path d={bearBody} /></clipPath>
-      <linearGradient id={`${id}eye`} x1="0" y1="0" x2="0" y2="1"><stop stopColor="#05060a" /><stop offset="1" stopColor="#1d2129" /></linearGradient>
-    </defs>
-    <g>
-      <path className="dp-bear-hit" d={bearBody} fill={`url(#${id}fill)`} />
-      <g clipPath={`url(#${id}clip)`}>
-        <rect {...box} fill={`url(#${id}light)`} /><rect {...box} fill={`url(#${id}shade)`} /><rect {...box} fill={`url(#${id}caustic)`} />
-        {/* Inner edge darkening, two bands for a soft falloff: the volume of thick glass. */}
-        <path d={bearBody} fill="none" stroke="#000" strokeOpacity=".14" strokeWidth="16" /><path d={bearBody} fill="none" stroke="#000" strokeOpacity=".12" strokeWidth="6" />
-      </g>
-    </g>
-    {bearEyes.map(([cx, cy]) => <g key={cx} transform={`rotate(10 ${cx} ${cy})`}>
-      <rect x={cx - 8} y={cy - 17} width="16" height="34" rx="8" fill={`url(#${id}eye)`} stroke="#fff" strokeOpacity=".14" strokeWidth="1.5" />
-      <rect x={cx - 4.5} y={cy - 13} width="5" height="10" rx="2.5" fill="#fff" opacity=".8" />
-    </g>)}
-    <path d={bearBody} fill="none" stroke={`url(#${id}rim)`} strokeWidth="4" />
+/** Flat mascot: the avatar body colour with its plain eyes. */
+function Mascot() {
+  const palette = avatarPalette[mascot.color];
+  return <svg className="dp-mascot" viewBox={AVATAR_VIEWBOX} aria-hidden="true">
+    <path className="dp-mascot-hit" d={mascotBody} fill={palette.value} />
+    {mascotEyes.map(eye => <ellipse key={eye.cx} cx={eye.cx} cy={eye.cy} rx={eye.rx} ry={eye.ry} fill={AVATAR_INK} />)}
   </svg>;
 }
 
@@ -683,9 +663,9 @@ export default function DesktopPanel() {
     }} {...dropTarget}>
       {(running || mode === 'companion' || fileOver) && <span className="dp-orb-halo" aria-hidden="true" />}
       <span ref={orbBody} className="dp-orb-body" aria-hidden="true">
-        <span className="dp-bear-drop"><i style={{ clipPath: bearClip }} /></span>
-        <Bear />
-        <span className="dp-bear-gloss" style={{ clipPath: bearClip }}><i className="dp-bear-pin" />{running && <i className="dp-bear-sweep" />}</span>
+        <span className="dp-mascot-drop"><i style={{ clipPath: mascotClip }} /></span>
+        <Mascot />
+        <span className="dp-mascot-gloss" style={{ clipPath: mascotClip }}>{running && <i className="dp-mascot-sweep" />}</span>
       </span>
       {approvalKey && <span className="dp-orb-alert" aria-hidden="true" />}
       {unread > 0 && <span className="dp-orb-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
