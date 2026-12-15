@@ -60,6 +60,8 @@ export interface EventsApi {
   releaseMail(mailKey: string, reason: string): 'released' | 'running' | 'none';
   /** The run of a reserved mail has started (it keeps the mail until it ends). */
   mailRunning(mailKey: string): boolean;
+  /** Records a failed page check of a watch routine (history only; the health card tells the user). */
+  logFailure(routine: Routine, summary: string, reason: string): void;
   /** Records a mail the routine's condition turned down. */
   logFiltered(routine: Routine, summary: string, reason: string): void;
   /** Takes one condition check from the hourly budget shared with events; false when it is used up. */
@@ -281,7 +283,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
 
   const providerEvent = (event: ProviderEvent): IncomingEvent => ({
     key: `${event.provider}\0${event.key}`, trigger: 'event', occurredAt: event.occurredAt, type: event.type, sender: event.sender,
-    summary: [event.type, typeof event.payload.title === 'string' ? event.payload.title : typeof event.payload.subject === 'string' ? event.payload.subject : event.source].filter(Boolean).join(' · '),
+    summary: event.summary ?? [event.type, typeof event.payload.title === 'string' ? event.payload.title : typeof event.payload.subject === 'string' ? event.payload.subject : event.source].filter(Boolean).join(' · '),
     payload: { ...event.payload, provider: event.provider, type: event.type, sender: event.sender, source: event.source, occurredAt: event.occurredAt },
   });
   const api: EventsApi = {
@@ -315,6 +317,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
       if (routine) changed(routine);
       return 'released';
     },
+    logFailure(routine, summary, reason) { addLog(routine.id, oneLine(summary, 200), 'failed', oneLine(reason, 120)); changed(routine); },
     logFiltered(routine, summary, reason) { addLog(routine.id, oneLine(summary, 200), 'filtered', oneLine(reason, 120) || REASON.filtered); changed(routine); },
     takeJudgeCall,
     onMail(listener) { mailListeners.add(listener); return () => { mailListeners.delete(listener); }; },

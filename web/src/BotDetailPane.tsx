@@ -79,6 +79,7 @@ function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessio
     const schedule = routine.schedule;
     if (schedule.kind === 'provider') return t(`${providerTriggerLabel(schedule)} 때`, `On ${providerTriggerLabel(schedule)}`);
     if (schedule.kind === 'webhook') return t('웹훅 이벤트 시', 'On webhook events');
+    if (schedule.kind === 'watch') return t(`웹페이지 변화 · ${schedule.minutes}분마다 확인`, `Web page change · checked every ${schedule.minutes} min`);
     const next = routine.nextRunAt ? new Date(routine.nextRunAt).toLocaleString(t('ko-KR', 'en-US'), { timeZone: schedule.timezone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : t('예정 없음', 'Not scheduled');
     return schedule.kind === 'interval' ? t(`${schedule.minutes}분마다 · 다음 ${next}`, `Every ${schedule.minutes} min · next ${next}`) : t(`다음 실행 ${next}`, `Next ${next}`);
   };

@@ -77,14 +77,17 @@ interface State {
   lastUsed: number;
 }
 
-type PageWork = <T>(sessionId: string, signal: AbortSignal, work: (page: Page) => Promise<T>, options?: { url?: string }) => Promise<T>;
+/** `tab: 'background'` runs on a new tab that is closed afterwards; the active tab and the live view stay as they are. */
+export interface PageOptions { url?: string; tab?: 'background' }
+type PageWork = <T>(sessionId: string, signal: AbortSignal, work: (page: Page) => Promise<T>, options?: PageOptions) => Promise<T>;
 const pageRunners = new WeakMap<FeatureContext, PageWork>();
 /**
  * Runs `work` on the session browser's active tab inside the computer's serial queue, starting the
  * container when needed. Throws 423 while the human owns the browser and 409 once `signal` aborts,
- * both before and after `work`. `options.url` navigates first. Feature services use this instead of raw CDP.
+ * both before and after `work`. `options.url` navigates first. `options.tab: 'background'` uses a temporary
+ * extra tab instead of the active one (a running turn's tab is not touched). Feature services use this instead of raw CDP.
  */
-export async function withComputerPage<T>(context: FeatureContext, sessionId: string, signal: AbortSignal, work: (page: Page) => Promise<T>, options?: { url?: string }): Promise<T> {
+export async function withComputerPage<T>(context: FeatureContext, sessionId: string, signal: AbortSignal, work: (page: Page) => Promise<T>, options?: PageOptions): Promise<T> {
   const run = pageRunners.get(context);
   if (!run) throw new FeatureError(503, '컴퓨터 서비스가 실행 중이 아닙니다.');
   return run(sessionId, signal, work, options);
@@ -670,11 +673,17 @@ export function installComputer(context: FeatureContext): FeatureService {
     return serial(s, async () => {
       const guard = () => { if (signal.aborted) throw new FeatureError(409, '브라우저 작업이 취소되었습니다.'); if (s.humanOwned) throw new FeatureError(423, '사용자가 직접 제어 중입니다. 해제할 때까지 브라우저에 접근할 수 없습니다.'); };
       guard(); await launch(s); guard();
-      const page = currentPage(s);
-      if (options?.url) { await page.goto(navigation(options.url), { waitUntil: 'domcontentloaded' }); guard(); }
-      const result = await work(page);
-      guard(); notifyState(s);
-      return result;
+      const background = options?.tab === 'background';
+      const page = background ? await s.browser!.newPage({ background: true }) : currentPage(s);
+      try {
+        if (background) await register(s, page);
+        if (options?.url) { await page.goto(navigation(options.url), { waitUntil: 'domcontentloaded' }); guard(); }
+        const result = await work(page);
+        guard(); notifyState(s);
+        return result;
+      } finally {
+        if (background) await page.close().catch(() => {});
+      }
     });
   });
 
