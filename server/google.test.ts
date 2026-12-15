@@ -646,6 +646,8 @@ test('an account without a bot of its own delivers to the request bot; a picked 
   f.google.addMessage('First request');
   assert.equal(await f.service.poll(accountId), 1);
   assert.equal(f.submissions[0]!.sessionId, inbox.id);
+  assert.equal(f.submissions[0]!.options?.quietable, true);
+  assert.match(f.submissions[0]!.options?.modelInstructions ?? '', /reply with exactly NO_REPORT and nothing else[\s\S]*- 보낸 사람: <이름>\n- 요청: <한 줄>\n- 기한: <날짜 또는 없음>\n- 할 일: <한 줄씩, 최대 3줄>/);
   assert.match(f.submissions[0]!.options?.modelInstructions ?? '', /goal_set \(gmailMessageId "m2"\)[\s\S]*gmail_draft \(replyToMessageId "m2"/, 'the alert names the Gmail goal and reply tools');
 
   // A bot the user picks: the mailbox position stays, so mail that came meanwhile is neither skipped nor replayed.
