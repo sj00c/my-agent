@@ -2,7 +2,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PAGE_ACTIONS_MAX, PAGE_LIMIT_BYTES, type Page, type PageAction } from '../shared/pages.js';
-import { visualDocument, visualPolicy } from './artifacts.js';
+import { frameVisual, visualDocument } from './artifacts.js';
 import { cleanFileName } from './cabinet.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { decodeWorkspaceText, readWorkspaceFile } from './files.js';
@@ -11,7 +11,7 @@ import { taskRegistry } from './tasks.js';
 import { workspaceMount } from './workspace-files.js';
 
 interface PageRow {
-  id: string; owner: string; session_id: string | null; title: string; task_id: string; requested_name: string; version: number;
+  id: string; owner: string; owner_title: string; session_id: string | null; title: string; task_id: string; requested_name: string; version: number;
   actions: string; request_task_id: string | null; updated_by: string; created_at: string; updated_at: string;
 }
 
@@ -26,7 +26,7 @@ export function installPages(context: FeatureContext): FeatureService {
   const db = store.db;
   const registry = taskRegistry(store);
   // owner keeps the page with its bot's name after the bot is deleted; session_id then goes NULL and the buttons are off.
-  db.exec(`CREATE TABLE IF NOT EXISTS cabinet_pages(id TEXT PRIMARY KEY, owner TEXT NOT NULL,
+  db.exec(`CREATE TABLE IF NOT EXISTS cabinet_pages(id TEXT PRIMARY KEY, owner TEXT NOT NULL, owner_title TEXT NOT NULL,
     session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL, title TEXT NOT NULL, task_id TEXT NOT NULL, requested_name TEXT NOT NULL,
     version INTEGER NOT NULL, actions TEXT NOT NULL, request_task_id TEXT, updated_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS cabinet_pages_owner ON cabinet_pages(owner, updated_at)');
@@ -37,8 +37,8 @@ export function installPages(context: FeatureContext): FeatureService {
   const toPage = (row: PageRow): Page => {
     const file = currentFile(row);
     return {
-      id: row.id, sessionId: row.session_id, owner: row.owner, title: row.title, taskId: row.task_id, requestedName: row.requested_name,
-      version: row.version, actions: JSON.parse(row.actions) as PageAction[], requestTaskId: row.request_task_id, updatedBy: row.updated_by,
+      id: row.id, sessionId: row.session_id, owner: row.owner, ownerTitle: store.get(row.owner)?.title ?? row.owner_title, title: row.title, taskId: row.task_id, requestedName: row.requested_name,
+      version: row.version, actions: JSON.parse(row.actions) as PageAction[], requestTaskId: row.request_task_id, requestTitle: row.request_task_id ? registry.task(row.request_task_id)?.title ?? null : null, updatedBy: row.updated_by,
       createdAt: row.created_at, updatedAt: row.updated_at, file: file ? { fileId: file.id, path: file.path, state: file.state } : null,
     };
   };
@@ -117,8 +117,8 @@ export function installPages(context: FeatureContext): FeatureService {
         const bound = registry.boundTask(owner, scope.turnId);
         await registry.saveDeliverable(owner, { task, name: requestedName, bytes: file.bytes, tool: 'page_save', source: '맞춤 화면', turnId: scope.turnId });
         const id = randomUUID();
-        db.prepare(`INSERT INTO cabinet_pages(id, owner, session_id, title, task_id, requested_name, version, actions, request_task_id, updated_by, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`).run(id, owner, owner, title, task.id, requestedName, JSON.stringify(actions), bound && bound.kind !== 'chat' ? bound.id : null, by, at, at);
+        db.prepare(`INSERT INTO cabinet_pages(id, owner, owner_title, session_id, title, task_id, requested_name, version, actions, request_task_id, updated_by, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`).run(id, owner, store.get(owner)?.title ?? owner, owner, title, task.id, requestedName, JSON.stringify(actions), bound && bound.kind !== 'chat' ? bound.id : null, by, at, at);
         context.changed('pages', owner); context.changed('artifacts', owner);
         const page = toPage(row(id)!);
         return textResult(JSON.stringify({ pageId: id, version: 1, path: page.file ? registry.absolute(page.file.path) : null, instruction: `답변에 [${title}](page:${id}) 링크를 보여 주세요. 사용자는 앱에서 이 화면을 엽니다.` }));
@@ -157,10 +157,7 @@ export function installPages(context: FeatureContext): FeatureService {
     if (text === null) throw new FeatureError(415, '화면 파일을 읽을 수 없습니다.');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', visualPolicy);
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    frameVisual(res);
     res.send(visualDocument(text, req.query.theme === 'dark' ? 'dark' : 'light'));
   }));
   app.patch('/api/pages/:id', express.json({ limit: '16kb' }), route((req, res) => {

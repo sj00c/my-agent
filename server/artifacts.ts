@@ -34,9 +34,19 @@ const staticPolicy = "sandbox; default-src 'none'; script-src 'none'; style-src 
 /**
  * Visual documents run scripts in an opaque origin with no network access. The
  * frame-src restriction also stops the inner document from navigating itself to
- * a remote URL, a channel the connect/img directives alone do not cover.
+ * a remote URL, a channel the connect/img directives alone do not cover. Only this app may frame it: every other response
+ * is `X-Frame-Options: DENY`, which `frameVisual` relaxes to same-origin for these documents alone.
  */
-export const visualPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'";
+export const visualPolicy = "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'";
+
+/** Headers of a framed visual document: the app's own pages may embed it (the global default denies all framing). */
+export function frameVisual(res: Response): void {
+  res.setHeader('Content-Security-Policy', visualPolicy);
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+}
 
 /** Wraps a visual document: the trusted outer page only relays resize/theme messages to and from the untrusted inner frame. */
 export function visualDocument(source: string, theme: 'light' | 'dark'): string {
@@ -266,10 +276,7 @@ export function installArtifacts(context: FeatureContext): FeatureService {
     if (typeof req.query.version === 'string' && req.query.version !== file.version) throw new FeatureError(409, '파일이 변경되었습니다. 미리보기를 새로고침하세요.');
     const type = classify(file.bytes, relative);
     if (type.kind !== 'visual' || type.text === undefined) throw new FeatureError(415, '인터랙티브 시각 문서(*.visual.html)만 실행할 수 있습니다.');
-    res.setHeader('Content-Security-Policy', visualPolicy);
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    frameVisual(res);
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('ETag', file.version);
     res.send(visualDocument(type.text, req.query.theme === 'dark' ? 'dark' : 'light'));

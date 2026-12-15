@@ -5,6 +5,7 @@ import { artifactContentUrl } from '../../shared/artifacts';
 import type { ToolActivity } from './session-state';
 import type { Translate } from './shell-locale';
 import { CabinetOpenButtons } from './CabinetPanel';
+import { PageCard } from './PageView';
 import { api } from './use-session';
 import './cabinet.css';
 
@@ -82,6 +83,15 @@ function deliverables(tool: ToolActivity): Deliverable[] {
   return [...found.values()];
 }
 
+/** The page a completed `page_save` call saved (its JSON result carries `pageId` and `version`). */
+function savedPage(tool: ToolActivity): { pageId: string; version: number } | undefined {
+  if (tool.name !== 'page_save' || tool.status !== 'completed' || !tool.output) return undefined;
+  try {
+    const result = JSON.parse(tool.output) as { pageId?: unknown; version?: unknown };
+    return typeof result.pageId === 'string' && UUID.test(result.pageId) && typeof result.version === 'number' ? { pageId: result.pageId, version: result.version } : undefined;
+  } catch { return undefined; }
+}
+
 function DeliverableCard({ fileId, name: given, folder: givenFolder, t }: Deliverable & { t: Translate }) {
   const [located, setLocated] = useState<{ name?: string; folder?: string }>({});
   useEffect(() => {
@@ -103,6 +113,7 @@ function DeliverableCard({ fileId, name: given, folder: givenFolder, t }: Delive
 const InlineTool = memo(function InlineTool({ tool, turnStatus, activeTurnId, t, locale, sessionId, onArtifact, showImages = true }: Props) {
   const { running, interrupted, failed } = state(tool, turnStatus, activeTurnId);
   const filed = useMemo(() => deliverables(tool), [tool.status, tool.output]);
+  const page = useMemo(() => savedPage(tool), [tool.name, tool.status, tool.output]);
   const images = useMemo(() => [...new Set(savedImages(tool))], [tool.output]);
   const label = running ? t('실행 중', 'Running') : interrupted ? t('중단됨', 'Stopped') : failed ? t('안 됨', 'Did not work') : tool.status === 'completed' ? t('완료', 'Completed') : t('완료 보고 없음', 'No completion report');
   return <>
@@ -120,7 +131,7 @@ const InlineTool = memo(function InlineTool({ tool, turnStatus, activeTurnId, t,
       <time dateTime={tool.at}>{new Date(tool.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
     </div>
   </details>
-  {filed.map(item => <DeliverableCard key={item.fileId} {...item} t={t} />)}
+  {page ? <PageCard pageId={page.pageId} version={page.version} t={t} locale={locale} /> : filed.map(item => <DeliverableCard key={item.fileId} {...item} t={t} />)}
   {showImages && sessionId && <Thumbnails paths={images} sessionId={sessionId} onArtifact={onArtifact} t={t} />}
   </>;
 });
