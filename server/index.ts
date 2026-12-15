@@ -33,7 +33,8 @@ import { installProduct } from './product.js';
 import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from './preferences.js';
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installArtifacts } from './artifacts.js';
-import { installPages } from './pages.js';
+import { installPages, pagesApi } from './pages.js';
+import { withPageComments } from '../shared/pages.js';
 import { installThreads } from './threads.js';
 import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
@@ -352,10 +353,14 @@ app.get('/api/sessions/:id/events', (req, res) => {
 
 app.post('/api/sessions/:id/messages', asyncRoute(async (req, res) => {
   const body = req.body as Record<string, unknown> | undefined;
-  if (!body || typeof body.text !== 'string' || Object.keys(body).some(key => !['text', 'replyTo', 'mode'].includes(key))) throw new FeatureError(400, '올바른 메시지 요청이 필요합니다.');
+  if (!body || typeof body.text !== 'string' || Object.keys(body).some(key => !['text', 'replyTo', 'mode', 'pageComments'].includes(key))) throw new FeatureError(400, '올바른 메시지 요청이 필요합니다.');
   if (body.replyTo !== undefined && !Number.isSafeInteger(body.replyTo)) throw new FeatureError(400, '올바른 답글 대상을 선택하세요.');
   if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'interrupt') throw new FeatureError(400, '올바른 실행 방식을 선택하세요.');
-  const submitted = await context.submit(req.params.id, body.text, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined });
+  // Comments on a page quote the page's own content, which a bot wrote from outside data: the turn is untrusted input.
+  const comments = body.pageComments === undefined ? undefined : pagesApi(context).commentBlocks(req.params.id, body.pageComments);
+  const prompt = comments ? withPageComments(body.text, comments) : body.text;
+  if (comments && prompt.length > 32000) throw new FeatureError(400, '화면 의견을 붙이면 메시지가 32,000자를 넘습니다. 글이나 의견을 줄이세요.');
+  const submitted = await context.submit(req.params.id, prompt, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined, ...(comments ? { untrustedInput: true } : {}) });
   // Uploads made before this message belong to this request, so a later goal_set files them into its folder.
   taskRegistry(store).claimUnboundUploads(req.params.id, submitted.turnId);
   res.status(202).json(submitted);

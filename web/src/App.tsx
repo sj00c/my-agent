@@ -39,6 +39,9 @@ import { WebAuthnConsent } from './WebAuthnConsent';
 import { SecretRequestCards } from './SecretsPanel';
 import { Icon, type IconName } from './Icon';
 import { useShellPreferences } from './shell-locale';
+import { PageCommentChips } from './PageCommentChips';
+import { addPageComment, takePageComments, usePageComments, type PageCommentDraft } from './page-comments';
+import { PAGE_COMMENTS_LEAD, pageCommentText, withPageComments } from '../../shared/pages';
 import './feature-shell.css';
 
 // Heavy surfaces load when first opened.
@@ -54,7 +57,7 @@ const maxPromptLength = 32000;
 const maxUploadBytes = 20 * 1024 * 1024;
 const desktopBridge = window.agentDeskDesktop;
 
-interface Outgoing { text: string; attachments: string[]; replyTo?: { eventId: number; text: string }; recipient?: string; mode: 'queue' | 'interrupt' }
+interface Outgoing { text: string; attachments: string[]; replyTo?: { eventId: number; text: string }; recipient?: string; mode: 'queue' | 'interrupt'; pageComments?: PageCommentDraft[] }
 function readStored<T>(key: string, valid: (value: unknown) => value is T): T[] {
   try { const saved: unknown = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(saved) ? saved.filter(valid) : []; } catch { return []; }
 }
@@ -222,6 +225,7 @@ export default function App() {
   const draftKey = selectedId || 'new';
   const draft = drafts[draftKey] || '';
   const sessionAttachments = attachments[draftKey] ?? [];
+  const pageComments = usePageComments(selectedId);
   const attachedNames = sessionAttachments.filter(item => item.status === 'attached').map(item => item.name);
   const attachmentsBusy = sessionAttachments.some(item => item.status === 'pending');
 
@@ -538,7 +542,7 @@ export default function App() {
   function postOutgoing(id: string, item: Outgoing, signal: AbortSignal) {
     const text = promptFor(item);
     return api<{ turnId: string; queued: boolean }>(item.recipient ? `/api/product/bots/${encodeURIComponent(id)}/handoff` : `/api/sessions/${encodeURIComponent(id)}/messages`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item.recipient ? { recipientId: item.recipient, text } : { text, replyTo: item.replyTo?.eventId, mode: item.mode }), signal,
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item.recipient ? { recipientId: item.recipient, text } : { text, replyTo: item.replyTo?.eventId, mode: item.mode, ...(item.pageComments?.length ? { pageComments: item.pageComments.map(({ pageId, partId, excerpt, text: comment }) => ({ pageId, partId, excerpt, text: comment })) } : {}) }), signal,
     });
   }
 
@@ -546,8 +550,12 @@ export default function App() {
   async function acceptedSince(id: string, item: Outgoing, since: number): Promise<boolean> {
     if (item.recipient) return false;
     const text = promptFor(item).trim();
+    // With page comments the server appends their blocks to the text, so only the start is known here.
+    const sent = (stored: string) => item.pageComments?.length
+      ? stored.startsWith(withPageComments(text, PAGE_COMMENTS_LEAD)) && item.pageComments.every(comment => stored.includes(`→ ${pageCommentText(comment.text)}`))
+      : stored === text;
     const detail = await api<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`).catch(() => null);
-    return Boolean(detail?.events.some(event => event.type === 'user' && event.text === text && Date.parse(event.at) >= since - 2000));
+    return Boolean(detail?.events.some(event => event.type === 'user' && sent(event.text) && Date.parse(event.at) >= since - 2000));
   }
 
   function afterAccepted(id: string, item: Outgoing, result: { turnId: string; queued: boolean } | null, fromComposer: boolean) {
@@ -556,6 +564,7 @@ export default function App() {
     setUploadNotice(item.recipient ? t('봇에게 전달했습니다.', 'Handed off to bot.') : result?.queued ? t('추가 지시를 대기열에 넣었습니다.', 'Additional instruction queued.') : result ? '' : t('이미 전달된 메시지입니다.', 'The message had already been delivered.'));
     if (fromComposer) {
       setReply(null); setRecipient(null);
+      takePageComments(id, item.pageComments?.map(comment => comment.id) ?? []);
       setDrafts(current => current[id] === item.text ? { ...current, [id]: '' } : current);
       setAttachments(current => ({ ...current, [id]: (current[id] ?? []).filter(entry => !(entry.status === 'attached' && item.attachments.includes(entry.name))) }));
     }
@@ -566,12 +575,13 @@ export default function App() {
 
   async function sendMessage(event?: FormEvent) {
     event?.preventDefault();
-    if ((!draft.trim() && !attachedNames.length) || submitLock.current || modelLock.current || uploading || loading) return;
+    if ((!draft.trim() && !attachedNames.length && (recipient || !pageComments.length)) || submitLock.current || modelLock.current || uploading || loading) return;
     if (!selectedId) { setNewTaskOpen(true); return; }
     if (!session) return;
     if (attachmentsBusy) { setOperationError(t('첨부 파일 업로드 완료 후 전송', 'Wait for attachments to finish uploading.')); return; }
     if (sendBlocker) { setOperationError(sendBlocker); return; }
-    const outgoing: Outgoing = { text: draft, attachments: attachedNames, ...(reply ? { replyTo: reply } : {}), ...(recipient ? { recipient } : {}), mode: sendMode };
+    // A handoff to another bot carries no page comments; they stay for the next message to this bot.
+    const outgoing: Outgoing = { text: draft, attachments: attachedNames, ...(reply ? { replyTo: reply } : {}), ...(recipient ? { recipient } : pageComments.length ? { pageComments } : {}), mode: sendMode };
     if (promptFor(outgoing).length > (recipient ? 20000 : maxPromptLength)) { setOperationError(recipient ? t('봇 전달 메시지는 첨부 목록 포함 20,000자 이내', 'Handoff messages, including the attachment list, must be at most 20,000 characters.') : t('메시지는 첨부 목록 포함 32,000자 이내', 'Messages, including the attachment list, must be at most 32,000 characters.')); return; }
     const id = selectedId;
     const attemptedAt = Date.now();
@@ -591,6 +601,7 @@ export default function App() {
       if (cause instanceof TypeError && await acceptedSince(id, outgoing, attemptedAt)) { if (selectedRef.current === id) afterAccepted(id, outgoing, null, true); return; }
       setFailedSends(current => [...current, { id: crypto.randomUUID(), sessionId: id, ...outgoing, error: errorMessage(cause), at: new Date(attemptedAt).toISOString() }]);
       setDrafts(current => current[id] === outgoing.text ? { ...current, [id]: '' } : current);
+      takePageComments(id, outgoing.pageComments?.map(comment => comment.id) ?? []);
       setAttachments(current => ({ ...current, [id]: (current[id] ?? []).filter(entry => !(entry.status === 'attached' && outgoing.attachments.includes(entry.name))) }));
       if (selectedRef.current === id) { setReply(null); setRecipient(null); }
     } finally {
@@ -637,6 +648,7 @@ export default function App() {
     });
     setReply(item.replyTo ?? null);
     setRecipient(item.recipient ?? null);
+    for (const comment of item.pageComments ?? []) addPageComment(item.sessionId, comment);
     window.requestAnimationFrame(() => textArea.current?.focus());
   }
 
@@ -820,7 +832,7 @@ export default function App() {
   const sessionFailures = failedSends.filter(item => item.sessionId === selectedId);
   const skillMatch = /^\s*\/([a-z][a-z0-9-]*)(?=\s|$)/.exec(draft);
   const skillReference = skillMatch ? { name: skillMatch[1], known: skills.some(skill => skill.name === skillMatch[1]) } : undefined;
-  const canSend = Boolean(draft.trim() || attachedNames.length) && !attachmentsBusy;
+  const canSend = Boolean(draft.trim() || attachedNames.length || (!recipient && pageComments.length)) && !attachmentsBusy;
 
   function toggleDetail(tab: BotDetailTab) {
     setDetailTab(current => current === tab ? null : tab);
@@ -986,6 +998,7 @@ export default function App() {
           {selectedId && <QueueStatus key={selectedId} sessionId={selectedId} revision={queueRevision} t={t} />}
           {reply && <div className="composer-reference"><Icon name="arrow-bend-up-left" size={14} /><span>{t('답장', 'Reply')}: {reply.text.slice(0, 160)}</span><button className="sand-icon-button" onClick={() => setReply(null)} aria-label={t('답장 취소', 'Cancel reply')}><Icon name="close" size={14} /></button></div>}
           <ReferenceChips recipient={recipient ? sessions.find(item => item.id === recipient)?.profile.label || sessions.find(item => item.id === recipient)?.title || recipient : undefined} skill={skillReference} onRemoveRecipient={() => setRecipient(null)} onRemoveSkill={() => setDraft(draft.replace(/^\s*\/[a-z][a-z0-9-]*\s?/, ''))} t={t} />
+          {selectedId && <PageCommentChips sessionId={selectedId} items={pageComments} t={t} />}
           <AttachmentChips items={sessionAttachments} sessionId={selectedId ?? undefined} onRemove={removeAttachment} onRetry={retryAttachment} t={t} />
           {operationError && <div className="notice danger composer-notice" role="alert"><Icon name="error" size={14} /><p>{operationError}</p><button className="sand-icon-button" aria-label={t('오류 메시지 닫기', 'Dismiss error')} onClick={() => setOperationError('')}><Icon name="close" size={14} /></button></div>}
           {uploadNotice && <div className="upload-notice" role="status"><Icon name="check" size={14} /><span>{uploadNotice}</span><button className="sand-icon-button" aria-label={t('알림 닫기', 'Dismiss notice')} onClick={() => setUploadNotice('')}><Icon name="close" size={14} /></button></div>}
