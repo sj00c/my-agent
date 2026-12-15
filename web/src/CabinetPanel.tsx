@@ -29,6 +29,7 @@ const historyLine = (entry: CabinetHistoryEntry, timeZone: string) => {
   const change = entry.action === 'created' ? '등록'
     : entry.action === 'merged' ? '중복으로 정리'
       : entry.action === 'moved' ? '결과물 위치 옮김'
+      : entry.action === 'handed' ? '받은 요청 봇에 넘김'
       : `${entry.from ? statusLabels[entry.from] : '-'} → ${entry.to ? statusLabels[entry.to] : '-'}`;
   const tail = entry.action === 'status' ? [change, entry.reason] : [`${change}${entry.reason ? ` · ${entry.reason}` : ''}`];
   return [formatMoment(entry.at, timeZone), entry.actorName, ...tail].filter(Boolean).join(' · ');

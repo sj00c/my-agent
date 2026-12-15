@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityNotice, initiativeNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
 
 const due = (deadline: string) => `D(${deadline})`;
 
@@ -44,4 +44,10 @@ test('new 다시 연결 cards are one app notice: up to three titles, then a cou
   assert.equal(initiativeNotice([], true), null);
   assert.deepEqual(initiativeNotice(['Google 다시 로그인 필요: a@b.c'], true), { title: '다시 연결 필요 1건', body: '- Google 다시 로그인 필요: a@b.c', groupId: 'my-bot', id: 'my-bot:initiative' });
   assert.equal(initiativeNotice(['1', '2', '3', '4', '5'], true)?.body, '- 1\n- 2\n- 3\n외 2건');
+});
+
+test('mail handed back to the inbox is one app notice: subject and reason, up to three, then a count', () => {
+  assert.equal(mailOwnerNotice([], true), null);
+  assert.deepEqual(mailOwnerNotice([{ subject: '견적 요청', reason: '주간 보고 루틴이 실행하지 못함: 승인 시간 초과' }], true), { title: '메일 처리 변경 1건', body: '- 견적 요청 (주간 보고 루틴이 실행하지 못함: 승인 시간 초과)', groupId: 'my-bot', id: 'my-bot:mail-owners' });
+  assert.equal(mailOwnerNotice([1, 2, 3, 4].map(n => ({ subject: n === 2 ? '' : `S${n}`, reason: 'r' })), true)?.body, '- S1 (r)\n- (제목 없음) (r)\n- S3 (r)\n외 1건');
 });

@@ -334,8 +334,10 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             const shownInput = sources.length ? { ...prepared.input, attachmentSources: sources } : prepared.input;
             const risk = prepared.risk ?? tool.risk;
             // A turn carrying outside data (event/webhook routine payload) never acts outward on a remembered or automatic allow.
+            // A routine run on a received mail is a mail turn: its drafts (attachments checked by outgoing()) follow the mail-turn rule below.
             const outbound = risk === 'external' || risk === 'host' || tool.sendsMail === true || Boolean(tool.sends?.length);
-            const requireHuman = prepared.requireHuman || (outbound && context.submission(turnId)?.untrustedInput === true) || undefined;
+            const mailDraft = risk === 'write' && tool.mailTurnAutonomous === true && isMailTurn(context, turnId);
+            const requireHuman = prepared.requireHuman || (outbound && !mailDraft && context.submission(turnId)?.untrustedInput === true) || undefined;
             // An allowlist, not "everything but outbound": risk 'write' also covers connectors, cross-bot handoff, global memory and
             // mailbox changes, which mail content must not trigger unasked. `sends` provenance is enforced by outgoing() either way.
             const mailAutonomous = !requireHuman && risk !== 'external' && risk !== 'host' && tool.sendsMail !== true && tool.mailTurnAutonomous === true;

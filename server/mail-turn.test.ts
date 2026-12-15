@@ -13,7 +13,8 @@ import { taskRegistry } from './tasks.js';
 test('a turn started by a received message ends at a draft: it has no mail-sending tool, other tools stay', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-turn-'));
   const store = new Store(root);
-  const turns: Record<string, SubmitOptions> = { 'mail-turn': { source: 'mail' }, 'user-turn': { source: 'user' } };
+  const routineMail: SubmitOptions = { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } };
+  const turns: Record<string, SubmitOptions> = { 'mail-turn': { source: 'mail' }, 'routine-mail-turn': routineMail, 'user-turn': { source: 'user' } };
   const executed: string[] = [];
   const context: FeatureContext = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -42,6 +43,10 @@ test('a turn started by a received message ends at a draft: it has no mail-sendi
     assert.equal(refused.content[0]!.text, MAIL_TURN_REFUSAL);
     await handle('mail-turn', { method: 'call', tool: 'dooray_mail_draft', input: {} });
     assert.deepEqual(executed, ['dooray_mail_draft'], 'the draft is saved, nothing is sent');
+    // A routine run working on a received mail it owns is a mail turn as well.
+    assert.deepEqual(await names('routine-mail-turn'), ['dooray_mail_draft', 'host_command', 'send_to_bot']);
+    assert.equal(((await handle('routine-mail-turn', { method: 'call', tool: 'dooray_mail_send', input: {} })) as { content: { text: string }[] }).content[0]!.text, MAIL_TURN_REFUSAL);
+    assert.deepEqual(executed, ['dooray_mail_draft']);
 
     assert.equal((await names('user-turn')).length, 4, 'the user\'s own turns keep every tool');
     await handle('user-turn', { method: 'call', tool: 'dooray_mail_send', input: {} });
@@ -166,7 +171,7 @@ test('a plugin tool is flagged by its own name: sending mail, opening files', ()
 test('mailAutonomous: only opted-in write tools; external, host, mail-sending, human-only, plain writes and reads (read policy) are not', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-outbound-'));
   const store = new Store(root);
-  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true } };
+  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } } };
   const reviews: { tool: string; mailAutonomous?: boolean }[] = [];
   const context: FeatureContext = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -194,5 +199,8 @@ test('mailAutonomous: only opted-in write tools; external, host, mail-sending, h
     reviews.length = 0;
     await call('payload', 'probe_mail'); await call('payload', 'probe_files');
     assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_mail', false], ['probe_files', false]], 'an untrusted-payload turn makes every `sends` call human-only, never autonomous');
+    reviews.length = 0;
+    for (const entry of tools) await call('routine-mail', entry.name);
+    assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_external', false], ['probe_host', false], ['probe_human', false], ['probe_files', true], ['probe_write', false], ['probe_read', false]], 'a routine run on a received mail follows the mail-turn rule: drafts without asking, sending refused');
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });

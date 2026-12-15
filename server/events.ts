@@ -5,12 +5,17 @@ import { automationApi } from './automation.js';
 import { parseJudgeReply } from './goal-guard.js';
 import { cleanTitle } from './cabinet.js';
 import type { ProviderEvent, Routine, RoutineEventFilter, RoutineEventLogEntry, RoutineEventNotice, RoutineEventOutcome, RoutineRun } from '../shared/automation.js';
+import type { ReceivedMail } from '../shared/mail-owners.js';
 
 /**
  * Durable intake for incoming events (provider events and webhooks): dedupe, the enable baseline, size, filters and caps
  * at arrival; then, one at a time per routine, the plain-language condition and an approval-gated run. An event that
  * arrives while its routine is busy waits in `automation_event_queue` (it survives a restart) instead of being skipped,
  * so a poller's cursor always moves on.
+ *
+ * A received mail a routine owns (server/mail-owners.ts) enters the same queue through `reserveMail`: its condition and
+ * limits were settled when the mail was claimed (the reservation counts toward the hourly limits), so the worker only
+ * waits for the routine's turn and starts a mail-turn run. How each such row ends is reported through `onMail`.
  */
 
 /** Upper bound for event/webhook payloads handed to a routine. */
@@ -39,10 +44,25 @@ const REASON = {
 export type EnqueueOutcome = 'queued' | 'duplicate' | 'filtered' | 'before_enable' | 'limit' | 'dropped' | 'rejected' | 'closed';
 /** One incoming event for one routine. `type`/`sender` are what the routine's filters compare. */
 export interface IncomingEvent { key: string; trigger: 'event' | 'webhook'; occurredAt: string; type: string | null; sender: string | null; summary: string; payload: Record<string, unknown> }
+/** How a reserved mail left the queue: its run ended, or it never ran (`dropped`, with the reason). */
+export type MailQueueEnd = { mailKey: string; run: RoutineRun; acted: boolean; denied: boolean } | { mailKey: string; dropped: string };
 export interface EventsApi {
   /** A provider event for one subscribed routine. */
   enqueue(routine: Routine, event: ProviderEvent): EnqueueOutcome;
   log(routineId: string): RoutineEventLogEntry[];
+  /** The filters that cost nothing (types, senders, payload values, keywords, automated). */
+  passes(routine: Routine, type: string | null, sender: string | null, payload: Record<string, unknown>): boolean;
+  /** Why the routine cannot take one more mail now (limits counting reservations, queue room, size), logged and told like any event not run; null when it can. */
+  mailRoom(routine: Routine, summary: string, payload: Record<string, unknown>): string | null;
+  /** Queues a claimed mail for the routine (call `mailRoom` first, in the same transaction). */
+  reserveMail(routine: Routine, summary: string, payload: Record<string, unknown>, mail: ReceivedMail): void;
+  /** Takes a reserved mail out of the queue before its run starts (`released`); `running`: its run has started and keeps it. */
+  releaseMail(mailKey: string, reason: string): 'released' | 'running' | 'none';
+  /** Records a mail the routine's condition turned down. */
+  logFiltered(routine: Routine, summary: string, reason: string): void;
+  /** Takes one condition check from the hourly budget shared with events; false when it is used up. */
+  takeJudgeCall(): boolean;
+  onMail(listener: (end: MailQueueEnd) => void): () => void;
 }
 export interface EventsOptions {
   /** One tool-less model call on the routine bot's provider; null on failure. */
@@ -98,6 +118,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     CREATE TABLE IF NOT EXISTS automation_event_log (id INTEGER PRIMARY KEY AUTOINCREMENT, routine_id TEXT NOT NULL, at TEXT NOT NULL, summary TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, run_id TEXT);
     CREATE INDEX IF NOT EXISTS automation_event_log_routine ON automation_event_log(routine_id,id);
     CREATE TABLE IF NOT EXISTS automation_event_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, routine_id TEXT NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL, log_id INTEGER NOT NULL, text TEXT NOT NULL);`);
+  if (!(db.prepare('PRAGMA table_info(automation_event_queue)').all() as { name: string }[]).some(column => column.name === 'received_mail')) db.exec('ALTER TABLE automation_event_queue ADD COLUMN received_mail TEXT');
   let closed = false;
   /** Routines whose next event is being checked or started; one at a time per routine. */
   const working = new Set<string>();
@@ -105,6 +126,14 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   /** Condition checks in the last hour (all routines); an approved check is not repeated when its start must wait. */
   let judgeCalls: number[] = [];
   const approved = new Set<string>();
+  const mailListeners = new Set<(end: MailQueueEnd) => void>();
+  const mailEnded = (end: MailQueueEnd) => { for (const listener of mailListeners) listener(end); };
+  const takeJudgeCall = () => {
+    judgeCalls = judgeCalls.filter(at => at > Date.now() - HOUR);
+    if (judgeCalls.length >= JUDGE_CALLS_PER_HOUR) return false;
+    judgeCalls.push(Date.now());
+    return true;
+  };
 
   const changed = (routine: Pick<Routine, 'sessionId'>) => context.changed('routine-events', routine.sessionId);
   const addLog = (routineId: string, summary: string, outcome: RoutineEventOutcome, reason: string | null = null, runId: string | null = null): number => {
@@ -130,7 +159,18 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
       : db.prepare("SELECT count(*) AS n FROM automation_runs WHERE trigger IN ('event','webhook') AND started_at>?").get(since);
     return Number((row as { n: number }).n);
   };
-  const overLimit = (routine: Routine): string | null => runsInHour(routine.id) >= EVENT_RUNS_PER_HOUR ? REASON.routineLimit : runsInHour() >= EVENT_RUNS_PER_HOUR_TOTAL ? REASON.totalLimit : null;
+  /** Mail reserved for a routine (all routines without `routineId`) whose run has not started yet. */
+  const reservations = (routineId?: string): number => {
+    const row = routineId
+      ? db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE routine_id=? AND received_mail IS NOT NULL AND run_id IS NULL').get(routineId)
+      : db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE received_mail IS NOT NULL AND run_id IS NULL').get();
+    return Number((row as { n: number }).n);
+  };
+  /** `reserved`: count reserved mail as runs already made (a claim must not promise more than the limits allow). */
+  const overLimit = (routine: Routine, reserved = false): string | null =>
+    runsInHour(routine.id) + (reserved ? reservations(routine.id) : 0) >= EVENT_RUNS_PER_HOUR ? REASON.routineLimit
+      : runsInHour() + (reserved ? reservations() : 0) >= EVENT_RUNS_PER_HOUR_TOTAL ? REASON.totalLimit : null;
+  const queueFull = (routine: Routine) => Number((db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE routine_id=?').get(routine.id) as { n: number }).n) >= EVENT_QUEUE_MAX;
 
   /** Dedupe → enable baseline → 64 KiB → filters → caps and queue room → queue. Every outcome but a duplicate is logged. */
   const admit = (routine: Routine, event: IncomingEvent): EnqueueOutcome => {
@@ -145,14 +185,14 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     if (!passesFilters(routine.eventFilter, event)) { log('filtered', REASON.filtered); return 'filtered'; }
     const limit = overLimit(routine);
     if (limit) { notRun(routine, log('limit', limit), 'limit', limit); return 'limit'; }
-    if (Number((db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE routine_id=?').get(routine.id) as { n: number }).n) >= EVENT_QUEUE_MAX) { notRun(routine, log('dropped', REASON.dropped), 'dropped', REASON.dropped); return 'dropped'; }
+    if (queueFull(routine)) { notRun(routine, log('dropped', REASON.dropped), 'dropped', REASON.dropped); return 'dropped'; }
     const logId = log('queued');
     db.prepare('INSERT INTO automation_event_queue(routine_id,event_key,trigger,payload,summary,log_id,run_id,queued_at) VALUES(?,?,?,?,?,?,NULL,?)').run(routine.id, key, event.trigger, JSON.stringify(event.payload), summary, logId, now());
     queueMicrotask(pump);
     return 'queued';
   };
 
-  interface QueueRow { routineId: string; eventKey: string; trigger: 'event' | 'webhook'; payload: string; summary: string; logId: number }
+  interface QueueRow { routineId: string; eventKey: string; trigger: 'event' | 'webhook'; payload: string; summary: string; logId: number; receivedMail: string | null }
   const remove = (row: Pick<QueueRow, 'routineId' | 'eventKey'>) => db.prepare('DELETE FROM automation_event_queue WHERE routine_id=? AND event_key=?').run(row.routineId, row.eventKey);
   /**
    * The routine's oldest waiting event: checked against its condition, then started once nothing else of the routine is
@@ -161,12 +201,14 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
    */
   const advance = async (routine: Routine, row: QueueRow): Promise<boolean> => {
     const id = `${row.routineId}\0${row.eventKey}`;
-    if (!routine.enabled) { remove(row); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
+    const mail = row.receivedMail ? JSON.parse(row.receivedMail) as ReceivedMail : undefined;
+    /** The row leaves the queue without a run; a reserved mail goes back to whoever takes it next. */
+    const drop = (reason: string) => { remove(row); if (mail) mailEnded({ mailKey: mail.mailKey, dropped: reason }); };
+    if (!routine.enabled) { drop(REASON.stopped); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
-    if (routine.eventFilter.description && !approved.has(id)) {
-      judgeCalls = judgeCalls.filter(at => at > Date.now() - HOUR);
-      if (judgeCalls.length >= JUDGE_CALLS_PER_HOUR) { remove(row); notRun(routine, row.logId, 'judge_failed', REASON.judgeBudget); changed(routine); return true; }
-      judgeCalls.push(Date.now());
+    // A reserved mail's condition was checked when it was claimed.
+    if (!mail && routine.eventFilter.description && !approved.has(id)) {
+      if (!takeJudgeCall()) { remove(row); notRun(routine, row.logId, 'judge_failed', REASON.judgeBudget); changed(routine); return true; }
       const controller = new AbortController(); judging.set(id, controller);
       const timeout = setTimeout(() => controller.abort(), JUDGE_DEADLINE_MS); timeout.unref();
       let reply: string | null;
@@ -180,15 +222,17 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
       approved.add(id);
     }
     const current = automation.routine(routine.id);
-    if (!current?.enabled) { approved.delete(id); remove(row); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
-    const limit = overLimit(current);
+    if (!current?.enabled) { approved.delete(id); drop(REASON.stopped); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
+    // A reserved mail already holds its place within the limits.
+    const limit = mail ? null : overLimit(current);
     if (limit) { approved.delete(id); remove(row); notRun(current, row.logId, 'limit', limit); changed(current); return true; }
     let run: RoutineRun;
-    try { run = automation.startEvent(current, row.trigger, payload); }
+    try { run = automation.startEvent(current, row.trigger, payload, mail); }
     catch (error) {
       // Busy with another run, or the app is not ready yet: the event waits for its turn.
       if (error instanceof FeatureError && (error.status === 409 || error.status === 503)) return false;
-      approved.delete(id); remove(row); notRun(current, row.logId, 'rejected', oneLine(`실행을 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, 120)); changed(current); return true;
+      const reason = oneLine(`실행을 시작하지 못했습니다: ${error instanceof Error ? error.message : String(error)}`, 120);
+      approved.delete(id); drop(reason); notRun(current, row.logId, 'rejected', reason); changed(current); return true;
     }
     approved.delete(id);
     db.prepare('UPDATE automation_event_queue SET run_id=? WHERE routine_id=? AND event_key=?').run(run.id, row.routineId, row.eventKey);
@@ -198,14 +242,26 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   function pump() {
     if (closed || !context.isReady()) return;
     // Rows of deleted routines, and rows whose run ended while the server was down, go first.
+    const orphans = db.prepare('SELECT received_mail AS mail FROM automation_event_queue WHERE received_mail IS NOT NULL AND routine_id NOT IN (SELECT id FROM automation_routines)').all() as { mail: string }[];
     db.prepare('DELETE FROM automation_event_queue WHERE routine_id NOT IN (SELECT id FROM automation_routines)').run();
+    for (const { mail } of orphans) mailEnded({ mailKey: (JSON.parse(mail) as ReceivedMail).mailKey, dropped: '루틴이 지워졌습니다' });
     for (const table of ['automation_event_log', 'automation_event_deliveries', 'automation_event_notices']) db.prepare(`DELETE FROM ${table} WHERE routine_id NOT IN (SELECT id FROM automation_routines)`).run();
-    db.prepare("DELETE FROM automation_event_queue WHERE run_id IS NOT NULL AND run_id NOT IN (SELECT id FROM automation_runs WHERE status IN ('awaiting_approval','waiting_network','queued','running'))").run();
+    // A run that ended without a settle event (cut off by a restart: interrupted) frees its row, unless the dispatcher will
+    // still run its queued turn. A reserved mail learns whether the run had used a tool.
+    const ended = db.prepare("SELECT q.routine_id AS routineId, q.event_key AS eventKey, q.received_mail AS mail, r.id AS runId, r.acted FROM automation_event_queue q LEFT JOIN automation_runs r ON r.id=q.run_id WHERE q.run_id IS NOT NULL AND (r.id IS NULL OR r.status NOT IN ('awaiting_approval','waiting_network','queued','running'))").all() as { routineId: string; eventKey: string; mail: string | null; runId: string | null; acted: number | null }[];
+    for (const item of ended) {
+      if (item.runId && automation.revivable(item.runId)) continue;
+      remove(item);
+      if (!item.mail) continue;
+      const mailKey = (JSON.parse(item.mail) as ReceivedMail).mailKey;
+      const run = item.runId ? db.prepare('SELECT id,routine_id AS routineId,session_id AS sessionId,trigger,status,turn_id AS turnId,started_at AS startedAt,completed_at AS completedAt,error FROM automation_runs WHERE id=?').get(item.runId) as unknown as RoutineRun : undefined;
+      mailEnded(run ? { mailKey, run, acted: item.acted === 1, denied: false } : { mailKey, dropped: '실행 기록이 없어졌습니다' });
+    }
     const routineIds = (db.prepare('SELECT DISTINCT routine_id AS id FROM automation_event_queue WHERE routine_id NOT IN (SELECT routine_id FROM automation_event_queue WHERE run_id IS NOT NULL)').all() as { id: string }[]).map(row => row.id);
     for (const routineId of routineIds) {
       if (working.has(routineId)) continue;
       const routine = automation.routine(routineId);
-      const row = db.prepare('SELECT routine_id AS routineId,event_key AS eventKey,trigger,payload,summary,log_id AS logId FROM automation_event_queue WHERE routine_id=? AND run_id IS NULL ORDER BY queued_at,rowid LIMIT 1').get(routineId) as QueueRow | undefined;
+      const row = db.prepare('SELECT routine_id AS routineId,event_key AS eventKey,trigger,payload,summary,log_id AS logId,received_mail AS receivedMail FROM automation_event_queue WHERE routine_id=? AND run_id IS NULL ORDER BY queued_at,rowid LIMIT 1').get(routineId) as QueueRow | undefined;
       if (!routine || !row) continue;
       working.add(routineId);
       void advance(routine, row).catch(error => { console.error('이벤트 처리 실패', error); return false; })
@@ -213,8 +269,10 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     }
   }
   // A finished run frees its routine (and the hourly totals) for the next waiting event.
-  const unsubscribe = automation.onRunSettled(run => {
+  const unsubscribe = automation.onRunSettled((run, end) => {
+    const reserved = db.prepare('SELECT received_mail AS mail FROM automation_event_queue WHERE run_id=? AND received_mail IS NOT NULL').get(run.id) as { mail: string } | undefined;
     db.prepare('DELETE FROM automation_event_queue WHERE run_id=?').run(run.id);
+    if (reserved) mailEnded({ mailKey: (JSON.parse(reserved.mail) as ReceivedMail).mailKey, run, ...end });
     queueMicrotask(pump);
   });
   const timer = setInterval(pump, PUMP_MS); timer.unref();
@@ -227,6 +285,36 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   const api: EventsApi = {
     enqueue: (routine, event) => admit(routine, providerEvent(event)),
     log: routineId => db.prepare('SELECT id,routine_id AS routineId,at,summary,outcome,reason,run_id AS runId FROM automation_event_log WHERE routine_id=? ORDER BY id DESC').all(routineId) as unknown as RoutineEventLogEntry[],
+    passes: (routine, type, sender, payload) => passesFilters(routine.eventFilter, { key: '', trigger: 'event', occurredAt: '', type, sender, summary: '', payload }),
+    mailRoom(routine, summary, payload) {
+      const line = oneLine(summary, 200);
+      const log = (outcome: RoutineEventOutcome, reason: string) => { const id = addLog(routine.id, line, outcome, reason); changed(routine); return id; };
+      if (Buffer.byteLength(JSON.stringify(payload)) > eventPayloadLimit) { notRun(routine, log('rejected', REASON.tooLarge), 'rejected', REASON.tooLarge); return REASON.tooLarge; }
+      const limit = overLimit(routine, true);
+      if (limit) { notRun(routine, log('limit', limit), 'limit', limit); return limit; }
+      if (queueFull(routine)) { notRun(routine, log('dropped', REASON.dropped), 'dropped', REASON.dropped); return REASON.dropped; }
+      return null;
+    },
+    reserveMail(routine, summary, payload, mail) {
+      const key = createHash('sha256').update(`mail\0${mail.mailKey}`).digest('hex');
+      const line = oneLine(summary, 200);
+      const logId = addLog(routine.id, line, 'queued');
+      db.prepare('INSERT INTO automation_event_queue(routine_id,event_key,trigger,payload,summary,log_id,run_id,queued_at,received_mail) VALUES(?,?,?,?,?,?,NULL,?,?)').run(routine.id, key, 'event', JSON.stringify(payload), line, logId, now(), JSON.stringify(mail));
+      changed(routine);
+      queueMicrotask(pump);
+    },
+    releaseMail(mailKey, reason) {
+      const row = db.prepare("SELECT routine_id AS routineId,event_key AS eventKey,log_id AS logId,run_id AS runId FROM automation_event_queue WHERE received_mail IS NOT NULL AND json_extract(received_mail,'$.mailKey')=?").get(mailKey) as { routineId: string; eventKey: string; logId: number; runId: string | null } | undefined;
+      if (!row) return 'none';
+      if (row.runId) return 'running';
+      remove(row); setLog(row.logId, 'stopped', oneLine(reason, 120));
+      const routine = automation.routine(row.routineId);
+      if (routine) changed(routine);
+      return 'released';
+    },
+    logFiltered(routine, summary, reason) { addLog(routine.id, oneLine(summary, 200), 'filtered', oneLine(reason, 120) || REASON.filtered); changed(routine); },
+    takeJudgeCall,
+    onMail(listener) { mailListeners.add(listener); return () => { mailListeners.delete(listener); }; },
   };
   apis.set(context, api);
 

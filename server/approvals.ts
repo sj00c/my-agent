@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { ApprovalInput, DraftField, FeatureContext, FeatureService, ReviewResult, ToolDraft } from './feature-context.js';
 import { FeatureError, requireSession, route } from './feature-context.js';
+import { isMailTurn } from './mail-turn.js';
 
 export type ApprovalStatus = 'pending' | 'allowed' | 'denied' | 'expired' | 'cancelled';
 export interface ApprovalService extends FeatureService { approve(input: ApprovalInput): Promise<boolean>; review(input: ApprovalInput): Promise<ReviewResult> }
@@ -211,7 +212,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
     // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
     // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.
-    const mailAutonomy = status === 'pending' && !human && context.submission(input.turnId)?.source === 'mail' && input.mailAutonomous === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
+    const mailAutonomy = status === 'pending' && !human && isMailTurn(context, input.turnId) && input.mailAutonomous === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
     if (mailAutonomy) { status = 'allowed'; reason = '받은 메일 처리 중: 작업 파일·산출물·초안은 묻지 않고 허용'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
