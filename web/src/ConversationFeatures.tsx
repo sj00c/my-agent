@@ -12,6 +12,7 @@ import { api, errorMessage } from './use-session';
 import { openActivity, watchFeatures } from './activity';
 import { useEscapeLayer } from './escapeStack';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
+import type { PageCommentDraft } from './page-comments';
 
 /**
  * Pending approvals and message annotations of one conversation. Nothing polls: approvals reload when the session stream
@@ -275,7 +276,7 @@ export function AttachmentChips({ items, sessionId, onRemove, onRetry, t }: { it
 /** A send the server never accepted. Execution failures of accepted turns appear in the transcript instead. */
 export interface FailedSend {
   id: string; sessionId: string; text: string; attachments: string[]; replyTo?: { eventId: number; text: string };
-  recipient?: string; mode: 'queue' | 'interrupt'; error: string; at: string;
+  recipient?: string; mode: 'queue' | 'interrupt'; pageComments?: PageCommentDraft[]; error: string; at: string;
 }
 export function FailedSendCards({ items, busy, recipientLabel, onResend, onEdit, onDelete, t, locale }: { items: FailedSend[]; busy: string; recipientLabel: (id: string) => string; onResend: (item: FailedSend) => void; onEdit: (item: FailedSend) => void; onDelete: (id: string) => void; t: Translate; locale: Locale }) {
   return <>{items.map(item => <article key={item.id} className="failed-send" aria-label={t('전송되지 않은 메시지', 'Message not sent')}>
