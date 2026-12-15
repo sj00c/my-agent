@@ -213,6 +213,7 @@ export function taskRegistry(store: Store): TaskRegistry {
   }
   const monthDay = (iso: string) => { const [, month, day] = formatDay(iso, zone()).split('-'); return `${Number(month)}/${Number(day)}`; };
   const isOpen = (task: CabinetTask) => task.status === 'received' || task.status === 'in_progress';
+  const newReceivedFile = db.prepare("SELECT 1 FROM cabinet_files WHERE task_id = ? AND role = 'received' AND sha256 NOT IN (SELECT sha256 FROM cabinet_files WHERE task_id = ? AND role = 'received') LIMIT 1");
 
   function sweep(at = new Date()): CabinetSweep | null {
     const ms = at.getTime(), iso = at.toISOString();
@@ -230,13 +231,16 @@ export function taskRegistry(store: Store): TaskRegistry {
         if (reason) closed.push(closeAuto(task, 'status', reason, iso));
         else if (isOpen(task) && (task.kind === 'mail' || task.kind === 'gmail')) duplicatable.push(task);
       }
-      // The earliest request of a title stays; later ones within DUPLICATE_DAYS of it are merged into it.
+      // The earliest request of a title stays; a later one within DUPLICATE_DAYS of it is merged into it only when it
+      // brings nothing new: no received file the earlier one lacks (a resent mail with a new form is a new request) and
+      // no goal of its own (a bot already works on it).
       const keepers = new Map<string, CabinetTask>();
       for (const task of duplicatable) {
         const title = normalizeTitle(task.title);
         if (!title) continue;
         const keeper = keepers.get(title);
         if (!keeper || Date.parse(task.createdAt) - Date.parse(keeper.createdAt) > DUPLICATE_DAYS * DAY_MS) { keepers.set(title, task); continue; }
+        if (task.goalId || newReceivedFile.get(task.id, keeper.id)) continue;
         closed.push(closeAuto(task, 'merged', `같은 요청과 중복: ${keeper.title} (${monthDay(keeper.createdAt)})`, iso));
       }
       const record = closed.length ? recordSweep(iso, closed) : null;

@@ -623,6 +623,24 @@ test('sweep merges later duplicates (RE:/전달: prefixes, spaces) into the earl
   assert.ok(existsSync(path.join(cabinet, file.path!)), 'merged requests keep their files');
 });
 
+test('sweep keeps a same-titled later request that brings a new received file or has its own goal; a resend of the same file is merged', async t => {
+  const { bot, registry, store } = await fixture(t);
+  const first = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:a', title: '성과공유회 참석 안내' });
+  const withForm = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:b', title: '성과공유회 참석 안내' });
+  const resent = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:c', title: '성과공유회 참석 안내' });
+  const worked = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:d', title: '성과공유회 참석 안내' });
+  await registry.fileReceived(bot.id, { task: first, name: '안내.pdf', bytes: Buffer.from('notice'), source: '두레이 메일', tool: 'dooray_mail_read' });
+  await registry.fileReceived(bot.id, { task: withForm, name: '참석자 조사 양식.xlsx', bytes: Buffer.from('form'), source: '두레이 메일', tool: 'dooray_mail_read' });
+  await registry.fileReceived(bot.id, { task: resent, name: '안내 (재발송).pdf', bytes: Buffer.from('notice'), source: '두레이 메일', tool: 'dooray_mail_read' });
+  registry.updateTask(worked.id, { goalId: 'goal-1' });
+  stamp(store, first.id, { created: ago(3), updated: ago(1) });
+  for (const [task, days] of [[withForm, 2], [resent, 1.5], [worked, 1]] as const) stamp(store, task.id, { created: ago(days), updated: ago(1) });
+  const record = registry.sweep(NOW)!;
+  assert.deepEqual(record.closed.map(item => item.taskId), [resent.id], 'only the resend without anything new is a duplicate');
+  assert.equal(registry.task(withForm.id)!.status, 'received', 'a new attached form makes it a request of its own');
+  assert.equal(registry.task(worked.id)!.status, 'received', 'a request a bot already set a goal on stays');
+});
+
 test('sweeps are stored (the last 20 stay) and the latest is the newest', async t => {
   const { bot, registry, store } = await fixture(t);
   assert.equal(registry.latestSweep(), null);
