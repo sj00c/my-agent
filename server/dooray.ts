@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { registerHealthSource } from './initiative.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool } from './feature-context.js';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { maskToolText } from './approvals.js';
@@ -277,6 +278,15 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     tasks: streamStatus(row, 'tasks'), messenger: streamStatus(row, 'messenger'), mail: streamStatus(row, 'mail'), connectedAt: row.connected_at,
   });
   const status = (): DoorayStatus => { const row = accountRow(); return { account: row ? publicAccount(row) : null, defaultBaseUrl: DOORAY_DEFAULT_BASE_URL }; };
+  // A rejected Dooray token, or a lost web sign-in while mail is read through it, is a 다시 연결 card until it works.
+  const unregisterHealth = registerHealthSource(context, { id: 'dooray', probe: () => {
+    const account = status().account;
+    if (!account) return [];
+    return [
+      ...account.status === 'auth_failed' ? [{ fingerprint: `${account.memberId}:token`, title: '두레이 다시 연결 필요', reason: account.error ?? '두레이 API 토큰이 거절됐습니다. 플러그인 → 두레이에서 새 토큰을 넣으세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
+      ...account.deliverMail && account.webLogin === 'missing' ? [{ fingerprint: `${account.memberId}:web`, title: '두레이 웹 로그인 필요', reason: '봇 브라우저의 두레이 로그인이 풀려 메일 본문을 읽지 못합니다. 플러그인 → 두레이에서 다시 로그인하세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
+    ];
+  } });
   const setStatus = (state: AccountRow['status'], error: string | null) => {
     if (db.prepare('UPDATE dooray_account SET status = ?, error = ? WHERE id = 1 AND (status <> ? OR error IS NOT ?)').run(state, error, state, error).changes) context.changed('dooray');
   };
@@ -1099,6 +1109,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       ].join('\n');
     },
     async close() {
+      unregisterHealth();
       clearImmediate(startup);
       closed = true; lifetime.abort();
       clearTimeout(timer); timer = undefined;

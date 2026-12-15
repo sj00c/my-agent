@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
+import { activityNotice, initiativeNotice, routineEventNotice, sweepNotice } from '../desktop/notification-text.js';
 
 const due = (deadline: string) => `D(${deadline})`;
 
@@ -38,4 +38,10 @@ test('a sweep lists up to three closed requests with reasons, then the count of 
 test('a routine event notice is titled with the bot and replaces the bot\'s older one', () => {
   assert.deepEqual(routineEventNotice({ sessionId: 's1', bot: '현황 봇', text: 'Mentions: 이벤트 3건을 실행하지 않음 (조건을 확인하지 못했습니다)' }), { title: '현황 봇', body: 'Mentions: 이벤트 3건을 실행하지 않음 (조건을 확인하지 못했습니다)', groupId: 's1', id: 's1:routine-events' });
   assert.equal(routineEventNotice({ sessionId: 's1', bot: '', text: 'x' }).title, 'My-bot');
+});
+
+test('new 다시 연결 cards are one app notice: up to three titles, then a count', () => {
+  assert.equal(initiativeNotice([], true), null);
+  assert.deepEqual(initiativeNotice(['Google 다시 로그인 필요: a@b.c'], true), { title: '다시 연결 필요 1건', body: '- Google 다시 로그인 필요: a@b.c', groupId: 'my-bot', id: 'my-bot:initiative' });
+  assert.equal(initiativeNotice(['1', '2', '3', '4', '5'], true)?.body, '- 1\n- 2\n- 3\n외 2건');
 });

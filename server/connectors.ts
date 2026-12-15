@@ -12,6 +12,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { ErrorCode, McpError, ToolListChangedNotificationSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { registerHealthSource } from './initiative.js';
 import { FeatureError, listedTool, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
 import { z } from 'zod';
 import { platformSecrets, redactSecrets, secretRedactor, type SecretStorage } from './secrets.js';
@@ -1863,6 +1864,12 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     chatCards.delete(sessionId);
   };
   context.beforeDeleteSession.add(cleanup);
+  // An installed connector that needs its login again, or keeps failing, is a 다시 연결 card until it connects.
+  const unregisterHealth = registerHealthSource(context, { id: 'connectors', probe: () => (store.db.prepare('SELECT * FROM feature_connectors WHERE enabled = 1 AND bot_only = 0 ORDER BY name').all() as unknown as ConnectorRow[]).flatMap(item => {
+    const view = info(item);
+    if (view.status !== 'authorization-required' && view.status !== 'error') return [];
+    return [{ fingerprint: `${item.id}:${view.status}`, title: view.status === 'authorization-required' ? `${item.name} 다시 로그인 필요` : `${item.name} 연결 오류`, reason: view.message ?? (view.status === 'authorization-required' ? '로그인이 만료됐습니다. 플러그인 → 설치됨에서 다시 로그인하세요.' : '연결에 실패했습니다. 플러그인 → 설치됨에서 확인하세요.'), target: { surface: 'plugins' as const, page: 'installed' as const } }];
+  }) });
   return {
     async restore(port) {
       const callback = `http://127.0.0.1:${port}/api/connectors/oauth/callback`;
@@ -1890,6 +1897,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     },
     async close() {
       closing = true;
+      unregisterHealth();
       context.promptTransforms.delete(prompt);
       context.beforeDeleteSession.delete(cleanup);
       for (const tool of chatTools) if (context.tools.get(tool.name) === tool) context.tools.delete(tool.name);
