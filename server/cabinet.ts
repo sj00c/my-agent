@@ -92,7 +92,8 @@ export function requestFolder(dated: Date, title: string, timeZone: string): str
 
 /** `name`, then `name (2)`, `name (3)`… (before the extension when `file`) until `taken` says no. */
 export function withSuffix(name: string, taken: (candidate: string) => boolean, file = false): string {
-  const ext = file ? path.extname(name) : '';
+  // `.visual.html` is one extension: the numbered copy must stay a visual document (`보고 (2).visual.html`).
+  const ext = file ? (name.toLowerCase().endsWith('.visual.html') ? name.slice(-'.visual.html'.length) : path.extname(name)) : '';
   const stem = name.slice(0, name.length - ext.length);
   for (let n = 1; n < 1000; n++) {
     const candidate = n === 1 ? name : `${stem} (${n})${ext}`;

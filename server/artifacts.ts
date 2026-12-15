@@ -36,10 +36,10 @@ const staticPolicy = "sandbox; default-src 'none'; script-src 'none'; style-src 
  * frame-src restriction also stops the inner document from navigating itself to
  * a remote URL, a channel the connect/img directives alone do not cover.
  */
-const visualPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'";
+export const visualPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'";
 
 /** Wraps a visual document: the trusted outer page only relays resize/theme messages to and from the untrusted inner frame. */
-function visualDocument(source: string, theme: 'light' | 'dark'): string {
+export function visualDocument(source: string, theme: 'light' | 'dark'): string {
   const bootstrap = `<script>(()=>{const root=document.documentElement;let last=0;const apply=t=>{root.dataset.theme=t;root.style.colorScheme=t;dispatchEvent(new CustomEvent('my-bot-theme',{detail:t}))};apply(${JSON.stringify(theme)});const report=()=>{const h=Math.ceil(Math.max(root.scrollHeight,document.body?document.body.scrollHeight:0));if(h!==last){last=h;parent.postMessage({type:${JSON.stringify(visualResizeMessage)},height:h},'*')}};addEventListener('message',e=>{const d=e.data;if(e.source===parent&&d&&d.type===${JSON.stringify(visualThemeMessage)}&&(d.theme==='light'||d.theme==='dark'))apply(d.theme)});new ResizeObserver(report).observe(root);addEventListener('load',report)})();</script>`;
   const anchor = /<head\b[^>]*>/i.exec(source) ?? /<html\b[^>]*>/i.exec(source) ?? /<!doctype\b[^>]*>/i.exec(source);
   const inner = anchor ? source.slice(0, anchor.index + anchor[0].length) + bootstrap + source.slice(anchor.index + anchor[0].length) : bootstrap + source;
