@@ -8,10 +8,10 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
-import type { FeatureContext, SubmitOptions } from './feature-context.js';
+import type { FeatureContext, ReviewResult, SubmitOptions } from './feature-context.js';
 import type { SecretStorage } from './secrets.js';
 import type { SessionEvent } from '../shared/types.js';
-import { installAutomation } from './automation.js';
+import { installAutomation, RESTART_BEFORE_DISPATCH, RESTART_WHILE_RUNNING } from './automation.js';
 import { installListeners } from './listeners.js';
 import { installEvents, EVENT_QUEUE_MAX, EVENT_RUNS_PER_HOUR } from './events.js';
 import type { ProviderEvent, Routine, RoutineEventLogEntry } from '../shared/automation.js';
@@ -36,18 +36,35 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void })
     isReady: () => true, isBusy: () => false,
     async submit(sessionId, text, options) { const turnId = `turn-${submissions.length + 1}`; submissions.push({ sessionId, text, options, turnId }); return { turnId, queued: false }; },
     async approve() { return true; },
-    async review(input) { return { status: 'allowed', input: input.input }; },
+    async review(input) {
+      if (review.next !== 'hang') return { status: 'allowed', input: input.input };
+      const { promise, resolve } = Promise.withResolvers<ReviewResult>();
+      input.signal?.addEventListener('abort', () => resolve({ status: 'cancelled', input: input.input }), { once: true });
+      return promise;
+    },
   };
+  /** The approval answer; 'hang' waits until the call is aborted (the app closing). */
+  const review = { next: 'allowed' as 'allowed' | 'hang' };
   const emit = (sessionId: string, turnId: string, payload: Record<string, unknown>) => {
     const event = { ...payload, id: ++eventId, turnId, at: new Date().toISOString() } as SessionEvent;
     for (const listener of listeners) listener(sessionId, event);
   };
-  const automation = installAutomation(context, { network: { online: async () => true } });
   /** What the condition check answers next (a JSON reply, or null for a failed call); every prompt it was given. */
   const judge = { replies: [] as (string | null)[], prompts: [] as string[] };
-  const events = installEvents(context, { judge: async (_sessionId, prompt) => { judge.prompts.push(prompt); return judge.replies.shift() ?? null; } });
-  t.after(async () => { events.close(); automation.close(); store.close(); await rm(root, { recursive: true, force: true }); });
-  return { context, store, app, vault, submissions, emit, automation, events, judge, root };
+  const install = () => {
+    const automation = installAutomation(context, { network: { online: async () => true } });
+    const events = installEvents(context, { judge: async (_sessionId, prompt) => { judge.prompts.push(prompt); return judge.replies.shift() ?? null; } });
+    return { automation, events };
+  };
+  let services = install();
+  const close = () => { services.events.close(); services.automation.close(); };
+  t.after(async () => { close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  return {
+    context, store, app, vault, submissions, emit, review, judge, root,
+    get automation() { return services.automation; }, get events() { return services.events; },
+    /** The app restarted: services are closed and installed again over the same database. */
+    restart() { close(); services = install(); },
+  };
 }
 /** Polls until `check` holds; the waits under test are microtask chains. */
 async function until(check: () => boolean, label: string) {
@@ -221,6 +238,83 @@ test('a routine already at its hourly limit does not spend a condition check on 
   await until(() => outcomes(f, routine.id).includes('limit'), 'limit');
   assert.equal(f.judge.prompts.length, 0, 'no condition check was spent');
   assert.equal(f.submissions.length, 0);
+});
+
+/** The runs of a routine, oldest first. */
+const runsOf = (f: Awaited<ReturnType<typeof fixture>>, routineId: string) => f.store.db.prepare('SELECT id, status, error FROM automation_runs WHERE routine_id=? ORDER BY started_at, rowid').all(routineId) as unknown as { id: string; status: string; error: string | null }[];
+const queueOf = (f: Awaited<ReturnType<typeof fixture>>, routineId: string) => f.store.db.prepare('SELECT event_key AS eventKey, run_id AS runId FROM automation_event_queue WHERE routine_id=? ORDER BY queued_at, rowid').all(routineId) as unknown as { eventKey: string; runId: string | null }[];
+const makeTaskQueue = (f: Awaited<ReturnType<typeof fixture>>) => f.store.db.exec(`CREATE TABLE IF NOT EXISTS task_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)`);
+const awaiting = (f: Awaited<ReturnType<typeof fixture>>) => Number((f.store.db.prepare("SELECT count(*) AS n FROM automation_runs WHERE status='awaiting_approval'").get() as { n: number }).n);
+
+test('a restart while an event waits for approval asks again: the event gets a new run and the old one is marked as never dispatched', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic restart bot').session;
+  t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+  const routine = eventRoutine(f, bot.id, 'Watcher');
+  f.review.next = 'hang';
+  assert.equal(f.events.api.enqueue(routine, mention('pending')), 'queued');
+  await until(() => awaiting(f) === 1, 'waiting for approval');
+  const { eventKey, runId: oldRun } = queueOf(f, routine.id)[0]!;
+  f.restart();
+  await until(() => awaiting(f) === 1 && runsOf(f, routine.id).length === 2, 'asked again');
+  const [old, again] = runsOf(f, routine.id);
+  assert.deepEqual([old!.id, old!.status, old!.error], [oldRun, 'interrupted', RESTART_BEFORE_DISPATCH]);
+  assert.equal(again!.status, 'awaiting_approval');
+  assert.deepEqual(queueOf(f, routine.id).map(row => [row.eventKey, row.runId]), [[eventKey, again!.id]], 'the same event, now with the new run');
+  assert.equal(f.submissions.length, 0, 'nothing ran');
+});
+
+test('a restart right after the dispatcher accepted the run does not ask again: the run is the dispatcher\'s, queued or failed', async t => {
+  for (const status of ['queued', 'failed']) {
+    const f = await fixture(t);
+    const bot = f.store.create('claude', undefined, `Synthetic crash bot ${status}`).session;
+    t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+    const routine = eventRoutine(f, bot.id, 'Watcher');
+    f.review.next = 'hang';
+    f.events.api.enqueue(routine, mention('submitted'));
+    await until(() => awaiting(f) === 1, 'waiting for approval');
+    const runId = queueOf(f, routine.id)[0]!.runId;
+    // The submit was committed (a task_queue row names the run) and the app died before the run's status moved on.
+    makeTaskQueue(f);
+    f.store.db.prepare("INSERT INTO task_queue(turn_id,session_id,prompt,options,status,created_at) VALUES('turn-x',?,'',?,?,?)").run(bot.id, JSON.stringify({ routineRunId: runId }), status, new Date().toISOString());
+    f.restart();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(runsOf(f, routine.id).length, 1, `${status}: exactly one run for the event`);
+    assert.equal(awaiting(f), 0, `${status}: nobody asked again`);
+    assert.equal(runsOf(f, routine.id)[0]!.status, 'interrupted');
+    assert.equal(f.store.db.prepare('SELECT status FROM task_queue').get()!.status, status, 'the dispatcher row is left alone');
+    if (status === 'queued') assert.deepEqual(queueOf(f, routine.id).map(row => row.runId), [runId], 'the dispatcher will revive the run');
+  }
+});
+
+test('a run that was running when the app restarted is not run again', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic running bot').session;
+  t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+  const routine = eventRoutine(f, bot.id, 'Watcher');
+  f.events.api.enqueue(routine, mention('started'));
+  await until(() => f.submissions.length === 1, 'run submitted');
+  f.emit(bot.id, f.submissions[0]!.turnId, { type: 'status', status: 'running' });
+  await until(() => runsOf(f, routine.id)[0]!.status === 'running', 'running');
+  f.restart();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(runsOf(f, routine.id).map(run => [run.status, run.error]), [['interrupted', RESTART_WHILE_RUNNING]]);
+  assert.deepEqual(queueOf(f, routine.id), []);
+  assert.equal(f.submissions.length, 1);
+});
+
+test('after a restart each routine asks for approval for one waiting event; the others wait their turn', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic many bot').session;
+  t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+  const first = eventRoutine(f, bot.id, 'First'), second = eventRoutine(f, bot.id, 'Second');
+  f.review.next = 'hang';
+  f.events.api.enqueue(first, mention('a1')); f.events.api.enqueue(first, mention('a2')); f.events.api.enqueue(second, mention('b1'));
+  await until(() => awaiting(f) === 2, 'two waiting for approval');
+  f.restart();
+  await until(() => awaiting(f) === 2 && runsOf(f, first.id).length === 2 && runsOf(f, second.id).length === 2, 'asked again, once per routine');
+  assert.equal(queueOf(f, first.id).length, 2, 'the second event of the first routine still waits');
+  assert.equal(queueOf(f, first.id).filter(row => row.runId).length, 1);
 });
 
 test('caps: the 21st event run in an hour and the 51st waiting event are not run, with one notice an hour per routine', async t => {
