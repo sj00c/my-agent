@@ -408,6 +408,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const changingConnectors = new Set<string>();
   const mutations = new Map<string, { promise: Promise<void>; resolve(): void }>();
   const cancelling = new Set<string>();
+  /** Reconnects started by tool calls that lost their remote session, so concurrent calls of one account share a single new connection. */
+  const reconnecting = new Map<string, Promise<Connection | undefined>>();
   let closing = false;
   /** Server process launches per account since this service started, the ones still running, and launches made by boot. */
   const spawned = new Map<string, number>(), live = new Map<string, number>();
@@ -693,9 +695,10 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
               if (toolContext.signal.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
               // The server dropped this connection's session (it expires on remote servers) and refused the call before running it:
               // reconnect once with the same account and send the call again.
-              if (!sessionLost(error)) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
-              await connect(row(item.id), account(item.id, accountId), connection.callbackUrl);
-              const renewed = connections.get(accountId);
+              // A call still running when another call replaced the connection was cut short by that reconnect, not by the server.
+              const replaced = connection.controller.signal.aborted || (connections.get(accountId) !== undefined && connections.get(accountId) !== connection);
+              if (!replaced && !sessionLost(error)) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
+              const renewed = await renew(accountId, connection, toolContext.signal);
               if (!renewed || renewed.status !== 'connected') throw new FeatureError(502, `연결이 끊겨 다시 연결했지만 실패했습니다: ${renewed?.message ?? '연결 없음'} 플러그인에서 이 연결을 확인하세요.`);
               try { result = await call(renewed); } catch (retry) {
                 throw new FeatureError(502, `연결 도구 호출 실패(다시 연결한 뒤): ${redactSecrets(retry instanceof Error ? retry.message : String(retry), credentialsValues(renewed.credentials, renewed.secretValues)).slice(0, 500)}`);
@@ -725,6 +728,37 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       });
     }
     registered.set(accountId, names);
+  }
+  /** Resolves with `promise`, or rejects with the signal's reason as soon as it aborts. */
+  function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener('abort', abort, { once: true });
+      promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+  }
+  /**
+   * The connection a tool call continues on after `lost` lost its session. One reconnect per account runs at a time: a call that arrives meanwhile
+   * waits for it, and a call that finds the connection already replaced uses that one. Waiting ends when the call is cancelled or after 120 seconds.
+   */
+  async function renew(accountId: string, lost: Connection, cancel: AbortSignal): Promise<Connection | undefined> {
+    let pending = reconnecting.get(accountId);
+    if (!pending) {
+      pending = (async () => {
+        await mutations.get(accountId)?.promise;
+        const existing = connections.get(accountId);
+        if (existing && existing !== lost) return existing;
+        await connect(row(lost.connectorId), account(lost.connectorId, accountId), lost.callbackUrl);
+        return connections.get(accountId);
+      })().finally(() => { reconnecting.delete(accountId); });
+      reconnecting.set(accountId, pending);
+    }
+    try { return await until(pending, AbortSignal.any([cancel, AbortSignal.timeout(120000)])); } catch (error) {
+      if (cancel.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
+      if (error instanceof Error && error.name === 'TimeoutError') throw new FeatureError(502, '연결을 다시 만드는 데 너무 오래 걸렸습니다. 플러그인에서 이 연결을 확인하세요.');
+      throw error;
+    }
   }
   async function refresh(accountId: string, connection: Connection): Promise<void> {
     current(accountId, connection);

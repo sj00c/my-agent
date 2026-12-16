@@ -679,3 +679,50 @@ test('rows made before template_id existed are recognised as kordoc once, by the
   assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc-x', 'mcp']), workspace_files: 1 }), false);
   assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc', 'mcp']), workspace_files: 0 }), false);
 });
+
+/** A fake remote MCP server over streamable HTTP whose sessions can be expired: a call on an unknown session gets 404, as real servers answer. */
+async function fakeRemoteMcp(t: { after(fn: () => Promise<void>): void }) {
+  const sessions = new Set<string>();
+  const state = { initializes: 0, calls: 0 };
+  const app = express();
+  app.use(express.json());
+  app.post('/mcp', async (req, res) => {
+    const { id, method, params } = req.body as { id?: number; method: string; params?: { protocolVersion?: string } };
+    if (method === 'initialize') {
+      state.initializes++;
+      // A slow initialize keeps the second caller waiting while the first one reconnects.
+      if (state.initializes > 1) await delay(150);
+      const session = `session-${state.initializes}`;
+      sessions.add(session);
+      res.setHeader('mcp-session-id', session);
+      res.json({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake-remote', version: '1.0.0' } } });
+      return;
+    }
+    if (!sessions.has(String(req.header('mcp-session-id')))) { res.status(404).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Session not found' } }); return; }
+    if (id === undefined) { res.status(202).end(); return; }
+    if (method === 'tools/list') { res.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] } }); return; }
+    if (method === 'tools/call') { state.calls++; res.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'pong' }] } }); return; }
+    res.json({ jsonrpc: '2.0', id, result: {} });
+  });
+  app.get('/mcp', (_req, res) => { res.status(405).end(); });
+  app.delete('/mcp', (_req, res) => { res.status(200).end(); });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { server.closeAllConnections(); const closed = Promise.withResolvers<void>(); server.close(error => error ? closed.reject(error) : closed.resolve()); await closed.promise; });
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, state, expire: () => sessions.clear() };
+}
+
+test('two tool calls that lose the remote session at the same time reconnect once and both succeed', async t => {
+  const f = await fixture(t);
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const tool = [...f.context.tools.values()].find(entry => entry.name.startsWith('mcp_'))!;
+  const run = (turnId: string) => tool.execute({}, { sessionId: f.bot.id, turnId, signal: new AbortController().signal });
+  assert.equal(textOf(await run('turn-first')), 'pong');
+  const before = remote.state.initializes;
+  remote.expire();
+  const results = await Promise.allSettled([run('turn-a'), run('turn-b')]);
+  assert.deepEqual(results.map(entry => entry.status), ['fulfilled', 'fulfilled'], JSON.stringify(results.map(entry => entry.status === 'rejected' ? String(entry.reason) : 'ok')));
+  assert.equal(results.every(entry => entry.status === 'fulfilled' && textOf(entry.value) === 'pong'), true);
+  assert.equal(remote.state.initializes - before, 1, 'one new session serves both calls');
+});
