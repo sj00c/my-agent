@@ -4,14 +4,14 @@
 // WSL) start only from a click in Settings → 준비 상태 and let Windows show its own prompt — nothing is elevated silently.
 // Platform effects (processes, registry, files) go through SetupDeps so the logic is testable on any OS.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { ProviderReadiness } from '../shared/types.js';
 import { AUTO_PREPARE_ORDER, blockingItems, FIX_ALL_ORDER, SETUP_IDS, type SetupFix, type SetupId, type SetupItem, type SetupJob, type SetupRun, type SetupStatus } from '../shared/setup.js';
 import { FeatureError, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { DEFAULT_PYTHONS, PY_LAUNCHER, pythonEnv } from './hwp-report.js';
-import { resourcePath } from './resources.js';
+import { isPackagedApp, resourcePath } from './resources.js';
 
 export interface RunResult {
   /** Exit code; null when the program could not start or was killed (timeout, cancel). */
@@ -36,6 +36,10 @@ export interface SetupDeps {
   /** Starts a GUI program detached from this server (Docker Desktop). */
   launch(command: string): void;
   exists(file: string): boolean;
+  /** File names directly inside a folder; throws when the folder is missing. */
+  list(dir: string): string[];
+  /** Deletes one file. */
+  remove(file: string): void;
   /** resourcePath(): bundled assets (python/, images/, docker-contexts/, or the repository in development). */
   resources(...parts: string[]): string;
   /** Interpreters tried in order (DEFAULT_PYTHONS: the bundled one first in a packaged Windows app). */
@@ -246,6 +250,28 @@ async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> 
 type ImageSource = { kind: 'load'; archive: string } | { kind: 'build'; args: string[] };
 /** File name of a bundled image archive: it names the image version it holds (desktop/package.mjs --with-images). */
 export const imageArchiveName = (kind: ImageKind, version = IMAGE_VERSION[kind]) => `agent-desk-${kind}-v${version}.tar.gz`;
+
+const IMAGE_ARCHIVE_PATTERN = /^agent-desk-(?:runner|computer)(?:-v\d+)?\.tar\.gz$/;
+
+/**
+ * A Windows update swaps the app folder but an old image archive (hundreds of MB) can stay behind in resources/app/images.
+ * A packaged Windows app deletes the archives that match the archive naming but are not this version's two names; every
+ * other file, and any other platform or an unpackaged run, is left alone. Returns the deleted names; never throws.
+ */
+export function pruneStaleImageArchives(deps: Pick<SetupDeps, 'platform' | 'env' | 'resources' | 'list' | 'remove'>): string[] {
+  if (deps.platform !== 'win32' || !isPackagedApp(deps.env)) return [];
+  const current = new Set([imageArchiveName('runner'), imageArchiveName('computer')]);
+  const dir = deps.resources('images');
+  let names: string[];
+  try { names = deps.list(dir); } catch { return []; }
+  const removed: string[] = [];
+  for (const name of names) {
+    if (!IMAGE_ARCHIVE_PATTERN.test(name) || current.has(name)) continue;
+    try { deps.remove(deps.resources('images', name)); removed.push(name); } catch (error) { console.warn(`Could not delete the old image archive ${name}: ${(error as Error).message}`); }
+  }
+  if (removed.length) console.log(`Deleted old image archives: ${removed.join(', ')}`);
+  return removed;
+}
 
 /**
  * Bundled image archive of this version, else a bundled build context, else the repository Dockerfile (npm run
@@ -889,7 +915,7 @@ export interface SetupOptions {
 export function systemSetupDeps(options: SetupOptions): SetupDeps {
   const platform = process.platform;
   return {
-    platform, env: process.env, run: runProcess, launch: launchDetached, exists: existsSync, resources: resourcePath,
+    platform, env: process.env, run: runProcess, launch: launchDetached, exists: existsSync, list: dir => readdirSync(dir), remove: file => rmSync(file, { force: true }), resources: resourcePath,
     pythons: DEFAULT_PYTHONS, bundledPython: platform === 'win32' ? resourcePath('python', 'python.exe') : undefined,
     accounts: options.accounts, images: options.images, cabinet: options.cabinet, pickFile: pickDllWindows, sleep,
     ...options.deps,
@@ -910,7 +936,9 @@ function requestBody(req: { body?: unknown }): { id: SetupId; path?: string } {
  * when a run ends, which is what the desktop app turns into a native notification.
  */
 export function installSetup(context: FeatureContext, options: SetupOptions): FeatureService & Pick<SetupController, 'refresh'> {
-  const setup = createSetup(systemSetupDeps(options), () => context.changed('setup'), () => context.changed('setup-run'), { ready: options.onDockerReady, imagesReady: options.onImagesReady });
+  const deps = systemSetupDeps(options);
+  pruneStaleImageArchives(deps);
+  const setup = createSetup(deps, () => context.changed('setup'), () => context.changed('setup-run'), { ready: options.onDockerReady, imagesReady: options.onImagesReady });
   if (options.autoPrepare) setup.autoPrepare().catch(error => console.warn(`Automatic setup did not start: ${(error as Error).message}`));
   context.app.get('/api/setup/status', route(async (req, res) => { res.json(await setup.status(req.query.fresh === '1')); }));
   context.app.post('/api/setup/fix', route(async (req, res) => {
