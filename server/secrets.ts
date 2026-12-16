@@ -174,7 +174,7 @@ const TOKEN_SCHEMES = 'Bearer|Basic|Token|Bot|dooray-api|Negotiate|NTLM';
 const LIST_SCHEMES = 'Digest|AWS4-HMAC-SHA256';
 const PAIR_VALUE = String.raw`(?:\\?"[^"\n]*?\\?"|\\?'[^'\n]*?\\?'|[^\s,"'\\]+)`;
 const PAIR = String.raw`[A-Za-z][\w-]*[ \t]*=[ \t]*${PAIR_VALUE}`;
-const VALUE = String.raw`"[^"\n]*"|'[^'\n]*'|["']?[^\s,;"']+`;
+const VALUE = String.raw`"[^"\n]*"|'[^'\n]*'|["'][^\n]*|[^\s,;"']+`;
 const KEYED_VALUE = new RegExp(
   `((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*)(?:`
   + `(?<quote>["'])(?<quotedScheme>(?:${TOKEN_SCHEMES}|${LIST_SCHEMES})[ \\t]+)[^\\n]*?(?=\\k<quote>)`
@@ -189,7 +189,7 @@ export function redactJwt(text: string): string {
 
 /**
  * Masks secret-looking values by shape (key=value pairs, authorization headers, well-known token prefixes) in text the app did not write.
- * A value after a key word is masked by its own grammar: a quoted value to its closing quote, a one-token scheme (Bearer, Negotiate…)
+ * A value after a key word is masked by its own grammar: a quoted value to its closing quote of the same kind (to the end of the line if it never closes), a one-token scheme (Bearer, Negotiate…)
  * keeps its scheme word and loses the token, a Digest or AWS4 header loses its whole name=value list. Nothing reaches past the line.
  */
 export function redactTokenPatterns(text: string): string {

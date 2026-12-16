@@ -585,6 +585,8 @@ test('masking version 3 masks the rest of a value that version 2 left inside an 
     ['api_key="[REDACTED] longersecret tail', ['longersecret', 'tail']],
     ["token='[REDACTED] defghijklm", ['defghijklm']],
     ['password="[REDACTED] first second" kept', ['first', 'second']],
+    ['password="[REDACTED]\'s secret12345', ['secret12345']],
+    ['password=\'[REDACTED] "hi" secret99', ['secret99']],
   ];
   db.prepare("INSERT INTO feature_history_sessions(key, source, path, title, first_prompt, redacted) VALUES ('open', 'claude', '/x', 'plain', 'plain', 2)").run();
   const insert = db.prepare("INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES ('open', ?, 'user', ?, '')");
