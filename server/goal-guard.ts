@@ -10,6 +10,7 @@ import type { SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import type { CabinetTask } from '../shared/cabinet.js';
 import { taskRegistry } from './tasks.js';
+import { imapMailKey, parseImapMailKey } from './imap-tools.js';
 
 /** One tool-less, conversation-free model call for this bot's provider; null when unavailable. */
 export type GoalJudgeModel = (sessionId: string, prompt: string, signal: AbortSignal) => Promise<string | null>;
@@ -280,9 +281,10 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       if (deadline && Number.isNaN(deadline.getTime())) throw new FeatureError(400, 'deadline은 ISO 날짜/시각으로 쓰세요 (예: 2026-11-12T18:00:00+09:00).');
       const mailId = text(input.mailId, 'mailId', 2000, false).replace(/^.*\/mail\/mails\/(\d+).*$/, '$1');
       const gmailId = text(input.gmailMessageId, 'gmailMessageId', 200, false).trim();
-      const imapKey = text(input.imapMailKey, 'imapMailKey', 200, false).trim();
+      const imapGiven = text(input.imapMailKey, 'imapMailKey', 200, false).trim();
+      // The key the alert, imap_read and the request folder use: `...:007` and `...:7` are the same mail.
+      const imapKey = imapGiven ? (({ accountId, uidValidity, uid }) => imapMailKey(accountId, uidValidity, uid))(parseImapMailKey(imapGiven)) : '';
       if ([mailId, gmailId, imapKey].filter(Boolean).length > 1) throw new FeatureError(400, 'mailId(두레이)·gmailMessageId(Gmail)·imapMailKey(IMAP) 중 요청이 온 쪽 하나만 넣으세요.');
-      if (imapKey && !/^imap:[A-Za-z0-9-]{1,64}:[0-9]{1,20}:[0-9]{1,12}$/.test(imapKey)) throw new FeatureError(400, 'imapMailKey는 알림에 적힌 "imap:<계정>:<번호>:<번호>" 키 그대로여야 합니다.');
       const chosen = taskRegistry(context.store).ownedTask(call.sessionId, input.task);
       const goal: Goal = {
         id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : gmailId ? `gmail:${gmailId}` : imapKey || `turn:${call.turnId}`,

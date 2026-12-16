@@ -465,12 +465,12 @@ test('credentials in imported history are masked when stored, in the search inde
   assert.equal(row.text, 'old token: [REDACTED]');
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'bbbbbbbb'").get() as { n: number }).n, 0);
 
-  // Version 1 masked only the scheme word of an authorization value; the next start masks the credential left after it.
-  db.prepare('UPDATE feature_history_messages SET text=? WHERE session_key=? AND seq=0').run('curl -H "Authorization: [REDACTED] opaqueCredential1234567"', session.id);
+  // Version 1 masked only the scheme word of a key's value; the next start masks the credential left after it.
+  db.prepare('UPDATE feature_history_messages SET text=? WHERE session_key=? AND seq=0').run('curl -H "Authorization: [REDACTED] opaqueCredential1234567"\ntoken: [REDACTED] secondCredential99 and password=[REDACTED] and more', session.id);
   db.prepare('UPDATE feature_history_sessions SET redacted=1 WHERE key=?').run(session.id);
   const third = installAgentHistory(f.context, { roots: { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp } });
   t.after(() => third.close());
-  assert.equal((db.prepare('SELECT text FROM feature_history_messages WHERE session_key=? AND seq=0').get(session.id) as { text: string }).text, 'curl -H "Authorization: [REDACTED]"');
+  assert.equal((db.prepare('SELECT text FROM feature_history_messages WHERE session_key=? AND seq=0').get(session.id) as { text: string }).text, 'curl -H "Authorization: [REDACTED]"\ntoken: [REDACTED] and password=[REDACTED] and more', 'every key loses the credential after its scheme word; plain words after a mask stay');
   assert.equal((db.prepare('SELECT redacted FROM feature_history_sessions WHERE key=?').get(session.id) as { redacted: number }).redacted, 2);
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'opaqueCredential'").get() as { n: number }).n, 0);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'opaqueCredential OR secondCredential99'").get() as { n: number }).n, 0);
 });

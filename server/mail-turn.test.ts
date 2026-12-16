@@ -172,12 +172,12 @@ test('mailAutonomous: only opted-in write tools; external, host, mail-sending, h
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-outbound-'));
   const store = new Store(root);
   const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } } };
-  const reviews: { tool: string; mailAutonomous?: boolean }[] = [];
+  const reviews: { tool: string; mailAutonomous?: boolean; requireHuman?: boolean }[] = [];
   const context: FeatureContext = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     isReady: () => true, publish: (sessionId, turnId, payload) => store.append(sessionId, turnId, payload), onEvent: () => () => undefined,
     changed() {}, submission: turnId => turns[turnId], isBusy: () => false, async submit() { throw new Error('unused'); },
-    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, mailAutonomous: input.mailAutonomous }); return { status: 'allowed', input: input.input }; },
+    async approve() { return true; }, async review(input) { reviews.push({ tool: input.tool, mailAutonomous: input.mailAutonomous, requireHuman: input.requireHuman }); return { status: 'allowed', input: input.input }; },
   };
   const tools = [
     { name: 'probe_external', risk: 'external' }, { name: 'probe_host', risk: 'host' }, { name: 'probe_mail', risk: 'write', sendsMail: true },
@@ -194,6 +194,8 @@ test('mailAutonomous: only opted-in write tools; external, host, mail-sending, h
       try { await run.handle({ type: 'bridge-request', capability: run.capability, id: `r${++id}`, method: 'call', tool, input: {} }); } finally { run.close(); }
     };
     for (const entry of tools) await call('mail', entry.name);
+    // A host command a received mail led to waits for the user whatever allow-all, the reviewer or a saved rule says.
+    assert.equal(reviews.find(review => review.tool === 'probe_host')?.requireHuman, true);
     // probe_mail never reaches review in a mail turn (mailTurnBlocks): sending is refused outright there.
     assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_external', false], ['probe_host', false], ['probe_human', false], ['probe_files', true], ['probe_write', false], ['probe_read', false]], 'a write tool that did not opt in (connectors, handoff, memory) keeps asking');
     reviews.length = 0;
@@ -201,6 +203,7 @@ test('mailAutonomous: only opted-in write tools; external, host, mail-sending, h
     assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_mail', false], ['probe_files', false]], 'an untrusted-payload turn makes every `sends` call human-only, never autonomous');
     reviews.length = 0;
     for (const entry of tools) await call('routine-mail', entry.name);
+    assert.equal(reviews.find(review => review.tool === 'probe_host')?.requireHuman, true, 'so does one in a routine run on a received mail');
     assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_external', false], ['probe_host', false], ['probe_human', false], ['probe_files', true], ['probe_write', false], ['probe_read', false]], 'a routine run on a received mail follows the mail-turn rule: drafts without asking, sending refused');
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });

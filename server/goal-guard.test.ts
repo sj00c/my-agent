@@ -75,7 +75,9 @@ test('an IMAP mail turn sets its goal from the IMAP mail and may then search alo
   assert.match(f.guard.planRequired(f.bot.id, 'turn-imap') ?? '', /imapMailKey/, 'a mail turn must set its goal before searching');
   await assert.rejects(f.call('goal_set', { ...goal, gmailMessageId: 'm7', imapMailKey: IMAP_KEY }, 'turn-imap'), /하나만/);
   await assert.rejects(f.call('goal_set', { ...goal, imapMailKey: 'imap:../x' }, 'turn-imap'), /imap:<계정>/);
-  const accepted = await f.call('goal_set', { ...goal, imapMailKey: IMAP_KEY, title: '회의록 정리' }, 'turn-imap');
+  await assert.rejects(f.call('goal_set', { ...goal, imapMailKey: `${IMAP_KEY}:9` }, 'turn-imap'), /imap:<계정>/);
+  // The same mail written with a leading zero is the alert's key.
+  const accepted = await f.call('goal_set', { ...goal, imapMailKey: ' imap:acct-1:1700:042 ', title: '회의록 정리' }, 'turn-imap');
   assert.equal(f.body(accepted).accepted, true);
   assert.equal(f.body(accepted).source, `imap ${IMAP_KEY}`);
   assert.deepEqual([f.imaps, f.gmails, f.mails], [[IMAP_KEY], [], []]);

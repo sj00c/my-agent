@@ -161,7 +161,8 @@ export function secureStorageSupported(platform: NodeJS.Platform = process.platf
 function httpsLink(value: string): string | undefined {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname ? url.href : undefined;
+    // A user part (`https://accounts.google.com@evil.example/`) makes the link look like a host it does not open.
+    return url.protocol === 'https:' && url.hostname && !url.username && !url.password ? url.href : undefined;
   } catch { return undefined; }
 }
 
@@ -169,7 +170,7 @@ function httpsLink(value: string): string | undefined {
 export function redactTokenPatterns(text: string): string {
   return text
     // An authorization value keeps its scheme word and loses the credential after it.
-    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token|Digest|Bot|dooray-api)\s+)?)([^\s,;"']+)/gi, '$1[REDACTED]')
+    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token|Digest|Bot|dooray-api)[ \t]+)?)([^\s,;"']+)/gi, '$1[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, 'Bearer [REDACTED]')
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED PRIVATE KEY]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprse]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|sk_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,})\b/g, '[REDACTED]');
