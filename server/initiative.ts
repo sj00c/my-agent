@@ -23,8 +23,11 @@ import type { Session } from '../shared/types.js';
  * changed before the user's click on [추가] / [바꾸기]. Every status change is appended to `initiative_history`.
  */
 
-/** One broken connection, as its source sees it now. `fingerprint` names the problem, e.g. `google:<account>:reauth`. */
-export interface HealthItem { fingerprint: string; title: string; reason: string; target: SuggestionTarget; action?: Suggestion['action'] }
+/**
+ * One broken connection, as its source sees it now. `fingerprint` names the problem, e.g. `google:<account>:reauth`.
+ * `sessionId`: the one bot the problem belongs to (a `bot` target opens that bot's tab); absent = an app-wide connection, shown in every chat.
+ */
+export interface HealthItem { fingerprint: string; title: string; reason: string; target: SuggestionTarget; action?: Suggestion['action']; sessionId?: string }
 export interface HealthSource { id: string; probe(): HealthItem[] }
 
 const sources = new WeakMap<FeatureContext, Map<string, HealthSource>>();
@@ -145,11 +148,16 @@ export function installInitiative(context: FeatureContext, options: InitiativeOp
       for (const [fingerprint, item] of current) {
         const data = JSON.stringify({ title: item.title, reason: item.reason, target: item.target, action: item.action });
         const row = db.prepare('SELECT * FROM initiative_suggestions WHERE fingerprint=?').get(fingerprint) as Row | undefined;
+        const sessionId = item.sessionId ?? null;
         if (!row) {
           const id = randomUUID();
-          db.prepare('INSERT INTO initiative_suggestions(id,session_id,kind,fingerprint,status,data,created_at) VALUES(?,NULL,?,?,?,?,?)').run(id, 'reconnect', fingerprint, 'pending', data, now());
+          db.prepare('INSERT INTO initiative_suggestions(id,session_id,kind,fingerprint,status,data,created_at) VALUES(?,?,?,?,?,?,?)').run(id, sessionId, 'reconnect', fingerprint, 'pending', data, now());
           record({ id, title: item.title }, 'auto', '', 'pending', item.reason); touched = true;
-        } else if (row.status === 'resolved') {
+          continue;
+        }
+        // The problem moved to another bot (or a card from before cards had a bot): it follows.
+        if (row.session_id !== sessionId) { db.prepare('UPDATE initiative_suggestions SET session_id=? WHERE id=?').run(sessionId, row.id); touched = true; }
+        if (row.status === 'resolved') {
           db.prepare('UPDATE initiative_suggestions SET data=? WHERE id=?').run(data, row.id);
           setStatus({ ...row, data }, 'pending', 'auto', `다시 끊김: ${item.reason}`); touched = true;
         } else if (row.status === 'pending' && row.data !== data) {

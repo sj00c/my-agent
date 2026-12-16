@@ -176,7 +176,8 @@ export function installWatch(context: FeatureContext, options: WatchOptions = {}
     const rows = db.prepare('SELECT routine_id AS id,last_error AS reason FROM automation_watch_state WHERE failures>=?').all(WATCH_FAILURES) as { id: string; reason: string | null }[];
     return rows.flatMap(row => {
       const routine = automation.routine(row.id);
-      return routine?.enabled ? [{ fingerprint: `${routine.id}:watch`, title: `웹페이지 감시 다시 연결 필요: ${routine.name}`, reason: row.reason ?? PAGE_FAILED, target: { surface: 'bot' as const, page: 'routines' as const } }] : [];
+      // The routine's own bot shows the card, so its [다시 연결] opens that bot's routines.
+      return routine?.enabled ? [{ fingerprint: `${routine.id}:watch`, title: `웹페이지 감시 다시 연결 필요: ${routine.name}`, reason: row.reason ?? PAGE_FAILED, target: { surface: 'bot' as const, page: 'routines' as const }, sessionId: routine.sessionId }] : [];
     });
   } });
 

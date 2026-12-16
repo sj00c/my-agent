@@ -8,7 +8,7 @@ import { providerTriggerLabel, type RoutineSchedule } from './automation.js';
  */
 export type SuggestionKind = 'routine' | 'reconnect' | 'retrigger';
 export type SuggestionStatus = 'pending' | 'added' | 'dismissed' | 'resolved';
-/** Where the card's button leads: a Plugins or Settings page, or a tab of the card's bot. */
+/** Where the card's button leads: a Plugins or Settings page, or a tab of the card's bot (a `bot` target is only on a card that has a bot). */
 export type SuggestionTarget = { surface: 'plugins'; page: 'google' | 'imap' | 'dooray' | 'installed' } | { surface: 'bot'; page: 'routines' };
 /** What [추가] / [바꾸기] does, shown in full on the card. `current` (retrigger): the schedule the routine has now. */
 export interface SuggestionDraft {
