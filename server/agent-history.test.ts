@@ -575,3 +575,20 @@ test('masking version 3 masks what version 2 left, only in rows that hold a clue
   t.after(() => third.close());
   assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM updates').get() as { n: number }).n), 0);
 });
+
+test('masking version 3 keeps an ordinary word after a mask version 2 already wrote correctly', async t => {
+  const f = await fixture(t);
+  const { db } = f.context.store;
+  const roots = { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp };
+  const correct = ['sent Bearer [REDACTED] continues here', 'token: [REDACTED] afterwards', 'Authorization: [REDACTED] remainingWords', 'password=[REDACTED] somethingElse "quoted"'];
+  db.prepare("INSERT INTO feature_history_sessions(key, source, path, title, first_prompt, redacted) VALUES ('v2ok', 'claude', '/x', 'token: [REDACTED] titleWordKept', 'plain', 2)").run();
+  const insert = db.prepare("INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES ('v2ok', ?, 'user', ?, '')");
+  correct.forEach((text, index) => insert.run(index, text));
+  const again = installAgentHistory(f.context, { roots });
+  t.after(() => again.close());
+  const texts = (db.prepare("SELECT text FROM feature_history_messages WHERE session_key='v2ok' ORDER BY seq").all() as { text: string }[]).map(row => row.text);
+  assert.deepEqual(texts, correct);
+  const session = db.prepare("SELECT title, redacted FROM feature_history_sessions WHERE key='v2ok'").get() as { title: string; redacted: number };
+  assert.equal(session.title, 'token: [REDACTED] titleWordKept');
+  assert.equal(session.redacted, 3);
+});
