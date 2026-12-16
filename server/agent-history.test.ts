@@ -474,3 +474,59 @@ test('credentials in imported history are masked when stored, in the search inde
   assert.equal((db.prepare('SELECT redacted FROM feature_history_sessions WHERE key=?').get(session.id) as { redacted: number }).redacted, 2);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'opaqueCredential OR secondCredential99'").get() as { n: number }).n, 0);
 });
+
+/** The store's database with every `exec` seen by `onExec`, which may throw to fail that statement. */
+function watchedContext(context: FeatureContext, onExec: (sql: string) => void): FeatureContext {
+  const { db } = context.store;
+  const watched = new Proxy(db, {
+    get(target, property) {
+      const value = Reflect.get(target, property) as unknown;
+      if (property === 'exec') return (sql: string) => { onExec(sql); return target.exec(sql); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { ...context, store: Object.create(context.store, { db: { value: watched } }) as FeatureContext['store'] };
+}
+
+const searchCount = (context: FeatureContext, term: string) => Number((context.store.db.prepare('SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH ?').get(`"${term}"`) as { n: number }).n);
+
+/** A database that has history rows but no search index yet (what a database from before the index looks like). */
+function withoutIndex(context: FeatureContext) {
+  const { db } = context.store;
+  db.exec('DROP TRIGGER feature_history_messages_ai; DROP TRIGGER feature_history_messages_ad; DROP TRIGGER feature_history_messages_au; DROP TABLE feature_history_messages_fts');
+  db.prepare("INSERT INTO feature_history_sessions(key, source, path, redacted) VALUES ('s1', 'claude', '/x', 3)").run();
+  db.prepare("INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES ('s1', 0, 'user', '지난주 결제 모듈 수정', ''), ('s1', 1, 'assistant', '환불 정책 확인', '')").run();
+}
+
+test('the search index is created and first filled in one transaction, so a failed first fill is redone on the next start', async t => {
+  const f = await fixture(t);
+  withoutIndex(f.context);
+  const roots = { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp };
+  assert.throws(() => installAgentHistory(watchedContext(f.context, sql => { if (sql.includes("'rebuild'")) throw new Error('disk full'); }), { roots }), /disk full/);
+  assert.equal(f.context.store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='feature_history_messages_fts'").get(), undefined, 'the half-made index was rolled back');
+  const again = installAgentHistory(f.context, { roots });
+  t.after(() => again.close());
+  assert.equal(searchCount(f.context, '결제 모듈'), 1);
+  assert.equal(searchCount(f.context, '환불 정책'), 1);
+});
+
+test('an index that exists but is empty or short of rows is rebuilt once; a complete index is left alone', async t => {
+  const f = await fixture(t);
+  withoutIndex(f.context);
+  const roots = { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp };
+  const first = installAgentHistory(f.context, { roots });
+  t.after(() => first.close());
+  assert.equal(searchCount(f.context, '결제 모듈'), 1);
+  // The shape a failed first fill left behind: the index table exists and holds nothing.
+  f.context.store.db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('delete-all')");
+  assert.equal(searchCount(f.context, '결제 모듈'), 0);
+  const rebuilds: string[] = [];
+  const repaired = installAgentHistory(watchedContext(f.context, sql => { if (sql.includes("'rebuild'")) rebuilds.push(sql); }), { roots });
+  t.after(() => repaired.close());
+  assert.equal(rebuilds.length, 1);
+  assert.equal(searchCount(f.context, '결제 모듈'), 1);
+  assert.equal(searchCount(f.context, '환불 정책'), 1);
+  const healthy = installAgentHistory(watchedContext(f.context, sql => { if (sql.includes("'rebuild'")) rebuilds.push(sql); }), { roots });
+  t.after(() => healthy.close());
+  assert.equal(rebuilds.length, 1, 'a complete index is not rebuilt again');
+});
