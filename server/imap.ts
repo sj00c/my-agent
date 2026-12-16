@@ -90,6 +90,10 @@ export interface ImapService extends FeatureService {
   poll(id: string): Promise<number>;
   /** Hands mail held for a missing sign-in or image over now instead of at the next poll. */
   retryInbox(): void;
+  /** mailKey → the turn that delivered its IMAP mail alert to this bot. */
+  mailTurns(sessionId: string): Map<string, string>;
+  /** Plain text of one IMAP mail (headers, attachment names, body) by its mail key. */
+  readMail(mailKey: string, signal: AbortSignal): Promise<string>;
 }
 
 const passwordKey = (id: string) => `imap-${id}`;
@@ -559,7 +563,7 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     res.json({ delivered, account: publicAccount(current) });
   }));
 
-  const tools = createImapTools({
+  const { tools, readText } = createImapTools({
     context,
     accounts: () => allAccounts().filter(row => !removing.has(row.id)).map(row => ({ id: row.id, label: row.label, user: row.user, host: row.host, mailbox: row.mailbox })),
     isClosed: () => closed,
@@ -615,6 +619,11 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     retryInbox() {
       for (const row of allAccounts()) { failures.delete(row.id); schedule(row.id, 0); }
     },
+    mailTurns(sessionId) {
+      const rows = db.prepare("SELECT mail_key, turn_id FROM imap_routed WHERE turn_id IS NOT NULL AND turn_id NOT LIKE 'pending:%' AND EXISTS (SELECT 1 FROM events WHERE events.turn_id = imap_routed.turn_id AND events.session_id = ?)").all(sessionId) as { mail_key: string; turn_id: string }[];
+      return new Map(rows.map(row => [row.mail_key, row.turn_id]));
+    },
+    readMail: (mailKey, signal) => readText(mailKey, signal),
     async close() {
       unregisterMailSource();
       unregisterEventSource();

@@ -73,7 +73,7 @@ const imapDraft: ToolDraft = { fields: [
 ] };
 
 /** IMAP tools. Listed only while a mailbox is linked. No tool sends mail. */
-export function createImapTools(host: ImapToolHost): LocalTool[] {
+export function createImapTools(host: ImapToolHost): { tools: LocalTool[]; readText(mailKey: string, signal: AbortSignal): Promise<string> } {
   const { context } = host;
   const accountProperty = () => {
     const users = host.accounts().map(item => item.user);
@@ -104,6 +104,37 @@ export function createImapTools(host: ImapToolHost): LocalTool[] {
   /** The login is the draft's From only when it is an address; otherwise the mail app fills From when the user sends. */
   const fromAddress = (account: ImapAccountRef) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account.user) ? { address: account.user } : undefined;
 
+  /** One mail's headers, text and attachment list; with `save`, the files that fit are read too. */
+  const readMessage = (account: ImapAccountRef, key: ReturnType<typeof parseImapMailKey>, signal: AbortSignal, save: { remaining: number } | null) =>
+    host.withClient(account, signal, async client => {
+      if (!await openFor(client, account, key.uidValidity)) throw new FeatureError(404, '메일함이 서버에서 초기화되어 이 메일 키로는 메일을 찾을 수 없습니다.');
+      const head = await client.fetchOne(String(key.uid), { uid: true, bodyStructure: true, headers: true }, { uid: true });
+      if (!head || !head.headers) throw new FeatureError(404, '이 메일 키의 메일이 메일함에 없습니다. 삭제되었거나 다른 폴더로 옮겨졌을 수 있습니다.');
+      const structure = leaves(head.bodyStructure ?? { type: 'text/plain', part: '1' });
+      // The text is read part by part, the files only when they are to be filed, each one checked against its limits before it is asked for.
+      const plain = structure.filter(leaf => textKind(leaf) === 'plain'), html = structure.filter(leaf => textKind(leaf) === 'html');
+      const texts: string[] = [];
+      for (const leaf of plain.length ? plain : html) {
+        const part = await readPart(client, key.uid, leaf.part, MAX_TEXT_PART_BYTES, true);
+        if (part) texts.push(plain.length ? part.content.toString('utf8') : (await simpleParser(Buffer.from(`Content-Type: text/html; charset=utf-8\r\n\r\n${part.content.toString('utf8')}`), { maxHtmlLengthToParse: 2 * 1024 * 1024 })).text ?? '');
+      }
+      const files: AttachmentRead[] = [];
+      for (const [index, leaf] of structure.filter(item => !textKind(item)).entries()) {
+        const name = safeFilename(leaf.node.dispositionParameters?.filename ?? leaf.node.parameters?.name, `attachment-${index + 1}`);
+        const estimate = decodedSize(leaf.node);
+        const file: AttachmentRead = { name, size: estimate, contentType: (leaf.node.type || 'application/octet-stream').slice(0, 100) };
+        files.push(file);
+        if (!save) continue;
+        if (estimate > MAX_ATTACHMENT_BYTES || estimate > save.remaining) { file.notSaved = TOO_LARGE; continue; }
+        const limit = Math.min(MAX_ATTACHMENT_BYTES, save.remaining);
+        const part = await readPart(client, key.uid, leaf.part, limit, false);
+        if (!part) file.notSaved = '메일 서버에서 첨부파일을 받지 못했습니다.';
+        else if (part.cut) file.notSaved = TOO_LARGE;
+        else { file.content = part.content; file.size = part.content.length; save.remaining -= part.content.length; }
+      }
+      return { headers: await simpleParser(head.headers), body: texts.join('\n\n'), files };
+    });
+
   const readTool: LocalTool = {
     name: 'imap_read', risk: 'read',
     get description() {
@@ -120,34 +151,7 @@ export function createImapTools(host: ImapToolHost): LocalTool[] {
       const mailKey = imapMailKey(key.accountId, key.uidValidity, key.uid);
       const account = byId(key.accountId);
       const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
-      const read = await host.withClient(account, tool.signal, async client => {
-        if (!await openFor(client, account, key.uidValidity)) throw new FeatureError(404, '메일함이 서버에서 초기화되어 이 메일 키로는 메일을 찾을 수 없습니다.');
-        const head = await client.fetchOne(String(key.uid), { uid: true, bodyStructure: true, headers: true }, { uid: true });
-        if (!head || !head.headers) throw new FeatureError(404, '이 메일 키의 메일이 메일함에 없습니다. 삭제되었거나 다른 폴더로 옮겨졌을 수 있습니다.');
-        const structure = leaves(head.bodyStructure ?? { type: 'text/plain', part: '1' });
-        // The text is read part by part, the files only when they are to be filed, each one checked against its limits before it is asked for.
-        const plain = structure.filter(leaf => textKind(leaf) === 'plain'), html = structure.filter(leaf => textKind(leaf) === 'html');
-        const texts: string[] = [];
-        for (const leaf of plain.length ? plain : html) {
-          const part = await readPart(client, key.uid, leaf.part, MAX_TEXT_PART_BYTES, true);
-          if (part) texts.push(plain.length ? part.content.toString('utf8') : (await simpleParser(Buffer.from(`Content-Type: text/html; charset=utf-8\r\n\r\n${part.content.toString('utf8')}`), { maxHtmlLengthToParse: 2 * 1024 * 1024 })).text ?? '');
-        }
-        const files: AttachmentRead[] = [];
-        for (const [index, leaf] of structure.filter(item => !textKind(item)).entries()) {
-          const name = safeFilename(leaf.node.dispositionParameters?.filename ?? leaf.node.parameters?.name, `attachment-${index + 1}`);
-          const estimate = decodedSize(leaf.node);
-          const file: AttachmentRead = { name, size: estimate, contentType: (leaf.node.type || 'application/octet-stream').slice(0, 100) };
-          files.push(file);
-          if (!save) continue;
-          if (estimate > MAX_ATTACHMENT_BYTES || estimate > save.remaining) { file.notSaved = TOO_LARGE; continue; }
-          const limit = Math.min(MAX_ATTACHMENT_BYTES, save.remaining);
-          const part = await readPart(client, key.uid, leaf.part, limit, false);
-          if (!part) file.notSaved = '메일 서버에서 첨부파일을 받지 못했습니다.';
-          else if (part.cut) file.notSaved = TOO_LARGE;
-          else { file.content = part.content; file.size = part.content.length; save.remaining -= part.content.length; }
-        }
-        return { headers: await simpleParser(head.headers), body: texts.join('\n\n'), files };
-      });
+      const read = await readMessage(account, key, tool.signal, save);
       const parsed = read.headers;
       const registry = taskRegistry(context.store);
       const task = save && read.files.length ? registry.ensureTask(save.sessionId, { kind: 'imap', key: mailKey, title: parsed.subject, dated: parsed.date }) : undefined;
@@ -226,5 +230,19 @@ export function createImapTools(host: ImapToolHost): LocalTool[] {
       return result({ drafted: true, account: account.user, folder: outcome.folder, to, cc, subject, threaded: outcome.threaded, attachments: attachments.map(file => file.filename), note: '임시보관함에 저장했습니다. 보내지 않았습니다.' });
     },
   };
-  return [readTool, draftTool];
+  /** One mail as plain text for the goal auditor: headers, attachment names and body, like the Dooray and Gmail readers. */
+  async function readText(mailKey: string, signal: AbortSignal): Promise<string> {
+    const key = parseImapMailKey(mailKey);
+    const read = await readMessage(byId(key.accountId), key, signal, null);
+    const parsed = read.headers;
+    const [to, cc] = [parsed.to, parsed.cc].map(value => (Array.isArray(value) ? value : value ? [value] : []).map(item => item.text).join(', '));
+    return [
+      `제목: ${oneLine(parsed.subject || '(제목 없음)', 500)}`, `보낸 사람: ${oneLine(parsed.from?.text, 1000)}`, `받는 사람: ${oneLine(to, 2000)}`,
+      ...(cc ? [`참조: ${oneLine(cc, 2000)}`] : []), ...(parsed.date ? [`날짜: ${parsed.date.toISOString()}`] : []),
+      ...(read.files.length ? [`첨부: ${read.files.map(file => file.name).join(', ')}`] : []),
+      '', sanitizeMailText(read.body, MAX_TEXT),
+    ].join('\n');
+  }
+
+  return { tools: [readTool, draftTool], readText };
 }

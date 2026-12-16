@@ -871,6 +871,18 @@ test('imap_read reads a big mail part by part: a file over its limit is never do
   assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), byName['last.bin']!.path!), 'utf8'), 'LAST', 'the file after the oversized ones is whole');
   assert.deepEqual([...new Set(f.imap.partReads)].sort(), [`${uid}:1`, `${uid}:2`, `${uid}:5`], 'the oversized parts were never asked for');
   assert.ok(f.imap.fetches.every(fetch => !/BODY\.PEEK\[\]/.test(fetch.items) || !fetch.uids.includes(uid)), 'the message is never read whole');
+
+  // The goal auditor's copy (goal_set imapMailKey): headers, file names and the text, no file downloaded.
+  f.imap.partReads.length = 0;
+  const text = await f.service.readMail(mailKey, new AbortController().signal);
+  assert.match(text, /^제목: 큰 첨부\n보낸 사람: /);
+  assert.match(text, /\n첨부: small\.pdf, huge\.zip, big\.bin, last\.bin\n\n본문입니다\.$/);
+  assert.deepEqual([...new Set(f.imap.partReads)], [`${uid}:1`]);
+  // The turn its alert started, for the user's later instructions about it; a pending marker is no turn yet.
+  f.store.append(f.bot.id, 'turn-alert', { type: 'user', text: '[IMAP 새 메일]', source: 'mail' });
+  f.store.db.prepare('INSERT OR REPLACE INTO imap_routed (account_id, mail_key, turn_id, route_error, routed_at) VALUES (?, ?, ?, NULL, ?)').run(account.id, mailKey, 'turn-alert', new Date().toISOString());
+  f.store.db.prepare('INSERT OR REPLACE INTO imap_routed (account_id, mail_key, turn_id, route_error, routed_at) VALUES (?, ?, ?, NULL, ?)').run(account.id, f.key(account, 99), 'pending:x', new Date().toISOString());
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [[mailKey, 'turn-alert']]);
 });
 
 test('without a bot of its own, mail goes to the request bot, made when a provider is signed in; mail waits meanwhile and a restart of nothing is lost', async t => {
