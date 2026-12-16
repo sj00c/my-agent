@@ -11,7 +11,7 @@ import { installApprovals } from './approvals.js';
 import { createToolBridge } from './tool-bridge.js';
 import { installHostTools } from './host-tools.js';
 import { hostCommandCaution, sandboxAvailable } from './host-sandbox.js';
-import { redactTokenPatterns } from './secrets.js';
+import { redactTokenPatterns, registerSecretResolver } from './secrets.js';
 import type { FeatureContext, SubmitOptions } from './feature-context.js';
 
 test('risky host commands are recognized wherever they appear, ordinary ones are not', () => {
@@ -154,6 +154,39 @@ test('host command setting: sandboxed by default, asks outside the sandbox and f
   await f.resolve((await f.pendingRow()).id, 'deny'); assert.equal((await fullOutside).isError, true);
   const fullRisky = call({ command: 'sudo -n true' });
   await f.resolve((await f.pendingRow()).id, 'deny'); assert.equal((await fullRisky).isError, true);
+  assert.equal(f.pendingCount(), 0);
+});
+
+test('a command given stored secrets always asks, and a received mail\'s command asks even with allow-all on', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
+  const f = await fixture(t);
+  registerSecretResolver(f.context, 'synthetic_', async () => 'TOPSECRET123');
+  assert.equal((await f.policy({ folders: [f.project] })).status, 200);
+  const call = f.run();
+  // Redaction only hides exact copies (`rev` would print it reversed), so the user sees which secret a command gets.
+  for (const mode of ['sandbox', 'full']) {
+    assert.equal((await f.policy({ mode })).body.mode, mode);
+    const secret = call({ command: 'printenv K | rev', secretEnv: { K: 'synthetic_x' } });
+    const card = await f.pendingRow();
+    assert.match(card.preview, /synthetic_x/, mode); assert.match(card.preview, /"sandbox": "none"/, mode);
+    await f.resolve(card.id, 'deny');
+    const denied = await secret;
+    assert.equal(denied.isError, true, mode); assert.doesNotMatch(denied.content[0]!.text, /TERCES|TOPSECRET/, mode);
+  }
+  const approved = call({ command: 'printenv K', secretEnv: { K: 'synthetic_x' } });
+  await f.resolve((await f.pendingRow()).id, 'allow-once');
+  const shown = await approved;
+  assert.equal(shown.isError, false); assert.doesNotMatch(shown.content[0]!.text, /TOPSECRET/, 'the approved run\'s output still hides the value');
+
+  // The global allow-all switch never runs a command a received mail led to.
+  f.store.db.prepare("INSERT INTO approval_settings(key,value) VALUES('allow_all','1') ON CONFLICT(key) DO UPDATE SET value='1'").run();
+  assert.equal((await f.policy({ mode: 'sandbox' })).body.mode, 'sandbox');
+  f.turns['mail-turn'] = { source: 'mail' };
+  const mail = f.run('mail-turn')({ command: 'echo ran-from-mail' });
+  const card = await f.pendingRow();
+  assert.match(card.reason, /직접 결정/);
+  await f.resolve(card.id, 'deny');
+  const refused = await mail;
+  assert.equal(refused.isError, true); assert.doesNotMatch(refused.content[0]!.text, /ran-from-mail/);
   assert.equal(f.pendingCount(), 0);
 });
 

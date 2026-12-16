@@ -337,12 +337,13 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             // A routine run on a received mail is a mail turn: its drafts (attachments checked by outgoing()) follow the mail-turn rule below.
             const outbound = risk === 'external' || risk === 'host' || tool.sendsMail === true || Boolean(tool.sends?.length);
             const mailDraft = risk === 'write' && tool.mailTurnAutonomous === true && isMailTurn(context, turnId);
-            const requireHuman = prepared.requireHuman || (outbound && !mailDraft && context.submission(turnId)?.untrustedInput === true) || undefined;
+            // Received mail is untrusted input: a host command it leads to always waits for the user, whatever the global
+            // allow-all switch, the automatic reviewer or a remembered allow says.
+            const requireHuman = prepared.requireHuman || (outbound && !mailDraft && context.submission(turnId)?.untrustedInput === true) || (risk === 'host' && isMailTurn(context, turnId)) || undefined;
             // An allowlist, not "everything but outbound": risk 'write' also covers connectors, cross-bot handoff, global memory and
             // mailbox changes, which mail content must not trigger unasked. `sends` provenance is enforced by outgoing() either way.
             const mailAutonomous = !requireHuman && risk !== 'external' && risk !== 'host' && tool.sendsMail !== true && tool.mailTurnAutonomous === true;
-            // Received mail is untrusted input: a host command it leads to always waits for the user.
-            const hostAutonomous = !requireHuman && risk === 'host' && !isMailTurn(context, turnId) ? prepared.hostAutonomous : undefined;
+            const hostAutonomous = !requireHuman && risk === 'host' ? prepared.hostAutonomous : undefined;
             const review = await context.review({ ...callScope, tool: tool.name, input: shownInput, risk, draft: tool.draft, requireHuman, mailAutonomous, hostAutonomous });
             if (review.status !== 'allowed') return textResult(REVIEW_REFUSAL[review.status], true);
             callScope.signal.throwIfAborted();
