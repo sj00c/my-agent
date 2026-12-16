@@ -345,7 +345,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     // its first name=value pair; an AWS4 header lost only its scheme word. Version 1 lost the first word of any keyed value, so a
     // credential-like rest (8+ characters, or a quoted value) after its mask is taken: `password=[REDACTED] and more` keeps its next word.
     // Version 2 masked those correctly, so it only leaves the shapes it could not parse: a quoted value (or one still inside its
-    // opening quote, taken up to the closing quote or the end of the line) after the mask, and an NTLM/Negotiate blob after `Authorization`. A plain word after a version-2 mask is kept.
+    // opening quote, taken up to the same closing quote or the end of the line) after the mask, and an NTLM/Negotiate blob after `Authorization`. A plain word after a version-2 mask is kept.
     const keyed = `((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*["']?)`;
     const schemeResidue: [RegExp, string][] = [
       [new RegExp(`${keyed}(Digest)[ \\t]+\\[REDACTED\\](?=["'])`, 'gi'), '$1$2 x='],
@@ -357,7 +357,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       2: [
         ...schemeResidue,
         [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=["'][^"'\\r\\n]+["'])`, 'gi'), '$1'],
-        [new RegExp(`((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*(["']))\\[REDACTED\\][ \\t]+[^"'\\r\\n]+`, 'gi'), '$1[REDACTED]'],
+        [new RegExp(`((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*(["']))\\[REDACTED\\](?:(?!\\2)[^\\r\\n])+`, 'gi'), '$1[REDACTED]'],
         [new RegExp(`(\\bAuthorization["']?\\s*[:=]\\s*["']?)\\[REDACTED\\][ \\t]+(?=(?:TlRM|YII|oY)[A-Za-z0-9+/=_-]{8,})`, 'gi'), '$1'],
       ],
     };

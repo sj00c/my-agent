@@ -260,6 +260,20 @@ test('redactTokenPatterns masks each authorization scheme by its own grammar and
   for (const plain of ['https://example.invalid/public/path', 'npx -y @scope/server-files --port 3000', 'the secret is in the next paragraph', 'Bearer of bad news']) assert.equal(redactTokenPatterns(plain), plain);
 });
 
+test('a quoted value after a credential key is masked to its own closing quote, or to the end of the line when it never closes', () => {
+  for (const [text, gone] of [
+    ['password="it\'s secret12345', ['secret12345']],
+    ['password="abc def ghi', ['def', 'ghi']],
+    ['password=\'say "hi" secret99\' tail', ['secret99', 'hi']],
+  ] as [string, string[]][]) {
+    const redacted = redactTokenPatterns(text);
+    for (const word of gone) assert.ok(!redacted.includes(word), `${word} remains in: ${redacted}`);
+    assert.match(redacted, /\[REDACTED\]/);
+    assert.equal(redactTokenPatterns(redacted), redacted, `not idempotent: ${redacted}`);
+  }
+  assert.match(redactTokenPatterns('password=\'say "hi" secret99\' tail'), / tail$/);
+});
+
 test('redactJwt masks only the three-part JWT shape', () => {
   assert.equal(redactJwt('a eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig1 b'), 'a [REDACTED] b');
   assert.equal(redactJwt('eyJabc.def.ghi and Bearer abcDEF123opaqueTokenValue987'), 'eyJabc.def.ghi and Bearer abcDEF123opaqueTokenValue987');
