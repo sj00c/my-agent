@@ -1,10 +1,17 @@
 import type { Provider } from '../../shared/types';
-import { BotAvatar } from './BotAvatar';
+import { useId } from 'react';
+import { MASCOT_VIEWBOX, mascotMarkup } from './mascot';
 import './icons.css';
 
-/** The app mascot: the orange twin-ear avatar with the plain face (same figure as web/public/my-bot.svg). */
+/** The app mascot, the leader robot (same figure as web/public/my-bot.svg). */
 export function MyBotIcon({ className = '', size = 40 }: { className?: string; size?: number }) {
-  return <BotAvatar className={`my-bot-icon ${className}`} shape="twin" face="plain" color="orange" size={size} decorative />;
+  return <svg className={`my-bot-icon ${className}`} viewBox={MASCOT_VIEWBOX} width={size} height={size} aria-hidden="true" focusable="false"><MascotArt /></svg>;
+}
+
+/** The mascot drawing (inner SVG markup from web/src/mascot.ts); `bodyClassName` marks the full outline (the desktop orb uses it as its pointer target). */
+export function MascotArt({ bodyClassName }: { bodyClassName?: string }) {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  return <g dangerouslySetInnerHTML={{ __html: mascotMarkup(id, { hitClass: bodyClassName }) }} />;
 }
 
 export function ProviderIcon({ provider, size = 28 }: { provider: Provider; size?: number }) {

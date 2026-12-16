@@ -7,10 +7,11 @@ import type { BotProfile, ProductBot } from '../../shared/product';
 import type { Health, SessionStatus } from '../../shared/types';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 import { BotAvatar } from './BotAvatar';
-import { AVATAR_INK, AVATAR_VIEWBOX, avatarFaceParts, avatarPalette, avatarPath } from './avatar-shapes';
+import { MASCOT_VIEWBOX, mascotOutline } from './mascot';
 import { useSetupStatus } from './SetupPanel';
 import { blockerSummary, environmentBlocker } from '../../shared/setup';
 import { Icon } from './Icon';
+import { MascotArt } from './Icons';
 import InlineTool, { hiddenTool } from './InlineTool';
 import MessageAttachments from './MessageAttachments';
 import MessageMarkdown from './MessageMarkdown';
@@ -34,31 +35,8 @@ function CaptureGlyph() {
   return <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.5 7.5V6a2 2 0 0 1 2-2H7m6 0h1.5a2 2 0 0 1 2 2v1.5m0 5V14a2 2 0 0 1-2 2H13m-6 0H5.5a2 2 0 0 1-2-2v-1.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /><circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.6" /></svg>;
 }
 
-/** The app mascot (web/public/my-bot.svg): the orange twin-ear avatar with the plain face, in the 100-unit avatar grid. */
-const mascot = { shape: 'twin', face: 'plain', color: 'orange' } as const;
-const mascotBody = avatarPath(mascot.shape);
-const mascotEyes = avatarFaceParts(mascot.shape, mascot.face).flatMap(part => part.kind === 'ellipse' ? [part] : []);
-/** The silhouette with eye holes in orb pixels: CSS clip-path cannot scale a path, so it is precomputed for the orb size. */
-const mascotClip = (() => {
-  const scale = desktopPanelMetrics.orb / 100;
-  const point = (x: number, y: number) => `${(x * scale).toFixed(2)} ${(y * scale).toFixed(2)}`;
-  // Absolute commands without arcs, origin 0 0: scaling every number scales the path (H/V included).
-  const body = mascotBody.replace(/-?\d+(?:\.\d+)?/g, value => (Number(value) * scale).toFixed(2));
-  const eyes = mascotEyes.map(({ cx, cy, rx, ry }) => {
-    const radii = `${(rx * scale).toFixed(2)} ${(ry * scale).toFixed(2)}`;
-    return `M ${point(cx - rx, cy)} A ${radii} 0 1 0 ${point(cx + rx, cy)} A ${radii} 0 1 0 ${point(cx - rx, cy)} Z`;
-  }).join(' ');
-  return `path(evenodd, '${body} ${eyes}')`;
-})();
-
-/** Flat mascot: the avatar body colour with its plain eyes. */
-function Mascot() {
-  const palette = avatarPalette[mascot.color];
-  return <svg className="dp-mascot" viewBox={AVATAR_VIEWBOX} aria-hidden="true">
-    <path className="dp-mascot-hit" d={mascotBody} fill={palette.value} />
-    {mascotEyes.map(eye => <ellipse key={eye.cx} cx={eye.cx} cy={eye.cy} rx={eye.rx} ry={eye.ry} fill={AVATAR_INK} />)}
-  </svg>;
-}
+/** The mascot outline in orb pixels: CSS clip-path cannot scale a path, so it is precomputed for the orb size. */
+const mascotClip = `path('${mascotOutline(desktopPanelMetrics.orb / 100)}')`;
 
 /** Consecutive tool calls between messages as one chip (ChatGPT "Thinking" / Claude tool chips); opening it lists each call. */
 function ToolChip({ tools, turnStatuses, activeTurnId, sessionId, locale, t }: { tools: ToolActivity[]; turnStatuses: Record<string, SessionStatus>; activeTurnId?: string; sessionId: string; locale: string; t: Translate }) {
@@ -664,7 +642,7 @@ export default function DesktopPanel() {
       {(running || mode === 'companion' || fileOver) && <span className="dp-orb-halo" aria-hidden="true" />}
       <span ref={orbBody} className="dp-orb-body" aria-hidden="true">
         <span className="dp-mascot-drop"><i style={{ clipPath: mascotClip }} /></span>
-        <Mascot />
+        <svg className="dp-mascot" viewBox={MASCOT_VIEWBOX} aria-hidden="true"><MascotArt bodyClassName="dp-mascot-hit" /></svg>
         <span className="dp-mascot-gloss" style={{ clipPath: mascotClip }}>{running && <i className="dp-mascot-sweep" />}</span>
       </span>
       {approvalKey && <span className="dp-orb-alert" aria-hidden="true" />}
