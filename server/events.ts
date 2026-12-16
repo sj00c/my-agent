@@ -214,6 +214,11 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
     // A reserved mail's condition was checked when it was claimed.
     if (!mail && routine.eventFilter.description && !approved.has(id)) {
+      // A routine that is paused or at its limits cannot run the event whatever the answer is: no check is spent on it.
+      const before = automation.routine(routine.id);
+      if (!before?.enabled) { drop(REASON.stopped); setLog(row.logId, 'stopped', REASON.stopped); changed(routine); return true; }
+      const early = overLimit(before, true);
+      if (early) { remove(row); notRun(before, row.logId, 'limit', early); changed(before); return true; }
       if (!takeJudgeCall()) { remove(row); notRun(routine, row.logId, 'judge_failed', REASON.judgeBudget); changed(routine); return true; }
       const controller = new AbortController(); judging.set(id, controller);
       const timeout = setTimeout(() => controller.abort(), JUDGE_DEADLINE_MS); timeout.unref();
