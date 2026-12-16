@@ -173,8 +173,9 @@ export function installCabinet(context: FeatureContext): CabinetService {
     async prepare(onProgress) {
       const writable = await access(path.dirname(registry.cabinetRoot), constants.W_OK).then(() => true, () => false);
       const partials = await removeStalePartials(registry.cabinetRoot);
-      const relocated = await registry.relocateResults();
+      const { moved: relocated, failed } = await registry.relocateResults();
       if (relocated) { console.log(`서류함: 결과물 ${relocated}개를 output/<날짜>/로 옮김`); context.changed('cabinet'); }
+      if (failed.length) console.error(`서류함: 결과물 ${failed.length}개를 output/<날짜>/로 옮기지 못했습니다(원래 자리에 둠, 다음 시작 때 다시 시도): ${failed.slice(0, 5).join(', ')}`);
       const counts = await registry.reconcile(onProgress);
       return { partials, relocated, ...counts, writable };
     },
