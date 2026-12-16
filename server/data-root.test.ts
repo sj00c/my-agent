@@ -88,6 +88,16 @@ test('preflight: saved-credential evidence must have an item under the kept iden
   assert.deepEqual(failed.services.map(item => item.result), ['error', 'error']);
 });
 
+test('preflight: a saved IMAP account counts as saved-credential evidence', async t => {
+  const { base } = await sandbox(t);
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec("CREATE TABLE imap_accounts (id TEXT); INSERT INTO imap_accounts VALUES ('a')");
+  const report = await checkKeychainIdentity({ instanceKey: base, db, root: base, probe: always(false) });
+  assert.deepEqual(report.services[0].evidence, ['imap_accounts']);
+  assert.equal(report.services[0].result, 'mismatch');
+});
+
 test('phase A moves the legacy folder, keeps the identity and archives the original', async t => {
   const { legacy, target } = await sandbox(t);
   const id = await legacyFolder(legacy);

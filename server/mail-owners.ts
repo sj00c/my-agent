@@ -107,7 +107,7 @@ export function mailOwnersApi(context: FeatureContext): MailOwnersApi {
  */
 export const pendingMarker = (earlierTurnId?: string | null): string => `pending:${randomUUID()}${earlierTurnId ? `:${earlierTurnId}` : ''}`;
 /** The earlier turn a marker replaced, or null when the record had none. */
-export const markerEarlierTurn = (marker: string): string | null => marker.split(':')[2] ?? null;
+const markerEarlierTurn = (marker: string): string | null => marker.split(':')[2] ?? null;
 /** What a leftover marker settles to: a turn id (`submitted`: a new turn the dispatcher accepted; else the earlier turn put back), or null for a record that had no turn. */
 export type RecoveredTurn = { turnId: string; submitted: boolean } | null;
 /**

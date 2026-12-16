@@ -10,7 +10,7 @@ import type { SessionEvent } from '../shared/types.js';
 import { FeatureError, requireSession, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import type { CabinetTask } from '../shared/cabinet.js';
 import { taskRegistry } from './tasks.js';
-import { imapMailKey, parseImapMailKey } from './imap-tools.js';
+import { imapMailKey, parseImapMailKey } from './imap-key.js';
 
 /** One tool-less, conversation-free model call for this bot's provider; null when unavailable. */
 export type GoalJudgeModel = (sessionId: string, prompt: string, signal: AbortSignal) => Promise<string | null>;
