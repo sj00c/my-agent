@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { AuthError, credentialRedactor, type CodexAccess, type RunCredential } from './auth.js';
+import { redactJwt } from './secrets.js';
 import { FeatureError, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
 import type { Provider } from '../shared/types.js';
 import { searchAnthropic } from './web-search/anthropic.js';
@@ -134,7 +135,7 @@ export async function runWebSearch(input: WebSearchInput, botProvider: Provider 
     failures.push({ id: 'codex', message: `codex: skipped — ${error instanceof AuthError ? error.message : 'Codex credential unavailable'}` });
   }
   const redactor = credentialRedactor(secrets);
-  const redact = (text: string) => redactor(text).replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, '[REDACTED]');
+  const redact = (text: string) => redactJwt(redactor(text));
 
   const native: ChainEntry[] = [];
   const anthropic = claudeToken;

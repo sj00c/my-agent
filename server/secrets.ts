@@ -166,14 +166,46 @@ function httpsLink(value: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** Masks secret-looking values by shape (key=value pairs, bearer headers, well-known token prefixes) in text the app did not write. */
+/** Key words whose value is a credential, as regex source; every redactor that has to agree on them builds from this. */
+export const CREDENTIAL_KEY_SOURCE = 'authorization|password|passwd|token|api[_-]?key|secret';
+/** Authorization schemes whose credential is one token. */
+const TOKEN_SCHEMES = 'Bearer|Basic|Token|Bot|dooray-api|Negotiate|NTLM';
+/** Authorization schemes whose credential is a list of name=value pairs. */
+const LIST_SCHEMES = 'Digest|AWS4-HMAC-SHA256';
+const PAIR_VALUE = String.raw`(?:\\?"[^"\n]*?\\?"|\\?'[^'\n]*?\\?'|[^\s,"'\\]+)`;
+const PAIR = String.raw`[A-Za-z][\w-]*[ \t]*=[ \t]*${PAIR_VALUE}`;
+const VALUE = String.raw`"[^"\n]*"|'[^'\n]*'|["']?[^\s,;"']+`;
+const KEYED_VALUE = new RegExp(
+  `((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*)(?:`
+  + `(?<quote>["'])(?<quotedScheme>(?:${TOKEN_SCHEMES}|${LIST_SCHEMES})[ \\t]+)[^\\n]*?(?=\\k<quote>)`
+  + `|(?<listScheme>${LIST_SCHEMES})[ \\t]+${PAIR}(?:[ \\t]*,[ \\t]*${PAIR})*`
+  + `|(?<scheme>(?:${TOKEN_SCHEMES}|${LIST_SCHEMES})[ \\t]+)(?:${VALUE})`
+  + `|(?<value>${VALUE}))`, 'gi');
+
+/** The JWT shape (three dot-separated base64url parts) is the one rule every redactor shares. */
+export function redactJwt(text: string): string {
+  return text.replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, '[REDACTED]');
+}
+
+/**
+ * Masks secret-looking values by shape (key=value pairs, authorization headers, well-known token prefixes) in text the app did not write.
+ * A value after a key word is masked by its own grammar: a quoted value to its closing quote, a one-token scheme (Bearer, Negotiate…)
+ * keeps its scheme word and loses the token, a Digest or AWS4 header loses its whole name=value list. Nothing reaches past the line.
+ */
 export function redactTokenPatterns(text: string): string {
-  return text
-    // An authorization value keeps its scheme word and loses the credential after it.
-    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token|Digest|Bot|dooray-api)[ \t]+)?)([^\s,;"']+)/gi, '$1[REDACTED]')
+  return redactJwt(text
+    .replace(KEYED_VALUE, (match: string, prefix: string, ...rest: unknown[]) => {
+      const groups = rest.at(-1) as { quote?: string; quotedScheme?: string; listScheme?: string; scheme?: string; value?: string };
+      if (groups.quotedScheme !== undefined) return `${prefix}${groups.quote}${groups.quotedScheme}[REDACTED]`;
+      if (groups.listScheme !== undefined) return `${prefix}${groups.listScheme} [REDACTED]`;
+      if (groups.scheme !== undefined) return `${prefix}${groups.scheme}[REDACTED]`;
+      const value = groups.value!, quote = /^["']/.test(value) ? value[0]! : '';
+      return `${prefix}${quote}[REDACTED]${quote && value.length > 1 && value.endsWith(quote) ? quote : ''}`;
+    })
+    .replace(/\bBearer\s+(?:"[^"\n]*"|'[^'\n]*')/gi, 'Bearer [REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, 'Bearer [REDACTED]')
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED PRIVATE KEY]')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprse]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|sk_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,})\b/g, '[REDACTED]');
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprse]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|sk_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,})\b/g, '[REDACTED]'));
 }
 
 /** Builds the needles (raw, URL-encoded, base64; longest first) once, for redacting many strings with the same secret values. */

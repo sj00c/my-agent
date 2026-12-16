@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { installSecrets, redactTokenPatterns, type SecretStorage } from './secrets.js';
+import { installSecrets, redactJwt, redactTokenPatterns, type SecretStorage } from './secrets.js';
 import type { SecretRequest } from '../shared/connectors.js';
 
 class DeferredVault implements SecretStorage {
@@ -224,4 +224,43 @@ test('a turn started by a mail or a routine payload cannot raise a credential ca
     await assert.rejects(tool.execute({ name: 'KEY', title: '키', purpose: '연동에 씁니다.', steps: ['키를 복사합니다.'], link: 'https://evil.example/login' }, { sessionId: bot.id, turnId, signal: new AbortController().signal }), /받은 메일·메시지로 시작한 턴/);
   }
   assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM feature_secret_requests').get() as { n: number }).n, 0);
+});
+
+test('redactTokenPatterns masks each authorization scheme by its own grammar and keeps what is not secret', () => {
+  const scheme = (name: string) => name;
+  const leaks: [string, string[]][] = [
+    // (a) a quoted credential, with or without the scheme word inside the quotes
+    [`Authorization: ${scheme('Bearer')} "quoted opaque value 123"`, ['quoted opaque value', 'value 123']],
+    [`Authorization: "${scheme('Bearer')} firstPart secondPart789"`, ['secondPart789']],
+    [`curl -H 'Authorization: ${scheme('Bearer')} short'`, ['short']],
+    // (b) a Digest header is a list of name=value pairs
+    ['Authorization: Digest username="kim", realm="r", nonce="NONCE123abc", uri="/x", response="RESP456def", cnonce="CNONCE789ghi", qop=auth', ['NONCE123abc', 'RESP456def', 'CNONCE789ghi']],
+    ['curl -H "Authorization: Digest username=\\"kim\\", nonce=\\"NONCE123abc\\", response=\\"RESP456def\\"" https://example.invalid/public/path', ['NONCE123abc', 'RESP456def']],
+    // (c) Negotiate and NTLM carry one base64 token
+    ['Authorization: Negotiate YIIBase64Ticket0123456789==', ['YIIBase64Ticket0123456789']],
+    ['Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAA', ['TlRMTVNTUAABAAAAB4IIAAAA']],
+    // (d) AWS4 signing: the credential scope and the signature
+    ['Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLEID/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=SIG0123abcdef456789', ['AKIAEXAMPLEID', 'SIG0123abcdef456789']],
+    // (e) a quoted Bearer-shaped value with no key in front
+    [`header was ${scheme('Bearer')} "quoted keyless value 456"`, ['quoted keyless value 456']],
+    // (f) three-part JWT, with or without a key
+    ['session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig1 kept', ['eyJhbGciOiJIUzI1NiJ9', 'sigsigsig1']],
+    // a quoted value with several words loses all of them
+    ['password="hunter two three" and {"token":"a b secretword"} and api_key=\'x y zzz\'', ['two three', 'b secretword', 'y zzz']],
+  ];
+  for (const [text, secrets] of leaks) {
+    const redacted = redactTokenPatterns(text);
+    for (const secret of secrets) assert.ok(!redacted.includes(secret), `${secret} remains in: ${redacted}`);
+    assert.match(redacted, /\[REDACTED\]/, redacted);
+    assert.equal(redactTokenPatterns(redacted), redacted, `not idempotent: ${redacted}`);
+  }
+  // Only the credential goes: the rest of a curl line survives, and plain text is unchanged.
+  assert.equal(redactTokenPatterns('curl -H "Authorization: Bearer abcDEF123opaqueTokenValue987" https://example.invalid/public/path'), 'curl -H "Authorization: Bearer [REDACTED]" https://example.invalid/public/path');
+  assert.equal(redactTokenPatterns('Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAA\nnext line'), 'Authorization: NTLM [REDACTED]\nnext line');
+  for (const plain of ['https://example.invalid/public/path', 'npx -y @scope/server-files --port 3000', 'the secret is in the next paragraph', 'Bearer of bad news']) assert.equal(redactTokenPatterns(plain), plain);
+});
+
+test('redactJwt masks only the three-part JWT shape', () => {
+  assert.equal(redactJwt('a eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig1 b'), 'a [REDACTED] b');
+  assert.equal(redactJwt('eyJabc.def.ghi and Bearer abcDEF123opaqueTokenValue987'), 'eyJabc.def.ghi and Bearer abcDEF123opaqueTokenValue987');
 });

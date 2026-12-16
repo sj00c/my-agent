@@ -170,7 +170,7 @@ Windows에서 비밀 값(비밀값·웹 로그인·연결·Google·두레이)과
   - 사이트 계정의 아이디·비밀번호(카카오, 구글 등)는 이 카드가 아니라 웹 로그인으로 저장합니다. 웹 로그인은 저장한 사이트 주소에만 입력됩니다.
 - **저장 위치:** 비밀값·웹 로그인·연결 토큰·Google·두레이 토큰·Claude 로그인은 macOS 키체인(Windows는 자격 증명 관리자)에 있고, SQLite에는 이름·ID만 있습니다. 평문 대체 저장은 없습니다.
 - **데이터 폴더:** 서버를 켤 때마다 데이터 폴더를 0700, `sessions.sqlite`와 `-wal`·`-shm`을 0600으로 맞춥니다.
-- **가져온 대화 기록:** 저장할 때 토큰 모양(`sk-…`, `ghp_…`, `github_pat_…`, `Bearer …`, `password=…` 등)을 `[REDACTED]`로 가립니다. 검색 색인도 가린 글을 씁니다. `Authorization: Bearer …`·`Basic …`·`dooray-api …`는 방식 이름을 남기고 뒤의 값을 가립니다. 가리기 전에 저장된 기록은 서버를 켤 때 한 번 가립니다(`feature_history_sessions.redacted` = 가림 버전, 지금 2). 버전 1은 방식 이름만 가리고 값을 남겼으므로(`token: [REDACTED] <값>`), 버전 1 기록 중 가림 뒤에 글이 이어지는 메시지만 다시 가립니다(키 뒤 가림 다음의 8자 이상 값). 모양으로 찾는 것이라 "비밀번호는 abc" 같은 문장 속 값은 못 가립니다.
+- **가져온 대화 기록:** 저장할 때 토큰 모양(`sk-…`, `ghp_…`, `github_pat_…`, `Bearer …`, `password=…` 등)을 `[REDACTED]`로 가립니다. 검색 색인도 가린 글을 씁니다. `Authorization: Bearer …`·`Basic …`·`Negotiate …`·`NTLM …`·`dooray-api …`는 방식 이름을 남기고 뒤의 값(따옴표로 묶였으면 짝 따옴표까지)을 가리고, `Digest …`·`AWS4-HMAC-SHA256 …`는 뒤의 `이름=값` 목록 전체를 가립니다. 이 규칙은 `server/secrets.ts`의 `redactTokenPatterns` 하나이고, 승인 카드·오류 문구의 `maskToolText`도 이를 먼저 적용합니다. 가리기 전에 저장된 기록은 서버를 켤 때 한 번 가립니다(`feature_history_sessions.redacted` = 가림 버전, 지금 3). 버전 1은 방식 이름만 가리고 값을 남겼으므로(`token: [REDACTED] <값>`), 가림 뒤에 글이 이어지는 메시지를 다시 가립니다(키 뒤 가림 다음의 8자 이상 값). 버전 3으로 올릴 때는 방식별 규칙이 새로 잡는 사례(Digest·AWS4·Negotiate·NTLM, 따옴표 값, 따옴표 Bearer, JWT)의 단서(`authoriz`, `bearer`, `eyJ`, 키 단어와 `[REDACTED]` 등)가 든 메시지만 SQL `LIKE`로 골라 다시 가립니다. 모양으로 찾는 것이라 "비밀번호는 abc" 같은 문장 속 값은 못 가립니다.
 - **알려진 한계:** 키체인 항목은 `/usr/bin/security`로 만들고 읽어서, 이 Mac의 같은 사용자로 도는 다른 프로그램(승인한 호스트 명령, 이 Mac에서 도는 MCP 서버)도 확인 창 없이 읽을 수 있습니다.
 
 ## 격리와 한계

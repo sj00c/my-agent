@@ -9,7 +9,7 @@ import { historyRoles, isHarnessHomeSource, historySourceLabels, historySources,
 import { FeatureError, route, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { agentHomeTools } from './agent-home.js';
 import { isMailTurn } from './mail-turn.js';
-import { redactTokenPatterns } from './secrets.js';
+import { CREDENTIAL_KEY_SOURCE, redactTokenPatterns } from './secrets.js';
 import { sourceCheckout } from './resources.js';
 
 /**
@@ -57,8 +57,17 @@ const STEP_LIMIT = 300;
 /** Search ranks at most this many of the most recent matching sessions; message hits count up to HIT_CAP per term. */
 const RANK_POOL = 500;
 const HIT_CAP = 50;
-/** Masking version of stored sessions (`feature_history_sessions.redacted`): 2 = authorization values lose the credential, not just the scheme word. */
-const REDACTION = 2;
+/**
+ * Masking version of stored sessions (`feature_history_sessions.redacted`): 2 = authorization values lose the credential, not just the scheme word;
+ * 3 = the per-scheme authorization grammars (Digest, AWS4, Negotiate, NTLM), quoted values, quoted Bearer values and JWTs.
+ */
+const REDACTION = 3;
+/**
+ * Which version-2 messages can hold something version 3 masks. Version 2 already left a mask in front of whatever it missed in a keyed value
+ * (`[REDACTED] rest of the value`), so a keyed case shows `[REDACTED]` next to a key word; a quoted Bearer value and a JWT have no key.
+ */
+const REMASK_CLUES = `(text LIKE '%authoriz%' OR text LIKE '%bearer%' OR text LIKE '%digest%' OR text LIKE '%negotiate%' OR text LIKE '%ntlm%' OR text LIKE '%aws4-hmac%' OR text LIKE '%eyJ%'
+  OR (text LIKE '%[REDACTED]%' AND (text LIKE '%password%' OR text LIKE '%passwd%' OR text LIKE '%token%' OR text LIKE '%secret%' OR text LIKE '%api%key%')))`;
 
 interface RecordMeta { id?: string; title?: string; cwd?: string; branch?: string; at?: string; skip?: boolean }
 export interface ParsedRecord { meta: RecordMeta; messages?: HistoryMessage[] }
@@ -327,18 +336,28 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   {
     const pending = db.prepare('SELECT key, title, first_prompt, redacted FROM feature_history_sessions WHERE redacted<?').all(REDACTION) as { key: string; title: string; first_prompt: string; redacted: number }[];
     const messages = db.prepare('SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=?');
-    // A version-1 session only needs its messages where a mask is followed by more text.
-    const maskedMessages = db.prepare("SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND text LIKE '%[REDACTED] %'");
+    // A version-1 session only needs its messages where a mask is followed by more text or that hold a clue (REMASK_CLUES); a version-2 one only those with a clue.
+    const maskedMessages = db.prepare(`SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND (text LIKE '%[REDACTED] %' OR ${REMASK_CLUES})`);
+    const clueMessages = db.prepare(`SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND ${REMASK_CLUES}`);
     const setText = db.prepare('UPDATE feature_history_messages SET text=? WHERE rowid=?');
     const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=? WHERE key=?');
-    // The mask goes back to the key and the value after it is masked again. Only a credential-like value (8+ characters)
-    // is taken: `password=[REDACTED] and more` keeps its next word.
-    const remask = (text: string) => redactTokenPatterns(text.replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?)\[REDACTED\][ \t]+(?=[^\s,;"']{8,})/gi, '$1'));
+    // What an older version left after a mask goes back under the key and is masked again by the current rules. A Digest header lost only
+    // its first name=value pair; an AWS4 header lost only its scheme word; any other keyed value lost its first word. Only a
+    // credential-like rest (8+ characters, or a quoted value) is taken: `password=[REDACTED] and more` keeps its next word.
+    const keyed = `((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*["']?)`;
+    const residue: [RegExp, string][] = [
+      [new RegExp(`${keyed}(Digest)[ \\t]+\\[REDACTED\\](?=["'])`, 'gi'), '$1$2 x='],
+      [new RegExp(`${keyed}(Digest)[ \\t]+\\[REDACTED\\](?=,)`, 'gi'), '$1$2 x=y'],
+      [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=Credential=)`, 'gi'), '$1AWS4-HMAC-SHA256 '],
+      [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=["']?[^\\s,;"']{8,})`, 'gi'), '$1'],
+    ];
+    const remask = (text: string) => redactTokenPatterns(residue.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text));
     for (const row of pending) {
       const mask = row.redacted === 0 ? redactTokenPatterns : remask;
+      const select = row.redacted === 0 ? messages : row.redacted === 1 ? maskedMessages : clueMessages;
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const message of (row.redacted === 0 ? messages : maskedMessages).all(row.key) as { id: number; text: string }[]) {
+        for (const message of select.all(row.key) as { id: number; text: string }[]) {
           const masked = mask(message.text);
           if (masked !== message.text) setText.run(masked, message.id);
         }

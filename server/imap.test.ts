@@ -814,6 +814,9 @@ test('only a real credential refusal is a login failure: a temporary LOGIN refus
   assert.equal(failure(refused('AUTHENTICATIONFAILED'), []).message, LOGIN_FAILED);
   assert.equal(failure(Object.assign(new Error('x'), { authenticationFailed: true }), []).message, LOGIN_FAILED);
   assert.doesNotMatch(failure(Object.assign(refused('UNAVAILABLE'), { responseText: 'busy hunter2-secret' }), ['hunter2-secret']).message, /hunter2-secret/);
+  const shown = failure(Object.assign(refused('UNAVAILABLE'), { responseText: 'busy: Authorization: Negotiate YIIBase64Ticket0123456789== please retry' }), []).message;
+  assert.doesNotMatch(shown, /YIIBase64Ticket0123456789/);
+  assert.match(shown, /^.*busy: Authorization: .*\[REDACTED\].* please retry$/);
 });
 
 test('a temporary LOGIN refusal does not stop the account: the next poll logs in and reads the mail', async t => {
