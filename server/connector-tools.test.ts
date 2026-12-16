@@ -779,6 +779,29 @@ test('a call still running when a reconnect starts finishes on its own connectio
   assert.equal(remote.state.sends, 1);
 });
 
+test('a reconnect that finds the connection replaced during its drain uses the replacement', async t => {
+  const f = await fixture(t, { reconnectDrainMs: 5000 });
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const { run } = remoteTools(f);
+  const release = Promise.withResolvers<void>();
+  remote.state.hold = release.promise;
+  const write = run('send_message', 'turn-write').then(() => undefined, (error: unknown) => error);
+  while (remote.state.sends < 1) await delay(10);
+  const before = remote.state.initializes;
+  remote.expire();
+  const read = run('ping', 'turn-read');
+  // The read call is now draining the write that is still held; a user reconnect replaces the connection meanwhile.
+  await delay(100);
+  const updated = await f.call('connectors_update', { id: String(added.value.connectorId), reconnect: true });
+  assert.equal(updated.value.status, 'connected', updated.text);
+  assert.equal(textOf(await read), 'pong', 'the call uses the connection the user opened');
+  release.resolve();
+  await write;
+  assert.equal(remote.state.initializes - before, 1, 'only the user connect opened a session');
+});
+
 test('a call that is cut short because the connection is being disconnected says it was cancelled', async t => {
   const f = await fixture(t);
   const remote = await fakeRemoteMcp(t);
@@ -793,5 +816,5 @@ test('a call that is cut short because the connection is being disconnected says
   const error = await pending;
   release.resolve();
   await removed;
-  assert.ok(error instanceof FeatureError && error.message === '연결이 취소되었습니다.', String(error));
+  assert.ok(error instanceof FeatureError && error.message === '연결이 취소되었습니다. 쓰기 호출의 결과는 알 수 없습니다.', String(error));
 });

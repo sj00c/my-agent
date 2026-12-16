@@ -701,7 +701,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
             let result: Awaited<ReturnType<typeof call>>;
             try { result = await call(connection); } catch (error) {
               if (toolContext.signal.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
-              if (cancelling.has(accountId) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
+              if (cancelling.has(accountId) || closing) throw new FeatureError(409, setting.access === 'read' ? '연결이 취소되었습니다.' : '연결이 취소되었습니다. 쓰기 호출의 결과는 알 수 없습니다.');
               // The server dropped this connection's session (it expires on remote servers) and refused the call before running it:
               // reconnect once with the same account and send the call again.
               // A call still running when the connection was replaced was cut short, not refused: the server may have run it already,
@@ -758,11 +758,12 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     let pending = reconnecting.get(accountId);
     if (!pending) {
       pending = (async () => {
+        // Calls still running on the lost connection get a bounded time to finish instead of being aborted by the replacement.
+        await until(Promise.all([...lost.calls]), AbortSignal.timeout(deps.reconnectDrainMs ?? 10000)).catch(() => undefined);
+        // A user connect or a refresh may have replaced the connection while the calls drained: wait for it and use its result.
         await mutations.get(accountId)?.promise;
         const existing = connections.get(accountId);
         if (existing && existing !== lost) return existing;
-        // Calls still running on the lost connection get a bounded time to finish instead of being aborted by the replacement.
-        await until(Promise.all([...lost.calls]), AbortSignal.timeout(deps.reconnectDrainMs ?? 10000)).catch(() => undefined);
         if (cancelling.has(accountId) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
         await connect(row(lost.connectorId), account(lost.connectorId, accountId), lost.callbackUrl);
         return connections.get(accountId);
