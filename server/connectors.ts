@@ -86,6 +86,8 @@ interface Connection {
   secretValues: string[];
   tools: Tool[];
   connecting: boolean;
+  /** Tool calls still waiting for this connection's server; a reconnect lets them settle before replacing the connection. */
+  calls: Set<Promise<void>>;
 }
 /** Validated, credential-free connector configuration. */
 export interface ConnectorSpec {
@@ -132,6 +134,8 @@ export interface ConnectorDeps {
    * and without dot folders (kordoc refuses to write there); defaults to ~/Library/Caches/My-bot/mcp-stage.
    */
   stageRoot?: string;
+  /** How long a reconnect waits for calls still running on the lost connection before it replaces it; defaults to 10 seconds. */
+  reconnectDrainMs?: number;
   /** Spawn and stop log lines; defaults to the server log. */
   log?: (line: string) => void;
 }
@@ -688,16 +692,24 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           try {
             // Placed inputs are removed again after the call so that collecting results never copies them back as new files.
             const placed = staging && refs?.files.size ? await placeDeliverables(staging.arguments, refs.files, checkInput) : [];
-            const call = (active: Connection) => active.client.callTool({ name: tool.name, arguments: staging?.arguments ?? input }, undefined, { signal: AbortSignal.any([active.controller.signal, toolContext.signal]), timeout: 120000 })
-              .then(value => { current(accountId, active); return value; });
+            const call = (active: Connection) => {
+              const sent = active.client.callTool({ name: tool.name, arguments: staging?.arguments ?? input }, undefined, { signal: AbortSignal.any([active.controller.signal, toolContext.signal]), timeout: 120000 });
+              const tracked = sent.then(() => undefined, () => undefined).finally(() => { active.calls.delete(tracked); });
+              active.calls.add(tracked);
+              return sent.then(value => { current(accountId, active); return value; });
+            };
             let result: Awaited<ReturnType<typeof call>>;
             try { result = await call(connection); } catch (error) {
               if (toolContext.signal.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
+              if (cancelling.has(accountId) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
               // The server dropped this connection's session (it expires on remote servers) and refused the call before running it:
               // reconnect once with the same account and send the call again.
-              // A call still running when another call replaced the connection was cut short by that reconnect, not by the server.
+              // A call still running when the connection was replaced was cut short, not refused: the server may have run it already,
+              // so only a read-only tool is sent again.
               const replaced = connection.controller.signal.aborted || (connections.get(accountId) !== undefined && connections.get(accountId) !== connection);
-              if (!replaced && !sessionLost(error)) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
+              const refused = sessionLost(error) && !connection.controller.signal.aborted;
+              if (!refused && !replaced) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
+              if (!refused && setting.access !== 'read') throw new FeatureError(502, '연결이 바뀌는 동안 호출이 끊겨 결과를 알 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.');
               const renewed = await renew(accountId, connection, toolContext.signal);
               if (!renewed || renewed.status !== 'connected') throw new FeatureError(502, `연결이 끊겨 다시 연결했지만 실패했습니다: ${renewed?.message ?? '연결 없음'} 플러그인에서 이 연결을 확인하세요.`);
               try { result = await call(renewed); } catch (retry) {
@@ -749,6 +761,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         await mutations.get(accountId)?.promise;
         const existing = connections.get(accountId);
         if (existing && existing !== lost) return existing;
+        // Calls still running on the lost connection get a bounded time to finish instead of being aborted by the replacement.
+        await until(Promise.all([...lost.calls]), AbortSignal.timeout(deps.reconnectDrainMs ?? 10000)).catch(() => undefined);
+        if (cancelling.has(accountId) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
         await connect(row(lost.connectorId), account(lost.connectorId, accountId), lost.callbackUrl);
         return connections.get(accountId);
       })().finally(() => { reconnecting.delete(accountId); });
@@ -919,7 +934,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       let credentials: Credentials = {}, unreadable: { error: unknown } | undefined;
       if (owner.credentials) try { credentials = await vault.get<Credentials>(`connector-${owner.id}`) ?? {}; } catch (error) { unreadable = { error }; }
       if (cancelling.has(owner.id) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
-      const connection: Connection = { connectorId: item.id, client: new Client({ name: 'My-bot', version: '1.0.0' }), controller: new AbortController(), status: 'connecting', callbackUrl, state: randomBytes(32).toString('base64url'), expires: Date.now() + 10 * 60 * 1000, credentials, writes: Promise.resolve(), secretValues: [], tools: [], connecting: true };
+      const connection: Connection = { connectorId: item.id, client: new Client({ name: 'My-bot', version: '1.0.0' }), controller: new AbortController(), status: 'connecting', callbackUrl, state: randomBytes(32).toString('base64url'), expires: Date.now() + 10 * 60 * 1000, credentials, writes: Promise.resolve(), secretValues: [], tools: [], connecting: true, calls: new Set() };
       connections.set(owner.id, connection);
       /** Marks the account as failed with the real category; local servers that fail in an unrecognised way are a process failure. */
       async function fail(error: unknown, localStart: boolean): Promise<void> {

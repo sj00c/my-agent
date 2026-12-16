@@ -10,7 +10,7 @@ import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, listedTool, type FeatureContext, type PreparedCall, type SubmitOptions, type ToolResult } from './feature-context.js';
 import { readFileSync } from 'node:fs';
-import { connectorSpec, installConnectors, isKordocConnector } from './connectors.js';
+import { connectorSpec, installConnectors, isKordocConnector, type ConnectorDeps } from './connectors.js';
 import { pathParameters, reservedParts, stageWorkspaceFiles, writesFiles } from './workspace-files.js';
 import { installSecrets, type SecretStorage } from './secrets.js';
 import { classifyConnectorTool, hostConnectorTemplates, presetAllows, type ConnectorInfo, type ConnectorUsage, type McpConfigFile, CONNECTOR_SCHEMA_BUDGET } from '../shared/connectors.js';
@@ -26,7 +26,7 @@ function textOf(result: ToolResult): string {
   return block.text;
 }
 
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, extra: Partial<ConnectorDeps> = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-connector-tools-'));
   const store = new Store(root), app = express(), values = new Map<string, unknown>();
   const vault: SecretStorage = {
@@ -44,7 +44,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   app.use(express.json());
   const secrets = installSecrets(context, vault);
   const logs: string[] = [];
-  const deps = { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage'), log: (line: string) => { logs.push(line); } };
+  const deps = { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage'), log: (line: string) => { logs.push(line); }, ...extra };
   let service = installConnectors(context, vault, deps);
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error instanceof FeatureError ? error.status : 500).json({ error: error.message }));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -683,11 +683,11 @@ test('rows made before template_id existed are recognised as kordoc once, by the
 /** A fake remote MCP server over streamable HTTP whose sessions can be expired: a call on an unknown session gets 404, as real servers answer. */
 async function fakeRemoteMcp(t: { after(fn: () => Promise<void>): void }) {
   const sessions = new Set<string>();
-  const state = { initializes: 0, calls: 0 };
+  const state = { initializes: 0, calls: 0, sends: 0, hold: undefined as Promise<void> | undefined };
   const app = express();
   app.use(express.json());
   app.post('/mcp', async (req, res) => {
-    const { id, method, params } = req.body as { id?: number; method: string; params?: { protocolVersion?: string } };
+    const { id, method, params } = req.body as { id?: number; method: string; params?: { protocolVersion?: string; name?: string } };
     if (method === 'initialize') {
       state.initializes++;
       // A slow initialize keeps the second caller waiting while the first one reconnects.
@@ -700,7 +700,13 @@ async function fakeRemoteMcp(t: { after(fn: () => Promise<void>): void }) {
     }
     if (!sessions.has(String(req.header('mcp-session-id')))) { res.status(404).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Session not found' } }); return; }
     if (id === undefined) { res.status(202).end(); return; }
-    if (method === 'tools/list') { res.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] } }); return; }
+    if (method === 'tools/list') { res.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }, { name: 'send_message', description: 'Send', inputSchema: { type: 'object' }, annotations: { readOnlyHint: false } }] } }); return; }
+    if (method === 'tools/call' && params?.name === 'send_message') {
+      state.sends++;
+      const hold = state.hold; state.hold = undefined;
+      if (hold) await hold;
+      res.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'sent' }] } }); return;
+    }
     if (method === 'tools/call') { state.calls++; res.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'pong' }] } }); return; }
     res.json({ jsonrpc: '2.0', id, result: {} });
   });
@@ -725,4 +731,67 @@ test('two tool calls that lose the remote session at the same time reconnect onc
   assert.deepEqual(results.map(entry => entry.status), ['fulfilled', 'fulfilled'], JSON.stringify(results.map(entry => entry.status === 'rejected' ? String(entry.reason) : 'ok')));
   assert.equal(results.every(entry => entry.status === 'fulfilled' && textOf(entry.value) === 'pong'), true);
   assert.equal(remote.state.initializes - before, 1, 'one new session serves both calls');
+});
+
+const remoteTools = (f: Awaited<ReturnType<typeof fixture>>) => {
+  const tools = [...f.context.tools.values()].filter(entry => entry.name.startsWith('mcp_'));
+  const named = (title: string) => tools.find(entry => entry.title?.endsWith(title))!;
+  const run = (title: string, turnId: string, signal = new AbortController().signal) => named(title).execute({}, { sessionId: f.bot.id, turnId, signal });
+  return { run };
+};
+
+test('a write tool cut short by a reconnect is not sent again, a read-only one is', async t => {
+  const f = await fixture(t, { reconnectDrainMs: 200 });
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const { run } = remoteTools(f);
+  const release = Promise.withResolvers<void>();
+  remote.state.hold = release.promise;
+  const write = run('send_message', 'turn-write');
+  const settled = write.then(value => ({ value }), (error: unknown) => ({ error }));
+  while (remote.state.sends < 1) await delay(10);
+  remote.expire();
+  assert.equal(textOf(await run('ping', 'turn-read')), 'pong', 'the read-only call reconnects and succeeds');
+  const outcome = await settled;
+  release.resolve();
+  assert.ok('error' in outcome, 'the cut-short write is not reported as done');
+  assert.ok(outcome.error instanceof FeatureError && outcome.error.status === 502 && outcome.error.message.includes('결과를 알 수 없습니다'), String(outcome.error));
+  assert.equal(remote.state.sends, 1, 'the server saw the write exactly once');
+});
+
+test('a call still running when a reconnect starts finishes on its own connection first', async t => {
+  const f = await fixture(t, { reconnectDrainMs: 5000 });
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const { run } = remoteTools(f);
+  const release = Promise.withResolvers<void>();
+  remote.state.hold = release.promise;
+  const write = run('send_message', 'turn-write');
+  while (remote.state.sends < 1) await delay(10);
+  const read = run('ping', 'turn-read');
+  remote.expire();
+  await delay(300);
+  release.resolve();
+  assert.equal(textOf(await write), 'sent', 'the live write was not aborted by the reconnect');
+  assert.equal(textOf(await read), 'pong');
+  assert.equal(remote.state.sends, 1);
+});
+
+test('a call that is cut short because the connection is being disconnected says it was cancelled', async t => {
+  const f = await fixture(t);
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const { run } = remoteTools(f);
+  const release = Promise.withResolvers<void>();
+  remote.state.hold = release.promise;
+  const pending = run('send_message', 'turn-write').then(() => undefined, (error: unknown) => error);
+  while (remote.state.sends < 1) await delay(10);
+  const removed = f.call('connectors_remove', (await f.prepare('connectors_remove', { id: String(added.value.connectorId) })).input);
+  const error = await pending;
+  release.resolve();
+  await removed;
+  assert.ok(error instanceof FeatureError && error.message === '연결이 취소되었습니다.', String(error));
 });
