@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ImapAccountInfo, ImapAccountInput, ImapAccountPatch, ImapStatus } from '../../shared/imap';
+import type { MailReprocessResult } from '../../shared/mail-results';
 import type { ProductBot } from '../../shared/product';
 import { openActivity } from './activity';
 import { InboxProviderSwitch } from './InboxProviderSwitch';
 import { SECURE_STORE, THIS_COMPUTER } from './platform';
 import { Icon } from './Icon';
+import { MailResultsNotice } from './MailResultsNotice';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
 import './connectors.css';
@@ -191,6 +193,10 @@ export function ImapPanel({ sessionId, t = korean }: { sessionId?: string | null
             {!showForm && <button type="button" onClick={() => setAdding(true)}><Icon name="plus" size={14} />{t('메일함 추가', 'Add mailbox')}</button>}
           </div>
           <ul className="connector-accounts">{accounts.map(account => <AccountRow key={account.id} account={account} bots={bots} sessionId={sessionId ?? null} busy={busy} act={act} t={t} />)}</ul>
+          <MailResultsNotice results={status.results} busy={busy} onReprocess={() => void act(async () => {
+            const result = await api<MailReprocessResult>('/api/imap/reprocess', json('POST'));
+            if (result.held) setError(`${result.requeued}건 다시 전달 · 나머지는 대기: ${result.held}`);
+          })} />
         </>}
       </>}
   </section>;

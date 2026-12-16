@@ -312,13 +312,15 @@ async function fixture(t: TestContext, extra: Partial<ImapOptions> = {}, materia
   const reviews: ApprovalInput[] = [];
   const mailTurns = new Set<string>();
   let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ status: 'allowed', input: value });
+  /** Set: submits fail like a full queue or a busy bot. */
+  let submitFailure: string | undefined;
   let clock = Date.now();
   const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
     publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: turnId => mailTurns.has(turnId) ? { source: 'mail' } : undefined,
     onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
-    async submit(sessionId, text, options) { submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
+    async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
     async approve() { return false; }, async review(input) { reviews.push(input); return decision(input.input); },
   };
   const bot = store.create('claude', undefined, 'Synthetic IMAP bot').session;
@@ -326,7 +328,8 @@ async function fixture(t: TestContext, extra: Partial<ImapOptions> = {}, materia
   const events = installEvents(context, { judge: async () => null });
   const owners = installMailOwners(context, { judge: async (_sessionId, _prompt, signal) => new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true })), tickMs: 10 });
   // The dispatcher's table, where an accepted turn stays findable by its mail key (the app creates it before this feature).
-  store.db.exec('CREATE TABLE task_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT)');
+  store.db.exec(`CREATE TABLE task_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, prompt TEXT NOT NULL, options TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, finished_at TEXT);
+    CREATE TABLE approval_requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL);`);
   const install = () => installImap(context, { vault, autoPoll: false, now: () => clock, tlsCa: pair.cert, ...extra });
   let service: ImapService = install();
   const bridge = createToolBridge(context);
@@ -383,6 +386,9 @@ async function fixture(t: TestContext, extra: Partial<ImapOptions> = {}, materia
     key: (account: ImapAccountInfo, uid: number, validity = account.uidValidity) => `imap:${account.id}:${validity}:${uid}`,
     advance(ms: number) { clock += ms; },
     review(next: typeof decision) { decision = next; },
+    failSubmits(message: string | undefined) { submitFailure = message; },
+    /** A turn of the bot as the dispatcher records it. */
+    turn(turnId: string, state: string) { store.db.prepare("INSERT OR REPLACE INTO task_queue (turn_id, session_id, prompt, options, status, created_at) VALUES (?, ?, '', '{}', ?, ?)").run(turnId, bot.id, state, new Date(clock).toISOString()); },
     emit(turnId: string, payload: EventPayload) { for (const observer of observers) observer(bot.id, { ...payload, id: 1, turnId, at: new Date(clock).toISOString() } as SessionEvent); },
   };
 }
@@ -1241,4 +1247,76 @@ test('a marker that replaced an earlier turn is put back to that turn at the nex
   await f.restart();
   assert.deepEqual(f.routed().filter(row => row.mailKey === mailKey), [{ mailKey, turnId: 'turn-accepted', reason: null }]);
   assert.equal(subjectsOf(f, 'mail').length, 1);
+});
+
+test('IMAP results: the last day\'s turns by how they ended, with a refresh when one ends', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  for (const subject of ['Done', 'Failed', 'Running']) f.imap.addMail(subject);
+  assert.equal(await f.service.poll(account.id), 3);
+  f.turn('turn-1', 'completed'); f.turn('turn-2', 'failed'); f.turn('turn-3', 'queued');
+  assert.deepEqual((await f.status()).results, { running: 1, completed: 1, failed: 1, cancelled: 0, expired: 0, retryable: 1 });
+  f.store.db.prepare('UPDATE imap_routed SET routed_at = ? WHERE turn_id = ?').run(new Date(Date.now() - 25 * 3_600_000).toISOString(), 'turn-2');
+  assert.equal((await f.status()).results.failed, 0, 'older than a day is not counted');
+  f.changes.length = 0;
+  f.emit('turn-3', { type: 'status', status: 'running' });
+  f.emit('turn-9', { type: 'status', status: 'failed' });
+  assert.deepEqual(f.changes, []);
+  f.emit('turn-3', { type: 'status', status: 'failed' });
+  assert.deepEqual(f.changes, ['imap']);
+});
+
+test('an IMAP mail whose turn failed is handed over again with its record kept; a refusal leaves it failed', async t => {
+  let reason: string | null = null;
+  const f = await fixture(t, { readiness: async () => reason });
+  const account = await f.add();
+  const redo = f.imap.addMail('Please redo'), done = f.imap.addMail('Finished');
+  assert.equal(await f.service.poll(account.id), 2);
+  f.turn('turn-1', 'failed'); f.turn('turn-2', 'completed');
+  const turnOf = (uid: number) => f.routed().find(row => row.mailKey === f.key(account, uid))!.turnId;
+
+  reason = 'Docker 이미지 없음';
+  assert.deepEqual(JSON.parse((await f.request('/api/imap/reprocess', 'POST')).text), { requeued: 0, held: `봇 대기: ${reason}` });
+  reason = null;
+  f.failSubmits('대기열이 가득 찼습니다.');
+  const refused = JSON.parse((await f.request('/api/imap/reprocess', 'POST')).text) as { requeued: number; held: string };
+  assert.equal(refused.requeued, 0); assert.match(refused.held, /가득/);
+  assert.equal(turnOf(redo), 'turn-1', 'the failed record is still there, still retryable');
+  f.failSubmits(undefined);
+
+  f.changes.length = 0;
+  assert.deepEqual(JSON.parse((await f.request('/api/imap/reprocess', 'POST')).text), { requeued: 1, held: null });
+  assert.deepEqual(subjectsOf(f, 'mail'), ['Please redo', 'Finished', 'Please redo']);
+  assert.equal(f.submissions[2]!.options?.mailKey, f.key(account, redo));
+  assert.equal(turnOf(redo), 'turn-3');
+  assert.equal(turnOf(done), 'turn-2', 'finished work is not repeated');
+  assert.equal(f.routed().length, 2);
+  assert.ok(f.changes.includes('imap'));
+  assert.equal((await f.status()).results.retryable, 0, 'the new turn has not failed');
+  assert.deepEqual(JSON.parse((await f.request('/api/imap/reprocess', 'POST')).text), { requeued: 0, held: null });
+});
+
+test('overlapping IMAP reprocess calls resend a failed mail once', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  const uid = f.imap.addMail('Please redo');
+  assert.equal(await f.service.poll(account.id), 1);
+  f.turn('turn-1', 'failed');
+  const replies = await Promise.all([f.request('/api/imap/reprocess', 'POST'), f.request('/api/imap/reprocess', 'POST')]);
+  assert.deepEqual(replies.map(reply => (JSON.parse(reply.text) as { requeued: number }).requeued).sort(), [0, 1]);
+  assert.equal(f.submissions.length, 2, 'one first delivery and one resend');
+  assert.equal(f.routed().find(row => row.mailKey === f.key(account, uid))!.turnId, 'turn-2');
+});
+
+test('a crash while a failed IMAP mail was being handed over again: the next start puts back the earlier turn and sends nothing', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  const uid = f.imap.addMail('Please redo');
+  assert.equal(await f.service.poll(account.id), 1);
+  f.turn('turn-1', 'failed');
+  f.store.db.prepare('UPDATE imap_routed SET turn_id = ? WHERE mail_key = ?').run('pending:crashed:turn-1', f.key(account, uid));
+  await f.restart();
+  assert.equal(f.routed().find(row => row.mailKey === f.key(account, uid))!.turnId, 'turn-1');
+  assert.equal(f.submissions.length, 1, 'nothing was sent again');
+  assert.equal((f.store.db.prepare('SELECT q.status FROM imap_routed r JOIN task_queue q ON q.turn_id = r.turn_id').get() as { status: string }).status, 'failed', 'the failed turn is back, still retryable');
 });
