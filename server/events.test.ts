@@ -208,6 +208,21 @@ test('the condition is checked by a model before an event run: no → filtered, 
   assert.deepEqual(notices(f).map(item => item.text), ['Bugs: 이벤트 1건을 실행하지 않음 (조건을 확인하지 못했습니다)']);
 });
 
+test('a routine already at its hourly limit does not spend a condition check on a waiting event', async t => {
+  const f = await fixture(t);
+  const bot = f.store.create('claude', undefined, 'Synthetic early limit bot').session;
+  t.after(f.automation.api.registerEventSource({ provider: 'github', validate: () => null, describe: () => [] }));
+  const routine = eventRoutine(f, bot.id, 'Bugs', '고객이 버그를 알린 경우만');
+  f.judge.replies.push('{"match":true,"reason":"버그"}');
+  assert.equal(f.events.api.enqueue(routine, mention('late')), 'queued');
+  // The hour's runs fill up after the event was admitted and before its turn to be checked comes.
+  const insert = f.store.db.prepare("INSERT INTO automation_runs(id,routine_id,session_id,status,started_at,trigger,completed_at) VALUES(?,?,?,'succeeded',?,'event',?)");
+  for (let index = 0; index < EVENT_RUNS_PER_HOUR; index++) insert.run(`filled-${index}`, routine.id, bot.id, new Date().toISOString(), new Date().toISOString());
+  await until(() => outcomes(f, routine.id).includes('limit'), 'limit');
+  assert.equal(f.judge.prompts.length, 0, 'no condition check was spent');
+  assert.equal(f.submissions.length, 0);
+});
+
 test('caps: the 21st event run in an hour and the 51st waiting event are not run, with one notice an hour per routine', async t => {
   const f = await fixture(t);
   const bot = f.store.create('claude', undefined, 'Synthetic caps bot').session;
