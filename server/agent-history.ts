@@ -305,8 +305,8 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   if (!indexed) db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
   // Imported history is read back to bots (agent_history_search/read), so credentials pasted into past sessions are masked
   // before they are stored. `redacted` is the masking version a session was written with (REDACTION); older rows are masked
-  // once here, the index with them. Version 1 hid only the scheme word of an authorization value (`Authorization: [REDACTED]
-  // <token>`); those rows get the credential after it masked too.
+  // once here, the index with them. Version 1 hid only the scheme word of a key's value (`Authorization: [REDACTED] <token>`,
+  // `token: [REDACTED] <token>`); those rows get the credential after it masked too.
   if (!(db.prepare('PRAGMA table_info(feature_history_sessions)').all() as { name: string }[]).some(column => column.name === 'redacted')) {
     db.exec('ALTER TABLE feature_history_sessions ADD COLUMN redacted INTEGER NOT NULL DEFAULT 0');
   }
@@ -317,16 +317,18 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   {
     const pending = db.prepare('SELECT key, title, first_prompt, redacted FROM feature_history_sessions WHERE redacted<?').all(REDACTION) as { key: string; title: string; first_prompt: string; redacted: number }[];
     const messages = db.prepare('SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=?');
-    // A version-1 session only needs its messages that name an authorization value (LIKE ignores ASCII case).
-    const authorizationMessages = db.prepare("SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND text LIKE '%authoriz%'");
+    // A version-1 session only needs its messages where a mask is followed by more text.
+    const maskedMessages = db.prepare("SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND text LIKE '%[REDACTED] %'");
     const setText = db.prepare('UPDATE feature_history_messages SET text=? WHERE rowid=?');
     const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=? WHERE key=?');
-    const remask = (text: string) => redactTokenPatterns(text.replace(/(authorization["']?\s*[:=]\s*["']?)\[REDACTED\]\s+(?=[^\s,;"'])/gi, '$1'));
+    // The mask goes back to the key and the value after it is masked again. Only a credential-like value (8+ characters)
+    // is taken: `password=[REDACTED] and more` keeps its next word.
+    const remask = (text: string) => redactTokenPatterns(text.replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?)\[REDACTED\][ \t]+(?=[^\s,;"']{8,})/gi, '$1'));
     for (const row of pending) {
       const mask = row.redacted === 0 ? redactTokenPatterns : remask;
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const message of (row.redacted === 0 ? messages : authorizationMessages).all(row.key) as { id: number; text: string }[]) {
+        for (const message of (row.redacted === 0 ? messages : maskedMessages).all(row.key) as { id: number; text: string }[]) {
           const masked = mask(message.text);
           if (masked !== message.text) setText.run(masked, message.id);
         }

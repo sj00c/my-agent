@@ -330,8 +330,12 @@ async function notifyInitiative(): Promise<void> {
   await persistState();
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
   const ko = preferences.locale === 'ko';
-  const notice = initiativeNotice(history.filter(entry => entry.to === 'pending' && entry.kind === 'reconnect').reverse().map(entry => entry.title), ko);
-  if (notice) showNotification({ ...notice, onClick: () => showMain() });
+  const reconnects = history.filter(entry => entry.to === 'pending' && entry.kind === 'reconnect').reverse();
+  const notice = initiativeNotice(reconnects.map(entry => entry.title), ko);
+  // A card of one bot (a failing page-watch routine) shows only in that bot's chat: the click opens it there.
+  const bots = new Set(reconnects.map(entry => entry.sessionId));
+  const [bot] = bots;
+  if (notice) showNotification({ ...notice, onClick: () => bots.size === 1 && bot ? handoffSession(bot) : showMain() });
   // New 제안 cards only (a created card has no earlier status): one notice per bot.
   const created = history.filter(entry => entry.from === '' && entry.kind !== 'reconnect' && entry.sessionId).reverse();
   for (const sessionId of new Set(created.map(entry => entry.sessionId!))) {

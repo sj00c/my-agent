@@ -97,7 +97,6 @@ export interface TaskRegistry {
   /** The most recent sweep that closed at least one request. */
   latestSweep(): CabinetSweep | null;
   reregister(fileId: string): Promise<CabinetFile>;
-  /** Results filed before every result went to `output/<day>/` move there; returns how many files moved. */
   /** Moves results kept under a request into output/<day>/; a file that cannot be moved stays and is tried again next start. */
   relocateResults(): Promise<{ moved: number; failed: string[] }>;
   /** Rechecks every filed file from its metadata; `onProgress(checked, total)` follows each row. */
@@ -469,25 +468,29 @@ export function taskRegistry(store: Store): TaskRegistry {
       const emptied = new Set<string>(), movedBy = new Map<string, string[]>(), failed: string[] = [];
       let moved = 0;
       for (const row of rows) {
-        const from = absolute(row.path!);
-        // A file no longer on disk stays where it was recorded; the reconcile pass marks it missing.
-        if (!existsSync(from)) continue;
-        const day = path.join(OUTPUT_DIR, formatDay(row.created_at, zone()));
-        const rel = row.role === 'previous' ? path.join(day, PREVIOUS_DIR) : day;
-        let dir: string, chosen: string;
+        // Open in another program (Windows), no permission, a full disk, a recorded path outside the cabinet: that file and
+        // its record stay put for the next start, and the others still move.
+        let from: string, target: string;
         try {
-          dir = await realFolder(root, rel);
-          chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
+          from = absolute(row.path!);
+          // A file no longer on disk stays where it was recorded; the reconcile pass marks it missing.
+          if (!existsSync(from)) continue;
+          const day = path.join(OUTPUT_DIR, formatDay(row.created_at, zone()));
+          const rel = row.role === 'previous' ? path.join(day, PREVIOUS_DIR) : day;
+          const dir = await realFolder(root, rel);
+          const chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
+          target = path.join(rel, chosen);
+          // A move keeps the file's modification time, so it is read before the move.
+          const mtime = statSync(from).mtimeMs;
           await rename(from, path.join(dir, chosen));
+          db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(target, mtime, row.id);
         } catch {
-          // Open in another program (Windows), no permission, a full disk: the file and its record stay put for the next start.
           failed.push(row.path!);
           continue;
         }
-        db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(path.join(rel, chosen), statSync(path.join(dir, chosen)).mtimeMs, row.id);
         emptied.add(path.dirname(from));
         moved += 1;
-        if (row.role === 'deliverable') movedBy.set(row.task_id, [...movedBy.get(row.task_id) ?? [], path.join(rel, chosen).split(path.sep).join('/')]);
+        if (row.role === 'deliverable') movedBy.set(row.task_id, [...movedBy.get(row.task_id) ?? [], target.split(path.sep).join('/')]);
       }
       const at = now();
       for (const [taskId, paths] of movedBy) recordHistory(taskId, 'auto', 'moved', null, null, paths.join(', '), at);

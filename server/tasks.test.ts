@@ -728,6 +728,11 @@ test('a result that cannot be moved stays where it is and the others still move;
   assert.equal(await readFile(path.join(cabinet, locked.rel), 'utf8'), 'locked');
   assert.equal(registry.file(free.id)!.path, path.join('output', '2026-11-26', 'free.txt'));
 
+  // A record whose path points outside the cabinet is reported too, not thrown.
+  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(path.join('..', 'outside.txt'), free.id);
+  assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [locked.rel, path.join('..', 'outside.txt')] });
+  store.db.prepare('UPDATE cabinet_files SET path = ? WHERE id = ?').run(path.join('output', '2026-11-26', 'free.txt'), free.id);
+
   await chmod(lockedDir, 0o755);
   assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [] });
   assert.equal(registry.file(locked.id)!.path, path.join('output', '2026-11-26', 'locked.txt'));

@@ -231,6 +231,7 @@ test('3 failed checks in a row raise one card that resolves when a check works a
   f.store.db.prepare('UPDATE initiative_suggestions SET session_id=NULL').run();
   f.initiative.probe();
   assert.deepEqual(await visible(other), []);
+  assert.deepEqual(await visible(owner), [[`watch:${id}:watch`, owner]]);
   const failures = f.log(id);
   assert.equal(failures.length, 1);
   assert.equal(failures[0]!.outcome, 'failed');

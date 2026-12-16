@@ -195,7 +195,7 @@ test('a request card carries what to enter, what it is for, the steps and the pa
   await assert.rejects(ask({ ...card, steps: [] }), /1~8단계/);
   await assert.rejects(ask({ ...card, link: 'http://example.com' }), /https/);
   // Links the card could not open (a placeholder host, a port that is not a number) are refused, not saved.
-  for (const link of ['https://<회사>.dooray.com/keys', 'https://host:PORT/', 'https://']) await assert.rejects(ask({ ...card, link }), /https 주소/, link);
+  for (const link of ['https://<회사>.dooray.com/keys', 'https://host:PORT/', 'https://', 'https://accounts.google.com@evil.example/keys', 'javascript:alert(1)']) await assert.rejects(ask({ ...card, link }), /https 주소/, link);
 });
 
 test('a request saved with a link the card cannot open is listed without the link', async t => {
@@ -214,6 +214,7 @@ test('an authorization header keeps its scheme word and loses the credential', (
   }
   assert.equal(redactTokenPatterns('Authorization: Bearer abcDEF123opaqueTokenValue987'), 'Authorization: Bearer [REDACTED]');
   assert.equal(redactTokenPatterns('password=hunter2 and Bearer abcDEF123opaqueTokenValue987'), 'password=[REDACTED] and Bearer [REDACTED]');
+  assert.equal(redactTokenPatterns('token = Bot\nnext line'), 'token = [REDACTED]\nnext line', 'a scheme word never reaches into the next line');
 });
 
 test('a turn started by a mail or a routine payload cannot raise a credential card', async t => {
