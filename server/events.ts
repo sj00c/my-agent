@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { FeatureError, route, type FeatureContext, type FeatureService } from './feature-context.js';
-import { automationApi } from './automation.js';
+import { automationApi, RESTART_BEFORE_DISPATCH } from './automation.js';
 import { parseJudgeReply } from './goal-guard.js';
 import { cleanTitle } from './cabinet.js';
 import type { ProviderEvent, Routine, RoutineEventFilter, RoutineEventLogEntry, RoutineEventNotice, RoutineEventOutcome, RoutineRun } from '../shared/automation.js';
@@ -286,6 +286,17 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     if (reserved) mailEnded({ mailKey: (JSON.parse(reserved.mail) as ReceivedMail).mailKey, run, ...end });
     queueMicrotask(pump);
   });
+  // A restart cut off a run that was still waiting for approval or the network and never reached the dispatcher (no
+  // task_queue row ever named it, whatever its state now): the event asks again with a new run. Mail goes back to the 받은
+  // 요청 bot instead (the pump hands it on); a run the dispatcher took, or that was running, is never run again. Once
+  // reset, a row no longer points at the interrupted run, so doing this twice changes nothing more.
+  const hasDispatcher = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_queue'").get();
+  const undispatched = db.prepare(`SELECT q.routine_id AS routineId, q.event_key AS eventKey, q.log_id AS logId FROM automation_event_queue q JOIN automation_runs r ON r.id=q.run_id
+    WHERE q.received_mail IS NULL AND r.status='interrupted' AND r.error=?${hasDispatcher ? " AND NOT EXISTS (SELECT 1 FROM task_queue WHERE json_extract(options,'$.routineRunId')=r.id)" : ''}`).all(RESTART_BEFORE_DISPATCH) as unknown as { routineId: string; eventKey: string; logId: number }[];
+  for (const item of undispatched) {
+    db.prepare('UPDATE automation_event_queue SET run_id=NULL WHERE routine_id=? AND event_key=?').run(item.routineId, item.eventKey);
+    setLog(item.logId, 'queued');
+  }
   const timer = setInterval(pump, PUMP_MS); timer.unref();
 
   const providerEvent = (event: ProviderEvent): IncomingEvent => ({

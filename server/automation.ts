@@ -265,6 +265,9 @@ export interface AutomationApi {
   /** A manual run, asking approval like the 실행 button (409 while one is unfinished). */
   runManually(routine: Routine): RoutineRun;
 }
+/** What a restart writes on a run that never reached the dispatcher (awaiting approval or the network) or that was running; not replayed. */
+export const RESTART_BEFORE_DISPATCH = '승인이나 네트워크를 기다리는 동안 앱이 다시 시작돼 실행하지 않았습니다.';
+export const RESTART_WHILE_RUNNING = '실행 중에 앱이 다시 시작돼 다시 실행하지 않았습니다.';
 const apis = new WeakMap<FeatureContext, AutomationApi>();
 /** Non-throwing accessor; undefined until installAutomation has run for this context. */
 export function automationTemplateApi(context: FeatureContext): AutomationApi | undefined { return apis.get(context); }
@@ -291,7 +294,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   if (!(db.prepare('PRAGMA table_info(automation_runs)').all() as { name: string }[]).some(column => column.name === 'acted')) db.exec('ALTER TABLE automation_runs ADD COLUMN acted INTEGER NOT NULL DEFAULT 0');
   if (!(db.prepare('PRAGMA table_info(automation_builtin_skills)').all() as { name: string }[]).some(column => column.name === 'hash')) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN hash TEXT');
   // Submitted queued work is owned by the durable dispatcher. Never replay a running or unsubmitted action.
-  db.prepare("UPDATE automation_runs SET status='interrupted',completed_at=?,error='Server restarted before dispatch or while running; not replayed.' WHERE status IN ('awaiting_approval','waiting_network','running')").run(now());
+  db.prepare("UPDATE automation_runs SET status='interrupted',completed_at=?,error=? WHERE status IN ('awaiting_approval','waiting_network')").run(now(), RESTART_BEFORE_DISPATCH);
+  db.prepare("UPDATE automation_runs SET status='interrupted',completed_at=?,error=? WHERE status='running'").run(now(), RESTART_WHILE_RUNNING);
   let closed = false;
   const eventSources = new Map<EventProvider, EventSourceRegistration>();
   let watcher: WatchRegistration | undefined;
