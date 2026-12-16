@@ -19,6 +19,9 @@ import type { MailOwner, MailOwnerActor, MailOwnerHistoryEntry, MailOwnerState, 
 /** Parked mail goes to the 받은 요청 bot when its conditions are not settled within this time. */
 const PARKED_CEILING_MS = 5 * 60_000;
 const JUDGE_DEADLINE_MS = 60_000;
+/** A condition check that fails (no usable answer) is tried this many times in all, `JUDGE_RETRY_MS` apart, within the parked ceiling. */
+const JUDGE_ATTEMPTS = 3;
+const JUDGE_RETRY_MS = 30_000;
 /** Decided mail rows stay longer than every mailbox's own dedupe window (30 days), so a mail is never decided twice. */
 export const MAIL_OWNERS_KEEP_MS = 90 * 86_400_000;
 const HISTORY_KEEP_MS = 180 * 86_400_000;
@@ -46,6 +49,8 @@ export interface MailSourceRegistration {
   source: MailSource;
   /** Hands a mail that was handed back from a routine to the 받은 요청 bot, updating the mailbox's own record in place. */
   deliverByKey(mailKey: string, signal: AbortSignal): Promise<DeliverResult>;
+  /** Whether the mailbox's 받은 요청 delivery is on for this mail's account (the answer `deliverByKey` would give `off` for), read synchronously. */
+  delivers(mailKey: string): boolean;
 }
 export interface MailOwnerView {
   account: string; owner: MailOwner; state: MailOwnerState; routineId: string | null; inboxTurnId: string | null; taskId: string | null;
@@ -77,6 +82,7 @@ export interface MailOwnersOptions {
   /** One tool-less model call on the routine bot's provider; null on failure. */
   judge(sessionId: string, prompt: string, signal: AbortSignal): Promise<string | null>;
   parkedCeilingMs?: number;
+  judgeRetryMs?: number;
   tickMs?: number;
 }
 
@@ -120,7 +126,7 @@ export function recoverPendingMailTurns(context: FeatureContext, pending: { mail
   }
 }
 
-interface Meta { address: string; from: string; subject: string; snippet: string; automated: boolean; candidates: string[]; index: number }
+interface Meta { address: string; from: string; subject: string; snippet: string; automated: boolean; candidates: string[]; index: number; attempts?: number; retryAt?: string }
 interface OwnerRow { mailKey: string; source: MailSource; account: string; owner: MailOwner; routineId: string | null; state: MailOwnerState; receivedAt: string; meta: string; inboxTurnId: string | null; taskId: string | null; parkedAt: string | null }
 const ownerSelect = 'SELECT mail_key AS mailKey,source,account,owner,routine_id AS routineId,state,received_at AS receivedAt,meta,inbox_turn_id AS inboxTurnId,task_id AS taskId,parked_at AS parkedAt FROM mail_owners';
 const taskKind: Record<MailSource, CabinetTaskKind> = { gmail: 'gmail', dooray: 'mail', imap: 'imap' };
@@ -141,6 +147,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
   const events = eventsApi(context);
   const registry = taskRegistry(context.store);
   const ceiling = options.parkedCeilingMs ?? PARKED_CEILING_MS;
+  const retryMs = options.judgeRetryMs ?? JUDGE_RETRY_MS;
   db.exec(`CREATE TABLE IF NOT EXISTS mail_owners (mail_key TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL, owner TEXT NOT NULL, routine_id TEXT, state TEXT NOT NULL,
       received_at TEXT NOT NULL, meta TEXT NOT NULL, inbox_turn_id TEXT, task_id TEXT, parked_at TEXT, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS mail_owners_state ON mail_owners(owner,state);
@@ -204,7 +211,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
   };
   /** Stores a placement for a mail that already has a row (a parked mail moving on). */
   const apply = (current: OwnerRow, meta: Meta, placed: Exclude<Placement, { owner: 'inbox' }>) => {
-    const next = { ...meta, index: placed.owner === 'parked' ? placed.index : meta.index };
+    const next: Meta = { ...meta, index: placed.owner === 'parked' ? placed.index : meta.index, attempts: undefined, retryAt: undefined };
     if (placed.owner === 'routine') {
       db.prepare("UPDATE mail_owners SET owner='routine',state='queued',routine_id=?,task_id=?,meta=?,updated_at=? WHERE mail_key=?").run(placed.routine.id, placed.taskId, JSON.stringify(next), now(), current.mailKey);
       history(current.mailKey, 'auto', current.owner, 'routine', 'queued', `${placed.routine.name} 루틴이 처리함`, false);
@@ -223,16 +230,18 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     const owner = transaction((): MailOwner | 'handed' => {
       const again = row(mail.mailKey);
       if (again) return answer(again);
-      const meta: Meta = { address: mail.address, from: oneLine(mail.from, 300), subject: oneLine(mail.subject, 300), snippet: oneLine(mail.snippet, 500), automated: mail.automated, candidates: candidatesOf(mail), index: 0 };
+      const candidates = candidatesOf(mail);
+      // A mailbox without mail routines decides nothing worth recording: the mail is not stored (its mailbox dedupes it itself).
+      if (!candidates.length) return 'inbox';
+      const meta: Meta = { address: mail.address, from: oneLine(mail.from, 300), subject: oneLine(mail.subject, 300), snippet: oneLine(mail.snippet, 500), automated: mail.automated, candidates, index: 0 };
       const base: OwnerRow = { mailKey: mail.mailKey, source: mail.source, account: mail.account, owner: 'inbox', routineId: null, state: 'inbox', receivedAt: mail.receivedAt, meta: '', inboxTurnId: null, taskId: null, parkedAt: null };
-      const placed = meta.candidates.length ? place(base, meta, 0, null) : { owner: 'inbox' as const, reason: REASON.noRoutine };
+      const placed = place(base, meta, 0, null);
       const at = now();
       const stored = placed.owner === 'parked' ? { ...meta, index: placed.index } : meta;
       const state: MailOwnerState = placed.owner === 'routine' ? 'queued' : placed.owner === 'parked' ? 'judging' : 'inbox';
       db.prepare('INSERT INTO mail_owners(mail_key,source,account,owner,routine_id,state,received_at,meta,inbox_turn_id,task_id,parked_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULL,?,?,?)')
         .run(mail.mailKey, mail.source, mail.account, placed.owner, placed.owner === 'inbox' ? null : placed.routine.id, state, mail.receivedAt, JSON.stringify(stored), placed.owner === 'routine' ? placed.taskId : null, placed.owner === 'parked' ? at : null, at);
-      // A mailbox without mail routines decides nothing worth recording.
-      if (meta.candidates.length) history(mail.mailKey, 'auto', null, placed.owner, state, placed.owner === 'routine' ? `${placed.routine.name} 루틴이 처리함` : placed.owner === 'parked' ? `${placed.routine.name} 루틴 조건 확인 중` : placed.reason, false);
+      history(mail.mailKey, 'auto', null, placed.owner, state, placed.owner === 'routine' ? `${placed.routine.name} 루틴이 처리함` : placed.owner === 'parked' ? `${placed.routine.name} 루틴 조건 확인 중` : placed.reason, false);
       return placed.owner;
     });
     if (owner === 'routine' || owner === 'parked') context.changed('mail-owners');
@@ -248,7 +257,9 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       if (current.owner === 'routine' && events.releaseMail(mailKey, reason) === 'running') return null;
       const meta = JSON.parse(current.meta) as Meta;
       const state: MailOwnerState = meta.automated ? 'skipped_automated' : 'transferred';
-      const text = meta.automated ? `${reason}; ${REASON.automated}` : reason;
+      // A hand-back the mailbox will not deliver is announced once, here, with that fact: the later `orphaned` record is silent.
+      const undeliverable = state === 'transferred' && actor === 'auto' && sources.get(context)?.get(current.source)?.delivers(mailKey) === false;
+      const text = meta.automated ? `${reason}; ${REASON.automated}` : undeliverable ? `${reason}; ${REASON.off}` : reason;
       db.prepare("UPDATE mail_owners SET owner='inbox',state=?,parked_at=NULL,updated_at=? WHERE mail_key=?").run(state, now(), mailKey);
       // The user's own hand-over is not news to them.
       history(mailKey, actor, current.owner, 'inbox', state, text, actor !== 'user');
@@ -324,9 +335,12 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
   /** Parked mail, oldest first, one condition check at a time; a poller never waits for it. */
   let judging = false;
   const judgeNext = async (): Promise<boolean> => {
-    const current = db.prepare(`${ownerSelect} WHERE owner='parked' ORDER BY parked_at, received_at LIMIT 1`).get() as OwnerRow | undefined;
-    if (!current) return false;
-    const meta = JSON.parse(current.meta) as Meta;
+    // Oldest first; a mail waiting for its next try does not hold up the others.
+    const at = Date.now();
+    const ready = (db.prepare(`${ownerSelect} WHERE owner='parked' ORDER BY parked_at, received_at`).all() as unknown as OwnerRow[]).map(item => ({ item, meta: JSON.parse(item.meta) as Meta }))
+      .find(({ meta: candidate }) => !candidate.retryAt || Date.parse(candidate.retryAt) <= at);
+    if (!ready) return false;
+    const { item: current, meta } = ready;
     const left = Date.parse(current.parkedAt ?? now()) + ceiling - Date.now();
     if (left <= 0) { transfer(current.mailKey, 'auto', REASON.ceiling); return true; }
     const routine = automation.routine(meta.candidates[meta.index] ?? '');
@@ -354,7 +368,16 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     finally { clearTimeout(timeout); controllers.delete(controller); }
     if (closed) return false;
     const verdict = controller.signal.aborted ? null : parseJudgeReply(reply, verdictSchema);
-    if (!verdict) { transfer(current.mailKey, 'auto', Date.parse(current.parkedAt ?? now()) + ceiling <= Date.now() ? REASON.ceiling : `${routine.name} 루틴 조건을 확인하지 못함`); return true; }
+    if (!verdict) {
+      if (Date.parse(current.parkedAt ?? now()) + ceiling <= Date.now()) { transfer(current.mailKey, 'auto', REASON.ceiling); return true; }
+      const attempts = (meta.attempts ?? 0) + 1;
+      if (attempts >= JUDGE_ATTEMPTS) { transfer(current.mailKey, 'auto', `${routine.name} 루틴 조건을 확인하지 못함`); return true; }
+      // A transient failure: the next try comes after the pause, within the ceiling.
+      const retry: Meta = { ...meta, attempts, retryAt: new Date(Date.now() + retryMs).toISOString() };
+      db.prepare("UPDATE mail_owners SET meta=?,updated_at=? WHERE mail_key=? AND owner='parked'").run(JSON.stringify(retry), now(), current.mailKey);
+      setTimeout(kick, retryMs).unref();
+      return true;
+    }
     if (verdict.match) moveOn(meta.index, routine.id);
     else { events.logFiltered(routine, summaryOf(meta), verdict.reason); moveOn(meta.index + 1, null); }
     return true;

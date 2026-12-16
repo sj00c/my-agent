@@ -600,7 +600,7 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     else if (recovered.submitted) db.prepare('UPDATE imap_routed SET turn_id = ?, route_error = NULL, routed_at = ? WHERE mail_key = ? AND turn_id = ?').run(recovered.turnId, iso(), mailKey, marker);
     else db.prepare('UPDATE imap_routed SET turn_id = ? WHERE mail_key = ? AND turn_id = ?').run(recovered.turnId, mailKey, marker);
   });
-  const unregisterMailSource = registerMailSource(context, { source: 'imap', deliverByKey });
+  const unregisterMailSource = registerMailSource(context, { source: 'imap', deliverByKey, delivers: mailKey => { const owner = mailOwners().owner(mailKey); return !!(owner && accountRow(owner.account)?.deliver); } });
   const unregisterEventSource = automation.registerEventSource({
     provider: 'imap',
     validate: connectionId => {

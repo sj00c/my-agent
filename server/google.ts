@@ -785,7 +785,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     else if (recovered.submitted) db.prepare('UPDATE google_routed SET turn_id = ?, route_error = NULL, routed_at = ? WHERE message_id = ? AND turn_id = ?').run(recovered.turnId, new Date(now()).toISOString(), messageId, marker);
     else db.prepare('UPDATE google_routed SET turn_id = ? WHERE message_id = ? AND turn_id = ?').run(recovered.turnId, messageId, marker);
   });
-  const unregisterMailSource = registerMailSource(context, { source: 'gmail', deliverByKey });
+  const unregisterMailSource = registerMailSource(context, { source: 'gmail', deliverByKey, delivers: mailKey => { const owner = mailOwnersApi(context).owner(mailKey); return !!(owner && accountRow(owner.account)?.deliver); } });
   const unregisterEventSource = automation.registerEventSource({
     provider: 'gmail',
     validate: connectionId => {

@@ -1146,7 +1146,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     else if (recovered.submitted) db.prepare('UPDATE dooray_delivered SET turn_id = ?, route_error = NULL, delivered_at = ? WHERE item = ? AND turn_id = ?').run(recovered.turnId, iso(now()), mailKey, marker);
     else db.prepare('UPDATE dooray_delivered SET turn_id = ? WHERE item = ? AND turn_id = ?').run(recovered.turnId, mailKey, marker);
   });
-  const unregisterMailSource = registerMailSource(context, { source: 'dooray', deliverByKey });
+  const unregisterMailSource = registerMailSource(context, { source: 'dooray', deliverByKey, delivers: mailKey => { const owner = mailOwnersApi(context).owner(mailKey); const row = accountRow(); return !!(owner && row && row.member_id === owner.account && row.deliver_mail); } });
   const unregisterEventSource = automation.registerEventSource({
     provider: 'dooray',
     validate: connectionId => {
