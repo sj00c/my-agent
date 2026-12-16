@@ -244,12 +244,17 @@ async function checkWsl(deps: SetupDeps, docker: DockerProbe): Promise<Checked> 
 }
 
 type ImageSource = { kind: 'load'; archive: string } | { kind: 'build'; args: string[] };
+/** File name of a bundled image archive: it names the image version it holds (desktop/package.mjs --with-images). */
+export const imageArchiveName = (kind: ImageKind, version = IMAGE_VERSION[kind]) => `agent-desk-${kind}-v${version}.tar.gz`;
+
 /**
- * Bundled image archive, else a bundled build context, else the repository Dockerfile (npm run runner:build). Builds
- * pass AGENT_DESK_APT_MIRROR (a Debian mirror host for networks that block deb.debian.org) when it is set.
+ * Bundled image archive of this version, else a bundled build context, else the repository Dockerfile (npm run
+ * runner:build). An archive of another version (carried over from an older full package by a Windows update) is never
+ * loaded: it would restore the old image every start. Builds pass AGENT_DESK_APT_MIRROR (a Debian mirror host for
+ * networks that block deb.debian.org) when it is set.
  */
 export function imageSource(deps: Pick<SetupDeps, 'env' | 'exists' | 'resources' | 'images'>, kind: ImageKind): ImageSource | undefined {
-  const archive = deps.resources('images', `agent-desk-${kind}.tar.gz`);
+  const archive = deps.resources('images', imageArchiveName(kind));
   if (deps.exists(archive)) return { kind: 'load', archive };
   const image = deps.images[kind];
   const mirror = deps.env.AGENT_DESK_APT_MIRROR?.trim();

@@ -523,7 +523,7 @@ async function bundleWindowsPython(target, cache) {
 /**
  * resources/app/docker-contexts/<name>: the image's Dockerfile at the context root plus exactly the repository files
  * its COPY instructions name, at their repository paths (`docker build -t <tag> <context>` on the PC). With
- * --with-images also resources/app/images/<repository>.tar.gz: the linux/amd64 image as a gzipped `docker save`
+ * --with-images also resources/app/images/<repository>-v<image version>.tar.gz: the linux/amd64 image as a gzipped `docker save`
  * archive keeping its tag (`docker load -i`).
  */
 async function bundleDockerImages(appDirectory, staging) {
@@ -542,7 +542,10 @@ async function bundleDockerImages(appDirectory, staging) {
     }
     const images = path.join(appDirectory, 'images');
     await mkdir(images, { recursive: true });
-    await pipeline(createReadStream(archive), createGzip(), createWriteStream(path.join(images, `${tag.split(':')[0]}.tar.gz`)));
+    // The name carries the image version (server/setup.ts imageArchiveName), so an app only loads an archive of its own version.
+    const version = /^LABEL my-bot\.image-version="([^"]+)"$/m.exec(dockerfile)?.[1];
+    if (!version) throw new Error(`${name}/Dockerfile has no my-bot.image-version LABEL.`);
+    await pipeline(createReadStream(archive), createGzip(), createWriteStream(path.join(images, `${tag.split(':')[0]}-v${version}.tar.gz`)));
     await rm(archive);
   }
 }
