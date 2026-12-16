@@ -57,7 +57,7 @@ Claude·Codex 공식 CLI는 패키지에 들어가지 않습니다(서버는 SDK
 - **PowerPoint · Excel**(Windows, 선택): `PowerPoint.Application`·`Excel.Application` 등록만 확인합니다.
 - **Claude · Codex 로그인**: 하나라도 연결되면 준비됨, 아니면 로그인 화면을 엽니다(`claude`가 없으면 먼저 설치하라고 안내). 로그인이 끝나거나 연결을 해제하면 서버가 이 항목을 바로 다시 점검합니다(`SetupController.refresh`).
 
-Windows PC에는 Docker Desktop(WSL2)이 필요합니다. Windows에서는 `host_command`(`/bin/sh`)·호스트 MCP 연결이 비활성화되고, 작업 폴더 파일 접근은 `openat` 대신 경로 검사 방식(심볼릭 링크·정션·8.3 별칭 거부)을 사용합니다.
+Windows PC에는 Docker Desktop(WSL2)이 필요합니다. Windows에서는 `host_command`(`/bin/sh`)가 봇 도구 목록에서 빠지고(호출해도 승인 카드 없이 거부) 호스트 MCP 연결이 비활성화되며, 작업 폴더 파일 접근은 `openat` 대신 경로 검사 방식(심볼릭 링크·정션·8.3 별칭 거부)을 사용합니다.
 
 Windows에서 비밀 값(비밀값·웹 로그인·연결·Google·두레이)과 Claude 구독 OAuth 토큰은 macOS Keychain 대신 **Windows 자격 증명 관리자**(일반 자격 증명, 대상 이름 `My-bot.features.<데이터 경로 해시>/<ID>`·`agent-desk.claude-oauth.<해시>/<계정>`, 이 PC에만 보관)에 저장합니다. 자격 증명 하나의 한도(2,560바이트)를 넘는 값은 AES-256-GCM으로 암호화해 `<데이터 경로>/secure-blobs/`에 두고, 복호화 키만 자격 증명 관리자에 저장합니다. Claude 로그인은 공식 `claude setup-token`을 Windows 가상 터미널(ConPTY, Windows 10 1809 이상)에서 실행하고, `claude`·`codex`는 PATH(PATHEXT)와 `%USERPROFILE%\.local\bin`·`%APPDATA%\npm`·`%LOCALAPPDATA%\Microsoft\WinGet\Links`(앱 실행 뒤 WinGet으로 설치해 PATH가 아직 갱신되지 않은 경우)에서 찾습니다. 보안 키(libfido2) 자동 설치는 macOS 전용이며 Windows에서는 안내 문구와 함께 꺼집니다.
 
