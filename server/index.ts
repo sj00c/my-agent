@@ -455,6 +455,8 @@ const goals = installGoalGuard(context, {
   mailTurns: sessionId => dooray.mailTurns(sessionId),
   readGmail: (messageId, signal) => google.readMail(messageId, signal),
   gmailTurns: sessionId => google.mailTurns(sessionId),
+  readImap: (mailKey, signal) => imap.readMail(mailKey, signal),
+  imapTurns: sessionId => imap.mailTurns(sessionId),
 });
 const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
   // Docker answers: containers left from an interrupted run are removed now, and mail held for the missing images is handed over.
