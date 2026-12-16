@@ -1,3 +1,5 @@
+import type { MailResults } from './mail-results.js';
+
 /** IMAP mailboxes (receive and draft only). Metadata only: the password lives in the OS credential store and never appears here. */
 
 export interface ImapAccountInfo {
@@ -28,6 +30,8 @@ export interface ImapStatus {
   accounts: ImapAccountInfo[];
   /** 'login': mail goes to the request bot, which cannot be made until Claude or Codex is signed in; mail waits and nothing is lost. */
   inboxPending: 'login' | null;
+  /** How the turns handed to bots in the last 24 hours ended, over every mailbox. */
+  results: MailResults;
 }
 /** Body of `POST /api/imap/accounts`. TLS (implicit, port 993) is the only transport. */
 export interface ImapAccountInput {
