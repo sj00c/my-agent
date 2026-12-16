@@ -471,12 +471,19 @@ export function taskRegistry(store: Store): TaskRegistry {
         // Open in another program (Windows), no permission, a full disk, a recorded path outside the cabinet: that file and
         // its record stay put for the next start, and the others still move.
         let from: string, target: string, movedTo: string | undefined;
+        const created: string[] = [];
         try {
           from = absolute(row.path!);
           // A file no longer on disk stays where it was recorded; the reconcile pass marks it missing.
           if (!existsSync(from)) continue;
           const day = path.join(OUTPUT_DIR, formatDay(row.created_at, zone()));
           const rel = row.role === 'previous' ? path.join(day, PREVIOUS_DIR) : day;
+          // Folders this move makes are remembered, so a failure does not leave empty day folders behind.
+          const parts = rel.split(path.sep);
+          for (let i = 1; i <= parts.length; i++) {
+            const folder = path.join(root, ...parts.slice(0, i));
+            if (!existsSync(folder)) created.unshift(folder);
+          }
           const dir = await realFolder(root, rel);
           const chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
           target = path.join(rel, chosen);
@@ -485,9 +492,12 @@ export function taskRegistry(store: Store): TaskRegistry {
           await rename(from, path.join(dir, chosen));
           movedTo = path.join(dir, chosen);
           db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(target, mtime, row.id);
-        } catch {
+        } catch (cause) {
+          cabinetWarn(`결과물을 옮기지 못했습니다: ${row.path}`, cause);
           // A move whose record could not follow goes back, so the record and the file stay together.
-          if (movedTo) await rename(movedTo, absolute(row.path!)).catch(cause => cabinetWarn(`옮긴 결과물을 되돌리지 못했습니다: ${movedTo}`, cause));
+          if (movedTo) await rename(movedTo, absolute(row.path!)).catch(undoCause => cabinetWarn(`옮긴 결과물을 되돌리지 못했습니다: ${movedTo}`, undoCause));
+          // Only folders this move created and that are still empty go (deepest first); an undo that failed keeps its file's folder.
+          for (const folder of created) await rmdir(folder).catch(() => undefined);
           failed.push(row.path!);
           continue;
         }

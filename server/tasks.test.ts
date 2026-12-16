@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -725,9 +725,17 @@ test('a result that cannot be moved stays where it is and the others still move;
 
   // A move whose record cannot be written (a full disk) is undone: file and record stay together.
   store.db.exec(`CREATE TRIGGER zz_refuse BEFORE UPDATE OF path ON cabinet_files WHEN new.id = '${free.id}' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
-  assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [locked.rel, free.rel] });
+  const warnings: { message: string; cause: unknown }[] = [];
+  const restore = setCabinetRuntime({ warn: (message, cause) => warnings.push({ message, cause }) });
+  try {
+    assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [locked.rel, free.rel] });
+  } finally { restore(); }
   assert.equal(await readFile(path.join(cabinet, free.rel), 'utf8'), 'free');
   assert.equal(existsSync(path.join(cabinet, 'output', '2026-11-26', 'free.txt')), false);
+  assert.equal(existsSync(path.join(cabinet, 'output', '2026-11-26')), false, 'a day folder this run created for a failed move is removed again');
+  const cause = warnings.find(entry => entry.message.includes(free.rel));
+  assert.match(String((cause?.cause as Error | undefined)?.message), /disk full/, 'the warning carries why the move failed');
+  assert.ok(warnings.some(entry => entry.message.includes(locked.rel) && /EACCES|EPERM/.test(String((entry.cause as NodeJS.ErrnoException | undefined)?.code))));
   store.db.exec('DROP TRIGGER zz_refuse');
 
   assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [locked.rel] });
@@ -743,4 +751,32 @@ test('a result that cannot be moved stays where it is and the others still move;
   await chmod(lockedDir, 0o755);
   assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [] });
   assert.equal(registry.file(locked.id)!.path, path.join('output', '2026-11-26', 'locked.txt'));
+});
+
+test('a move whose record cannot follow and whose undo also fails is reported, with the file at its new place', { skip: process.platform === 'win32' && 'POSIX folder permissions' }, async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:undo', title: 'undo' });
+  const saved = await registry.saveDeliverable(bot.id, { task, name: 'undo.txt', bytes: Buffer.from('undo'), tool: 'deliver', source: 'deliver' });
+  const rel = path.join(task.folder, '결과물', 'undo.txt');
+  await rm(path.join(cabinet, registry.file(saved.id)!.path!));
+  await mkdir(path.join(cabinet, path.dirname(rel)), { recursive: true });
+  await writeFile(path.join(cabinet, rel), 'undo');
+  store.db.prepare('UPDATE cabinet_files SET path = ?, created_at = ? WHERE id = ?').run(rel, '2026-11-26T00:30:00.000Z', saved.id);
+  const originDir = path.join(cabinet, path.dirname(rel));
+  t.after(() => chmod(originDir, 0o755).catch(() => undefined));
+  // The record update fails after the folder the file came from became read-only: putting the file back is refused too.
+  store.db.function('zz_lock', () => { chmodSync(originDir, 0o555); return 1; });
+  store.db.exec(`CREATE TRIGGER zz_refuse BEFORE UPDATE OF path ON cabinet_files WHEN new.id = '${saved.id}' BEGIN SELECT zz_lock(); SELECT RAISE(ABORT, 'disk full'); END`);
+
+  const warnings: { message: string; cause: unknown }[] = [];
+  const restore = setCabinetRuntime({ warn: (message, cause) => warnings.push({ message, cause }) });
+  try {
+    assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [rel] });
+  } finally { restore(); }
+  const movedTo = path.join(cabinet, 'output', '2026-11-26', 'undo.txt');
+  assert.equal(await readFile(movedTo, 'utf8'), 'undo', 'the file stays at the new place');
+  assert.equal(existsSync(path.join(cabinet, rel)), false);
+  assert.equal(registry.file(saved.id)!.path, rel, 'the record was not changed');
+  assert.ok(warnings.some(entry => entry.message.includes('되돌리지 못했습니다') && entry.message.includes(movedTo)), 'the failed undo is logged');
+  assert.ok(warnings.some(entry => /disk full/.test(String((entry.cause as Error | undefined)?.message))), 'and so is the cause of the move failing');
 });
