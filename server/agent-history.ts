@@ -293,16 +293,26 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       session_key TEXT NOT NULL REFERENCES feature_history_sessions(key) ON DELETE CASCADE, seq INTEGER NOT NULL,
       role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_key, seq));`);
   // Substring search over message text: a trigram index matches any 3+ character piece of a word, which Korean needs.
-  // It reads the text from the messages table, so the triggers are what keep it in step; a database that predates it is indexed once.
+  // It reads the text from the messages table, so the triggers are what keep it in step. Creating it and the first fill are one
+  // transaction, so a failed fill leaves no empty index behind; an index that is short of rows (an earlier failed fill) is refilled.
   const indexed = db.prepare("SELECT 1 FROM sqlite_master WHERE name='feature_history_messages_fts'").get() !== undefined;
-  db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS feature_history_messages_fts USING fts5(text, content='feature_history_messages', content_rowid='rowid', tokenize='trigram');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS feature_history_messages_fts USING fts5(text, content='feature_history_messages', content_rowid='rowid', tokenize='trigram');
     CREATE TRIGGER IF NOT EXISTS feature_history_messages_ai AFTER INSERT ON feature_history_messages BEGIN
       INSERT INTO feature_history_messages_fts(rowid, text) VALUES (new.rowid, new.text);
     END;
     CREATE TRIGGER IF NOT EXISTS feature_history_messages_ad AFTER DELETE ON feature_history_messages BEGIN
       INSERT INTO feature_history_messages_fts(feature_history_messages_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
     END;`);
-  if (!indexed) db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
+    const rows = (table: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+    const indexedRows = indexed ? rows('feature_history_messages_fts_docsize') : 0, messageRows = rows('feature_history_messages');
+    if (!indexed || indexedRows !== messageRows) {
+      if (indexed) console.warn(`[agent-history] search index had ${indexedRows} of ${messageRows} messages; rebuilt`);
+      db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
   // Imported history is read back to bots (agent_history_search/read), so credentials pasted into past sessions are masked
   // before they are stored. `redacted` is the masking version a session was written with (REDACTION); older rows are masked
   // once here, the index with them. Version 1 hid only the scheme word of a key's value (`Authorization: [REDACTED] <token>`,
