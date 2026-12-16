@@ -57,6 +57,8 @@ const STEP_LIMIT = 300;
 /** Search ranks at most this many of the most recent matching sessions; message hits count up to HIT_CAP per term. */
 const RANK_POOL = 500;
 const HIT_CAP = 50;
+/** Masking version of stored sessions (`feature_history_sessions.redacted`): 2 = authorization values lose the credential, not just the scheme word. */
+const REDACTION = 2;
 
 interface RecordMeta { id?: string; title?: string; cwd?: string; branch?: string; at?: string; skip?: boolean }
 export interface ParsedRecord { meta: RecordMeta; messages?: HistoryMessage[] }
@@ -302,7 +304,9 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     END;`);
   if (!indexed) db.exec("INSERT INTO feature_history_messages_fts(feature_history_messages_fts) VALUES ('rebuild')");
   // Imported history is read back to bots (agent_history_search/read), so credentials pasted into past sessions are masked
-  // before they are stored. `redacted` marks sessions written that way; older rows are masked once here, the index with them.
+  // before they are stored. `redacted` is the masking version a session was written with (REDACTION); older rows are masked
+  // once here, the index with them. Version 1 hid only the scheme word of an authorization value (`Authorization: [REDACTED]
+  // <token>`); those rows get the credential after it masked too.
   if (!(db.prepare('PRAGMA table_info(feature_history_sessions)').all() as { name: string }[]).some(column => column.name === 'redacted')) {
     db.exec('ALTER TABLE feature_history_sessions ADD COLUMN redacted INTEGER NOT NULL DEFAULT 0');
   }
@@ -311,18 +315,22 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
       INSERT INTO feature_history_messages_fts(rowid, text) VALUES (new.rowid, new.text);
     END;`);
   {
-    const pending = db.prepare('SELECT key, title, first_prompt FROM feature_history_sessions WHERE redacted=0').all() as { key: string; title: string; first_prompt: string }[];
+    const pending = db.prepare('SELECT key, title, first_prompt, redacted FROM feature_history_sessions WHERE redacted<?').all(REDACTION) as { key: string; title: string; first_prompt: string; redacted: number }[];
     const messages = db.prepare('SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=?');
+    // A version-1 session only needs its messages that name an authorization value (LIKE ignores ASCII case).
+    const authorizationMessages = db.prepare("SELECT rowid AS id, text FROM feature_history_messages WHERE session_key=? AND text LIKE '%authoriz%'");
     const setText = db.prepare('UPDATE feature_history_messages SET text=? WHERE rowid=?');
-    const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=1 WHERE key=?');
+    const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=? WHERE key=?');
+    const remask = (text: string) => redactTokenPatterns(text.replace(/(authorization["']?\s*[:=]\s*["']?)\[REDACTED\]\s+(?=[^\s,;"'])/gi, '$1'));
     for (const row of pending) {
+      const mask = row.redacted === 0 ? redactTokenPatterns : remask;
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const message of messages.all(row.key) as { id: number; text: string }[]) {
-          const masked = redactTokenPatterns(message.text);
+        for (const message of (row.redacted === 0 ? messages : authorizationMessages).all(row.key) as { id: number; text: string }[]) {
+          const masked = mask(message.text);
           if (masked !== message.text) setText.run(masked, message.id);
         }
-        done.run(redactTokenPatterns(row.title), redactTokenPatterns(row.first_prompt), row.key);
+        done.run(mask(row.title), mask(row.first_prompt), REDACTION, row.key);
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
@@ -380,7 +388,7 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
   const insertRow = db.prepare('INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES (?, ?, ?, ?, ?)');
   const insertMessage = (key: string, seq: number, role: string, text: string, at: string) => insertRow.run(key, seq, role, redactTokenPatterns(text), at);
   const upsertRow = db.prepare(`INSERT INTO feature_history_sessions(key, source, path, native_id, title, first_prompt, cwd, branch, started_at, updated_at, message_count, missing, size, mtime_ms, offset, skip, redacted)
-    VALUES (:key, :source, :path, :native_id, :title, :first_prompt, :cwd, :branch, :started_at, :updated_at, :message_count, 0, :size, :mtime_ms, :offset, :skip, 1)
+    VALUES (:key, :source, :path, :native_id, :title, :first_prompt, :cwd, :branch, :started_at, :updated_at, :message_count, 0, :size, :mtime_ms, :offset, :skip, ${REDACTION})
     ON CONFLICT(key) DO UPDATE SET native_id=excluded.native_id, title=excluded.title, first_prompt=excluded.first_prompt, cwd=excluded.cwd, branch=excluded.branch,
       started_at=excluded.started_at, updated_at=excluded.updated_at, message_count=excluded.message_count, missing=0, size=excluded.size,
       mtime_ms=excluded.mtime_ms, offset=excluded.offset, skip=excluded.skip`);

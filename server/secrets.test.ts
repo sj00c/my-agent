@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
-import { installSecrets, type SecretStorage } from './secrets.js';
+import { installSecrets, redactTokenPatterns, type SecretStorage } from './secrets.js';
 import type { SecretRequest } from '../shared/connectors.js';
 
 class DeferredVault implements SecretStorage {
@@ -194,6 +194,26 @@ test('a request card carries what to enter, what it is for, the steps and the pa
   assert.equal(changes.length, 2);
   await assert.rejects(ask({ ...card, steps: [] }), /1~8단계/);
   await assert.rejects(ask({ ...card, link: 'http://example.com' }), /https/);
+  // Links the card could not open (a placeholder host, a port that is not a number) are refused, not saved.
+  for (const link of ['https://<회사>.dooray.com/keys', 'https://host:PORT/', 'https://']) await assert.rejects(ask({ ...card, link }), /https 주소/, link);
+});
+
+test('a request saved with a link the card cannot open is listed without the link', async t => {
+  const { store, bot, request } = await fixture(t);
+  store.db.prepare("INSERT INTO feature_secret_requests (id, name, title, reason, steps, link, session_id, created_at) VALUES ('old', 'KEY', '키', '연동에 씁니다.', '[\"키를 복사합니다.\"]', 'https://<회사>.dooray.com/keys', ?, ?)").run(bot.id, new Date().toISOString());
+  const { requests } = await (await request(`/api/secrets/requests?sessionId=${bot.id}`)).json() as { requests: SecretRequest[] };
+  assert.deepEqual(requests.map(({ id, link }) => ({ id, link })), [{ id: 'old', link: undefined }]);
+});
+
+test('an authorization header keeps its scheme word and loses the credential', () => {
+  for (const [scheme, credential] of [['Bearer', 'abcDEF123opaqueTokenValue987'], ['Bearer', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig'], ['Basic', 'dXNlcjpwYXNzd29yZA=='], ['dooray-api', 'abc123def456'], ['token', 'abc123def456']]) {
+    for (const text of [`Authorization: ${scheme} ${credential}`, `curl -H "authorization: ${scheme} ${credential}" https://x`, `{"Authorization":"${scheme} ${credential}"}`]) {
+      const redacted = redactTokenPatterns(text);
+      assert.ok(!redacted.includes(credential), redacted); assert.match(redacted, /\[REDACTED\]/, redacted);
+    }
+  }
+  assert.equal(redactTokenPatterns('Authorization: Bearer abcDEF123opaqueTokenValue987'), 'Authorization: Bearer [REDACTED]');
+  assert.equal(redactTokenPatterns('password=hunter2 and Bearer abcDEF123opaqueTokenValue987'), 'password=[REDACTED] and Bearer [REDACTED]');
 });
 
 test('a turn started by a mail or a routine payload cannot raise a credential card', async t => {
