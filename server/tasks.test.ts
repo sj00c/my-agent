@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { mock, type TestContext } from 'node:test';
@@ -693,7 +693,7 @@ test('results filed under a request or a chat bot folder move to output/<the day
   // A file the user put in the old results folder keeps that folder.
   await writeFile(path.join(cabinet, task.folder, '.이전 판', '내 메모.txt'), 'mine');
 
-  assert.equal(await registry.relocateResults(), 2);
+  assert.deepEqual(await registry.relocateResults(), { moved: 2, failed: [] });
   assert.equal(registry.file(current.id)!.path, path.join('output', '2026-11-26', '보고서.txt'));
   assert.equal(registry.file(saved.id)!.path, path.join('output', '2026-11-26', '.이전 판', '보고서 (2026-11-26 0900).txt'));
   assert.equal(await readFile(path.join(cabinet, 'output', '2026-11-26', '보고서.txt'), 'utf8'), 'v2');
@@ -701,5 +701,34 @@ test('results filed under a request or a chat bot folder move to output/<the day
   assert.deepEqual(await readdir(path.join(cabinet, task.folder, '.이전 판')), ['내 메모.txt']);
   const moved = registry.detail(task.id)!.history.filter(entry => entry.action === 'moved');
   assert.deepEqual(moved.map(entry => [entry.actorName, entry.reason]), [['자동 정리', 'output/2026-11-26/보고서.txt']]);
-  assert.equal(await registry.relocateResults(), 0, 'nothing left to move on the next start');
+  assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [] }, 'nothing left to move on the next start');
+});
+
+test('a result that cannot be moved stays where it is and the others still move; it moves on a later start', { skip: process.platform === 'win32' && 'POSIX folder permissions' }, async t => {
+  const { bot, registry, cabinet, store } = await fixture(t);
+  const files: { id: string; rel: string }[] = [];
+  for (const key of ['locked', 'free']) {
+    const task = registry.ensureTask(bot.id, { kind: 'mail', key: `mail:${key}`, title: key });
+    const saved = await registry.saveDeliverable(bot.id, { task, name: `${key}.txt`, bytes: Buffer.from(key), tool: 'deliver', source: 'deliver' });
+    const rel = path.join(task.folder, '결과물', `${key}.txt`);
+    await rm(path.join(cabinet, registry.file(saved.id)!.path!));
+    await mkdir(path.join(cabinet, path.dirname(rel)), { recursive: true });
+    await writeFile(path.join(cabinet, rel), key);
+    store.db.prepare('UPDATE cabinet_files SET path = ?, created_at = ? WHERE id = ?').run(rel, '2026-11-26T00:30:00.000Z', saved.id);
+    files.push({ id: saved.id, rel });
+  }
+  const [locked, free] = files as [{ id: string; rel: string }, { id: string; rel: string }];
+  // A folder the app cannot change (in use, no permission): renaming out of it fails.
+  const lockedDir = path.join(cabinet, path.dirname(locked.rel));
+  await chmod(lockedDir, 0o555);
+  t.after(() => chmod(lockedDir, 0o755).catch(() => undefined));
+
+  assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [locked.rel] });
+  assert.equal(registry.file(locked.id)!.path, locked.rel, 'the record still points at the file that stayed');
+  assert.equal(await readFile(path.join(cabinet, locked.rel), 'utf8'), 'locked');
+  assert.equal(registry.file(free.id)!.path, path.join('output', '2026-11-26', 'free.txt'));
+
+  await chmod(lockedDir, 0o755);
+  assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [] });
+  assert.equal(registry.file(locked.id)!.path, path.join('output', '2026-11-26', 'locked.txt'));
 });

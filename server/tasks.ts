@@ -98,7 +98,8 @@ export interface TaskRegistry {
   latestSweep(): CabinetSweep | null;
   reregister(fileId: string): Promise<CabinetFile>;
   /** Results filed before every result went to `output/<day>/` move there; returns how many files moved. */
-  relocateResults(): Promise<number>;
+  /** Moves results kept under a request into output/<day>/; a file that cannot be moved stays and is tried again next start. */
+  relocateResults(): Promise<{ moved: number; failed: string[] }>;
   /** Rechecks every filed file from its metadata; `onProgress(checked, total)` follows each row. */
   reconcile(onProgress?: (checked: number, total: number) => void): Promise<{ checked: number; changed: number; missing: number; evicted: number; conflict: number }>;
   listTasks(limit?: number): CabinetTask[];
@@ -465,7 +466,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       // saved, older versions to that day's `.이전 판`. The request keeps them and its history says where they went.
       const rows = (db.prepare("SELECT * FROM cabinet_files WHERE role IN ('deliverable','previous') AND path IS NOT NULL ORDER BY created_at").all() as unknown as FileRow[])
         .filter(row => row.path!.split(/[\\/]/)[0] !== OUTPUT_DIR);
-      const emptied = new Set<string>(), movedBy = new Map<string, string[]>();
+      const emptied = new Set<string>(), movedBy = new Map<string, string[]>(), failed: string[] = [];
       let moved = 0;
       for (const row of rows) {
         const from = absolute(row.path!);
@@ -473,9 +474,16 @@ export function taskRegistry(store: Store): TaskRegistry {
         if (!existsSync(from)) continue;
         const day = path.join(OUTPUT_DIR, formatDay(row.created_at, zone()));
         const rel = row.role === 'previous' ? path.join(day, PREVIOUS_DIR) : day;
-        const dir = await realFolder(root, rel);
-        const chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
-        await rename(from, path.join(dir, chosen));
+        let dir: string, chosen: string;
+        try {
+          dir = await realFolder(root, rel);
+          chosen = withSuffix(path.basename(row.path!), fileTaken(dir), true);
+          await rename(from, path.join(dir, chosen));
+        } catch {
+          // Open in another program (Windows), no permission, a full disk: the file and its record stay put for the next start.
+          failed.push(row.path!);
+          continue;
+        }
         db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(path.join(rel, chosen), statSync(path.join(dir, chosen)).mtimeMs, row.id);
         emptied.add(path.dirname(from));
         moved += 1;
@@ -485,7 +493,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       for (const [taskId, paths] of movedBy) recordHistory(taskId, 'auto', 'moved', null, null, paths.join(', '), at);
       // Only folders left empty go; anything else in them (a file the user put there) keeps the folder.
       for (const dir of emptied) await rmdir(dir).catch(() => undefined);
-      return moved;
+      return { moved, failed };
     },
     async saveDeliverable(owner, input) {
       const task = input.task ?? taskFor(owner, input.turnId);
