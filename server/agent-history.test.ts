@@ -576,6 +576,29 @@ test('masking version 3 masks what version 2 left, only in rows that hold a clue
   assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM updates').get() as { n: number }).n), 0);
 });
 
+test('masking version 3 masks the rest of a value that version 2 left inside an unterminated opening quote', async t => {
+  const f = await fixture(t);
+  const { db } = f.context.store;
+  const roots = { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp };
+  const rows: [string, string[]][] = [
+    ['password="[REDACTED] def12345', ['def12345']],
+    ['api_key="[REDACTED] longersecret tail', ['longersecret', 'tail']],
+    ["token='[REDACTED] defghijklm", ['defghijklm']],
+    ['password="[REDACTED] first second" kept', ['first', 'second']],
+  ];
+  db.prepare("INSERT INTO feature_history_sessions(key, source, path, title, first_prompt, redacted) VALUES ('open', 'claude', '/x', 'plain', 'plain', 2)").run();
+  const insert = db.prepare("INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES ('open', ?, 'user', ?, '')");
+  rows.forEach(([text], index) => insert.run(index, text));
+  const again = installAgentHistory(f.context, { roots });
+  t.after(() => again.close());
+  const texts = (db.prepare("SELECT text FROM feature_history_messages WHERE session_key='open' ORDER BY seq").all() as { text: string }[]).map(row => row.text);
+  rows.forEach(([, secrets], index) => {
+    for (const secret of secrets) assert.ok(!texts[index]!.includes(secret), `${secret} remains in: ${texts[index]}`);
+    assert.match(texts[index]!, /\[REDACTED\]/);
+  });
+  assert.match(texts[3]!, / kept$/, 'text after the closing quote is kept');
+});
+
 test('masking version 3 keeps an ordinary word after a mask version 2 already wrote correctly', async t => {
   const f = await fixture(t);
   const { db } = f.context.store;
