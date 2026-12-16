@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -117,7 +118,7 @@ async function fixture(t: TestContext) {
   const resolve = (requestId: string, decision: string) => fetch(`http://127.0.0.1:${port}/api/approvals/${requestId}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, decision }) });
   const pendingCount = () => Number(store.db.prepare("SELECT COUNT(*) AS n FROM approval_requests WHERE status='pending'").get()?.n);
   const scope = { sessionId, turnId: 'user-turn', signal: new AbortController().signal };
-  return { store, context, sessionId, scope, root, turns, outside, project, policy, run, pendingRow, resolve, pendingCount };
+  return { store, context, bridge, sessionId, scope, root, turns, outside, project, policy, run, pendingRow, resolve, pendingCount };
 }
 
 test('host command setting: sandboxed by default, asks outside the sandbox and for risky commands, ask and full modes', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
@@ -249,6 +250,20 @@ test('the bot ask-first setting overrides the host command setting', { skip: !sa
   f.store.db.prepare("INSERT INTO approval_policy(session_id,ask_first,allow_reads) VALUES(?,1,1)").run(f.store.db.prepare('SELECT id FROM sessions').get()!.id as string);
   const asked = call({ command: 'ls' });
   await f.resolve((await f.pendingRow()).id, 'deny'); assert.equal((await asked).isError, true);
+});
+
+test('on Windows the bot is not offered host_command and a call never reaches an approval card', async t => {
+  const f = await fixture(t);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.after(() => { Object.defineProperty(process, 'platform', platform); });
+  const handle = f.bridge.openRun(f.sessionId, 'user-turn', new AbortController().signal);
+  const request = (body: { method: 'list' } | { method: 'call'; tool: string; input: Record<string, unknown> }) => handle.handle({ type: 'bridge-request', capability: handle.capability, id: randomUUID(), ...body });
+  const names = ((await request({ method: 'list' })) as { tools: { name: string }[] }).tools.map(tool => tool.name);
+  assert.ok(!names.includes('host_command'), 'host_command runs /bin/sh, which Windows does not have');
+  assert.ok(names.includes('host_transfer'), 'copying a file stays available');
+  await assert.rejects(request({ method: 'call', tool: 'host_command', input: { command: 'dir', cwd: f.project } }), /Tool not found/);
+  assert.equal(f.pendingCount(), 0, 'no approval card for a command that cannot run');
 });
 
 test('deliver puts a copy of the result in the bot\'s first work folder, under the same output/<day>/', async t => {
