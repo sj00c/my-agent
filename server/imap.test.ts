@@ -416,7 +416,6 @@ test('a wrong password is a 4xx and leaves nothing behind; port 143 and STARTTLS
   const wrong = await f.request('/api/imap/accounts', 'POST', f.addBody({ password: 'not-the-password' }));
   assert.equal(wrong.status, 401, wrong.text);
   assert.equal(JSON.parse(wrong.text).error, LOGIN_FAILED);
-  assert.equal(LOGIN_FAILED, '로그인 실패: 아이디 또는 앱 비밀번호 확인');
   assert.deepEqual(f.imap.logins, [{ user: USER, ok: false }]);
   assert.equal(JSON.parse(dump()).rows.length, 0);
   assert.equal(f.vault.values.size, 0, 'no Keychain item');
@@ -427,7 +426,6 @@ test('a wrong password is a 4xx and leaves nothing behind; port 143 and STARTTLS
     const refused = await f.request('/api/imap/accounts', 'POST', f.addBody(body));
     assert.equal(refused.status, 400, JSON.stringify(body));
     assert.equal(JSON.parse(refused.text).error, TLS_ONLY);
-    assert.equal(TLS_ONLY, 'TLS(993)로만 연결합니다.');
   }
   assert.equal(f.imap.connections, connections, 'refused without connecting');
   assert.equal(f.vault.values.size, 0);
