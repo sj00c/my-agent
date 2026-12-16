@@ -180,22 +180,22 @@ export function sanitizeConnectorTool(tool: Tool, redact: (text: string) => stri
 }
 
 function safeUrl(value: unknown): URL {
-  if (typeof value !== 'string' || value.length > 4096) throw new FeatureError(400, 'Enter a valid MCP URL.');
+  if (typeof value !== 'string' || value.length > 4096) throw new FeatureError(400, 'MCP 주소를 올바르게 입력하세요.');
   let url: URL;
-  try { url = new URL(value); } catch { throw new FeatureError(400, 'Enter a valid MCP URL.'); }
+  try { url = new URL(value); } catch { throw new FeatureError(400, 'MCP 주소를 올바르게 입력하세요.'); }
   if (url.username || url.password || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackUrl(url.href)))) {
-    throw new FeatureError(400, 'Use HTTPS (HTTP is allowed only on loopback), without embedded credentials or fragments.');
+    throw new FeatureError(400, 'HTTPS 주소를 쓰세요(HTTP는 loopback 주소만 허용). 주소에 계정 정보나 #조각을 넣을 수 없습니다.');
   }
   return url;
 }
 function headerInput(value: unknown): Record<string, string> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new FeatureError(400, 'Headers must be a JSON object.');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new FeatureError(400, '헤더는 JSON 객체여야 합니다.');
   const headers: Record<string, string> = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || /^(host|origin|cookie|connection|content-length|transfer-encoding|proxy-.*)$/i.test(key) || typeof entry !== 'string' || /[\r\n\0]/.test(entry) || entry.length > 16000) throw new FeatureError(400, 'Invalid or unsafe header.');
+    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) || /^(host|origin|cookie|connection|content-length|transfer-encoding|proxy-.*)$/i.test(key) || typeof entry !== 'string' || /[\r\n\0]/.test(entry) || entry.length > 16000) throw new FeatureError(400, '올바르지 않거나 안전하지 않은 헤더입니다.');
     headers[key] = entry;
   }
-  if (Object.keys(headers).length > 24) throw new FeatureError(400, 'Too many headers.');
+  if (Object.keys(headers).length > 24) throw new FeatureError(400, '헤더가 너무 많습니다.');
   return headers;
 }
 function boundedText(value: unknown, label: string, max: number, multiline = false): string {
@@ -205,7 +205,7 @@ function boundedText(value: unknown, label: string, max: number, multiline = fal
 }
 const imagePattern = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
 function commandInput(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > 64 || value.some(part => typeof part !== 'string' || part.length > 4096 || part.includes('\0'))) throw new FeatureError(400, 'Container command must be an array of at most 64 strings.');
+  if (!Array.isArray(value) || value.length > 64 || value.some(part => typeof part !== 'string' || part.length > 4096 || part.includes('\0'))) throw new FeatureError(400, '컨테이너 command는 문자열 64개 이하의 배열이어야 합니다.');
   return value as string[];
 }
 /** Validates connector configuration without credentials. Catalog recipes fix URL, transport, and auth. */
@@ -219,12 +219,12 @@ export function connectorSpec(body: Record<string, unknown>, consent: ConnectorC
     catalogId = found.entry.id; recipeId = found.recipe.id; defaultName = found.entry.name;
   }
   const name = body.name === undefined || body.name === '' ? defaultName : body.name;
-  if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[\0-\x1f\x7f]/.test(name) || !['http', 'sse', 'stdio', 'host'].includes(transport as string) || !['none', 'headers', 'oauth'].includes(auth as string)) throw new FeatureError(400, 'Enter a name, transport, and authentication method.');
+  if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[\0-\x1f\x7f]/.test(name) || !['http', 'sse', 'stdio', 'host'].includes(transport as string) || !['none', 'headers', 'oauth'].includes(auth as string)) throw new FeatureError(400, '이름, 연결 방식(transport), 인증 방식(auth)을 입력하세요.');
   if (body.workspaceFiles !== undefined && typeof body.workspaceFiles !== 'boolean') throw new FeatureError(400, 'workspaceFiles는 true 또는 false입니다.');
   const instructions = boundedText(body.instructions, '커넥터 지침', connectorInstructionLimit, true);
   const none = { executable: '', env: {}, secretEnv: {}, cwd: '' };
   if (transport === 'stdio') {
-    if (auth !== 'none' || typeof body.image !== 'string' || !imagePattern.test(body.image) || !consent.container) throw new FeatureError(400, 'Container connectors require an image, argument array, no remote authentication, and explicit isolation consent.');
+    if (auth !== 'none' || typeof body.image !== 'string' || !imagePattern.test(body.image) || !consent.container) throw new FeatureError(400, '컨테이너 연결에는 이미지와 인자 배열이 필요하고, 원격 인증은 쓸 수 없으며, 격리 실행에 명시적으로 동의해야 합니다.');
     return { name: name.trim(), transport, url: '', image: body.image, command: commandInput(body.command ?? []), auth: 'none', instructions, catalogId, recipeId, ...none };
   }
   if (transport === 'host') {
@@ -234,7 +234,7 @@ export function connectorSpec(body: Record<string, unknown>, consent: ConnectorC
     return { name: name.trim(), transport, url: '', image: '', command: host.args, auth: 'none', instructions, catalogId, recipeId, executable: host.executable, env: host.env, secretEnv: host.secretEnv, cwd: host.cwd, workspaceFiles: body.workspaceFiles === true, templateId: hostConnectorTemplates.find(entry => entry.id === body.templateId)?.id ?? '' };
   }
   const parsed = safeUrl(url);
-  if (parsed.search) throw new FeatureError(400, 'Put tokens in secure headers, not URL query parameters. Use a service URL without a query.');
+  if (parsed.search) throw new FeatureError(400, '토큰은 주소의 쿼리 매개변수가 아니라 보안 헤더에 넣으세요. 쿼리가 없는 서비스 주소를 쓰세요.');
   if (isLoopbackUrl(parsed.href) && !consent.host) throw new FeatureError(400, '이 Mac의 로컬 주소(127.0.0.1·localhost)로 연결하려면 명시적으로 동의해야 합니다. 이 Mac에서 실행 중인 프로그램과 통신합니다.');
   return { name: name.trim(), transport: transport as 'http' | 'sse', url: parsed.href, image: '', command: [], auth: auth as ConnectorInfo['auth'], instructions, catalogId, recipeId, ...none };
 }
@@ -297,7 +297,7 @@ function credentialInput(auth: ConnectorInfo['auth'], body: Record<string, unkno
   const credentials: Credentials = {};
   if (auth === 'headers' && body.headers !== undefined) credentials.headers = headerInput(body.headers);
   if (auth === 'oauth' && body.clientId) {
-    if (typeof body.clientId !== 'string' || body.clientId.length > 2048 || (body.clientSecret !== undefined && (typeof body.clientSecret !== 'string' || body.clientSecret.length > 16000))) throw new FeatureError(400, 'Invalid OAuth client credentials.');
+    if (typeof body.clientId !== 'string' || body.clientId.length > 2048 || (body.clientSecret !== undefined && (typeof body.clientSecret !== 'string' || body.clientSecret.length > 16000))) throw new FeatureError(400, 'OAuth 클라이언트 자격 증명이 올바르지 않습니다.');
     credentials.client = { client_id: body.clientId, ...(body.clientSecret ? { client_secret: body.clientSecret as string } : {}), issuer: safeUrl(body.issuer).href };
   }
   return credentials;
@@ -416,7 +416,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   let bootSpawns = 0;
   const log = deps.log ?? ((line: string) => console.log(line));
   function beginMutation(accountId: string, connectorId: string): void {
-    if (changing.has(accountId) || cancelling.has(accountId) || changingConnectors.has(connectorId) || closing) throw new FeatureError(409, 'Connector operation is in progress.');
+    if (changing.has(accountId) || cancelling.has(accountId) || changingConnectors.has(connectorId) || closing) throw new FeatureError(409, '이 연결에서 다른 작업이 진행 중입니다.');
     const { promise, resolve } = Promise.withResolvers<void>();
     mutations.set(accountId, { promise, resolve });
     changing.add(accountId);
@@ -475,23 +475,23 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }
   function row(id: string): ConnectorRow {
     const result = store.db.prepare('SELECT * FROM feature_connectors WHERE id = ?').get(id) as unknown as ConnectorRow | undefined;
-    if (!result) throw new FeatureError(404, 'Connector not found.');
+    if (!result) throw new FeatureError(404, '연결을 찾을 수 없습니다.');
     return result;
   }
   const accountsOf = (connectorId: string): AccountRow[] => store.db.prepare('SELECT * FROM feature_connector_accounts WHERE connector_id = ? ORDER BY position, rowid').all(connectorId) as unknown as AccountRow[];
   function account(connectorId: string, accountId?: unknown): AccountRow {
     if (accountId === undefined || accountId === '') {
       const first = accountsOf(connectorId)[0];
-      if (!first) throw new FeatureError(404, 'Account not found.');
+      if (!first) throw new FeatureError(404, '계정을 찾을 수 없습니다.');
       return first;
     }
     const result = store.db.prepare('SELECT * FROM feature_connector_accounts WHERE id = ? AND connector_id = ?').get(String(accountId), connectorId) as unknown as AccountRow | undefined;
-    if (!result) throw new FeatureError(404, 'Account not found.');
+    if (!result) throw new FeatureError(404, '계정을 찾을 수 없습니다.');
     return result;
   }
   function session(value: unknown): string | undefined {
     if (value === undefined || value === '') return;
-    if (typeof value !== 'string') throw new FeatureError(400, 'Invalid bot ID.');
+    if (typeof value !== 'string') throw new FeatureError(400, '봇 ID가 올바르지 않습니다.');
     requireSession(context, value); return value;
   }
   /** Explicit per-bot rule wins; otherwise tools are on, and a bot-only connector is off for bots without a rule. */
@@ -583,7 +583,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     };
   }
   function current(accountId: string, connection: Connection): void {
-    if (closing || connections.get(accountId) !== connection || connection.controller.signal.aborted) throw new FeatureError(409, 'Connection was cancelled.');
+    if (closing || connections.get(accountId) !== connection || connection.controller.signal.aborted) throw new FeatureError(409, '연결이 취소되었습니다.');
   }
   /** Values to redact from anything a connector returns: stored credentials and secrets handed to a host process. */
   function credentialsValues(credentials: Credentials, secretValues: readonly string[] = []): string[] {
@@ -624,11 +624,11 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       tokens: () => { current(accountId, connection); return connection.credentials.tokens; },
       saveTokens: async tokens => { current(accountId, connection); connection.credentials.tokens = tokens; await saveCredentials(accountId, connection); },
       saveCodeVerifier: verifier => { current(accountId, connection); connection.verifier = verifier; },
-      codeVerifier: () => { current(accountId, connection); if (!connection.verifier || Date.now() > connection.expires) throw new FeatureError(400, 'Authorization attempt expired. Reconnect.'); return connection.verifier; },
+      codeVerifier: () => { current(accountId, connection); if (!connection.verifier || Date.now() > connection.expires) throw new FeatureError(400, '인증 시도가 만료되었습니다. 다시 연결하세요.'); return connection.verifier; },
       redirectToAuthorization: url => {
         current(accountId, connection);
         safeUrl(url.href);
-        if (url.searchParams.get('state') !== connection.state || url.searchParams.get('redirect_uri') !== connection.callbackUrl || url.searchParams.get('code_challenge_method') !== 'S256' || !url.searchParams.get('code_challenge')) throw new FeatureError(400, 'Unsafe OAuth authorization request rejected.');
+        if (url.searchParams.get('state') !== connection.state || url.searchParams.get('redirect_uri') !== connection.callbackUrl || url.searchParams.get('code_challenge_method') !== 'S256' || !url.searchParams.get('code_challenge')) throw new FeatureError(400, '안전하지 않은 OAuth 인증 요청을 거부했습니다.');
         connection.authorizationUrl = url.href;
         connection.status = 'authorization-required';
         connection.message = '브라우저에서 로그인을 마쳐 주세요. 로그인하기 전에는 계정이 연결되지 않습니다.';
@@ -668,7 +668,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         async execute(input, toolContext) {
           current(accountId, connection);
           requireSession(context, toolContext.sessionId);
-          if (!permitted(item.id, accountId, tool.name, toolContext.sessionId)) throw new FeatureError(403, 'This connector tool is disabled for this bot.');
+          if (!permitted(item.id, accountId, tool.name, toolContext.sessionId)) throw new FeatureError(403, '이 봇에서는 이 연결 도구가 꺼져 있습니다.');
           const registry = taskRegistry(store);
           // Only kordoc's patch_document (input-checked: it edits a received original or a registered result) files Korean outputs.
           const patching = tool.name === 'patch_document' && isKordocConnector(item);
@@ -768,7 +768,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     do {
       const result = await connection.client.listTools(cursor ? { cursor } : {}, { signal: connection.controller.signal, timeout: 30000 });
       discovered.push(...result.tools);
-      if (discovered.length > 5000 || (result.nextCursor && cursors.has(result.nextCursor))) throw new FeatureError(502, 'Connector returned an invalid or oversized tool catalog.');
+      if (discovered.length > 5000 || (result.nextCursor && cursors.has(result.nextCursor))) throw new FeatureError(502, '연결이 올바르지 않거나 너무 큰 도구 목록을 돌려주었습니다.');
       cursor = result.nextCursor;
       if (cursor) cursors.add(cursor);
     } while (cursor);
@@ -857,7 +857,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }
   /** Cancels every account of a connector and blocks new operations until `release`. */
   async function quiesce(connectorId: string, removeCredentials: boolean): Promise<() => void> {
-    if (changingConnectors.has(connectorId) || closing) throw new FeatureError(409, 'Connector operation is in progress.');
+    if (changingConnectors.has(connectorId) || closing) throw new FeatureError(409, '이 연결에서 다른 작업이 진행 중입니다.');
     changingConnectors.add(connectorId);
     const ids = accountsOf(connectorId).map(entry => entry.id);
     try {
@@ -918,7 +918,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       await stop(owner.id, false);
       let credentials: Credentials = {}, unreadable: { error: unknown } | undefined;
       if (owner.credentials) try { credentials = await vault.get<Credentials>(`connector-${owner.id}`) ?? {}; } catch (error) { unreadable = { error }; }
-      if (cancelling.has(owner.id) || closing) throw new FeatureError(409, 'Connection cancelled.');
+      if (cancelling.has(owner.id) || closing) throw new FeatureError(409, '연결이 취소되었습니다.');
       const connection: Connection = { connectorId: item.id, client: new Client({ name: 'My-bot', version: '1.0.0' }), controller: new AbortController(), status: 'connecting', callbackUrl, state: randomBytes(32).toString('base64url'), expires: Date.now() + 10 * 60 * 1000, credentials, writes: Promise.resolve(), secretValues: [], tools: [], connecting: true };
       connections.set(owner.id, connection);
       /** Marks the account as failed with the real category; local servers that fail in an unrecognised way are a process failure. */
@@ -998,7 +998,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         connection.status = 'connected';
         // Some OAuth servers (Google's Gmail/Calendar/Drive MCP) answer initialize and tools/list without a login and refuse
         // every call with 401, without telling the client how to sign in: without tokens such an account offers no tools.
-        if (item.auth === 'oauth' && !connection.credentials.tokens) throw new FeatureError(401, 'not signed in');
+        if (item.auth === 'oauth' && !connection.credentials.tokens) throw new FeatureError(401, '로그인되어 있지 않습니다.');
         await refresh(owner.id, connection);
         current(owner.id, connection);
         connection.message = undefined;
@@ -1081,7 +1081,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     return { catalogId, installed: ids.length, connected: ids.filter(id => accountsOf(id).some(entry => connections.get(entry.id)?.status === 'connected')).length };
   }
   async function deleteAccount(connectorId: string, accountId: string): Promise<void> {
-    if (cancelling.has(accountId) || changingConnectors.has(connectorId)) throw new FeatureError(409, 'Connector operation is in progress.');
+    if (cancelling.has(accountId) || changingConnectors.has(connectorId)) throw new FeatureError(409, '이 연결에서 다른 작업이 진행 중입니다.');
     cancelling.add(accountId); connections.get(accountId)?.controller.abort();
     try {
       await mutations.get(accountId)?.promise;
@@ -1169,7 +1169,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const callbackPage = (title: string, text: string): string => `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>My-bot</title><meta name="color-scheme" content="light dark"></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif"><main style="max-width:420px;padding:24px;text-align:center"><h1 style="font-size:20px;margin:0 0 8px">${title}</h1><p style="margin:0;opacity:.7">${text}</p></main></body></html>`;
   const callbackUrl = (req: Request): string => `http://127.0.0.1:${req.socket.localPort}/api/connectors/oauth/callback`;
   app.use('/api/connectors', route((req, _res, next) => {
-    if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'A JSON object is required.');
+    if (['POST', 'PUT', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     next();
   }));
   app.get('/api/connectors', route((req, res) => {
@@ -1302,7 +1302,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.put('/api/connectors/:id/scope', route((req, res) => {
     const item = row(String(req.params.id)), sessionId = session(req.body.sessionId);
-    if (typeof req.body.botOnly !== 'boolean') throw new FeatureError(400, 'botOnly must be boolean.');
+    if (typeof req.body.botOnly !== 'boolean') throw new FeatureError(400, 'botOnly는 true 또는 false입니다.');
     store.db.prepare('UPDATE feature_connectors SET bot_only = ? WHERE id = ?').run(req.body.botOnly ? 1 : 0, item.id);
     if (req.body.botOnly && sessionId) setRule(item.id, sessionId, '', true);
     context.changed('connectors', sessionId);
@@ -1310,7 +1310,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.get('/api/connectors/export', route((req, res) => {
     const rows = (store.db.prepare('SELECT * FROM feature_connectors ORDER BY name').all() as unknown as ConnectorRow[]).filter(item => !req.query.id || item.id === req.query.id);
-    if (req.query.id && !rows.length) throw new FeatureError(404, 'Connector not found.');
+    if (req.query.id && !rows.length) throw new FeatureError(404, '연결을 찾을 수 없습니다.');
     res.set('Cache-Control', 'no-store').json(exportMcpConfig(rows, id => secretRow(id)?.name));
   }));
   app.post('/api/connectors/import', route(async (req, res) => {
@@ -1387,7 +1387,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   app.post('/api/connectors/:id/accounts', route(async (req, res) => {
     const item = row(String(req.params.id));
     if (item.transport === 'stdio' || item.auth === 'none') throw new FeatureError(400, '인증이 없는 연결은 계정을 하나만 사용합니다.');
-    if (changingConnectors.has(item.id)) throw new FeatureError(409, 'Connector operation is in progress.');
+    if (changingConnectors.has(item.id)) throw new FeatureError(409, '이 연결에서 다른 작업이 진행 중입니다.');
     const credentials = credentialInput(item.auth, req.body);
     const id = insertAccount(item.id, req.body.label, req.body.identity);
     if (Object.keys(credentials).length) await storeCredentials(id, credentials);
@@ -1396,9 +1396,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.patch('/api/connectors/:id/accounts/:accountId', route(async (req, res) => {
     const item = row(String(req.params.id)), owner = account(item.id, req.params.accountId), sessionId = session(req.body.sessionId);
-    if (req.body.enabled !== undefined && typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled must be boolean.');
+    if (req.body.enabled !== undefined && typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled는 true 또는 false입니다.');
     if (sessionId) {
-      if (typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled must be boolean.');
+      if (typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled는 true 또는 false입니다.');
       store.db.prepare('INSERT INTO feature_connector_account_rules VALUES (?, ?, ?) ON CONFLICT(account_id, session_id) DO UPDATE SET enabled = excluded.enabled').run(owner.id, sessionId, req.body.enabled ? 1 : 0);
     } else {
       if (req.body.label !== undefined) {
@@ -1410,7 +1410,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       if (req.body.identity !== undefined) store.db.prepare('UPDATE feature_connector_accounts SET identity = ? WHERE id = ?').run(boundedText(req.body.identity, '계정 식별 정보', 200), owner.id);
       if (typeof req.body.enabled === 'boolean') store.db.prepare('UPDATE feature_connector_accounts SET enabled = ? WHERE id = ?').run(req.body.enabled ? 1 : 0, owner.id);
       if (req.body.enabled === false) {
-        if (cancelling.has(owner.id)) throw new FeatureError(409, 'Disconnect is already in progress.');
+        if (cancelling.has(owner.id)) throw new FeatureError(409, '연결 해제가 이미 진행 중입니다.');
         cancelling.add(owner.id); connections.get(owner.id)?.controller.abort();
         try { await mutations.get(owner.id)?.promise; await stop(owner.id, false); } finally { cancelling.delete(owner.id); }
       } else reregister(item.id);
@@ -1433,7 +1433,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   app.post('/api/connectors/:id/refresh', route(async (req, res) => {
     const item = row(String(req.params.id)), owner = account(item.id, req.body.accountId), connection = connections.get(owner.id);
     const sessionId = session(req.body.sessionId);
-    if (!connection || connection.status !== 'connected') throw new FeatureError(409, 'Connect first.');
+    if (!connection || connection.status !== 'connected') throw new FeatureError(409, '먼저 연결하세요.');
     try { await refresh(owner.id, connection); } catch (error) {
       // A remote server that forgot the session gets a new connection, which lists the tools again.
       if (sessionLost(error)) await connect(item, owner, connection.callbackUrl);
@@ -1445,7 +1445,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const item = row(String(req.params.id));
     if (req.body.accountId === undefined) { (await quiesce(item.id, true))(); res.json(info(row(item.id))); return; }
     const owner = account(item.id, req.body.accountId);
-    if (cancelling.has(owner.id)) throw new FeatureError(409, 'Disconnect is already in progress.');
+    if (cancelling.has(owner.id)) throw new FeatureError(409, '연결 해제가 이미 진행 중입니다.');
     cancelling.add(owner.id);
     connections.get(owner.id)?.controller.abort();
     try { await mutations.get(owner.id)?.promise; await stop(owner.id, true); } finally { cancelling.delete(owner.id); }
@@ -1453,8 +1453,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.put('/api/connectors/:id/credentials', route(async (req, res) => {
     const item = row(String(req.params.id)), owner = account(item.id, req.body.accountId);
-    if (item.auth === 'none') throw new FeatureError(400, 'This connector does not use remote credentials.');
-    if (item.auth === 'headers' && req.body.headers === undefined) throw new FeatureError(400, 'Headers must be a JSON object.');
+    if (item.auth === 'none') throw new FeatureError(400, '이 연결은 원격 자격 증명을 쓰지 않습니다.');
+    if (item.auth === 'headers' && req.body.headers === undefined) throw new FeatureError(400, '헤더는 JSON 객체여야 합니다.');
     const credentials = credentialInput(item.auth, req.body);
     beginMutation(owner.id, item.id);
     try {
@@ -1465,9 +1465,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.patch('/api/connectors/:id', route(async (req, res) => {
     const item = row(String(req.params.id)), sessionId = session(req.body.sessionId);
-    if (typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled must be boolean.');
+    if (typeof req.body.enabled !== 'boolean') throw new FeatureError(400, 'enabled는 true 또는 false입니다.');
     const tool = req.body.tool ?? '';
-    if (typeof tool !== 'string' || (tool && !store.db.prepare('SELECT name FROM feature_connector_tools WHERE connector_id = ? AND name = ?').get(item.id, tool))) throw new FeatureError(404, 'Tool not found.');
+    if (typeof tool !== 'string' || (tool && !store.db.prepare('SELECT name FROM feature_connector_tools WHERE connector_id = ? AND name = ?').get(item.id, tool))) throw new FeatureError(404, '도구를 찾을 수 없습니다.');
     if (sessionId) setRule(item.id, sessionId, tool, req.body.enabled);
     else if (tool) {
       store.db.prepare('UPDATE feature_connector_tools SET enabled = ? WHERE connector_id = ? AND name = ?').run(req.body.enabled ? 1 : 0, item.id, tool);
@@ -1486,19 +1486,19 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }));
   app.get('/api/connectors/oauth/callback', route(async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    if (typeof req.query.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(req.query.state)) throw new FeatureError(400, 'Invalid OAuth state.');
+    if (typeof req.query.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(req.query.state)) throw new FeatureError(400, 'OAuth state 값이 올바르지 않습니다.');
     const incoming = Buffer.from(req.query.state);
     const entry = [...connections.entries()].find(([, connection]) => { const expected = Buffer.from(connection.state); return expected.length === incoming.length && timingSafeEqual(expected, incoming); });
-    if (!entry) throw new FeatureError(400, 'Unknown or already used OAuth attempt.');
+    if (!entry) throw new FeatureError(400, '알 수 없거나 이미 사용한 OAuth 시도입니다.');
     const [accountId, connection] = entry;
-    if (connection.controller.signal.aborted || connection.expires < Date.now() || connection.callbackUrl !== callbackUrl(req) || connection.status !== 'authorization-required' || connection.connecting || changing.has(accountId)) throw new FeatureError(400, 'OAuth attempt expired, cancelled, or still initializing. Reconnect.');
+    if (connection.controller.signal.aborted || connection.expires < Date.now() || connection.callbackUrl !== callbackUrl(req) || connection.status !== 'authorization-required' || connection.connecting || changing.has(accountId)) throw new FeatureError(400, 'OAuth 시도가 만료·취소되었거나 아직 준비 중입니다. 다시 연결하세요.');
     connection.state = randomBytes(32).toString('base64url');
     if (req.query.error) {
       connection.status = 'error'; connection.errorKind = 'cancelled'; connection.message = connectorErrorMessages.cancelled; connection.authorizationUrl = undefined; context.changed('connectors');
       res.status(400).type('html').send(callbackPage('로그인이 취소되었습니다', '이 창을 닫고 My-bot에서 다시 시도하세요.'));
       return;
     }
-    if (typeof req.query.code !== 'string' || !req.query.code || req.query.code.length > 8192 || !(connection.transport instanceof StreamableHTTPClientTransport || connection.transport instanceof SSEClientTransport)) throw new FeatureError(400, 'Missing authorization code.');
+    if (typeof req.query.code !== 'string' || !req.query.code || req.query.code.length > 8192 || !(connection.transport instanceof StreamableHTTPClientTransport || connection.transport instanceof SSEClientTransport)) throw new FeatureError(400, '인증 코드가 없습니다.');
     beginMutation(accountId, connection.connectorId);
     try {
       await connection.transport.finishAuth(req.query.code);
@@ -1546,7 +1546,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   }
   app.get('/api/connectors/chat', route((req, res) => {
     const sessionId = session(req.query.sessionId);
-    if (!sessionId) throw new FeatureError(400, 'sessionId is required.');
+    if (!sessionId) throw new FeatureError(400, 'sessionId가 필요합니다.');
     res.set('Cache-Control', 'no-store').json({ cards: cardsFor(sessionId) });
   }));
   app.delete('/api/connectors/chat/:connectorId', route((req, res) => {

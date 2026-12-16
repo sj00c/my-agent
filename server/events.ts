@@ -345,12 +345,12 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   const { app } = context;
   app.get('/api/routines/:id/events', route((req, res) => {
     const routine = automation.routine(String(req.params.id));
-    if (!routine) throw new FeatureError(404, 'Routine not found.');
+    if (!routine) throw new FeatureError(404, '루틴을 찾을 수 없습니다.');
     res.json({ events: api.log(routine.id), waiting: Number((db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE routine_id=? AND run_id IS NULL').get(routine.id) as { n: number }).n) });
   }));
   app.get('/api/routine-event-notices', route((req, res) => {
     const after = Number(req.query.after ?? 0);
-    if (!Number.isSafeInteger(after) || after < 0) throw new FeatureError(400, 'after must be a nonnegative integer.');
+    if (!Number.isSafeInteger(after) || after < 0) throw new FeatureError(400, 'after는 0 이상의 정수여야 합니다.');
     const rows = db.prepare('SELECT id,routine_id AS routineId,session_id AS sessionId,at,text FROM automation_event_notices WHERE id>? ORDER BY id').all(after) as unknown as Omit<RoutineEventNotice, 'bot'>[];
     res.json({ notices: rows.map((row): RoutineEventNotice => ({ ...row, bot: cleanTitle(context.store.get(row.sessionId)?.title) })) });
   }));
@@ -363,18 +363,18 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     if (!valid || !row?.token_hash || !token) throw new FeatureError(401, '웹훅 토큰이 올바르지 않습니다.');
     const routine = automation.routine(id);
     if (!routine?.enabled || !routine.webhookEnabled) throw new FeatureError(409, '루틴이 일시 중지됐거나 웹훅이 꺼져 있습니다.');
-    if (!req.is('application/json')) throw new FeatureError(415, 'Webhook requires application/json.');
-    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new FeatureError(400, 'Expected a JSON object.');
+    if (!req.is('application/json')) throw new FeatureError(415, '웹훅은 application/json이어야 합니다.');
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     const payload = req.body as Record<string, unknown>;
-    if (Buffer.byteLength(JSON.stringify(payload)) > eventPayloadLimit) throw new FeatureError(413, 'Webhook payload exceeds 64 KiB.');
+    if (Buffer.byteLength(JSON.stringify(payload)) > eventPayloadLimit) throw new FeatureError(413, '웹훅 본문이 64 KiB를 넘습니다.');
     const github = routine.eventFilter.provider === 'github';
     const type = github ? req.get('x-github-event') ?? null : typeof payload.type === 'string' ? payload.type : null;
     const sender = github ? valueAt(payload, 'sender.login') : payload.sender;
     const outcome = admit(routine, { key: randomUUID(), trigger: 'webhook', occurredAt: now(), type, sender: typeof sender === 'string' ? sender : null, summary: type ?? 'webhook', payload });
     if (outcome === 'queued') { res.status(202).json({ accepted: true }); return; }
-    if (outcome === 'filtered') { res.json({ accepted: false, reason: 'Event did not match configured filters.' }); return; }
+    if (outcome === 'filtered') { res.json({ accepted: false, reason: '이벤트가 설정한 조건과 맞지 않습니다.' }); return; }
     if (outcome === 'limit' || outcome === 'dropped') throw new FeatureError(429, outcome === 'limit' ? overLimit(routine, true) ?? REASON.routineLimit : REASON.dropped);
-    throw new FeatureError(503, 'Event service is closing.');
+    throw new FeatureError(503, '이벤트 서비스가 종료 중입니다.');
   }));
 
   queueMicrotask(pump);

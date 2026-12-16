@@ -269,7 +269,7 @@ test('each account registers its own explicitly labeled tools and per-bot accoun
   assert.equal(home.available?.(bot.id), false);
   assert.equal(home.available?.(other.id), true);
   assert.equal(work.available?.(bot.id), true);
-  await assert.rejects(home.execute({}, { sessionId: bot.id, turnId: 't3', signal }), /disabled/);
+  await assert.rejects(home.execute({}, { sessionId: bot.id, turnId: 't3', signal }), /꺼져 있습니다/);
   assert.match(await [...context.promptTransforms][0](bot.id, 'hello'), /accounts \["Work"\]/);
   assert.equal((await request(`/api/connectors/${connector.id}`, 'PATCH', { tool: 'whoami', enabled: false })).status, 200);
   assert.equal([...context.tools.values()].some(tool => tool.available?.(other.id)), false);
