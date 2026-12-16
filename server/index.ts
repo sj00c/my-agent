@@ -15,8 +15,8 @@ import { installCabinet } from './cabinet-service.js';
 import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
 import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
 import { taskRegistry } from './tasks.js';
-import { FileAccessError, listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
-import { AuthError, AuthManager } from './auth.js';
+import { listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
+import { AuthManager } from './auth.js';
 import { apiErrorHandler } from './api-error.js';
 import type { RunCredential } from './auth.js';
 import { modelCatalog, saveClaudeModels } from './models.js';
@@ -62,7 +62,7 @@ import { apiSessionRoutes, LOGIN_PATH, loadApiSecret, PROOF_PATH, requireApiSecr
 // The packaged desktop runs this server on Electron's Node; programs it launches (host commands, MCP servers, apps
 // built on Electron) must not inherit that switch.
 delete process.env.ELECTRON_RUN_AS_NODE;
-// Outgoing fetches use HTTP/1.1. Node 26's built-in fetch (undici 8) negotiates HTTP/2, and an HTTP/2 request aborted
+// Outgoing fetches use HTTP/1.1. Node's built-in fetch (undici) can negotiate HTTP/2, and an HTTP/2 request aborted
 // before its response (closing a remote MCP connection, a request timeout) later emits an unhandled 'error' on its
 // stream at the session idle timeout, which ends the whole server process.
 setGlobalDispatcher(new Agent({ allowH2: false }));

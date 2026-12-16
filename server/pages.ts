@@ -51,8 +51,6 @@ function readParts(html: string): { labels: Map<string, string>; text: string } 
 }
 
 export interface PagesApi {
-  /** A part's label read from the stored page; throws 400 FORGED_PART when the part or the excerpt is not on the page. */
-  part(pageId: string, partId: string, excerpt: string): { label: string };
   /** Checks a chat message's comments against this bot's pages and returns the blocks the bot receives. */
   commentBlocks(sessionId: string, raw: unknown): string;
 }
@@ -261,7 +259,6 @@ export function installPages(context: FeatureContext): FeatureService {
   // Part checks per page in the last minute: a page script cannot make the app ask the server without bound.
   const lookups = new Map<string, number[]>();
   const api: PagesApi = {
-    part: (pageId, partId, excerpt) => part(pageOf(pageId), partId, excerpt),
     commentBlocks(sessionId, raw) {
       if (!Array.isArray(raw) || !raw.length || raw.length > PAGE_COMMENTS_MAX) throw new FeatureError(400, `화면 의견은 한 번에 1~${PAGE_COMMENTS_MAX}개까지 보낼 수 있습니다.`);
       const pages = new Map<string, { page: PageRow; lines: string[] }>();
