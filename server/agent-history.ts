@@ -342,18 +342,28 @@ export function installAgentHistory(context: FeatureContext, options: AgentHisto
     const setText = db.prepare('UPDATE feature_history_messages SET text=? WHERE rowid=?');
     const done = db.prepare('UPDATE feature_history_sessions SET title=?, first_prompt=?, redacted=? WHERE key=?');
     // What an older version left after a mask goes back under the key and is masked again by the current rules. A Digest header lost only
-    // its first name=value pair; an AWS4 header lost only its scheme word; any other keyed value lost its first word. Only a
-    // credential-like rest (8+ characters, or a quoted value) is taken: `password=[REDACTED] and more` keeps its next word.
+    // its first name=value pair; an AWS4 header lost only its scheme word. Version 1 lost the first word of any keyed value, so a
+    // credential-like rest (8+ characters, or a quoted value) after its mask is taken: `password=[REDACTED] and more` keeps its next word.
+    // Version 2 masked those correctly, so it only leaves the shapes it could not parse: a quoted value (or one still inside its
+    // opening quote) after the mask, and an NTLM/Negotiate blob after `Authorization`. A plain word after a version-2 mask is kept.
     const keyed = `((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*["']?)`;
-    const residue: [RegExp, string][] = [
+    const schemeResidue: [RegExp, string][] = [
       [new RegExp(`${keyed}(Digest)[ \\t]+\\[REDACTED\\](?=["'])`, 'gi'), '$1$2 x='],
       [new RegExp(`${keyed}(Digest)[ \\t]+\\[REDACTED\\](?=,)`, 'gi'), '$1$2 x=y'],
       [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=Credential=)`, 'gi'), '$1AWS4-HMAC-SHA256 '],
-      [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=["']?[^\\s,;"']{8,})`, 'gi'), '$1'],
     ];
-    const remask = (text: string) => redactTokenPatterns(residue.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text));
+    const residueRules: Record<1 | 2, [RegExp, string][]> = {
+      1: [...schemeResidue, [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=["']?[^\\s,;"']{8,})`, 'gi'), '$1']],
+      2: [
+        ...schemeResidue,
+        [new RegExp(`${keyed}\\[REDACTED\\][ \\t]+(?=["'][^"'\\r\\n]+["'])`, 'gi'), '$1'],
+        [new RegExp(`((?:${CREDENTIAL_KEY_SOURCE})["']?\\s*[:=]\\s*(["']))\\[REDACTED\\][ \\t]+(?=[^"'\\r\\n]+\\2)`, 'gi'), '$1'],
+        [new RegExp(`(\\bAuthorization["']?\\s*[:=]\\s*["']?)\\[REDACTED\\][ \\t]+(?=(?:TlRM|YII|oY)[A-Za-z0-9+/=_-]{8,})`, 'gi'), '$1'],
+      ],
+    };
+    const remask = (version: 1 | 2) => (text: string) => redactTokenPatterns(residueRules[version].reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text));
     for (const row of pending) {
-      const mask = row.redacted === 0 ? redactTokenPatterns : remask;
+      const mask = row.redacted === 0 ? redactTokenPatterns : remask(row.redacted === 1 ? 1 : 2);
       const select = row.redacted === 0 ? messages : row.redacted === 1 ? maskedMessages : clueMessages;
       db.exec('BEGIN IMMEDIATE');
       try {
