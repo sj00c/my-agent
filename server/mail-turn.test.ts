@@ -171,7 +171,8 @@ test('a plugin tool is flagged by its own name: sending mail, opening files', ()
 test('mailAutonomous: only opted-in write tools; external, host, mail-sending, human-only, plain writes and reads (read policy) are not', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-outbound-'));
   const store = new Store(root);
-  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } } };
+  const turns: Record<string, SubmitOptions> = { mail: { source: 'mail' }, payload: { source: 'routine', untrustedInput: true }, 'routine-mail': { source: 'routine', untrustedInput: true, receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m1', taskId: 't1' } },
+    'mail-routine-trusted': { source: 'routine', receivedMail: { source: 'gmail', account: 'acct', address: 'me@example.invalid', mailKey: 'gmail:m2', taskId: 't2' } } };
   const reviews: { tool: string; mailAutonomous?: boolean; requireHuman?: boolean }[] = [];
   const context: FeatureContext = {
     app: express(), store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
@@ -205,5 +206,9 @@ test('mailAutonomous: only opted-in write tools; external, host, mail-sending, h
     for (const entry of tools) await call('routine-mail', entry.name);
     assert.equal(reviews.find(review => review.tool === 'probe_host')?.requireHuman, true, 'so does one in a routine run on a received mail');
     assert.deepEqual(reviews.map(review => [review.tool, review.mailAutonomous]), [['probe_external', false], ['probe_host', false], ['probe_human', false], ['probe_files', true], ['probe_write', false], ['probe_read', false]], 'a routine run on a received mail follows the mail-turn rule: drafts without asking, sending refused');
+    reviews.length = 0;
+    // The received mail alone decides it, not the untrusted-payload flag.
+    await call('mail-routine-trusted', 'probe_host');
+    assert.deepEqual(reviews.map(review => [review.tool, review.requireHuman]), [['probe_host', true]]);
   } finally { await bridge.close(); store.db.close(); await rm(root, { recursive: true, force: true }); }
 });
