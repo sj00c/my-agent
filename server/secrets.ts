@@ -157,10 +157,19 @@ export function secureStorageSupported(platform: NodeJS.Platform = process.platf
   return platform === 'darwin' || platform === 'win32';
 }
 
+/** The page a request card links to, normalized; undefined unless it parses as an https URL with a host. */
+function httpsLink(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname ? url.href : undefined;
+  } catch { return undefined; }
+}
+
 /** Masks secret-looking values by shape (key=value pairs, bearer headers, well-known token prefixes) in text the app did not write. */
 export function redactTokenPatterns(text: string): string {
   return text
-    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?)([^\s,;"']+)/gi, '$1[REDACTED]')
+    // An authorization value keeps its scheme word and loses the credential after it.
+    .replace(/((?:authorization|password|passwd|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token|Digest|Bot|dooray-api)\s+)?)([^\s,;"']+)/gi, '$1[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, 'Bearer [REDACTED]')
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED PRIVATE KEY]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprse]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|sk_(?:live|test)_[A-Za-z0-9]{20,}|ya29\.[A-Za-z0-9._-]{20,})\b/g, '[REDACTED]');
@@ -317,7 +326,11 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
   app.get('/api/secrets/requests', route((req, res) => {
     const id = session(req.query.sessionId);
     const rows = store.db.prepare(`SELECT id, name, title, reason AS purpose, steps, link, session_id AS sessionId, status, created_at AS createdAt FROM feature_secret_requests WHERE status = 'pending' AND (? IS NULL OR session_id = ?) ORDER BY created_at`).all(id, id) as unknown as (Omit<SecretRequest, 'steps' | 'link'> & { steps: string; link: string })[];
-    const requests: SecretRequest[] = rows.map(({ steps, link, ...row }) => ({ ...row, steps: JSON.parse(steps) as string[], ...(link ? { link } : {}) }));
+    const requests: SecretRequest[] = rows.map(({ steps, link, ...row }) => {
+      // A row saved before links were parsed may hold one the card cannot show; the card goes without it.
+      const page = link ? httpsLink(link) : undefined;
+      return { ...row, steps: JSON.parse(steps) as string[], ...(page ? { link: page } : {}) };
+    });
     res.set('Cache-Control', 'no-store').json({ requests });
   }));
   app.post('/api/secrets/requests/:id', route(async (req, res) => {
@@ -382,8 +395,9 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
       const name = text(input.name, 120), title = text(input.title, 80), purpose = text(input.purpose, 300);
       if (!Array.isArray(input.steps) || !input.steps.length || input.steps.length > 8) throw new FeatureError(400, '받는 방법(steps)을 1~8단계로 적어 주세요.');
       const steps = input.steps.map(step => text(step, 200));
-      const link = input.link === undefined || input.link === '' ? '' : text(input.link, 500);
-      if (link && !/^https:\/\/[^\s]+$/.test(link)) throw new FeatureError(400, 'link는 https 주소여야 합니다.');
+      const given = input.link === undefined || input.link === '' ? '' : text(input.link, 500);
+      const link = given ? httpsLink(given) : '';
+      if (link === undefined) throw new FeatureError(400, 'link는 실제로 열 수 있는 https 주소여야 합니다(자리표시자 없이, 예: https://example.com/keys).');
       // The user's 필요 없음 stands: asking again for the same value shows no new card. The user can still add it
       // themselves in the secret values panel.
       const declined = store.db.prepare("SELECT id, resolved_at AS resolvedAt FROM feature_secret_requests WHERE session_id = ? AND name = ? AND status = 'dismissed' ORDER BY created_at DESC LIMIT 1").get(toolContext.sessionId, name) as { id: string; resolvedAt: string | null } | undefined;
