@@ -723,6 +723,13 @@ test('a result that cannot be moved stays where it is and the others still move;
   await chmod(lockedDir, 0o555);
   t.after(() => chmod(lockedDir, 0o755).catch(() => undefined));
 
+  // A move whose record cannot be written (a full disk) is undone: file and record stay together.
+  store.db.exec(`CREATE TRIGGER zz_refuse BEFORE UPDATE OF path ON cabinet_files WHEN new.id = '${free.id}' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+  assert.deepEqual(await registry.relocateResults(), { moved: 0, failed: [locked.rel, free.rel] });
+  assert.equal(await readFile(path.join(cabinet, free.rel), 'utf8'), 'free');
+  assert.equal(existsSync(path.join(cabinet, 'output', '2026-11-26', 'free.txt')), false);
+  store.db.exec('DROP TRIGGER zz_refuse');
+
   assert.deepEqual(await registry.relocateResults(), { moved: 1, failed: [locked.rel] });
   assert.equal(registry.file(locked.id)!.path, locked.rel, 'the record still points at the file that stayed');
   assert.equal(await readFile(path.join(cabinet, locked.rel), 'utf8'), 'locked');

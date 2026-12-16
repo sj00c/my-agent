@@ -470,7 +470,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       for (const row of rows) {
         // Open in another program (Windows), no permission, a full disk, a recorded path outside the cabinet: that file and
         // its record stay put for the next start, and the others still move.
-        let from: string, target: string;
+        let from: string, target: string, movedTo: string | undefined;
         try {
           from = absolute(row.path!);
           // A file no longer on disk stays where it was recorded; the reconcile pass marks it missing.
@@ -483,8 +483,11 @@ export function taskRegistry(store: Store): TaskRegistry {
           // A move keeps the file's modification time, so it is read before the move.
           const mtime = statSync(from).mtimeMs;
           await rename(from, path.join(dir, chosen));
+          movedTo = path.join(dir, chosen);
           db.prepare('UPDATE cabinet_files SET path = ?, mtime_ms = ? WHERE id = ?').run(target, mtime, row.id);
         } catch {
+          // A move whose record could not follow goes back, so the record and the file stay together.
+          if (movedTo) await rename(movedTo, absolute(row.path!)).catch(cause => cabinetWarn(`옮긴 결과물을 되돌리지 못했습니다: ${movedTo}`, cause));
           failed.push(row.path!);
           continue;
         }
