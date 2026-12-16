@@ -88,10 +88,10 @@ async function serve(t: { after(callback: () => Promise<void> | void): void }, a
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { const { promise, resolve } = Promise.withResolvers<void>(); server.close(() => resolve()); return promise; });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return async (method: string, url: string, body?: unknown) => {
+  return Object.assign(async (method: string, url: string, body?: unknown) => {
     const response = await fetch(base + url, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
-  };
+  }, { base });
 }
 
 test('GitHub issue polling persists cursors, dedupes events and queues them while a routine run is active', async t => {
@@ -463,14 +463,26 @@ test('reserved mail counts against the hourly caps for GitHub and webhook events
   assert.equal(limited, 4 * 23 - 60, 'every event over a cap is recorded as limit');
 });
 
-test('a webhook over the cap reports the cap reached with reserved mail counted', async t => {
+test('the webhook route over the cap answers 429 with the cap reached (reserved mail counted); a wrong token is 401', async t => {
   const f = await fixture(t);
+  const call = await serve(t, f.app);
   const bot = f.store.create('claude', undefined, 'Synthetic webhook caps bot').session;
-  const routine = eventRoutine(f, bot.id, 'Hook');
+  const created = await call('POST', '/api/routines', { name: 'Hook', prompt: 'Reply.', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' } });
+  assert.equal(created.status, 201);
+  const routine = created.body.routine as Routine;
+  const issued = await call('POST', `/api/routines/${routine.id}/token`);
+  assert.equal(issued.status, 200);
+  const token = String(issued.body.token);
   for (let index = 1; index <= EVENT_RUNS_PER_HOUR; index++) {
     const mailKey = `m${index}`;
     f.events.api.reserveMail(routine, `mail ${index}`, { subject: mailKey }, { source: 'gmail', account: 'acct', address: 'a@example.com', mailKey, taskId: `task-${mailKey}` });
   }
-  assert.equal(f.events.api.enqueue(routine, mention('over')), 'limit');
-  assert.match(String(f.events.api.log(routine.id)[0]!.reason), /20번/);
+  const post = (authorization: string) => fetch(`${call.base}/api/routines/${routine.id}/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authorization }, body: JSON.stringify({ type: 'ping' }) })
+    .then(async response => ({ status: response.status, body: await response.json() as { error?: string } }));
+  const wrong = await post('Bearer not-the-token');
+  assert.equal(wrong.status, 401);
+  const over = await post(`Bearer ${token}`);
+  assert.equal(over.status, 429);
+  assert.match(String(over.body.error), /20번/);
+  assert.equal(f.events.api.log(routine.id)[0]!.outcome, 'limit');
 });

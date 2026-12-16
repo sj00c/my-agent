@@ -93,7 +93,7 @@ export function InitiativeSettings({ preferences, change, disabled, label }: { p
     </select></label>
     <label>{label('First check', '첫 번째 확인')}<input type="time" value={initiative.times[0]} onChange={event => event.target.value && setInitiative({ times: [event.target.value, initiative.times[1]] })} /></label>
     <label>{label('Second check', '두 번째 확인')}<input type="time" value={initiative.times[1]} onChange={event => event.target.value && setInitiative({ times: [initiative.times[0], event.target.value] })} /></label>
-    <small>{label('Save first. A check reads only this bot’s requests and routines on this computer. Nothing is added or changed until you click Add or Change on a card.', '먼저 저장하세요. 확인할 때는 이 컴퓨터에 있는 이 봇의 요청과 루틴만 읽습니다. 카드의 추가·바꾸기를 누르기 전에는 아무것도 추가하거나 바꾸지 않습니다.')}</small>
+    <small>{label('Save first. A check reads this computer’s data for this bot only and sends it to the bot’s AI model: its last 40 typed requests (up to 200 characters each), its routines and its recent runs. Nothing is added or changed until you click Add or Change on a card.', '먼저 저장하세요. 확인할 때는 이 컴퓨터에 있는 이 봇의 데이터만 읽어 봇의 AI 모델에 보냅니다: 직접 입력한 최근 요청 최대 40개(각 200자까지), 루틴, 최근 실행 기록. 카드의 추가·바꾸기를 누르기 전에는 아무것도 추가하거나 바꾸지 않습니다.')}</small>
     <div className="native-actions"><button type="button" disabled={checking} onClick={() => void checkNow()}><Icon name="refresh" size={14} />{label('Check now', '지금 확인')}</button></div>
     {error && <p role="alert" className="native-error">{error}</p>}
     <p role="status">{label('Last check', '마지막 확인')}: {last ? `${when(last.at)} · ${outcome[last.outcome]} · ${last.reason}` : label('none yet', '아직 없음')}</p>
