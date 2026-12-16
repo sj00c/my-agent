@@ -198,7 +198,8 @@ test('at most 5 watch routines can be on across all bots; paused ones and edits 
 
 test('3 failed checks in a row raise one card that resolves when a check works again; a browser that is not available is no failure', async t => {
   const f = await fixture(t);
-  const id = idOf(await f.create(f.bot('Card')));
+  const owner = f.bot('Card'), other = f.bot('Other');
+  const id = idOf(await f.create(owner));
   f.page.shows = new FeatureError(423, '사용자가 직접 제어 중입니다.');
   await f.tick();
   const reads = f.page.reads;
@@ -222,6 +223,14 @@ test('3 failed checks in a row raise one card that resolves when a check works a
   assert.match(shown.title, /웹페이지 감시 다시 연결 필요: Watch/);
   assert.equal(shown.reason, '선택한 부분을 페이지에서 찾지 못했습니다.');
   assert.deepEqual(shown.target, { surface: 'bot', page: 'routines' });
+  // Only the routine's own bot shows it, so [다시 연결] opens that bot's routines, not those of the bot being viewed.
+  const visible = async (sessionId: string) => ((await f.call('GET', `/api/initiative/suggestions?sessionId=${sessionId}`)).body.suggestions as { fingerprint: string; sessionId: string | null }[]).map(item => [item.fingerprint, item.sessionId]);
+  assert.deepEqual(await visible(owner), [[`watch:${id}:watch`, owner]]);
+  assert.deepEqual(await visible(other), []);
+  // A card from before cards had a bot (app-wide) moves to the routine's bot at the next look.
+  f.store.db.prepare('UPDATE initiative_suggestions SET session_id=NULL').run();
+  f.initiative.probe();
+  assert.deepEqual(await visible(other), []);
   const failures = f.log(id);
   assert.equal(failures.length, 1);
   assert.equal(failures[0]!.outcome, 'failed');
