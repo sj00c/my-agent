@@ -38,6 +38,7 @@ const RUNNER_ARCHIVE = `/res/images/${imageArchiveName('runner')}`, COMPUTER_ARC
 function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extra: Partial<SetupDeps> & { files?: string[] } = {}) {
   const calls: { command: string; args: string[] }[] = [];
   const launched: string[] = [];
+  const removed: string[] = [];
   const files = new Set(extra.files ?? []);
   const deps: SetupDeps = {
     platform,
@@ -49,6 +50,8 @@ function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extr
     },
     launch: command => { launched.push(command); },
     exists: file => files.has(file),
+    list: dir => [...files].filter(file => file.startsWith(`${dir}/`) && !file.slice(dir.length + 1).includes('/')).map(file => file.slice(dir.length + 1)),
+    remove: file => { removed.push(file); files.delete(file); },
     resources: (...parts) => ['/res', ...parts].join('/'),
     pythons: ['python'],
     accounts: async () => signedIn(true),
@@ -61,7 +64,7 @@ function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extr
   const ended: number[] = [];
   const setup = createSetup(deps, () => { notified.push(Date.now()); }, () => { ended.push(Date.now()); });
   const of = (command: string) => calls.filter(call => call.command === command).map(call => call.args);
-  return { deps, setup, calls, of, launched, files, notified, ended };
+  return { deps, setup, calls, of, launched, removed, files, notified, ended };
 }
 
 const byId = (items: SetupItem[], id: SetupId) => {
@@ -939,4 +942,47 @@ test('Docker on/off notifies only when it changes; coming up runs the ready hook
   const closed = probes.length;
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(probes.length, closed, 'close stops the watch');
+});
+
+function staleArchiveFiles() {
+  const previous = (kind: 'runner' | 'computer') => imageArchiveName(kind, String(Number(IMAGE_VERSION[kind]) - 1));
+  const names = [imageArchiveName('runner'), imageArchiveName('computer'), previous('runner'), previous('computer'), 'agent-desk-runner.tar.gz', 'notes.txt'];
+  return { names, stale: [previous('runner'), previous('computer'), 'agent-desk-runner.tar.gz'], files: names.map(name => `/res/images/${name}`) };
+}
+
+function installWith(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, extra: Partial<SetupDeps> & { files?: string[] }) {
+  const { deps, removed, files } = fake(platform, { docker: dockerRunning, ...allPython }, { env, ...extra });
+  const context = { app: { get: () => undefined, post: () => undefined }, changed: () => undefined } as unknown as FeatureContext;
+  const service = installSetup(context, { accounts: async () => signedIn(true), images: { runner: 'r', computer: 'c' }, deps });
+  return { service, removed, files };
+}
+
+test('a packaged Windows app deletes image archives of other versions at start-up and keeps the current two and other files', () => {
+  const { names, stale, files } = staleArchiveFiles();
+  const logged: string[] = [];
+  const log = console.log;
+  console.log = (...args: unknown[]) => { logged.push(args.join(' ')); };
+  try {
+    const installed = installWith('win32', { MYBOT_RESOURCES_DIR: '/res' }, { files });
+    installed.service.close();
+    assert.deepEqual([...installed.removed].sort(), stale.map(name => `/res/images/${name}`).sort());
+    assert.deepEqual(names.filter(name => installed.files.has(`/res/images/${name}`)).sort(), [imageArchiveName('runner'), imageArchiveName('computer'), 'notes.txt'].sort());
+  } finally { console.log = log; }
+  for (const name of stale) assert.ok(logged.some(line => line.includes(name)), `${name} is logged`);
+});
+
+test('image archives are never deleted on macOS, nor on Windows outside a packaged app', () => {
+  for (const [platform, env] of [['darwin', { MYBOT_RESOURCES_DIR: '/res' }], ['win32', {}]] as const) {
+    const installed = installWith(platform, env, { files: staleArchiveFiles().files });
+    installed.service.close();
+    assert.deepEqual(installed.removed, [], `${platform} ${JSON.stringify(env)}`);
+  }
+});
+
+test('a missing images folder or a failing delete does not stop the install', () => {
+  const { files } = staleArchiveFiles();
+  const none = installWith('win32', { MYBOT_RESOURCES_DIR: '/res' }, { list: () => { throw new Error('ENOENT'); } });
+  none.service.close();
+  const failing = installWith('win32', { MYBOT_RESOURCES_DIR: '/res' }, { files, remove: () => { throw new Error('EBUSY'); } });
+  failing.service.close();
 });
