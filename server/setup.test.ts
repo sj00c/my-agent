@@ -8,7 +8,7 @@ import type { OAuthStatus, ProviderReadiness } from '../shared/types.js';
 import { blockerSummary, blockingItems, environmentBlocker, loginNotification, setupNotification, setupStage, type SetupId, type SetupItem, type SetupRun, type SetupStatus } from '../shared/setup.js';
 import type { FeatureContext } from './feature-context.js';
 import {
-  createSetup, decodeOutput, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, IMAGE_VERSION, IMAGE_VERSION_FORMAT, installSetup, parseRegValues, pickSecurityModule, probeImage,
+  createSetup, decodeOutput, imageArchiveName, imageSource, ENGINE_MODULES, HANCOM_DEVELOPER_URL, HWP_MODULES_KEY, IMAGE_VERSION, IMAGE_VERSION_FORMAT, installSetup, parseRegValues, pickSecurityModule, probeImage,
   runProcess, SECURITY_MODULE_NAME, WINGET_DOCKER_ARGS, type RunOptions, type RunResult, type SetupDeps,
 } from './setup.js';
 import { dockerHealth, imageProblem } from './runtime.js';
@@ -32,6 +32,8 @@ function python(missing: Record<string, string[] | undefined>, exe = (name: stri
     return ok(`noise\n${JSON.stringify({ exe: exe(name), version: '3.12.7', missing: modules.filter(module => lacks.includes(module)) })}`);
   }]));
 }
+
+const RUNNER_ARCHIVE = `/res/images/${imageArchiveName('runner')}`, COMPUTER_ARCHIVE = `/res/images/${imageArchiveName('computer')}`;
 
 function fake(platform: NodeJS.Platform, handlers: Record<string, Handler>, extra: Partial<SetupDeps> & { files?: string[] } = {}) {
   const calls: { command: string; args: string[] }[] = [];
@@ -201,7 +203,7 @@ test('bot images load bundled archives first, then build from bundled contexts',
   const { setup, of } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
     reg: () => fail(), ...allPython,
-  }, { files: ['/res/images/agent-desk-runner.tar.gz', '/res/docker-contexts/computer/Dockerfile'] });
+  }, { files: [RUNNER_ARCHIVE, '/res/docker-contexts/computer/Dockerfile'] });
   const { items } = await setup.status(true);
   assert.equal(byId(items, 'images').state, 'missing');
   assert.deepEqual(byId(items, 'images').fix, { kind: 'auto', label: '이미지 불러오기' });
@@ -213,7 +215,7 @@ test('bot images load bundled archives first, then build from bundled contexts',
   await setup.fix('computer');
   assert.equal((await setup.settled('computer'))?.state, 'done');
   assert.deepEqual(of('docker').filter(args => args[0] === 'load' || args[0] === 'build'), [
-    ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
+    ['load', '-i', RUNNER_ARCHIVE],
     ['build', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
   ]);
 });
@@ -223,13 +225,13 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
   const { setup, of } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
     reg: () => fail(), ...allPython,
-  }, { env, files: ['/res/images/agent-desk-runner.tar.gz', '/res/docker-contexts/computer/Dockerfile'] });
+  }, { env, files: [RUNNER_ARCHIVE, '/res/docker-contexts/computer/Dockerfile'] });
   await setup.fix('images');
   await setup.settled('images');
   await setup.fix('computer');
   await setup.settled('computer');
   assert.deepEqual(of('docker').filter(args => args[0] === 'load' || args[0] === 'build'), [
-    ['load', '-i', '/res/images/agent-desk-runner.tar.gz'],
+    ['load', '-i', RUNNER_ARCHIVE],
     ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
   ]);
 
@@ -244,7 +246,7 @@ test('a loaded archive is retagged when the image name is overridden', async () 
   const { setup, of } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2] === 'my/runner:1' ? fail() : ok(IMAGE_VERSION[args[2].includes('computer') ? 'computer' : 'runner'])) : ok(),
     reg: () => fail(), ...allPython,
-  }, { files: ['/res/images/agent-desk-runner.tar.gz'], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
+  }, { files: [RUNNER_ARCHIVE], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
   await setup.fix('images');
   await setup.settled('images');
   assert.deepEqual(of('docker').at(-1), ['tag', 'agent-desk-runner:local', 'my/runner:1']);
@@ -268,7 +270,7 @@ test('an image without the current version label is outdated: rebuilt through th
       return fail();
     },
     reg: () => fail(), ...allPython,
-  }, { files: ['/res/images/agent-desk-runner.tar.gz'] });
+  }, { files: [RUNNER_ARCHIVE] });
   const outdated = byId((await setup.status(true)).items, 'images');
   assert.equal(outdated.state, 'missing');
   assert.match(outdated.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 봇 실행 가능/);
@@ -278,7 +280,7 @@ test('an image without the current version label is outdated: rebuilt through th
   assert.ok(of('docker').filter(args => args[0] === 'image').every(args => args.at(-1) === IMAGE_VERSION_FORMAT));
   await setup.fix('images');
   assert.equal((await setup.settled('images'))?.state, 'done');
-  assert.deepEqual(loaded, ['/res/images/agent-desk-runner.tar.gz'], 'only the outdated image is replaced');
+  assert.deepEqual(loaded, [RUNNER_ARCHIVE], 'only the outdated image is replaced');
   assert.equal(byId((await setup.status(true)).items, 'images').state, 'ok');
 
   versions['agent-desk-computer:local'] = '1';
@@ -290,11 +292,28 @@ test('an image without the current version label is outdated: rebuilt through th
   assert.equal(computer.fix?.kind, 'manual', 'no bundled source for it here');
 });
 
+test('a bundled archive of another image version (carried over by a Windows update) is never loaded: the build context is used', async () => {
+  const { deps } = fake('win32', {}, { files: [
+    '/res/images/agent-desk-runner.tar.gz', `/res/images/${imageArchiveName('runner', String(Number(IMAGE_VERSION.runner) - 1))}`,
+    '/res/docker-contexts/runner/Dockerfile',
+  ] });
+  assert.deepEqual(imageSource(deps, 'runner'), { kind: 'build', args: ['build', '-t', 'agent-desk-runner:local', '/res/docker-contexts/runner'] });
+  assert.equal(imageSource(deps, 'computer'), undefined, 'nothing of this version for it');
+  const current = fake('win32', {}, { files: [RUNNER_ARCHIVE, '/res/docker-contexts/runner/Dockerfile'] });
+  assert.deepEqual(imageSource(current.deps, 'runner'), { kind: 'load', archive: RUNNER_ARCHIVE });
+});
+
+test('the package names each image archive by its Dockerfile LABEL version, the name the app looks for', () => {
+  const script = readFileSync(new URL('../desktop/package.mjs', import.meta.url), 'utf8');
+  assert.match(script, /`\$\{tag\.split\(':'\)\[0\]\}-v\$\{version\}\.tar\.gz`/);
+  assert.equal(imageArchiveName('runner'), `agent-desk-runner-v${IMAGE_VERSION.runner}.tar.gz`);
+});
+
 test('an outdated image is not loaded again once its bundled archive proved old, and building stays a click', async () => {
   const { setup, of } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? ok('1\n') : ok(), // the archive restores the old image
     reg: () => fail(), ...allPython,
-  }, { files: ['/res/images/agent-desk-runner.tar.gz', '/res/images/agent-desk-computer.tar.gz'] });
+  }, { files: [RUNNER_ARCHIVE, COMPUTER_ARCHIVE] });
   assert.equal(byId((await setup.status(true)).items, 'images').fix?.kind, 'auto');
   await setup.fix('images');
   assert.equal((await setup.settled('images'))?.state, 'failed');
@@ -317,7 +336,7 @@ test('the version label is checked on an overridden image name too', async () =>
   const { setup } = fake('win32', {
     docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? ok(labels[args[2]]) : ok(),
     reg: () => fail(), ...allPython,
-  }, { files: ['/res/images/agent-desk-runner.tar.gz'], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
+  }, { files: [RUNNER_ARCHIVE], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
   const images = byId((await setup.status(true)).items, 'images');
   assert.equal(images.state, 'missing');
   assert.match(images.detail, /봇 실행 이미지가 이 버전의 My-bot과 맞지 않음/);
@@ -612,7 +631,7 @@ function windowsPc(start: { wsl?: 'missing' | 'ok'; docker?: 'missing' | 'stoppe
     python: args => ok(JSON.stringify({ exe: '/abs/python', version: '3.12.7', missing: args.slice(2).filter(module => pc.pythonMissing.includes(module)) })),
     '/abs/python': () => { order.push('pip'); if (start.pipFails) return fail(1, 'network down'); pc.pythonMissing = []; return ok(); },
   };
-  const files = () => [...pc.docker === 'missing' ? [] : [WIN_APP], '/res/images/agent-desk-runner.tar.gz', '/res/images/agent-desk-computer.tar.gz'];
+  const files = () => [...pc.docker === 'missing' ? [] : [WIN_APP], RUNNER_ARCHIVE, COMPUTER_ARCHIVE];
   const rig = fake('win32', handlers, {
     launch: command => { order.push(`launch ${command}`); pc.docker = 'running'; },
     accounts: async () => signedIn(false),
@@ -633,7 +652,7 @@ test('한 번에 준비 runs missing steps in dependency order, skips ok items, 
   const run = await setup.runSettled();
   assert.equal(run?.state, 'done');
   assert.deepEqual(run?.ran, ['docker', 'images', 'computer', 'python'], 'WSL was already ok');
-  assert.deepEqual(order, [`launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz', 'pip']);
+  assert.deepEqual(order, [`launch ${WIN_APP}`, `docker load ${RUNNER_ARCHIVE}`, `docker load ${COMPUTER_ARCHIVE}`, 'pip']);
   assert.equal(run?.needsLogin, true);
   assert.match(run?.message ?? '', /로그인 필요/);
   const status = await setup.status();
@@ -663,7 +682,7 @@ test('한 번에 준비 installs WSL, restarts, then installs Docker Desktop and
   const third = await setup.runSettled();
   assert.equal(third?.state, 'done');
   assert.deepEqual(third?.ran, ['docker', 'images', 'computer'], 'WSL and the Docker install are not repeated');
-  assert.deepEqual(order, ['wsl --install', 'winget docker', `launch ${WIN_APP}`, 'docker load /res/images/agent-desk-runner.tar.gz', 'docker load /res/images/agent-desk-computer.tar.gz']);
+  assert.deepEqual(order, ['wsl --install', 'winget docker', `launch ${WIN_APP}`, `docker load ${RUNNER_ARCHIVE}`, `docker load ${COMPUTER_ARCHIVE}`]);
 });
 
 test('the app start runs only steps without an administrator prompt, and nothing when they are ready', async () => {
