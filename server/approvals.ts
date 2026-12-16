@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ApprovalInput, DraftField, FeatureContext, FeatureService, ReviewResult, ToolDraft } from './feature-context.js';
 import { FeatureError, requireSession, route } from './feature-context.js';
 import { isMailTurn } from './mail-turn.js';
+import { redactTokenPatterns } from './secrets.js';
 
 export type ApprovalStatus = 'pending' | 'allowed' | 'denied' | 'expired' | 'cancelled';
 export interface ApprovalService extends FeatureService { approve(input: ApprovalInput): Promise<boolean>; review(input: ApprovalInput): Promise<ReviewResult> }
@@ -16,8 +17,13 @@ export interface DraftEntry extends DraftField { value: DraftValue; editable: bo
 export interface DraftState { fields: DraftEntry[]; revision: number; previousId: string | null; changedFields: string[] }
 export interface RuleProposal { rule: string; replaces?: string; source: 'reviewer' | 'derived' }
 const secretKey = /(?:password|secret|token|authorization|cookie|api[_-]?key|credential|private[_-]?key)$/i;
+/**
+ * Masks credentials in text shown to a person or a reviewer, and used as the detector for "does this look like a secret" (a changed result means yes).
+ * The shape rules of `redactTokenPatterns` run first, so an authorization header is masked by its own grammar before the looser rules below
+ * (which only know "key, then one word") can take its scheme word; the result is the union of both rule sets.
+ */
 export function maskToolText(value: string): string {
-  return value.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/gi, raw => {
+  return redactTokenPatterns(value).replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`]+/gi, raw => {
     try {
       const url = new URL(raw);
       if (!url.username && !url.password && !url.search && !url.hash && !raw.includes('?') && !raw.includes('#')) return raw;

@@ -76,6 +76,13 @@ test('errorFingerprint groups one error across runs and keeps different errors a
   assert.notEqual(errorFingerprint('GitHub API 404'), errorFingerprint('GitHub API 500'));
 });
 
+test('errorFingerprint of messages without a credential is unchanged by how the redactor is built; one with a token is masked first', () => {
+  assert.equal(errorFingerprint('Runner 4d8f1c2e-1111-2222-3333-444455556666 exited with code 137 writing /Users/a/out.hwp at 1764461580095'), 'f67a447ba57e');
+  assert.equal(errorFingerprint('GitHub API 404 for https://api.github.com/repos/x/y?token=abc'), '625e5f93b25d');
+  assert.equal(errorFingerprint('Request failed: Authorization: Bearer abcDEF123opaqueTokenValue987 rejected by https://x.invalid/v1'), 'b47a79ece3c4');
+  assert.equal(errorFingerprint('Denied: Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAA'), errorFingerprint('Denied: Authorization: NTLM TlRMTVNTUAACAAAAZZZZZZZZ'), 'the credential does not split one error into many');
+});
+
 test('issueDraft carries the error, its time, the steps before it and the app version, and nothing of the conversation', async t => {
   const { store, session, error } = await fixture(t);
   const draft = issueDraft(store.events(session.id), error.id, store.get(session.id)!, { version: '9.8.7', commit: 'abc1234', platform: 'darwin 24.6.0 arm64', home: '/Users/tester' });

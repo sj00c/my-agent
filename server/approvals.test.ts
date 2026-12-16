@@ -537,3 +537,35 @@ test('user-visible approval reasons are Korean', async () => {
     assert.match(String(f.store.db.prepare('SELECT reason FROM approval_requests ORDER BY rowid DESC LIMIT 1').get()?.reason), /묻지 않고 모두 허용/);
   } finally { await f.close(); }
 });
+
+test('maskToolText still masks every shape it did, and also the authorization grammars the shared redactor knows', () => {
+  const token = 'sk_' + 'A1b2C3d4E5f6G7';
+  const cases: [string, string[]][] = [
+    ['cookie: session=PRIVATECOOKIEVALUE; theme=dark', ['PRIVATECOOKIEVALUE']],
+    [token, [token.slice(3)]],
+    ['password="SYNTHETIC two words" next', ['two words']],
+    ['tool --token SYNTHETICFLAGVALUE --password=ANOTHERFLAGVALUE', ['SYNTHETICFLAGVALUE', 'ANOTHERFLAGVALUE']],
+    ['https://example.invalid/a?code=URLQUERYVALUE', ['URLQUERYVALUE']],
+    ['xoxb-123456789-SYNTHETICSLACKTOKEN', ['SYNTHETICSLACKTOKEN']],
+    ['eyJabc.def.ghi', ['eyJabc']],
+    ['Bearer short', ['short']],
+    ['Authorization: Bearer "quoted opaque value"', ['opaque value']],
+    ['Authorization: Digest username="kim", nonce="NONCE123abc", response="RESP456def"', ['NONCE123abc', 'RESP456def']],
+    ['Authorization: Negotiate YIIBase64Ticket0123456789==', ['YIIBase64Ticket0123456789']],
+    ['Authorization: NTLM TlRMTVNTUAABAAAAB4IIAAAA', ['TlRMTVNTUAABAAAAB4IIAAAA']],
+    ['Authorization: AWS4-HMAC-SHA256 Credential=AKIAEXAMPLEID/20240101/us-east-1/s3/aws4_request, Signature=SIG0123abcdef456789', ['AKIAEXAMPLEID', 'SIG0123abcdef456789']],
+    ['session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig1', ['sigsigsig1']],
+  ];
+  for (const [input, secrets] of cases) {
+    const masked = maskToolText(input);
+    for (const secret of secrets) assert.ok(!masked.includes(secret), `${secret} remains in: ${masked}`);
+    assert.match(masked, /\[REDACTED\]/, masked);
+    assert.equal(maskToolText(masked), masked, `not idempotent: ${masked}`);
+  }
+  assert.equal(maskToolText('curl -H "Authorization: Bearer abcDEF123opaqueTokenValue987" https://example.invalid/public/path'), 'curl -H "Authorization: [REDACTED] https://example.invalid/public/path');
+  assert.equal(maskToolText('https://example.invalid/public/path'), 'https://example.invalid/public/path');
+  // The conversation view (runtime.ts safeToolValue) keeps ordinary text, including the URL after a header.
+  const shown = (safeToolValue({ command: 'curl -H "Authorization: Digest nonce=\\"N0NCEvalue1\\", response=\\"R3SPONSEvalue2\\"" https://example.invalid/public/path' }) as { command: string }).command;
+  assert.ok(!shown.includes('N0NCEvalue1') && !shown.includes('R3SPONSEvalue2') && shown.endsWith(' https://example.invalid/public/path'), shown);
+  assert.deepEqual(safeToolValue({ note: 'open https://example.invalid/public/path and read it' }), { note: 'open https://example.invalid/public/path and read it' });
+});

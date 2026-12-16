@@ -471,7 +471,7 @@ test('credentials in imported history are masked when stored, in the search inde
   const third = installAgentHistory(f.context, { roots: { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp } });
   t.after(() => third.close());
   assert.equal((db.prepare('SELECT text FROM feature_history_messages WHERE session_key=? AND seq=0').get(session.id) as { text: string }).text, 'curl -H "Authorization: [REDACTED]"\ntoken: [REDACTED] and password=[REDACTED] and more', 'every key loses the credential after its scheme word; plain words after a mask stay');
-  assert.equal((db.prepare('SELECT redacted FROM feature_history_sessions WHERE key=?').get(session.id) as { redacted: number }).redacted, 2);
+  assert.equal((db.prepare('SELECT redacted FROM feature_history_sessions WHERE key=?').get(session.id) as { redacted: number }).redacted, 3);
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM feature_history_messages_fts WHERE text MATCH 'opaqueCredential OR secondCredential99'").get() as { n: number }).n, 0);
 });
 
@@ -529,4 +529,49 @@ test('an index that exists but is empty or short of rows is rebuilt once; a comp
   const healthy = installAgentHistory(watchedContext(f.context, sql => { if (sql.includes("'rebuild'")) rebuilds.push(sql); }), { roots });
   t.after(() => healthy.close());
   assert.equal(rebuilds.length, 1, 'a complete index is not rebuilt again');
+});
+
+test('masking version 3 masks what version 2 left, only in rows that hold a clue, and the index follows', async t => {
+  const f = await fixture(t);
+  const { db } = f.context.store;
+  const roots = { claude: f.claude, 'claude-desktop': f.desktop, codex: f.codex, gjc: f.gjc, omp: f.omp };
+  // Texts as version 2 stored them: the first word of a missed value is masked, the rest of it is left.
+  const rows: [string, string[]][] = [
+    ['Authorization: [REDACTED] "quotedOpaque valueTwo"', ['quotedOpaque', 'valueTwo']],
+    ['Authorization: [REDACTED] TlRMTVNTUAABAAAAB4IIAAAA', ['TlRMTVNTUAABAAAAB4IIAAAA']],
+    ['Authorization: Digest [REDACTED]"kim", nonce="NONCE123abc", response="RESP456def"', ['NONCE123abc', 'RESP456def']],
+    ['Authorization: Digest [REDACTED], realm="r", nonce="NONCE999xyz", response="RESP888uvw"', ['NONCE999xyz', 'RESP888uvw']],
+    ['Authorization: [REDACTED] Credential=AKIAEXAMPLEID/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=SIG0123abcdef456789', ['AKIAEXAMPLEID', 'SIG0123abcdef456789']],
+    ['Authorization: [REDACTED] YIIBase64Ticket0123456789==', ['YIIBase64Ticket0123456789']],
+    ['config password="[REDACTED] twoWordsLeft"', ['twoWordsLeft']],
+    ['token: [REDACTED] "wordsAfter mask" done', ['wordsAfter']],
+    ['jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sigsigsig1 end', ['sigsigsig1']],
+    ['sent Bearer "quotedKeyless value789"', ['quotedKeyless']],
+  ];
+  const untouched = 'note: password=hunterPlain1 stays because no clue selects this row';
+  db.prepare("INSERT INTO feature_history_sessions(key, source, path, title, first_prompt, redacted) VALUES ('v2', 'claude', '/x', 'Authorization: [REDACTED] TlRMtitleSecret1234', 'plain', 2)").run();
+  const insert = db.prepare("INSERT INTO feature_history_messages(session_key, seq, role, text, at) VALUES ('v2', ?, 'user', ?, '')");
+  rows.forEach(([text], index) => insert.run(index, text));
+  insert.run(rows.length, untouched);
+  db.exec('CREATE TABLE updates(id INTEGER); CREATE TRIGGER count_updates AFTER UPDATE OF text ON feature_history_messages BEGIN INSERT INTO updates VALUES (new.rowid); END');
+  const again = installAgentHistory(f.context, { roots });
+  t.after(() => again.close());
+  const texts = (db.prepare("SELECT text FROM feature_history_messages WHERE session_key='v2' ORDER BY seq").all() as { text: string }[]).map(row => row.text);
+  rows.forEach(([, secrets], index) => {
+    for (const secret of secrets) {
+      assert.ok(!texts[index]!.includes(secret), `${secret} remains in: ${texts[index]}`);
+      assert.equal(searchCount(f.context, secret.length >= 3 ? secret : 'zzz'), 0, `${secret} is still in the index`);
+    }
+    assert.match(texts[index]!, /\[REDACTED\]/);
+  });
+  assert.equal(texts[rows.length], untouched, 'a row without a clue is not read again');
+  assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM updates').get() as { n: number }).n), rows.length, 'only the rows with a clue were written');
+  const session = db.prepare("SELECT title, redacted FROM feature_history_sessions WHERE key='v2'").get() as { title: string; redacted: number };
+  assert.equal(session.redacted, 3);
+  assert.ok(!session.title.includes('titleSecret1234'), session.title);
+  // Another start finds nothing left to do.
+  db.exec('DELETE FROM updates');
+  const third = installAgentHistory(f.context, { roots });
+  t.after(() => third.close());
+  assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM updates').get() as { n: number }).n), 0);
 });
