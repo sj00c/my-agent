@@ -97,6 +97,8 @@ class FakeImap {
   uidValidity = 1000;
   uidNext = 1;
   hasDrafts = true;
+  /** Response lines (after `NO `) for the next LOGINs, one per attempt, before the real check applies. */
+  loginRefusals: string[] = [];
   readonly mails = new Map<number, FakeMail>();
   /** Every command line received (LOGIN's arguments masked). */
   commands: string[] = [];
@@ -188,6 +190,8 @@ class FakeImap {
       case 'LOGIN': {
         const [name, pass] = [...rest.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)].map(match => (match[1] ?? match[2] ?? '').replace(/\\(.)/g, '$1'));
         const ok = !!name && this.users.get(name) === pass;
+        const refusal = this.loginRefusals.shift();
+        if (refusal) { this.logins.push({ user: name ?? '', ok: false }); send(`${tag} NO ${refusal}\r\n`); return; }
         this.logins.push({ user: name ?? '', ok });
         if (!ok) { send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`); return; }
         io.login(name!);
@@ -795,6 +799,35 @@ test('only connection errors read as a network problem: a database or parser bug
   assert.throws(() => failure(coded('ERR_SQLITE_ERROR', 'database is locked'), []), /database is locked/);
   assert.throws(() => failure(coded('ParserErrorInternal', 'bad state'), []), /bad state/);
   assert.throws(() => failure(new TypeError(`cannot read hunter2-secret`), ['hunter2-secret']), (error: Error) => !error.message.includes('hunter2-secret') && !(error.stack ?? '').includes('hunter2-secret'));
+});
+
+test('only a real credential refusal is a login failure: a temporary LOGIN refusal (UNAVAILABLE, LIMIT, INUSE, SERVERBUG) is a 502 that polling retries', () => {
+  const refused = (serverResponseCode: string) => Object.assign(new Error('Command failed'), { authenticationFailed: true, serverResponseCode, responseStatus: 'NO', responseText: 'Try later' });
+  for (const code of ['UNAVAILABLE', 'LIMIT', 'INUSE', 'SERVERBUG']) {
+    const result = failure(refused(code), []);
+    assert.equal(result.status, 502, code);
+    assert.notEqual(result.message, LOGIN_FAILED, code);
+    assert.match(result.message, /잠시 로그인을 받지 않습니다/);
+    assert.match(result.message, /Try later/);
+  }
+  assert.equal(failure(refused('AUTHENTICATIONFAILED'), []).status, 401);
+  assert.equal(failure(refused('AUTHENTICATIONFAILED'), []).message, LOGIN_FAILED);
+  assert.equal(failure(Object.assign(new Error('x'), { authenticationFailed: true }), []).message, LOGIN_FAILED);
+  assert.doesNotMatch(failure(Object.assign(refused('UNAVAILABLE'), { responseText: 'busy hunter2-secret' }), ['hunter2-secret']).message, /hunter2-secret/);
+});
+
+test('a temporary LOGIN refusal does not stop the account: the next poll logs in and reads the mail', async t => {
+  const f = await fixture(t);
+  const account = await f.add();
+  f.imap.loginRefusals.push('[UNAVAILABLE] Maintenance, try again later');
+  f.imap.addMail('After the hiccup');
+  await assert.rejects(f.service.poll(account.id), (error: Error) => !error.message.includes('로그인 실패'));
+  const shown = (await f.status()).accounts[0]!;
+  assert.equal(shown.status, 'error');
+  assert.notEqual(shown.error, LOGIN_FAILED);
+  assert.match(shown.error ?? '', /잠시 로그인을 받지 않습니다/);
+  assert.equal(await f.service.poll(account.id), 1, 'polling was not held');
+  assert.equal((await f.status()).accounts[0]!.status, 'connected');
 });
 
 test('a login that is not an email address leaves the draft without From, so the mail app fills it when sending', async t => {

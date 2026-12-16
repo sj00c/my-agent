@@ -100,17 +100,27 @@ const passwordKey = (id: string) => `imap-${id}`;
 const oneLine = (value: string, max: number) => sanitizeMailText(value, max).replace(/\n+/g, ' ');
 const formatAddress = (address?: MessageAddressObject) => address ? address.name && address.address ? `${address.name} <${address.address}>` : address.address ?? address.name ?? '' : '';
 
+const TEMPORARY_LOGIN_CODES = new Set(['UNAVAILABLE', 'LIMIT', 'INUSE', 'SERVERBUG']);
+
 /**
  * Plain Korean for what went wrong with a connection; server text is masked and bounded, and the password never appears. Only
  * socket and IMAP protocol errors read as a connection problem; any other error is thrown on (masked).
  */
 export function failure(error: unknown, secrets: string[]): FeatureError {
   if (error instanceof FeatureError) return error;
-  const detail = error as { authenticationFailed?: boolean; code?: string; responseStatus?: string; responseText?: string };
-  if (detail.authenticationFailed) return new FeatureError(401, LOGIN_FAILED);
+  const detail = error as { authenticationFailed?: boolean; code?: string; responseStatus?: string; responseText?: string; serverResponseCode?: string };
+  const reasonOf = () => maskToolText(redactSecrets(String(detail.responseText ?? ''), secrets)).replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (detail.authenticationFailed) {
+    // imapflow marks every refused LOGIN as an authentication failure; these response codes (RFC 5530) say the server is the problem, not the password.
+    if (detail.serverResponseCode && TEMPORARY_LOGIN_CODES.has(detail.serverResponseCode.toUpperCase())) {
+      const reason = reasonOf();
+      return new FeatureError(502, `메일 서버가 잠시 로그인을 받지 않습니다${reason ? `: ${reason}` : ''}`);
+    }
+    return new FeatureError(401, LOGIN_FAILED);
+  }
   if (detail.code && CERTIFICATE_CODES.has(detail.code)) return new FeatureError(502, CERTIFICATE);
   if (detail.responseStatus === 'NO' || detail.responseStatus === 'BAD') {
-    const reason = maskToolText(redactSecrets(String(detail.responseText ?? ''), secrets)).replace(/\s+/g, ' ').trim().slice(0, 200);
+    const reason = reasonOf();
     return new FeatureError(502, `메일 서버가 요청을 거부했습니다${reason ? `: ${reason}` : ''}`);
   }
   if (detail.code && (SOCKET_CODES.has(detail.code) || TLS_CODE.test(detail.code) || PROTOCOL_CODES.has(detail.code) || PARSER_CODE.test(detail.code))) return new FeatureError(502, NETWORK);
