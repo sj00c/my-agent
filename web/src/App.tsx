@@ -391,15 +391,17 @@ export default function App() {
   // environment is ready. Otherwise the composer stays blocked by a stale result while bots already run. The next check
   // waits for the previous one: a check can sit behind the browser's per-host connection limit for over 10 s, and a
   // fixed interval would abort it every time (refreshHealth cancels the request in flight).
+  // Readiness (`setup.status`) is what unblocks the composer, so each check reads it again together with the health.
   const environmentPending = Boolean(healthError || (health && !environmentReady));
+  const reloadSetup = setup.load;
   useEffect(() => {
     if (!environmentPending) return;
     let active = true;
     let timer: number | undefined;
-    const next = () => { timer = window.setTimeout(() => { void refreshHealth().finally(() => { if (active) next(); }); }, 5000); };
+    const next = () => { timer = window.setTimeout(() => { void Promise.allSettled([refreshHealth(), reloadSetup(false)]).then(() => { if (active) next(); }); }, 5000); };
     next();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [environmentPending, refreshHealth]);
+  }, [environmentPending, refreshHealth, reloadSetup]);
 
   useEffect(() => {
     if (!desktopBridge) return;
