@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
 import { hostCommandModes, type HostCommandPolicy } from '../shared/host-command.js';
-import { SANDBOX_EXEC, hostCommandCaution, sandboxArgs, sandboxAvailable, sandboxFailureNote, type SandboxLevel } from './host-sandbox.js';
+import { SANDBOX_EXEC, approvedSandbox, sandboxArgs, sandboxAvailable, sandboxFailureNote, type SandboxLevel } from './host-sandbox.js';
 import { hostSettings, normalizeWorkFolders, saveHostSettings } from './host-policy.js';
 import { resolveSecret, redactSecrets, redactTokenPatterns } from './secrets.js';
 import { copyWorkspaceFileAtomic, readWorkspaceFile } from './files.js';
@@ -70,22 +70,23 @@ export function installHostTools(context: FeatureContext): FeatureService {
   /**
    * Decides before review how a model's host_command call runs; the card and execute() see the result, a model-supplied
    * `sandbox` or `caution` is replaced. Without a cwd the command runs in the bot's first work folder. Sandbox mode runs
-   * `workspace-write`, full mode `read-protect` (credentials unreadable either way), both without asking. The user decides,
-   * and an approved run has no sandbox: risky commands (most need the network or keys: push, publish, upload), runs given
-   * stored secrets (`secretEnv`: output redaction only hides exact copies, so the user sees which secrets a command gets),
-   * `outsideSandbox` runs, every call in ask mode, and any call where no sandbox exists (not macOS). The bridge still asks in
-   * mail turns and turns carrying outside data; those approved runs keep the sandbox shown on the card.
+   * `workspace-write`, full mode `read-protect` (credentials unreadable either way), both without asking. The user decides
+   * (`approvedSandbox`) for risky commands, stored secrets (`secretEnv`: output redaction only hides exact copies, so the user
+   * sees which secrets a command gets), `outsideSandbox` runs, every call in ask mode, and any call where no sandbox exists (not
+   * macOS). An approved local destructive command (`rm -r`, `git reset --hard`) runs `read-protect`; one that needs what the
+   * profile blocks (push, publish, upload, keys, Apple events) runs without a sandbox. The bridge still asks in mail turns and
+   * turns carrying outside data; those approved runs keep the sandbox shown on the card.
    */
   const prepareCommand = (raw: Record<string, unknown>, scope: ToolContext): PreparedCall => {
     const { mode, folders } = hostSettings(db, scope.sessionId);
-    const caution = typeof raw.command === 'string' ? hostCommandCaution(raw.command) : undefined;
-    const secrets = raw.secretEnv !== undefined && raw.secretEnv !== null && (typeof raw.secretEnv !== 'object' || Object.keys(raw.secretEnv).length > 0);
-    const level: SandboxLevel | undefined = caution || secrets || raw.outsideSandbox === true || mode === 'ask' || !sandboxAvailable() ? undefined : mode === 'sandbox' ? 'workspace-write' : 'read-protect';
+    const secretEnv = raw.secretEnv !== undefined && raw.secretEnv !== null && (typeof raw.secretEnv !== 'object' || Object.keys(raw.secretEnv).length > 0);
+    const { level, cautions, requireHuman } = approvedSandbox(typeof raw.command === 'string' ? raw.command : '', { mode, secretEnv, outsideSandbox: raw.outsideSandbox === true, available: sandboxAvailable() });
+    const caution = cautions.length ? cautions.join(' · ') : undefined;
     const { sandbox: _sandbox, caution: _caution, ...rest } = raw;
     const cwd = rest.cwd === undefined || rest.cwd === '' ? folders[0] : rest.cwd;
     if (cwd === undefined) throw new FeatureError(400, 'No cwd was given and this bot has no work folder. Pass an absolute cwd, or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).');
     const input = { ...rest, cwd, sandbox: level ?? 'none', ...(caution ? { caution } : {}) };
-    if (!level) return { input, requireHuman: true };
+    if (requireHuman) return { input, requireHuman: true };
     return { input, hostAutonomous: mode === 'full' ? 'full' : 'sandbox' };
   };
   const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
@@ -161,7 +162,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
         if (output.endsWith(secret.slice(0, length))) { output = `${output.slice(0, -length)}[REDACTED]`; break; }
       }
       const failed = code !== 0 || !!reason;
-      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${level && failed ? `\n${sandboxFailureNote(level, writable)}` : ''}` }], isError: failed });
+      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${level && failed ? `\n${sandboxFailureNote(level, writable, typeof raw.caution === 'string')}` : ''}` }], isError: failed });
     });
     return promise;
   }
