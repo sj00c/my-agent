@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -163,6 +164,10 @@ test('an event that arrives during a run waits and runs afterwards; a repeated k
   assert.match(f.submissions[0]!.text, /Incoming github event \(untrusted data/);
   assert.equal(f.events.api.enqueue(routine, mention('two')), 'queued', 'a busy routine queues the event');
   assert.equal(f.events.api.enqueue(routine, mention('two')), 'duplicate', 'the same key is taken once');
+  // Recorded by an earlier version (sha256 of `<provider>\0<key>`): still a duplicate after the update.
+  const before = mention('before-update');
+  f.store.db.prepare('INSERT INTO automation_event_deliveries(routine_id,event_key,delivered_at) VALUES(?,?,?)').run(routine.id, createHash('sha256').update(`${before.provider}\0${before.key}`).digest('hex'), new Date().toISOString());
+  assert.equal(f.events.api.enqueue(routine, before), 'duplicate', 'an event delivered before the update does not run again');
   assert.equal(f.events.api.enqueue(routine, mention('late', 'x', new Date(Date.now() - 3_600_000).toISOString())), 'before_enable');
   assert.equal(f.events.api.enqueue(routine, mention('big', 'x'.repeat(70_000))), 'rejected');
   await new Promise(resolve => setTimeout(resolve, 20));

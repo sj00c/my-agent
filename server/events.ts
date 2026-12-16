@@ -179,7 +179,9 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   /** Dedupe → enable baseline → 64 KiB → filters → caps and queue room → queue. Every outcome but a duplicate is logged. */
   const admit = (routine: Routine, event: IncomingEvent): EnqueueOutcome => {
     if (closed) return 'closed';
-    const key = createHash('sha256').update(`${event.trigger}\0${event.key}`).digest('hex');
+    // A provider event's key (`<provider>\0<key>`) hashes as earlier versions recorded it, so an event delivered before an
+    // update is still known after it; webhooks get their own prefix.
+    const key = createHash('sha256').update(event.trigger === 'event' ? event.key : `${event.trigger}\0${event.key}`).digest('hex');
     if (db.prepare('SELECT 1 FROM automation_event_deliveries WHERE routine_id=? AND event_key=?').get(routine.id, key)) return 'duplicate';
     db.prepare('INSERT INTO automation_event_deliveries(routine_id,event_key,delivered_at) VALUES(?,?,?)').run(routine.id, key, now());
     const summary = oneLine(event.summary, 200);
