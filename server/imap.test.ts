@@ -476,7 +476,7 @@ test('a new UID is one inbox turn with the imap: key and its own request; a FETC
   const task = taskRegistry(f.store).taskByKey(f.bot.id, mailKey)!;
   assert.equal(task.kind, 'imap', 'the request carries the imap: key');
   assert.equal(taskRegistry(f.store).taskFor(f.bot.id, 'turn-1').id, task.id, 'the turn works on that request');
-  assert.equal(f.owners.api.owner(mailKey)!.owner, 'inbox');
+  assert.equal(f.owners.api.owner(mailKey), undefined, 'a mailbox without mail routines leaves no ownership record');
 
   // Polled again: UID SEARCH 2:* answers UID 2 once more, and it is not handed over twice.
   assert.equal(await f.service.poll(account.id), 0);

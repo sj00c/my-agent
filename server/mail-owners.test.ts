@@ -19,7 +19,7 @@ import { ROUTED_KEEP_MS } from './google.js';
 import { DELIVERED_KEEP_MS } from './dooray.js';
 
 type Hooks = { after(callback: () => Promise<void> | void): void };
-async function fixture(t: Hooks, options: { ceilingMs?: number } = {}) {
+async function fixture(t: Hooks, options: { ceilingMs?: number; judgeRetryMs?: number } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-mail-owners-'));
   const store = new Store(path.join(root, 'data'), { cabinetRoot: path.join(root, 'Documents') });
   const app = express();
@@ -63,12 +63,12 @@ async function fixture(t: Hooks, options: { ceilingMs?: number } = {}) {
     return promise;
   };
   /** What the mailbox answers when a handed-back mail is delivered (default: a new inbox turn). */
-  const mailbox = { deliveries: [] as string[], result: (key: string): DeliverResult => ({ turnId: `inbox-${key}` }) };
-  registerMailSource(context, { source: 'gmail', async deliverByKey(key) { mailbox.deliveries.push(key); return mailbox.result(key); } });
+  const mailbox = { deliveries: [] as string[], delivering: true, result: (key: string): DeliverResult => ({ turnId: `inbox-${key}` }) };
+  registerMailSource(context, { source: 'gmail', delivers: () => mailbox.delivering, async deliverByKey(key) { if (!mailbox.delivering) return 'off'; mailbox.deliveries.push(key); return mailbox.result(key); } });
   const install = () => {
     const automation = installAutomation(context, { network: { online: async () => true } });
     const events = installEvents(context, { judge: async () => null });
-    const owners = installMailOwners(context, { judge: (_sessionId, prompt, signal) => answer(prompt, signal), parkedCeilingMs: options.ceilingMs, tickMs: 10 });
+    const owners = installMailOwners(context, { judge: (_sessionId, prompt, signal) => answer(prompt, signal), parkedCeilingMs: options.ceilingMs, judgeRetryMs: options.judgeRetryMs, tickMs: 10 });
     return { automation, events, owners };
   };
   let services = install();
@@ -260,11 +260,12 @@ test('handing a waiting mail to the inbox takes back its reservation; a mail who
 });
 
 test('a condition that cannot be checked, or not within five minutes, hands the mail to the inbox; a restart keeps one owner', async t => {
-  const f = await fixture(t, { ceilingMs: 300 });
+  const f = await fixture(t, { ceilingMs: 300, judgeRetryMs: 10 });
   mailRoutine(f, '고객 문의', { description: '버그 제보만' });
-  f.judge.replies.push(null);
+  f.judge.replies.push(null, null, null);
   assert.equal(f.owners.api.intake(mail(1)), 'parked');
   await until(() => f.owners.api.owner('gmail:m1')!.state === 'delivered', 'failed check → inbox');
+  assert.equal(f.judge.prompts.length, 3, 'a failed check is tried up to three times');
   assert.equal(history(f, 'gmail:m1').at(-1)!.reason, '고객 문의 루틴 조건을 확인하지 못함');
   f.judge.replies.push('hang');
   assert.equal(f.owners.api.intake(mail(2)), 'parked');
@@ -329,4 +330,57 @@ test('a parked mail whose routine was retargeted to another account spends no co
   await until(() => f.owners.api.owner('gmail:m1')!.owner === 'routine', 'moved to the next routine');
   assert.equal(f.owners.api.owner('gmail:m1')!.routineId, second.id);
   assert.equal(f.judge.prompts.length, 0, 'no condition check was spent on the retargeted routine');
+});
+
+test('a condition check that fails once is tried again and the routine still takes the mail', async t => {
+  const f = await fixture(t, { judgeRetryMs: 10 });
+  const routine = mailRoutine(f, '고객 문의', { description: '버그 제보만' });
+  f.judge.replies.push(null, '{"match": true, "reason": "버그"}');
+  assert.equal(f.owners.api.intake(mail(1)), 'parked');
+  await until(() => f.owners.api.owner('gmail:m1')!.owner === 'routine', 'claimed on the second try');
+  assert.equal(f.owners.api.owner('gmail:m1')!.routineId, routine.id);
+  assert.equal(f.judge.prompts.length, 2);
+  assert.deepEqual(f.mailbox.deliveries, []);
+});
+
+test('a mail whose checks keep failing while delivery is off is announced once, with both reasons', async t => {
+  const f = await fixture(t, { judgeRetryMs: 10 });
+  mailRoutine(f, '고객 문의', { description: '버그 제보만' });
+  f.mailbox.delivering = false;
+  f.judge.replies.push(null, null, null);
+  assert.equal(f.owners.api.intake(mail(1)), 'parked');
+  await until(() => f.owners.api.owner('gmail:m1')!.state === 'orphaned', 'orphaned');
+  const rows = history(f, 'gmail:m1');
+  const news = rows.filter(row => row.notify === 1);
+  assert.equal(news.length, 1, 'one notification per mail');
+  assert.match(news[0]!.reason, /조건을 확인하지 못함/);
+  assert.match(news[0]!.reason, /전달이 꺼져/);
+  assert.equal(rows.at(-1)!.state, 'orphaned');
+  assert.equal(rows.at(-1)!.notify, 0);
+});
+
+test('a hand-over by the user while delivery is off adds no notification', async t => {
+  const f = await fixture(t);
+  mailRoutine(f, '견적 처리');
+  f.mailbox.delivering = false;
+  assert.equal(f.owners.api.intake(mail(1)), 'routine');
+  assert.equal(f.owners.api.transfer('gmail:m1', 'user', '직접 받은 요청으로 넘김'), true);
+  await until(() => f.owners.api.owner('gmail:m1')!.state === 'orphaned', 'orphaned');
+  assert.equal(history(f, 'gmail:m1').filter(row => row.notify === 1).length, 0);
+});
+
+test('a mail without any candidate routine leaves no record and stays in the inbox', async t => {
+  const f = await fixture(t);
+  assert.equal(f.owners.api.intake(mail(1)), 'inbox');
+  assert.equal(f.owners.api.intake(mail(1)), 'inbox');
+  assert.equal(f.owners.api.owner('gmail:m1'), undefined);
+  assert.equal(Number((f.store.db.prepare('SELECT count(*) AS n FROM mail_owners').get() as { n: number }).n), 0);
+});
+
+test('failing condition checks spend at most three calls per mail', async t => {
+  const f = await fixture(t, { judgeRetryMs: 5 });
+  mailRoutine(f, '고객 문의', { description: '버그 제보만' });
+  for (let n = 1; n <= 5; n++) assert.equal(f.owners.api.intake(mail(n)), 'parked');
+  await until(() => [1, 2, 3, 4, 5].every(n => f.owners.api.owner(`gmail:m${n}`)!.state === 'delivered'), 'all handed back');
+  assert.equal(f.judge.prompts.length, 15);
 });
