@@ -296,6 +296,9 @@ async function packageWindows(arch) {
     await access(path.join(appDirectory, 'node_modules', '@anthropic-ai', `claude-agent-sdk-win32-${arch}`, 'claude.exe'));
     await access(path.join(appDirectory, 'node_modules', '@openai', `codex-win32-${arch}`, 'vendor', codexTarget, 'bin', 'codex.exe'));
     if (dependencies.koffi) await access(path.join(appDirectory, 'node_modules', '@koromix', `koffi-win32-${arch}`));
+    // The server only extracts PDF text (server/source-check.ts); pdf.js's optional canvas binary is for rendering.
+    await rm(path.join(appDirectory, 'node_modules', '@napi-rs'), { recursive: true, force: true });
+    for (const resource of ['legacy/build/pdf.mjs', 'cmaps', 'standard_fonts']) await access(path.join(appDirectory, 'node_modules', 'pdfjs-dist', resource));
     // An in-app update (--installed=<running resources/app>) reuses the installed Python when its pins are unchanged.
     const installed = option('installed');
     if (installed && await readFile(path.join(installed, 'python', PYTHON_KEY_FILE), 'utf8').catch(() => '') === pythonKey()) {
