@@ -49,7 +49,7 @@ branch="${MYBOT_BRANCH:-main}"
 if [ -d "$repo/.git" ]; then
   step "$repo 갱신 ($branch)"
   git -C "$repo" fetch origin "$branch"
-  git -C "$repo" switch "$branch" || { echo "$branch 브랜치로 바꾸지 못했습니다($repo에 커밋하지 않은 변경이 있는지 확인하세요)."; exit 1; }
+  git -C "$repo" switch "$branch" || { echo "${branch} 브랜치로 바꾸지 못했습니다(${repo}에 커밋하지 않은 변경이 있는지 확인하세요)."; exit 1; }
   git -C "$repo" pull --ff-only origin "$branch"
 else
   step 'My-bot 내려받기'
