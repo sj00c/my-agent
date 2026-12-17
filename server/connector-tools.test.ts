@@ -110,7 +110,7 @@ const alive = (pid: number): boolean => { try { process.kill(pid, 0); return tru
 
 test('a bot asking how to connect Dooray is pointed at the built-in plugin, connected or not', async t => {
   const f = await fixture(t);
-  type BuiltIn = { id: string; connected: boolean; howToConnect: string };
+  type BuiltIn = { id: string; connected: boolean; enabledForThisBot: boolean; howToConnect: string };
   const asked = await f.call<{ builtIn?: BuiltIn[]; note?: string }>('connectors_catalog', { query: '두레이 연결' });
   assert.deepEqual(asked.value.builtIn?.map(entry => [entry.id, entry.connected]), [['dooray', false]]);
   assert.match(asked.value.builtIn![0]!.howToConnect, /플러그인 → 두레이.*인증 토큰/);
@@ -121,6 +121,9 @@ test('a bot asking how to connect Dooray is pointed at the built-in plugin, conn
   // Connected: Dooray tools are listed for this bot (they are only while an account is connected).
   f.context.tools.set('dooray_me', { name: 'dooray_me', risk: 'read', description: '', inputSchema: {}, available: () => true, async execute() { return { content: [] }; } });
   assert.equal((await f.call<{ builtIn: BuiltIn[] }>('connectors_list', {})).value.builtIn[0]!.connected, true);
+  // The user turned the Dooray feature off for this bot: it says so instead of pointing at a connection that already exists.
+  f.store.db.prepare("INSERT INTO product_disabled_tool_groups(session_id, group_id) VALUES (?, 'dooray')").run(f.bot.id);
+  assert.deepEqual((await f.call<{ builtIn: BuiltIn[] }>('connectors_list', {})).value.builtIn.map(entry => [entry.id, entry.enabledForThisBot]), [['dooray', false], ['google', true], ['imap', true]]);
 });
 
 test('host connector specs take one program and literal arguments, never shell syntax or plain secrets', hostOnly, () => {
