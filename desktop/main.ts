@@ -23,7 +23,7 @@ import type { OAuthStatus } from '../shared/types.js';
 import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
-import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from './windows-update.js';
+import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, startWindowsSwap } from './windows-update.js';
 import { stampBuild, updateNotInstalled } from './update-record.js';
 import { claudeChats } from './claude-chats.js';
 
@@ -500,26 +500,28 @@ async function restartForUpdate(): Promise<void> {
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       // Its own working directory: an app opened from Explorer runs in its own folder, and a helper that inherited that
       // folder would hold it open, so the folder could never be moved aside.
-      const launch = windowsSwapLaunch({ waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: updateLog, ready, script });
-      const helper = spawn(powershell, launch.args, { cwd: stateDirectory, env: { ...process.env, ...launch.env }, detached: true, stdio: 'ignore', windowsHide: true });
+      const relay = startWindowsSwap(powershell, { waitPid: process.pid, install: path.dirname(process.execPath), staged: stagedApp, staging, log: updateLog, ready, script }, stateDirectory);
       // The server stops only once the helper runs (it then waits for this process to exit). Where PowerShell is blocked
-      // (security software) it stops at once; stopping or quitting anyway would leave the PC with no working app.
+      // (security software) the relay fails at once; stopping or quitting anyway would leave the PC with no working app.
       const ko = preferences.locale === 'ko';
       let failure: Error | undefined;
-      helper.once('error', error => { failure = error; });
-      helper.once('exit', code => { failure = new Error(ko ? `업데이트 도우미(PowerShell) 실행 실패 · 앱은 그대로 유지 (종료 코드 ${code})\n이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인` : `The update helper (PowerShell) did not run · the app was left as it is (exit code ${code})\nCheck whether this PC blocks PowerShell scripts`); });
+      const stopHelper = async () => {
+        const pid = Number((await readFile(ready, 'utf8').catch(() => '')).trim());
+        if (pid > 0) try { process.kill(pid); } catch { /* Already exited. */ }
+      };
+      relay.once('error', error => { failure = error; });
+      relay.once('exit', code => { if (code !== 0) failure = new Error(ko ? `업데이트 도우미(PowerShell) 실행 실패 · 앱은 그대로 유지 (종료 코드 ${code})\n이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인` : `The update helper (PowerShell) did not run · the app was left as it is (exit code ${code})\nCheck whether this PC blocks PowerShell scripts`); });
       for (let waited = 0; !failure && !await access(ready).then(() => true, () => false); waited += 200) {
         if (waited >= 30_000) failure = new Error(ko ? '업데이트 도우미(PowerShell)가 30초 안에 시작되지 않음 · 앱은 그대로 유지' : 'The update helper (PowerShell) did not start within 30 seconds · the app was left as it is');
         else await delay(200);
       }
-      if (failure) { helper.kill(); throw failure; }
+      if (failure) { await stopHelper(); throw failure; }
       try {
         await persistState();
         await stopOwnedServer();
         await installStagedModules(staging, sourceDirectory, moved);
         await recordUpdate(path.join(stagedApp, 'resources', 'app', 'dist', 'local-build.json'));
-      } catch (error) { helper.kill(); throw error; }
-      helper.unref();
+      } catch (error) { await stopHelper(); throw error; }
       app.quit();
       return;
     }

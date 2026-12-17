@@ -4,6 +4,8 @@
 // new My-bot.exe. Any failure starts the old app again with UPDATE_FAILED_FLAG, so the PC is never left without the
 // app and the user is told why nothing changed.
 
+import { spawn, type ChildProcess } from 'node:child_process';
+
 /** Passed to the app the helper starts when the update was not installed: the app shows the reason from the log. */
 export const UPDATE_FAILED_FLAG = '--update-failed';
 
@@ -89,14 +91,33 @@ export interface WindowsSwap { waitPid: number; install: string; staged: string;
 
 const SWAP_PARAMETERS = { WaitPid: 'MYBOT_UPDATE_PID', Install: 'MYBOT_UPDATE_INSTALL', Staged: 'MYBOT_UPDATE_STAGED', Staging: 'MYBOT_UPDATE_STAGING', Log: 'MYBOT_UPDATE_LOG', Ready: 'MYBOT_UPDATE_READY', WaitSeconds: 'MYBOT_UPDATE_WAIT' } as const;
 
-/** powershell.exe arguments and environment that run the helper script (the file at `script`) with these values. */
-export function windowsSwapLaunch(swap: WindowsSwap): { args: string[]; env: Record<string, string> } {
+/**
+ * powershell.exe arguments and environment for the helper script (the file at `script`) with these values: `helper` runs
+ * it in that PowerShell, `relay` starts it in a new hidden PowerShell and returns at once (see startWindowsSwap).
+ */
+export function windowsSwapLaunch(swap: WindowsSwap): { helper: string[]; relay: string[]; env: Record<string, string> } {
   const values = { WaitPid: String(swap.waitPid), Install: swap.install, Staged: swap.staged, Staging: swap.staging, Log: swap.log, Ready: swap.ready, WaitSeconds: String(swap.waitSeconds ?? 120) };
   const command = `& ([scriptblock]::Create([IO.File]::ReadAllText($env:MYBOT_UPDATE_SCRIPT)))${Object.entries(SWAP_PARAMETERS).map(([name, variable]) => ` -${name} $env:${variable}`).join('')}`;
+  const helper = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')];
+  // The started PowerShell inherits this one's environment (the parameters) and working directory.
+  const relay = `Start-Process -FilePath (Get-Process -Id $PID).Path -WorkingDirectory (Get-Location).ProviderPath -WindowStyle Hidden -ArgumentList ${helper.map(arg => `'${arg}'`).join(',')}`;
   return {
-    args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', command],
+    helper,
+    relay: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', relay],
     env: { MYBOT_UPDATE_SCRIPT: swap.script, ...Object.fromEntries(Object.entries(SWAP_PARAMETERS).map(([name, variable]) => [variable, values[name as keyof typeof values]])) },
   };
+}
+
+/**
+ * Starts the helper so that it outlives My-bot. Not as a detached process: powershell.exe started without a console
+ * (Node's `detached` on Windows) exits 0 without running anything. A plain child process ends with My-bot (Node keeps
+ * its children in a job that closes with it), so that child only relays: Start-Process starts the helper outside the
+ * job and the relay exits 0. A nonzero exit means the relay itself was refused. The helper writes its process id to
+ * `ready` once it runs.
+ */
+export function startWindowsSwap(powershell: string, swap: WindowsSwap, cwd: string): ChildProcess {
+  const launch = windowsSwapLaunch(swap);
+  return spawn(powershell, launch.relay, { cwd, env: { ...process.env, ...launch.env }, stdio: 'ignore', windowsHide: true });
 }
 
 /** What the helper noted in its last run (update.log), without the timestamps: the reason an update was not installed. */
