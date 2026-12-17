@@ -14,9 +14,9 @@ const HWP = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(
 
 async function fixture(t: TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'mybot-phase-b-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
   const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'cabinet') });
-  t.after(() => store.close());
+  // One hook closes the store before the folder goes (hooks run in registration order; Windows cannot delete an open database).
+  t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
   const bot = store.create('claude', undefined, '두레이').session;
   const ws = store.workspace(bot.id);
   await mkdir(path.join(ws, 'forms', 'sub'), { recursive: true });
@@ -70,7 +70,7 @@ test('phase B files forms/reports as legacy and mail attachments as received, no
   assert.equal((await fileLegacy(store)).skipped, true, 'gated by user_version 3');
 });
 
-test('phase B dry run writes only the report; a failed file keeps its source and the gate', async t => {
+test('phase B dry run writes only the report; a failed file keeps its source and the gate', { skip: process.platform === 'win32' && 'POSIX file permissions' }, async t => {
   const { store, ws } = await fixture(t);
   const dry = await fileLegacy(store, { dryRun: true });
   assert.equal(dry.filed.length, 5);
@@ -92,7 +92,7 @@ const mailName = 'mail-4458-RFP 서식.hwp';
 const gate = (store: Store) => Number((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
 const received = (store: Store) => Number((store.db.prepare("SELECT count(*) AS n FROM cabinet_files WHERE role = 'received'").get() as { n: number }).n);
 
-test('a mail attachment that cannot be filed stays at the top level, holds the gate and is filed on retry', async t => {
+test('a mail attachment that cannot be filed stays at the top level, holds the gate and is filed on retry', { skip: process.platform === 'win32' && 'POSIX file permissions' }, async t => {
   const { store, bot, ws } = await fixture(t);
   await rm(path.join(ws, 'forms'), { recursive: true });
   await rm(path.join(ws, 'reports'), { recursive: true });
@@ -120,7 +120,7 @@ test('a mail attachment that cannot be filed stays at the top level, holds the g
   assert.ok(taskRegistry(store).taskByKey(bot.id, `legacy:${bot.id}`));
 });
 
-test('a rename that fails after the cabinet copy rolls the registry row and the copy back', async t => {
+test('a rename that fails after the cabinet copy rolls the registry row and the copy back', { skip: process.platform === 'win32' && 'POSIX file permissions' }, async t => {
   const { store, ws } = await fixture(t);
   await rm(path.join(ws, 'forms'), { recursive: true });
   await rm(path.join(ws, 'reports'), { recursive: true });
@@ -138,7 +138,7 @@ test('a rename that fails after the cabinet copy rolls the registry row and the 
   assert.deepEqual(copies, [], 'the cabinet copy is removed');
 });
 
-test('a mailed archive whose rename fails leaves no extracted entry behind (rows, cabinet copies, in/ copies)', async t => {
+test('a mailed archive whose rename fails leaves no extracted entry behind (rows, cabinet copies, in/ copies)', { skip: process.platform === 'win32' && 'POSIX file permissions' }, async t => {
   const { store, ws, bot } = await fixture(t);
   await rm(path.join(ws, 'forms'), { recursive: true });
   await rm(path.join(ws, 'reports'), { recursive: true });
@@ -176,7 +176,7 @@ test('a symlinked in/ folder is refused and the source stays', async t => {
   assert.ok(gate(store) < 3);
 });
 
-test('an unreadable deliverable folder is reported as failed and holds the gate instead of reading as empty', async t => {
+test('an unreadable deliverable folder is reported as failed and holds the gate instead of reading as empty', { skip: process.platform === 'win32' && 'POSIX file permissions' }, async t => {
   const { store, ws } = await fixture(t);
   const forms = path.join(ws, 'forms');
   await chmod(forms, 0o000);

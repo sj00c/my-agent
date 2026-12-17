@@ -7,9 +7,10 @@ import { obsidianConfigDir, obsidianVaults } from './obsidian.js';
 import { classifyConnectorTool, presetAllows, templateToolAccess } from '../shared/connectors.js';
 
 test('obsidian settings live in the per-platform app data folder', () => {
-  assert.equal(obsidianConfigDir('darwin', {}, '/Users/kim'), '/Users/kim/Library/Application Support/obsidian');
+  // The folder is built with the host's path module, so the expected values are too (backslashes when this runs on Windows).
+  assert.equal(obsidianConfigDir('darwin', {}, '/Users/kim'), path.join('/Users/kim', 'Library', 'Application Support', 'obsidian'));
   assert.equal(obsidianConfigDir('win32', { APPDATA: 'C:\\Users\\kim\\AppData\\Roaming' }, 'C:\\Users\\kim'), path.join('C:\\Users\\kim\\AppData\\Roaming', 'obsidian'));
-  assert.equal(obsidianConfigDir('linux', {}, '/home/kim'), '/home/kim/.config/obsidian');
+  assert.equal(obsidianConfigDir('linux', {}, '/home/kim'), path.join('/home/kim', '.config', 'obsidian'));
 });
 
 test('known vaults are existing absolute folders, last opened first; a missing or broken obsidian.json lists none', t => {

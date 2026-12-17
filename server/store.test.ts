@@ -8,9 +8,9 @@ import { ModelChangeError, Store } from './store.js';
 
 test('reconnection replays only later events from the selected session across restarts', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-store-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   let store = new Store(root);
-  t.after(() => store.close());
+  // One hook closes the open store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const a = store.create('codex').session;
   const b = store.create('claude').session;
   const first = store.append(a.id, 'turn-a', { type: 'user', text: 'Create a report' });
@@ -34,9 +34,9 @@ test('reconnection replays only later events from the selected session across re
 
 test('model changes preserve resumed context and workspace, persist, and reject a running turn', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-model-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   let store = new Store(root);
-  t.after(() => store.close());
+  // One hook closes the open store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const session = store.create('claude', 'sonnet').session;
   await writeFile(path.join(store.workspace(session.id), 'report.txt'), 'Retain this work');
   store.append(session.id, 'turn', { type: 'session', sdkSessionId: 'existing-sdk-context' });
@@ -68,7 +68,6 @@ test('model changes preserve resumed context and workspace, persist, and reject 
 
 test('opening a pre-model-reporting database preserves existing sessions and allows model updates', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-migration-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const previous = new DatabaseSync(path.join(root, 'sessions.sqlite'));
   previous.exec(`CREATE TABLE sessions (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, model TEXT,
@@ -80,7 +79,8 @@ test('opening a pre-model-reporting database preserves existing sessions and all
   );
   previous.close();
   const store = new Store(root);
-  t.after(() => store.close());
+  // One hook closes the store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   assert.equal(store.get('existing')?.sdkSessionId, 'existing-thread');
   assert.equal(store.get('existing')?.resolvedModel, undefined);
   assert.equal(store.setModel('existing', undefined, undefined).session.model, undefined);
@@ -109,9 +109,9 @@ test('a finished turn keeps one event per message and tool, anchored at the firs
 
 test('the database syncs with NORMAL under WAL, and iterateEvents streams the same rows as events', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-store-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const store = new Store(root);
-  t.after(() => store.close());
+  // One hook closes the open store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   assert.equal(store.db.prepare('PRAGMA synchronous').get()?.synchronous, 1);
   assert.equal(store.db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
   const id = store.create('claude').session.id;
@@ -143,8 +143,9 @@ test('the data folder and its database are readable by this user only, also when
 
 test('effort is set with the model, survives a restart, and clears', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-desk-effort-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   let store = new Store(root);
+  // One hook closes the open store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const session = store.create('claude', 'claude-opus-5-5', 'Bot', 'high').session;
   assert.equal(session.effort, 'high');
   const changed = store.setModel(session.id, 'claude-opus-5-5', 'max');
@@ -153,7 +154,6 @@ test('effort is set with the model, survives a restart, and clears', async t => 
   assert.equal(store.setModel(session.id, 'claude-opus-5-5', 'max').event, undefined, 'the same choice adds no event');
   store.close();
   store = new Store(root);
-  t.after(() => store.close());
   assert.equal(store.get(session.id)?.effort, 'max');
   store.setModel(session.id, 'claude-opus-5-5', undefined);
   assert.equal(store.get(session.id)?.effort, undefined);

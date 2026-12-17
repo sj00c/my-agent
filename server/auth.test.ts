@@ -113,8 +113,10 @@ test('Codex ignores an existing CLI login, snapshots private, disconnect durable
   if (credential.provider !== 'codex') throw new Error('Expected Codex snapshot.');
   assert.notEqual(credential.authFile, owned);
   assert.equal(await readFile(credential.authFile, 'utf8'), document);
-  assert.equal((await stat(credential.authFile)).mode & 0o777, 0o600);
-  assert.equal((await stat(path.dirname(credential.authFile))).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') { // Windows has no POSIX permission bits (files report 0o666).
+    assert.equal((await stat(credential.authFile)).mode & 0o777, 0o600);
+    assert.equal((await stat(path.dirname(credential.authFile))).mode & 0o777, 0o700);
+  }
   await credential.dispose();
   const orphaned = path.join(data, 'auth', 'snapshots', 'interrupted-run.json');
   await writeFile(orphaned, document, { mode: 0o600 });

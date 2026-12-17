@@ -13,9 +13,9 @@ import { taskRegistry } from './tasks.js';
 
 async function fixture(t: TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'mybot-tasks-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
   const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'Documents', 'My-bot') });
-  t.after(() => store.close());
+  // One hook closes the store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
   const bot = store.create('claude', undefined, '두레이 봇').session;
   const registry = taskRegistry(store);
   registry.setTimeZone(() => 'Asia/Seoul');

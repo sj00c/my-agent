@@ -1,5 +1,5 @@
-# Every push to dev/main (and PRs into them) is typechecked, tested and built. A source checkout of the desktop app follows its own branch (main or dev) and
-# offers an update only for commits whose check runs here all passed (server/dev-updates.ts).
+# Every push to dev/main (and PRs into them) is typechecked, tested and built on Linux and Windows. A desktop app built from a main checkout
+# offers an update only for commits whose check runs here all passed (server/dev-updates.ts), so a commit that breaks Windows reaches no PC.
 name: CI
 
 on:
@@ -23,6 +23,25 @@ jobs:
     timeout-minutes: 20
     env:
       # Tests and the web/server build do not need the Electron binary.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit -p .
+      - run: npm test
+      - run: npm run build
+
+  # A separate job, not a matrix: `check` keeps its name for main's required status check.
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v5

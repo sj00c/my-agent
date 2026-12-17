@@ -39,11 +39,15 @@ export async function clearStaging(root: string): Promise<void> {
   }
 }
 
-/** npm is npm.cmd on Windows, which Node runs only through a shell (CVE-2024-27980); arguments with spaces are quoted. */
+/**
+ * npm is npm.cmd on Windows, which Node runs only through a shell (CVE-2024-27980). The shell gets one command line with
+ * arguments containing spaces or quotes quoted here: Node would only concatenate an args array (DEP0190).
+ */
 function spawnStep(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
-  const shell = process.platform === 'win32' && !path.isAbsolute(command);
-  const quoted = shell ? args.map(arg => /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg) : args;
-  return spawn(command, quoted, { cwd, env, shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  const options = { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' };
+  if (process.platform !== 'win32' || path.isAbsolute(command)) return spawn(command, args, options);
+  const line = [command, ...args].map(arg => /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg).join(' ');
+  return spawn(line, { ...options, shell: true });
 }
 /** The last lines of a failed build's output for the update button's tooltip (blank lines and ANSI colors dropped). */
 export function buildTail(output: string, lines = 15): string {

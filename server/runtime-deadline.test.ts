@@ -8,6 +8,8 @@ import type { ToolBridge } from './tool-bridge.js';
 import type { Session } from '../shared/types.js';
 
 const capability = 'a'.repeat(64);
+// The fake `docker` is a /bin/sh script found through PATH, which Windows cannot run as a program.
+const noShell = process.platform === 'win32' && 'the fake docker is a /bin/sh script';
 const text = (n: number) => `{"type":"text","text":"${n}","messageId":"m","mode":"delta"}`;
 
 /** Runs a fake `docker run` whose body is `script`; `docker stop`/`rm` kill it like the real CLI would. */
@@ -33,27 +35,27 @@ ${script}
   }
 }
 
-test('a silent runner is stopped after the idle limit, with a resume hint', async () => {
+test('a silent runner is stopped after the idle limit, with a resume hint', { skip: noShell }, async () => {
   const result = await run('sleep 30', { idleMs: 300, deadlineMs: 60_000 });
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /응답하지 않아/);
   assert.match(result.error ?? '', /계속/);
 });
 
-test('steady output keeps a turn alive past the idle limit', async () => {
+test('steady output keeps a turn alive past the idle limit', { skip: noShell }, async () => {
   const loop = Array.from({ length: 20 }, (_, n) => n).map(n => `echo '${text(n)}'; sleep 0.1`).join('\n');
   const result = await run(`${loop}\necho '{"type":"done"}'`, { idleMs: 1000, deadlineMs: 60_000 });
   assert.deepEqual(result, { cancelled: false, success: true });
 });
 
-test('a tool call in flight (approval wait, long tool) does not count as idle', async () => {
+test('a tool call in flight (approval wait, long tool) does not count as idle', { skip: noShell }, async () => {
   const bridge = { openRun: () => ({ capability, handle: () => new Promise(resolve => setTimeout(() => resolve({}), 1500)), close() {} }) } as unknown as ToolBridge;
   const script = `echo '{"type":"bridge-request","id":"r1","capability":"${capability}","method":"call","tool":"x"}'\nsleep 2\necho '{"type":"done"}'`;
   const result = await run(script, { idleMs: 1000, deadlineMs: 60_000, bridge }, false);
   assert.deepEqual(result, { cancelled: false, success: true });
 });
 
-test('the absolute cap still stops a turn that never finishes', async () => {
+test('the absolute cap still stops a turn that never finishes', { skip: noShell }, async () => {
   const result = await run(`while true; do echo '${text(0)}'; sleep 0.1; done`, { idleMs: 1000, deadlineMs: 1500 });
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /실행 제한 시간/);

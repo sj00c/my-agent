@@ -132,7 +132,11 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   };
   const apply = (url: string) => fetch(`${url}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
 
-  const idle = await fixture(t, undefined, { root: checkout, run: exec });
+  // A stand-in for npm that fails at once: the build step is not what this test checks, and a real npm is slow and may outlive the test.
+  const fakeNpm = path.join(base, 'fake-npm.mjs');
+  await writeFile(fakeNpm, 'process.exit(1);');
+  const npm = [process.execPath, fakeNpm];
+  const idle = await fixture(t, undefined, { root: checkout, run: exec, npm });
   const status = await (await fetch(`${idle.base}/api/preferences/update/check`, { method: 'POST' })).json();
   assert.equal(status.state, 'available');
   assert.equal(status.git.behind, 1);
@@ -145,7 +149,7 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head);
 
   conclusion = 'success';
-  const busy = await fixture(t, undefined, { root: checkout, run: exec }, true);
+  const busy = await fixture(t, undefined, { root: checkout, run: exec, npm }, true);
   const busyReply = await apply(busy.base);
   assert.equal(busyReply.status, 409);
   assert.equal((await busyReply.json()).error, UPDATE_BUSY_MESSAGE, 'the header button and the desktop match this text to wait without an error dialog');
@@ -156,6 +160,13 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   assert.equal(started.status, 202);
   assert.equal((await started.json()).git.behind, 0);
   assert.equal(await git(checkout, 'rev-parse', 'HEAD'), pushed);
+  // Let the failing build finish: an open staging folder cannot be removed on Windows.
+  let build: { state: string } = { state: 'building' };
+  for (let i = 0; i < 200 && build.state === 'building'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    build = await (await fetch(`${idle.base}/api/preferences/update/status`)).json() as typeof build;
+  }
+  assert.equal(build.state, 'failed');
 });
 
 test('the update check compares the checkout with the build this process started from, ignoring test files', async t => {
