@@ -199,9 +199,17 @@ export function installPreferences(context: FeatureContext, options: Preferences
     catch { /* Build already exited. */ }
   }
   let checking: Promise<LocalUpdateStatus> | undefined;
-  /** One check at a time; a timer tick and a button press share it. */
+  /** What the header button and the settings page show; `error` alone (a flaky fetch) does not change it. */
+  const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
+  /**
+   * One check at a time; a timer tick and a button press share it. Open windows reload the status only on 'local-update',
+   * so every check that changes what they show announces it, whichever path ran it.
+   */
   function check(fetch = true): Promise<LocalUpdateStatus> {
-    checking ??= checkNow(fetch).finally(() => { checking = undefined; });
+    if (!checking) {
+      const before = summary(status);
+      checking = checkNow(fetch).then(next => { if (summary(next) !== before) context.changed('local-update'); return next; }).finally(() => { checking = undefined; });
+    }
     return checking;
   }
   async function checkNow(fetch: boolean): Promise<LocalUpdateStatus> {
@@ -320,11 +328,9 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }));
   // Background check: a new pushed commit or a finished CI run shows up in the app without pressing anything.
   const interval = options.updateIntervalMs ?? 0;
-  const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
   const tick = () => {
     if (updating.has(context) || !root) return;
-    const before = summary(status);
-    void check().then(next => { if (summary(next) !== before) context.changed('local-update'); }, () => undefined);
+    void check().catch(() => undefined);
   };
   const first = interval ? setTimeout(tick, 5_000) : undefined;
   const timer = interval ? setInterval(tick, interval) : undefined;

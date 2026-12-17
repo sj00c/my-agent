@@ -18,9 +18,10 @@ import { taskRegistry } from './tasks.js';
 async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOptions = {}, busy = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-preferences-'));
   const store = new Store(root); const app = express(); app.use(express.json({ limit: '1mb' }));
+  const topics: string[] = [];
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed() {}, submission: () => undefined,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { topics.push(topic); }, submission: () => undefined,
     onEvent: () => () => {}, isReady: () => true, isBusy: () => busy,
     async submit() { throw new Error('This fixture does not run an SDK.'); }, async approve() { return false; }, async review() { return { status: 'denied', input: {} }; },
   };
@@ -35,7 +36,7 @@ async function fixture(t: TestContext, legacy?: unknown, options: PreferencesOpt
   t.after(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const patch = (body: unknown) => fetch(`${base}/api/preferences`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  return { context, base, patch };
+  return { context, base, patch, topics };
 }
 
 test('clearing staging removes only local-update-* folders and does nothing when the staging root is missing', async t => {
@@ -148,7 +149,15 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   assert.match((await refused.json()).error, /CI가 실패/);
   assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head);
 
+  // Every check that changes what the header button shows tells the open windows, whichever path ran it: the windows
+  // reload the status only on this event, so a change one check saw and the next timer tick did not would never show.
+  const recheck = async () => { idle.topics.length = 0; return (await fetch(`${idle.base}/api/preferences/update/check`, { method: 'POST' })).json() as Promise<{ git: { ci: string } }>; };
+  assert.equal((await recheck()).git.ci, 'failure');
+  assert.deepEqual(idle.topics, [], 'an unchanged result is not announced');
   conclusion = 'success';
+  assert.equal((await recheck()).git.ci, 'success');
+  assert.deepEqual(idle.topics, ['local-update'], 'CI passing is announced even though no timer tick saw it');
+
   const busy = await fixture(t, undefined, { root: checkout, run: exec, npm }, true);
   const busyReply = await apply(busy.base);
   assert.equal(busyReply.status, 409);
