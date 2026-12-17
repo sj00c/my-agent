@@ -29,7 +29,13 @@ export function UpdateIndicator() {
     activity.addEventListener('feature', event => {
       try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && data.topic === 'local-update') void load().catch(() => undefined); } catch { /* ignore malformed events */ }
     });
-    return () => activity.close();
+    // A safety net under the events: the status is the server's last check held in memory, so reading it every minute and
+    // when the window comes back is cheap, and a missed event (sleep, a dropped stream) never leaves the button hidden.
+    const refresh = () => { if (document.visibilityState === 'visible') void load().catch(() => undefined); };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { activity.close(); window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
   }, [load]);
 
   const started = useRef(false);
