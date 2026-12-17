@@ -37,7 +37,7 @@ const historyLine = (entry: CabinetHistoryEntry, timeZone: string) => {
 const toDateInput = (iso: string, timeZone: string) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
 
 /** Native open buttons for one 서류함 file or request folder; a plain browser shows the absolute path instead. */
-/** `withFolder` adds [요청 폴더 열기] for a file (the folder of the request it belongs to). */
+/** `withFolder` adds a folder button for a file: [요청 폴더 열기] for the request folder it belongs to, [결과물 폴더 열기] when it sits in a chat day folder `output/<day>`. */
 export function CabinetOpenButtons({ fileId, taskId, name, withFolder = false }: { fileId?: string; taskId?: string; name?: string; withFolder?: boolean }) {
   const bridge = typeof window === 'undefined' ? undefined : window.agentDeskDesktop;
   const [error, setError] = useState('');
@@ -45,26 +45,38 @@ export function CabinetOpenButtons({ fileId, taskId, name, withFolder = false }:
   const [busy, setBusy] = useState(false);
   const target = fileId ? `files/${fileId}` : `tasks/${taskId}`;
   useEffect(() => {
-    if (bridge || (!fileId && !taskId)) return;
+    if ((bridge && !withFolder) || (!fileId && !taskId)) return;
     let alive = true;
     void api<{ path?: string; folder: string }>(`/api/cabinet/${target}/location`).then(result => { if (alive) setLocation(result); }).catch(reason => { if (alive) setError(errorMessage(reason)); });
     return () => { alive = false; };
-  }, [bridge, fileId, taskId, target]);
+  }, [bridge, fileId, taskId, target, withFolder]);
   const open = async (request: CabinetOpenRequest) => {
     if (!bridge) return;
     setBusy(true); setError('');
     try { await bridge.openCabinet(request); } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   };
+  const folderLabel = location && /[\\/]output[\\/]\d{4}-\d{2}-\d{2}$/.test(location.folder) ? '결과물 폴더 열기' : '요청 폴더 열기';
   const revealLabel = bridge?.platform === 'win32' ? '탐색기에서 보기' : 'Finder에서 보기';
   return <div className="cabinet-open">
     {bridge ? <div className="connector-actions">
       {fileId && name && isKoreanDocumentName(name) && <button type="button" disabled={busy} onClick={() => void open({ fileId, action: 'open-hancom' })}>한컴으로 열기</button>}
       {fileId && <button type="button" disabled={busy} onClick={() => void open({ fileId, action: 'reveal' })}>{revealLabel}</button>}
-      {fileId && withFolder && <button type="button" disabled={busy} onClick={() => void open({ fileId, action: 'open-folder' })}>요청 폴더 열기</button>}
+      {fileId && withFolder && <button type="button" disabled={busy} onClick={() => void open({ fileId, action: 'open-folder' })}>{folderLabel}</button>}
       {!fileId && taskId && <button type="button" disabled={busy} onClick={() => void open({ taskId, action: 'open-folder' })}>요청 폴더 열기</button>}
     </div> : location && <small className="cabinet-path">{location.path ?? location.folder}</small>}
     {error && <p className="connector-error" role="alert">{error}</p>}
   </div>;
+}
+
+/** Opens the 서류함 `output/` folder (every result) natively; the plain browser has no native open, so the 위치 line is all it shows. */
+export function OpenOutputButton({ className }: { className?: string }) {
+  const bridge = typeof window === 'undefined' ? undefined : window.agentDeskDesktop;
+  const [error, setError] = useState('');
+  if (!bridge) return null;
+  return <>
+    <button type="button" className={className} onClick={() => { setError(''); bridge.openCabinet({ action: 'open-output' }).catch(reason => setError(errorMessage(reason))); }}>결과물 폴더 열기</button>
+    {error && <p className="connector-error" role="alert">{error}</p>}
+  </>;
 }
 
 type Preview = { kind: 'text'; text: string } | { kind: 'image' | 'pdf'; url: string };
@@ -249,7 +261,7 @@ export function CabinetPanel() {
   if (selected) return <TaskDetail id={selected} timeZone={timeZone} onBack={() => setSelected(null)} onChanged={() => void load()} />;
   const sorted = [...tasks].sort((a, b) => b.dated.localeCompare(a.dated) || b.updatedAt.localeCompare(a.updatedAt));
   return <section className="connections-panel cabinet-panel" aria-label="서류함">
-    <header><h2>서류함</h2><p>요청마다 폴더 1개 (받은 파일 + 봇이 만든 결과물)<br />※ 봇을 삭제해도 폴더는 유지됨{root ? <><br />위치: <code>{root}</code></> : null}</p></header>
+    <header><h2>서류함</h2><p>요청마다 폴더 1개 (받은 파일 + 봇이 만든 결과물)<br />※ 봇을 삭제해도 폴더는 유지됨{root ? <><br />위치: <code>{root}</code></> : null}</p>{window.agentDeskDesktop && <OpenOutputButton />}</header>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {sweep && sweep.at > sweepSeen && <div className="connector-card" role="status">
       <h3>자동 정리 {sweep.closed.length}건 · {formatMoment(sweep.at, timeZone)}</h3>

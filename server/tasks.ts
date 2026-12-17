@@ -9,6 +9,7 @@ import { extractArchive } from './archive-extract.js';
 import { cabinetWarn, cleanFileName, cleanTitle, commitStaged, diskState, discardStaged, previousName, readVerified, realFolder, requestFolder, sha256, stageAtomic, withSuffix, writeAtomic, datalessFiles, windowsPlaceholders } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
 import { FileAccessError, readWorkspaceFile, writeNewWorkspaceFile } from './files.js';
+import { copyToWorkFolder, hostSettings } from './host-policy.js';
 import type { Store } from './store.js';
 import { reservedParts, type ScanBudget, workspaceMount } from './workspace-files.js';
 
@@ -523,6 +524,7 @@ export function taskRegistry(store: Store): TaskRegistry {
       const moves: { row: FileRow; from: string; to: string; toRel: string; sha: string; size: number; mtime: number }[] = [];
       const absent: FileRow[] = [];
       let target: string | null = null;
+      let committed!: CabinetFile;
       try {
         for (const row of current) {
           const from = absolute(row.path!);
@@ -549,7 +551,7 @@ export function taskRegistry(store: Store): TaskRegistry {
             recordHistory(task.id, `bot:${owner}`, 'status', 'received', 'in_progress', '결과물 저장');
           }
           db.exec('COMMIT');
-          return file;
+          committed = file;
         } catch (error) { db.exec('ROLLBACK'); throw error; }
       } catch (error) {
         // Undo: drop the new file, then put the older versions back, so the last good deliverable stays in place.
@@ -558,6 +560,11 @@ export function taskRegistry(store: Store): TaskRegistry {
         for (const move of moves.reverse()) await rename(move.to, move.from).catch(cause => cabinetWarn(`이전 판을 되돌리지 못했습니다: ${move.to}`, cause));
         throw error;
       }
+      // The bot works in a folder of the user's (its first connected folder): a copy lands there too, under the same output/<day>/. The save above already succeeded.
+      const [workFolder] = hostSettings(db, owner).folders;
+      if (!workFolder || !committed.path) return committed;
+      try { return { ...committed, workFolderPath: await copyToWorkFolder(workFolder, path.dirname(committed.path), committed.name, input.bytes, [store.root, root]) }; }
+      catch (error) { return { ...committed, workFolderError: error instanceof Error ? error.message : String(error) }; }
     },
     async fileLegacy(owner, input) {
       const sha = sha256(input.bytes);

@@ -450,10 +450,10 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
         const files = await Promise.all(report.formats.map(async (format, index) => ({ format, bytes: await readFile(outputs[index]!) })));
         call.signal.throwIfAborted();
         const registry = taskRegistry(context.store);
-        const saved: { fileId: string; ref: string; name: string; format: string; size: number; folder: string }[] = [];
+        const saved: { fileId: string; ref: string; name: string; format: string; size: number; folder: string; workFolderPath?: string; workFolderError?: string }[] = [];
         for (const file of files) {
           const entry = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${report.filename}.${file.format}`, bytes: file.bytes, tool: 'hwp_report', source: 'hwp_report' });
-          saved.push({ fileId: entry.id, ref: `${DELIVERABLE_REF}${entry.id}`, name: entry.name, format: file.format, size: entry.size, folder: entry.path ? path.dirname(entry.path) : '' });
+          saved.push({ fileId: entry.id, ref: `${DELIVERABLE_REF}${entry.id}`, name: entry.name, format: file.format, size: entry.size, folder: entry.path ? path.dirname(entry.path) : '', ...(entry.workFolderPath ? { workFolderPath: entry.workFolderPath } : {}), ...(entry.workFolderError ? { workFolderError: entry.workFolderError } : {}) });
         }
         context.changed('artifacts', call.sessionId);
         const uncited = verdicts.filter(item => !cited.has(item.n)).map(item => item.n);

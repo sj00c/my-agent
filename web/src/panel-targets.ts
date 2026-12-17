@@ -41,7 +41,7 @@ export const botTabs: { id: BotDetailTab; ko: string; en: string; icon: IconName
   { id: 'files', ko: '파일', en: 'Files', icon: 'folder', hintKo: '대화 작업 공간의 파일', hintEn: 'Files in the conversation workspace' },
   { id: 'group', ko: '그룹', en: 'Group', icon: 'people', hintKo: '여러 봇이 함께하는 그룹 대화', hintEn: 'Group conversations with other bots' },
   { id: 'approvals', ko: '승인', en: 'Approvals', icon: 'shield', hintKo: '대기 중인 승인과 이 봇의 정책', hintEn: 'Pending approvals and this bot’s policy' },
-  { id: 'settings', ko: '설정', en: 'Settings', icon: 'settings-gear', hintKo: '이름·아바타·알림·템플릿 공유', hintEn: 'Name, avatar, notifications, sharing' },
+  { id: 'settings', ko: '설정', en: 'Settings', icon: 'settings-gear', hintKo: '연결된 폴더·이름·아바타·알림·템플릿 공유', hintEn: 'Connected folders, name, avatar, notifications, sharing' },
 ];
 
 /** Every Plugins page, Settings page and bot tab; the command palette indexes this list. */

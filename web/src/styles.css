@@ -450,3 +450,5 @@ button.chat-title:hover { background: var(--sand-hover); }
 .inbox-tile.failed { color: var(--sand-text-danger, #c0392b); }
 .inbox-tile-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--sand-accent, #2f7d4f); color: #fff; font-size: 11px; line-height: 18px; font-weight: var(--sand-font-weight-semibold); text-align: center; }
+.sidebar-footer-path { display: block; padding: 0 16px 6px; color: var(--sand-text-tertiary); font: 11px/16px var(--sand-font-mono, monospace); overflow-wrap: anywhere; user-select: all; }
+.sidebar.compact .sidebar-footer-path { display: none; }

@@ -279,14 +279,14 @@ async function placeDeliverables(staged: unknown, files: Map<string, Buffer>, ch
   return written;
 }
 /** Files kordoc's Korean outputs of `patch_document` as deliverables; `.rewrite.hwpx` replacements are never registered. */
-async function fileKordocOutputs(registry: TaskRegistry, workspace: string, context: ToolContext, saved: string[]): Promise<{ deliverables: { id: string; name: string }[]; unregistered: string[] }> {
-  const deliverables: { id: string; name: string }[] = [], unregistered: string[] = [];
+async function fileKordocOutputs(registry: TaskRegistry, workspace: string, context: ToolContext, saved: string[]): Promise<{ deliverables: { id: string; name: string; workFolderPath?: string; workFolderError?: string }[]; unregistered: string[] }> {
+  const deliverables: { id: string; name: string; workFolderPath?: string; workFolderError?: string }[] = [], unregistered: string[] = [];
   for (const shown of saved) {
     if (!/\.hwpx?$/i.test(shown)) continue;
     if (/\.rewrite\.hwpx$/i.test(shown)) { unregistered.push(shown); continue; }
     const relative = shown.slice(workspaceMount.length + 1);
     const file = await registry.saveDeliverable(context.sessionId, { turnId: context.turnId, name: path.posix.basename(relative), bytes: readWorkspaceFile(workspace, relative, stageLimit).bytes, tool: 'kordoc:patch_document', source: 'kordoc patch_document' });
-    deliverables.push({ id: file.id, name: file.name });
+    deliverables.push({ id: file.id, name: file.name, ...(file.workFolderPath ? { workFolderPath: file.workFolderPath } : {}), ...(file.workFolderError ? { workFolderError: file.workFolderError } : {}) });
   }
   return { deliverables, unregistered };
 }
@@ -729,7 +729,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
             }
             if (result.structuredContent) content.push({ type: 'text', text: clean(JSON.stringify(result.structuredContent)) });
             if (files?.saved.length) content.push({ type: 'text', text: `작업 폴더에 저장한 파일: ${files.saved.join(', ')}` });
-            if (filed?.deliverables.length) content.push({ type: 'text', text: `서류함 결과물로 등록한 한글 문서(보낼 때는 이 참조를 써야 합니다): ${filed.deliverables.map(entry => `${entry.name} → ${DELIVERABLE_REF}${entry.id}`).join(', ')}` });
+            if (filed?.deliverables.length) content.push({ type: 'text', text: `서류함 결과물로 등록한 한글 문서(보낼 때는 이 참조를 써야 합니다): ${filed.deliverables.map(entry => `${entry.name} → ${DELIVERABLE_REF}${entry.id}${entry.workFolderPath ? ` (연결된 폴더 사본: ${entry.workFolderPath})` : entry.workFolderError ? ` (연결된 폴더에 복사하지 못함: ${entry.workFolderError})` : ''}`).join(', ')}` });
             if (filed?.unregistered.length) content.push({ type: 'text', text: `결과물로 등록하지 않은 파일(.rewrite.hwpx 대체본은 보낼 수 없음; HWP에 문단을 더하려면 office_fill): ${filed.unregistered.join(', ')}` });
             if (files?.skipped.length) content.push({ type: 'text', text: `작업 폴더에 저장하지 못한 파일(그 자리에 바로가기나 폴더가 있음): ${files.skipped.join(', ')}` });
             if (files?.refused.length) content.push({ type: 'text', text: `작업 폴더에 넣지 않은 파일(연결 도구가 쓸 수 없는 폴더입니다, 다른 폴더에 저장하세요): ${files.refused.join(', ')}` });

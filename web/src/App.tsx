@@ -1,3 +1,4 @@
+import { ResultsFolderButton } from './ResultsFolderButton';
 import { openActivity } from './activity';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
@@ -954,6 +955,7 @@ export default function App() {
         {sessionsLoading ? <div className="sidebar-empty" role="status"><Icon name="loading" size={16} /><p>{t('불러오는 중', 'Loading')}</p></div> : sessionsError ? <div className="sidebar-error" role="alert"><p>{sessionsError}</p><button className="sand-button" data-variant="ghost" onClick={() => void refreshSessions()}>{t('다시 시도', 'Retry')}</button></div> : rosterBots.length === 0 ? <div className="sidebar-empty"><p>{t('첫 봇 만들기', 'Create your first bot')}</p><button className="sand-button" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇', 'New bot')}</button></div> : <BotRoster bots={rosterBots} sections={sections} selectedId={selectedId} compact={compact && !sidebarOpen} onSelect={selectSession} onDetails={id => { selectSession(id); setDetailTab('settings'); }} t={t} locale={locale} />}
       </nav>
       <footer className="sidebar-footer">
+        <ResultsFolderButton t={t} />
         <button className="sidebar-footer-row" onClick={() => { setSidebarOpen(false); setPlugins({}); }} aria-label={`${t('플러그인', 'Plugins')} ${pluginCount}`} title={t('플러그인', 'Plugins')}><span className="footer-icon"><Icon name="plug" size={16} /></span><span className="footer-label">{t('플러그인', 'Plugins')}</span>{pluginCount > 0 && <span className="footer-count">{pluginCount}</span>}</button>
         <div className="account-anchor">
           <button className="sidebar-footer-row" aria-haspopup="menu" aria-expanded={accountMenu} onClick={() => setAccountMenu(value => !value)} title={t('설정', 'Settings')}><span className="footer-icon account-avatar"><Icon name="settings-gear" size={16} /></span><span className="footer-label">{t('설정', 'Settings')}</span>{conversationFeatures.approvals.length > 0 && <span className="footer-count attention" title={t('승인 대기', 'Pending approvals')}>{conversationFeatures.approvals.length}</span>}</button>

@@ -19,6 +19,7 @@ import { installAutomation } from './automation.js';
 import { installProduct } from './product.js';
 import { installPreferences } from './preferences.js';
 import { installHostTools } from './host-tools.js';
+import { installFolderTools } from './folder-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installThreads } from './threads.js';
 import { installListeners } from './listeners.js';
@@ -58,7 +59,7 @@ test('every registered built-in tool belongs to a feature group', async t => {
   const services: FeatureService[] = [installApprovals(context), createToolBridge(context)];
   const connectors = installConnectors(context, vault);
   services.push(installPreferences(context), installSecrets(context, vault), installComputer(context), connectors, installProduct(context), installAutomation(context),
-    installListeners(context), installHostTools(context), installArtifacts(context), installThreads(context), installWebLogins(context), installGoogle(context), installDooray(context),
+    installListeners(context), installHostTools(context), installFolderTools(context), installArtifacts(context), installThreads(context), installWebLogins(context), installGoogle(context), installDooray(context),
     installWebSearch(context, { resolve: async () => { throw new Error('No credentials in tests.'); }, codexAccess: () => undefined }), installChatImages(context),
     installGoalGuard(context, { judge: async () => null }), installHwpReport(context, { verify: async () => { throw new Error('No network in tests.'); } }), installOfficeForm(context));
   defer(async () => { for (const service of services.toReversed()) await service.close(); });

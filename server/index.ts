@@ -33,6 +33,7 @@ import { installAutomation } from './automation.js';
 import { installProduct } from './product.js';
 import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from './preferences.js';
 import { installHostTools, isHostBusy } from './host-tools.js';
+import { installFolderTools } from './folder-tools.js';
 import { installArtifacts } from './artifacts.js';
 import { installPages, pagesApi } from './pages.js';
 import { withPageComments } from '../shared/pages.js';
@@ -468,7 +469,7 @@ const services: FeatureService[] = [
   bridge,
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
-  events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
+  events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installFolderTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
   installOfficeForm(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.

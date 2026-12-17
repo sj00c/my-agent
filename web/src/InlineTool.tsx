@@ -47,7 +47,9 @@ function Thumbnails({ paths, sessionId, onArtifact, t }: { paths: string[]; sess
   </div>;
 }
 
-interface Deliverable { fileId: string; name?: string; folder?: string }
+/** `path` is the tool JSON's absolute 서류함 path when it has one; `workFolderPath`/`workFolderError` report the copy into the first connected folder. */
+interface Deliverable { fileId: string; name?: string; folder?: string; path?: string; workFolderPath?: string; workFolderError?: string }
+const ABSOLUTE = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Deliverables a tool result filed in the 서류함: JSON from office_fill / hwp_report / deliver, or `deliverable:<uuid>` refs in text (kordoc patch_document). */
@@ -55,19 +57,21 @@ function deliverables(tool: ToolActivity): Deliverable[] {
   const output = tool.output;
   if (tool.status !== 'completed' || !output || !output.includes('deliverable')) return [];
   const found = new Map<string, Deliverable>();
-  const add = (value: unknown) => {
+  const add = (value: unknown, outer: Record<string, unknown> = {}) => {
     if (!value || typeof value !== 'object') return;
     const item = value as Record<string, unknown>;
+    // The copy result sits on the filed file or, for `deliver`, beside it.
+    const text = (key: string) => typeof item[key] === 'string' ? item[key] : typeof outer[key] === 'string' ? outer[key] : undefined;
     const ref = typeof item.ref === 'string' ? /^deliverable:([0-9a-f-]{36})$/i.exec(item.ref)?.[1] : undefined;
     const fileId = typeof item.fileId === 'string' ? item.fileId : ref;
     if (!fileId || !UUID.test(fileId)) return;
-    found.set(fileId, { fileId, name: typeof item.name === 'string' ? item.name : undefined, folder: typeof item.folder === 'string' ? item.folder : undefined });
+    found.set(fileId, { fileId, name: typeof item.name === 'string' ? item.name : undefined, folder: typeof item.folder === 'string' ? item.folder : undefined, path: typeof item.path === 'string' && ABSOLUTE.test(item.path) ? item.path : undefined, workFolderPath: text('workFolderPath'), workFolderError: text('workFolderError') });
   };
   const walk = (value: unknown) => {
     if (!value || typeof value !== 'object') return;
     const record = value as Record<string, unknown>;
-    add(record.deliverable);
-    if (Array.isArray(record.deliverables)) record.deliverables.forEach(add);
+    add(record.deliverable, record);
+    if (Array.isArray(record.deliverables)) record.deliverables.forEach(item => add(item, record));
     if (typeof record.ref === 'string') add(record);
   };
   const candidates = [output.trim()];
@@ -92,19 +96,21 @@ function savedPage(tool: ToolActivity): { pageId: string; version: number } | un
   } catch { return undefined; }
 }
 
-function DeliverableCard({ fileId, name: given, folder: givenFolder, t }: Deliverable & { t: Translate }) {
-  const [located, setLocated] = useState<{ name?: string; folder?: string }>({});
+function DeliverableCard({ fileId, name: given, folder: givenFolder, path: givenPath, workFolderPath, workFolderError, t }: Deliverable & { t: Translate }) {
+  const [located, setLocated] = useState<{ name?: string; path?: string }>({});
   useEffect(() => {
-    if (given && givenFolder) return;
+    if (given && givenPath) return;
     let alive = true;
-    void api<{ path?: string; folder?: string }>(`/api/cabinet/files/${fileId}/location`).then(result => { if (alive) setLocated({ name: result.path?.split(/[\\/]/).pop(), folder: result.folder }); }).catch(() => undefined);
+    void api<{ path?: string }>(`/api/cabinet/files/${fileId}/location`).then(result => { if (alive) setLocated({ name: result.path?.split(/[\\/]/).pop(), path: result.path }); }).catch(() => undefined);
     return () => { alive = false; };
-  }, [fileId, given, givenFolder]);
+  }, [fileId, given, givenPath]);
   const name = given ?? located.name;
-  const folder = givenFolder ?? located.folder;
+  const where = givenPath ?? located.path ?? givenFolder;
   return <div className="deliverable-card">
     <strong>{name ?? t('결과물', 'Deliverable')}</strong>
-    {folder && <small>{t('서류함', 'Cabinet')} · {folder}</small>}
+    {where && <small>{t('서류함', 'Cabinet')} · {where}</small>}
+    {workFolderPath && <small>{t('연결된 폴더 사본', 'Connected folder copy')} · {workFolderPath}</small>}
+    {workFolderError && <small>{t('연결된 폴더 사본을 만들지 못함', 'Could not copy to the connected folder')} · {workFolderError}</small>}
     <CabinetOpenButtons fileId={fileId} name={name} withFolder />
   </div>;
 }
