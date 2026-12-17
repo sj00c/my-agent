@@ -84,7 +84,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
     const caution = cautions.length ? cautions.join(' · ') : undefined;
     const { sandbox: _sandbox, caution: _caution, ...rest } = raw;
     const cwd = rest.cwd === undefined || rest.cwd === '' ? folders[0] : rest.cwd;
-    if (cwd === undefined) throw new FeatureError(400, 'No cwd was given and this bot has no work folder. Pass an absolute cwd, or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).');
+    if (cwd === undefined) throw new FeatureError(400, 'No cwd was given and this bot has no work folder. Pass an absolute cwd, or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).');
     const input = { ...rest, cwd, sandbox: level ?? 'none', ...(caution ? { caution } : {}) };
     if (requireHuman) return { input, requireHuman: true };
     return { input, hostAutonomous: mode === 'full' ? 'full' : 'sandbox' };

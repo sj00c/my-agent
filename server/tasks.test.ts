@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { mock, type TestContext } from 'node:test';
@@ -8,6 +8,7 @@ import { zipSync } from 'fflate';
 import { formatDeadline, outputDay } from '../shared/cabinet.js';
 import { cleanFileName, cleanTitle, previousName, removeStalePartials, requestFolder, setCabinetRuntime, sha256 } from './cabinet.js';
 import { FeatureError } from './feature-context.js';
+import { saveHostSettings } from './host-policy.js';
 import { Store } from './store.js';
 import { taskRegistry } from './tasks.js';
 
@@ -779,4 +780,28 @@ test('a move whose record cannot follow and whose undo also fails is reported, w
   assert.equal(registry.file(saved.id)!.path, rel, 'the record was not changed');
   assert.ok(warnings.some(entry => entry.message.includes('되돌리지 못했습니다') && entry.message.includes(movedTo)), 'the failed undo is logged');
   assert.ok(warnings.some(entry => /disk full/.test(String((entry.cause as Error | undefined)?.message))), 'and so is the cause of the move failing');
+});
+
+test('every saved result is also copied into the first connected folder; a failed copy keeps the cabinet save', async t => {
+  const { base, store, bot, registry, cabinet } = await fixture(t);
+  const save = (name: string, tool: string) => registry.saveDeliverable(bot.id, { turnId: 'turn-copy', name, bytes: Buffer.from(name), tool, source: tool });
+  const none = await save('a.txt', 'office_fill');
+  assert.deepEqual([none.workFolderPath, none.workFolderError], [undefined, undefined], 'no connected folder: only the cabinet');
+  assert.equal(registry.file(none.id)!.workFolderPath, undefined, 'the copy fields are never stored');
+
+  const project = path.join(base, 'project');
+  await mkdir(project);
+  saveHostSettings(store.db, bot.id, { mode: 'sandbox', folders: [project] });
+  const saved = await save('b.txt', 'page_save');
+  assert.equal(saved.workFolderPath, path.join(await realpath(project), path.dirname(saved.path!), 'b.txt'));
+  assert.match(path.dirname(saved.path!), /^output[\\/]\d{4}-\d{2}-\d{2}$|^output[\\/]/);
+  assert.equal(await readFile(saved.workFolderPath!, 'utf8'), 'b.txt');
+  assert.equal(await readFile(path.join(cabinet, saved.path!), 'utf8'), 'b.txt', 'the 서류함 keeps its copy');
+
+  await rm(project, { recursive: true, force: true });
+  const failed = await save('c.txt', 'kordoc:patch_document');
+  assert.equal(failed.workFolderPath, undefined);
+  assert.ok(failed.workFolderError, 'the missing folder is reported');
+  assert.equal(await readFile(path.join(cabinet, failed.path!), 'utf8'), 'c.txt', 'the save itself succeeded');
+  assert.equal(registry.file(failed.id)!.path, failed.path);
 });

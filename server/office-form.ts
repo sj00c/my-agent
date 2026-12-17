@@ -325,7 +325,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         const preview = typeof result.preview === 'object' && result.preview !== null ? result.preview as { note?: string } : undefined;
         const fontCompat = Array.isArray(result.fontCompat) ? result.fontCompat : [];
         const summary = {
-          deliverable: { fileId: saved.id, ref: `${DELIVERABLE_REF}${saved.id}`, name: saved.name, folder }, applied: appliedSummary(result.applied), verify: result.verify, fit,
+          deliverable: { fileId: saved.id, ref: `${DELIVERABLE_REF}${saved.id}`, name: saved.name, folder, ...(saved.workFolderPath ? { workFolderPath: saved.workFolderPath } : {}), ...(saved.workFolderError ? { workFolderError: saved.workFolderError } : {}) }, applied: appliedSummary(result.applied), verify: result.verify, fit,
           ...(fontCompat.length ? { fontCompat } : {}),
           ...(typeof result.hasScripts === 'boolean' ? { hasScripts: result.hasScripts } : {}),
           ...(overflow.length ? { warning: `${overflow.length} slot(s) need more lines than their cell holds; shorten them (or confirm the layout change with the user) and fill again from the ORIGINAL form.` } : {}),

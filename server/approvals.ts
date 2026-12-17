@@ -214,7 +214,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     // The bot's host-command setting runs a command without asking (sandboxed, or set to full). An exact ask rule and the
     // bot's ask-first settings still win; the bridge never marks human-only calls or received-mail turns.
     const hostAutonomy = status === 'pending' && !human && input.risk === 'host' && (input.hostAutonomous === 'sandbox' || input.hostAutonomous === 'full') && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0 ? input.hostAutonomous : undefined;
-    if (hostAutonomy) { status = 'allowed'; reason = hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '이 컴퓨터 명령 전부 자동 실행 설정 (위험 명령 제외)'; }
+    if (hostAutonomy) { status = 'allowed'; reason = input.tool === 'folder_write' ? '연결된 폴더 안 쓰기라 묻지 않고 실행' : hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '이 컴퓨터 명령 전부 자동 실행 설정 (위험 명령 제외)'; }
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
     // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
     // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.

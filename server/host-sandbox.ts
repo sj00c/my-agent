@@ -15,6 +15,8 @@ const protectedHome = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.config', 
 export const credentialHomePaths = (home: string): string[] => credentialHome.map(item => path.join(home, item));
 /** Secret files by name anywhere: .env files and private keys/certificates. */
 const SECRET_FILES = '(regex #"/\\.env(\\.[^/]*)?$") (regex #"\\.(pem|key|p12|pfx|keystore|jks)$") (regex #"/id_(rsa|ecdsa|ed25519|dsa)[^/]*$")';
+/** The same secret-file rule as SECRET_FILES, for a file name (the last path segment). */
+export const isSecretFileName = (name: string): boolean => /^\.env(\.[^/\\]*)?$/i.test(name) || /\.(pem|key|p12|pfx|keystore|jks)$/i.test(name) || /^id_(rsa|ecdsa|ed25519|dsa)/i.test(name);
 
 /**
  * How an automatic host command runs (seatbelt, as Codex uses it):
@@ -65,7 +67,7 @@ export function sandboxFailureNote(level: SandboxLevel, writable: string[], appr
     ? approved ? 'The user approved this risky local command, and it ran with credential files, .env files and private keys unreadable'
       : 'This command ran automatically: credential files, .env files and private keys are unreadable'
     : `This command ran in the sandbox: writes are allowed only in ${writable.length ? writable.join(', ') : '(no work folder is set for this bot)'} and temp folders (not in .git/hooks or .git/config), the internet is blocked (localhost works), and credential files, .env files and private keys are unreadable`;
-  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; the user is asked to approve that run${approved ? ' again' : ''}.${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (실행 승인 › 작업 폴더).' : ''} Do not work around the sandbox another way.`;
+  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; the user is asked to approve that run${approved ? ' again' : ''}.${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
 }
 
 const segment = '[^;&|\\n]*';

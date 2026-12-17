@@ -29,6 +29,10 @@ export interface CabinetFile {
   turnId: string | null;
   state: FileState;
   createdAt: string;
+  /** Set only on the object saveDeliverable returns (never stored): where the copy in the bot's first connected folder landed. */
+  workFolderPath?: string;
+  /** Set only on the object saveDeliverable returns (never stored): why that copy failed; the 서류함 save itself succeeded. */
+  workFolderError?: string;
 }
 
 export interface CabinetTask {
@@ -95,7 +99,8 @@ export function previewType(name: string): { kind: 'text' } | { kind: 'binary'; 
   return binaryPreview[ext] ? { kind: 'binary', contentType: binaryPreview[ext] } : null;
 }
 
-export type CabinetOpenAction = 'open-hancom' | 'reveal' | 'open-folder';
+/** `open-output` opens the cabinet's `output/` folder (every result) and takes no id; the others need exactly one fileId or taskId. */
+export type CabinetOpenAction = 'open-hancom' | 'reveal' | 'open-folder' | 'open-output';
 export interface CabinetOpenRequest { fileId?: string; taskId?: string; action: CabinetOpenAction }
 
 const weekdays = ['일', '월', '화', '수', '목', '금', '토'];

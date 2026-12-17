@@ -12,7 +12,7 @@ import type { RoutineEventNotice } from '../shared/automation.js';
 import type { InitiativeHistoryEntry } from '../shared/initiative.js';
 import type { MailOwnerHistoryEntry } from '../shared/mail-owners.js';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
-import { formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
+import { OUTPUT_DIR, formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
 import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
 import { API_COOKIE, PROOF_PATH, equalSecret, proofFor } from '../server/api-secret.js';
 import { dataMoving, startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
@@ -1375,11 +1375,23 @@ const cabinetId = /^[0-9a-f-]{36}$/i;
 /**
  * Opens a 서류함 file or request folder. The server names the location; this side re-checks that it resolves (symlinks
  * included) inside the 서류함 and opens nothing else: Korean documents in Hancom, folders in Finder/Explorer, and a
- * reveal for any file. Attachments are never launched with their default app (A3).
+ * reveal for any file. Attachments are never launched with their default app (A3). `open-output` opens the 서류함's
+ * `output/` folder (every result), creating it first, and needs no item id.
  */
 async function openCabinet(request: CabinetOpenRequest): Promise<void> {
   const { action, fileId, taskId } = request;
-  if (!['open-hancom', 'reveal', 'open-folder'].includes(action)) throw new Error('Unknown cabinet action.');
+  if (!['open-hancom', 'reveal', 'open-folder', 'open-output'].includes(action)) throw new Error('Unknown cabinet action.');
+  if (action === 'open-output') {
+    if (fileId !== undefined || taskId !== undefined) throw new Error('The results folder takes no cabinet item.');
+    const outputDir = path.join(cabinetRoot, OUTPUT_DIR);
+    await mkdir(outputDir, { recursive: true });
+    const [rootReal, outputReal] = await Promise.all([realpath(cabinetRoot), realpath(outputDir)]);
+    if (!outputReal.startsWith(`${rootReal}${path.sep}`)) throw new Error('서류함 밖의 경로는 열지 않습니다.');
+    if (!(await lstat(outputReal)).isDirectory()) throw new Error('폴더가 아닙니다.');
+    const failure = await shell.openPath(outputReal);
+    if (failure) throw new Error(failure);
+    return;
+  }
   const id = fileId ?? taskId;
   if (typeof id !== 'string' || !cabinetId.test(id) || (fileId && taskId)) throw new Error('Choose one cabinet item.');
   const response = await serverFetch(`${origin}/api/cabinet/${fileId ? 'files' : 'tasks'}/${id}/location`);

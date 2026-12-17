@@ -4,6 +4,7 @@ import { Icon } from './Icon';
 import { connectorCatalog, type ConnectorInfo } from '../../shared/connectors';
 import { templateCategories, type BotSection, type MemoryFact, type MemoryImport, type ProductBot, type ReferenceLibrary, type TemplateCategory, type TemplateDraft, type TemplateInstall, type TemplateSummary, type ToolGroupInfo } from '../../shared/product';
 import { BotAvatarEditor } from './BotAvatarEditor';
+import { BotConnectedFolders } from './ConnectedFoldersField';
 import { categoryLabels } from './TemplateGallery';
 import './product-panels.css';
 
@@ -178,6 +179,7 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
     {error && <p className="notice danger" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {!bot ? <p>{deleted ? '삭제됨 → 다른 봇 선택' : error ? '봇 정보를 불러오지 못했습니다.' : '봇 정보를 불러오는 중…'}</p> : <>
       {view === 'settings' && <>
+      <BotConnectedFolders sessionId={sessionId} />
       <form className="bot-profile-form" onSubmit={event => { event.preventDefault(); void act(async () => { await request(base, 'PATCH', { title: bot.title, ...bot.profile }); await load(); }, '설정을 저장했습니다.'); }}>
         <BotAvatarEditor profile={bot.profile} title={bot.title} disabled={busy} onChange={editProfile} onError={setError} />
         <label>이름<input maxLength={120} value={bot.title} onChange={event => setBot({ ...bot, title: event.target.value })} required /></label>
