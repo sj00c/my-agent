@@ -42,13 +42,18 @@ osascript -e 'tell application "My-bot" to quit' >/dev/null 2>&1 || true
 for _ in $(seq 20); do pgrep -x My-bot >/dev/null || break; sleep 1; done
 ! pgrep -x My-bot >/dev/null || { echo 'My-bot이 종료되지 않았습니다. 앱을 직접 종료한 뒤 다시 실행하세요.'; exit 1; }
 
+# 앱 안의 업데이트는 main을 따라가는 설치본에만 뜹니다. 다른 브랜치에 있던 설치본도 다시 실행하면 main으로 옮깁니다.
+# 배포 전 브랜치 시험: MYBOT_BRANCH=dev 를 앞에 붙여 실행합니다.
 repo="$HOME/my-agent"
+branch="${MYBOT_BRANCH:-main}"
 if [ -d "$repo/.git" ]; then
-  step "$repo 갱신"
-  git -C "$repo" pull --ff-only
+  step "$repo 갱신 ($branch)"
+  git -C "$repo" fetch origin "$branch"
+  git -C "$repo" switch "$branch" || { echo "$branch 브랜치로 바꾸지 못했습니다($repo에 커밋하지 않은 변경이 있는지 확인하세요)."; exit 1; }
+  git -C "$repo" pull --ff-only origin "$branch"
 else
   step 'My-bot 내려받기'
-  git clone -b main https://github.com/sj00c/my-agent.git "$repo"
+  git clone -b "$branch" https://github.com/sj00c/my-agent.git "$repo"
 fi
 cd "$repo"
 
