@@ -154,13 +154,13 @@ export async function fileLegacy(store: Store, options: { dryRun?: boolean; now?
           // A pre-registry record of the same bytes (registry-only) is superseded by the filed copy.
           store.db.prepare('DELETE FROM cabinet_files WHERE task_id = ? AND sha256 = ? AND path IS NULL AND id != ?').run(task.id, filed.sha256, filed.id);
           report.filed.push({ owner, from: relative, to: filed.path!, role: 'received', workspacePath });
-          (notes.get(owner) ?? notes.set(owner, []).get(owner)!).push(`${relative} → ${workspacePath}`);
+          (notes.get(owner) ?? notes.set(owner, []).get(owner)!).push(`${relative.split(path.sep).join('/')} → ${workspacePath}`);
         } else {
           const filed = await registry.fileLegacy(owner, { task, subdir: path.dirname(relative), name: path.basename(relative), bytes, source: '이전 작업 폴더(출처 미확인)' });
           if (sha256(await readFile(registry.absolute(filed.path!))) !== sha256(bytes)) throw new Error('서류함 사본 확인 실패');
           await unlink(from);
           report.filed.push({ owner, from: relative, to: filed.path!, role: 'legacy' });
-          (notes.get(owner) ?? notes.set(owner, []).get(owner)!).push(`${relative} → 서류함 ${filed.path} (보내려면 서류함에서 수정본 등록)`);
+          (notes.get(owner) ?? notes.set(owner, []).get(owner)!).push(`${relative.split(path.sep).join('/')} → 서류함 ${filed.path} (보내려면 서류함에서 수정본 등록)`);
         }
       } catch (error) {
         report.failed.push({ owner, from: relative, error: message(error) });

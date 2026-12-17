@@ -112,7 +112,7 @@ test('writeAtomic leaves no .partial behind when it fails, and wraps the cause i
   assert.equal(existsSync(path.join(base, 'no-such-dir')), false);
 });
 
-test('cabinet folder failures are FeatureErrors that name the cause', async t => {
+test('cabinet folder failures are FeatureErrors that name the cause', { skip: process.platform === 'win32' && 'POSIX folder permissions' }, async t => {
   const base = await temp(t);
   await assert.rejects(realFolder(base, '../escape'), (error: unknown) => error instanceof FeatureError && error.status === 409);
   await writeFile(path.join(base, 'file'), 'x');
@@ -125,9 +125,10 @@ test('cabinet folder failures are FeatureErrors that name the cause', async t =>
 });
 
 test('reconcile marks a sync conflict and an evicted placeholder', async t => {
-  const base = await temp(t);
+  const base = await mkdtemp(path.join(tmpdir(), 'mybot-cabinet-'));
   const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'Documents', 'My-bot') });
-  t.after(() => store.close());
+  // One hook closes the store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
   const bot = store.create('claude', undefined, '봇').session;
   const registry = taskRegistry(store);
   const task = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:1', title: 't' });

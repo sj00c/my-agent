@@ -135,14 +135,15 @@ test('claude sessions index on enable, sync incrementally, survive deletion and 
 });
 
 test('a turn started by a received message does not get the sessions in which this app was developed', async t => {
-  const f = await fixture(t, { appCheckout: '/Users/kim/dev/shop' });
+  const native = (folder: string) => folder.split('/').join(path.sep); // Sessions record the folder the way this computer writes it.
+  const f = await fixture(t, { appCheckout: native('/Users/kim/dev/shop') });
   for (const [id, cwd] of [['app', '/Users/kim/dev/shop'], ['sub', '/Users/kim/dev/shop/server'], ['sibling', '/Users/kim/dev/shop-admin'], ['work', '/Users/kim/docs']] as const) {
     const project = path.join(f.claude, 'projects', id);
     await mkdir(project, { recursive: true });
-    await writeFile(path.join(project, `${id}.jsonl`), claudeUser(`챌린지 RFP ${id}`, '2026-10-01T01:00:00Z', { sessionId: id, cwd }));
+    await writeFile(path.join(project, `${id}.jsonl`), claudeUser(`챌린지 RFP ${id}`, '2026-10-01T01:00:00Z', { sessionId: id, cwd: native(cwd) }));
   }
   const cwds = async (turnId?: string) => (await f.tool('agent_history_search', { query: '챌린지' }, turnId)).sessions.map((session: HistorySessionSummary) => session.cwd).sort();
-  assert.deepEqual(await cwds('mail-turn'), ['/Users/kim/dev/shop-admin', '/Users/kim/docs'], 'the checkout and its subfolders are left out; a folder that only starts the same stays');
+  assert.deepEqual(await cwds('mail-turn'), ['/Users/kim/dev/shop-admin', '/Users/kim/docs'].map(native).sort(), 'the checkout and its subfolders are left out; a folder that only starts the same stays');
   assert.equal((await cwds()).length, 4, 'the user\'s own turns search everything');
   assert.equal((await f.json<{ sessions: unknown[] }>(`/api/history/sessions?q=${encodeURIComponent('챌린지')}`)).sessions.length, 4, 'and so does the history screen');
 });

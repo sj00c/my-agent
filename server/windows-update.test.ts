@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, windowsSwapLaunch } from '../desktop/windows-update.js';
@@ -21,7 +21,7 @@ async function swap(t: test.TestContext, stagedHasExe: boolean, running = false,
   const staged = path.join(staging, 'dist', 'native', 'My-bot-win32-x64');
   const started = path.join(base, 'started.txt');
   const executable = (directory: string, label: string) => process.platform === 'win32'
-    ? writeFile(path.join(directory, 'My-bot.exe'), '') // Not started on Windows: the stand-in is not a real program.
+    ? copyFile(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), path.join(directory, 'My-bot.exe')) // The helper starts it, so it must be a real program that exits at once; which one ran is not recorded.
     : writeFile(path.join(directory, 'My-bot.exe'), `#!/bin/sh\necho ${label} "$@" > "${started}"\n`, { mode: 0o755 });
   await mkdir(path.join(install, 'resources', 'app', 'images'), { recursive: true });
   await writeFile(path.join(install, 'resources', 'app', 'images', 'agent-desk-runner.tar.gz'), 'loaded image');

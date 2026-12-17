@@ -383,7 +383,16 @@ export async function stageWorkspaceFiles(options: StageOptions): Promise<Staged
     },
     text(value) {
       let result = value;
-      for (const [from, to] of replacements) result = result.split(from).join(to);
+      for (const [from, to] of replacements) {
+        // On Windows the rest of a replaced path still has backslashes; show it with the same forward slashes as the mount.
+        if (path.sep !== '\\') { result = result.split(from).join(to); continue; }
+        const parts = result.split(from);
+        result = parts.reduce((text, part) => {
+          // Segments may contain spaces ("My Documents"); a line break, quote or a character Windows forbids in names ends the path.
+          const rest = /^(?:\\[^\r\n"'<>|*?:\\]+)*/.exec(part)![0];
+          return text + to + rest.replaceAll('\\', '/') + part.slice(rest.length);
+        });
+      }
       return result;
     },
     dispose,

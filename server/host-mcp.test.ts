@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { hostCommandInput, isSecretEnv, loginShellPath } from './host-mcp.js';
 
-test('a failed login-shell PATH read is not cached, a successful one is', async t => {
+test('a failed login-shell PATH read is not cached, a successful one is', { skip: process.platform === 'win32' && 'the login-shell PATH read exists only for host connectors, which are macOS/Linux-only' }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-login-shell-'));
   const counter = path.join(root, 'runs'), shell = path.join(root, 'shell.sh'), saved = process.env.SHELL, warn = console.warn;
   console.warn = () => {};

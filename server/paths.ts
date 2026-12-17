@@ -8,9 +8,9 @@ import path from 'node:path';
  * app never split one user's bots and credentials across two folders.
  */
 export function defaultDataRoot(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
-  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'My-bot', 'data');
+  if (platform === 'darwin') return path.posix.join(home, 'Library', 'Application Support', 'My-bot', 'data');
   if (platform === 'win32') return path.win32.join(env.APPDATA || path.win32.join(home, 'AppData', 'Roaming'), 'My-bot', 'data');
-  return path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'My-bot', 'data');
+  return path.posix.join(env.XDG_DATA_HOME || path.posix.join(home, '.local', 'share'), 'My-bot', 'data');
 }
 
 /** The pre-redesign dev data folder inside a repo checkout. */
@@ -27,7 +27,7 @@ export function cabinetRoot(platform: NodeJS.Platform = process.platform, env: N
     if (!documents) throw new Error('Windows 문서 폴더 위치를 찾지 못했습니다.');
     return path.win32.join(documents, 'My-bot');
   }
-  return path.join(home, 'Documents', 'My-bot');
+  return path.posix.join(home, 'Documents', 'My-bot');
 }
 
 /**

@@ -19,6 +19,8 @@ import { sha256 } from './cabinet.js';
 import { zipSync } from 'fflate';
 
 const SECRET = 'synthetic-host-secret-value-never-shown';
+/** Host (stdio) connectors run programs on this computer and are macOS/Linux-only by design. */
+const hostOnly = { skip: process.platform === 'win32' && 'host connectors are not supported on Windows' };
 
 function textOf(result: ToolResult): string {
   const block = result.content[0];
@@ -106,7 +108,7 @@ await server.connect(new StdioServerTransport());
 }
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-test('host connector specs take one program and literal arguments, never shell syntax or plain secrets', () => {
+test('host connector specs take one program and literal arguments, never shell syntax or plain secrets', hostOnly, () => {
   const host = (body: Record<string, unknown>, consent = { host: true }) => connectorSpec({ name: 'Local', transport: 'host', auth: 'none', command: 'npx', ...body }, consent);
   const status = (run: () => unknown) => { try { run(); return 200; } catch (error) { return error instanceof FeatureError ? error.status : 500; } };
   for (const command of ['npx -y some-mcp', '$(whoami)', 'server; rm -rf ~', 'sh', '/bin/zsh', 'bash', 'env', '', 42]) assert.equal(status(() => host({ command, args: ['-c', 'echo hi'] })), 400, String(command));
@@ -132,7 +134,7 @@ test('host connector specs take one program and literal arguments, never shell s
   assert.equal(remote('http://user:pass@127.0.0.1:7777/mcp', { host: true }), 400);
 });
 
-test('host connectors need consent and existing secret references; export carries names, never values', async t => {
+test('host connectors need consent and existing secret references; export carries names, never values', hostOnly, async t => {
   const f = await fixture(t);
   const body = { name: 'Host server', transport: 'host', auth: 'none', command: 'npx', args: ['-y', 'synthetic-mcp'], env: { LOG_LEVEL: 'info' } };
   assert.equal((await f.request('/api/connectors', 'POST', body)).status, 400);
@@ -173,7 +175,7 @@ test('host connectors need consent and existing secret references; export carrie
   assert.equal(JSON.stringify(target.store.db.prepare('SELECT * FROM feature_connectors').all()).includes(token), false);
 });
 
-test('automated turns cannot add or change connectors that run on this Mac; the card shows exactly what runs', async t => {
+test('automated turns cannot add or change connectors that run on this Mac; the card shows exactly what runs', hostOnly, async t => {
   const f = await fixture(t);
   const secretId = await f.saveSecret('Fixture token', SECRET);
   const host = { name: 'Everything', transport: 'host', command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'], secretEnv: { EVERYTHING_TOKEN: secretId } };
@@ -196,7 +198,7 @@ test('automated turns cannot add or change connectors that run on this Mac; the 
   await assert.rejects(f.prepare('connectors_add', { ...host, secretEnv: { EVERYTHING_TOKEN: 'unknown-secret' } }), /비밀/);
 });
 
-test('connectors_add starts a host MCP server whose tools serve the next turn; remove stops its whole process tree', async t => {
+test('connectors_add starts a host MCP server whose tools serve the next turn; remove stops its whole process tree', hostOnly, async t => {
   const f = await fixture(t);
   const script = await writeServerFixture(f.root);
   const pidFile = path.join(f.root, 'pids.json');
@@ -251,7 +253,7 @@ test('connectors_add starts a host MCP server whose tools serve the next turn; r
   await assert.rejects(stat(path.join(f.root, 'connectors', id)), { code: 'ENOENT' });
 });
 
-test('an approved host connector reconnects by itself after an app restart', async t => {
+test('an approved host connector reconnects by itself after an app restart', hostOnly, async t => {
   const f = await fixture(t);
   const script = await writeServerFixture(f.root);
   const input = { name: 'Synthetic host', transport: 'host', command: process.execPath, args: [script], env: { FIXTURE_MODE: 'restart', FIXTURE_PID_FILE: path.join(f.root, 'pids.json') } };
@@ -265,7 +267,7 @@ test('an approved host connector reconnects by itself after an app restart', asy
   assert.equal(JSON.parse(textOf(report)).mode, 'restart');
 });
 
-test('connector weight: usage counts launches, boot launches, live processes and Codex schema bytes against the budgets', async t => {
+test('connector weight: usage counts launches, boot launches, live processes and Codex schema bytes against the budgets', hostOnly, async t => {
   const f = await fixture(t);
   const script = await writeServerFixture(f.root);
   const pidFile = path.join(f.root, 'pids.json');
@@ -330,7 +332,7 @@ test('connector weight: usage counts launches, boot launches, live processes and
   assert.deepEqual(f.service().usage().accounts, []);
 });
 
-test('a host server that fails to start is rolled back with a bounded, redacted error', async t => {
+test('a host server that fails to start is rolled back with a bounded, redacted error', hostOnly, async t => {
   const f = await fixture(t);
   const script = path.join(f.root, 'crash.mjs');
   await writeFile(script, `process.stderr.write('fatal: cannot start ' + process.env.CRASH_SECRET + '\\n'); process.exit(3);`);
@@ -445,7 +447,7 @@ test('staging refuses oversized inputs, drops empty optional paths, and never fo
   assert.deepEqual(await readdir(stageRoot), [], 'staging folders are removed, also after a refused call');
 });
 
-test('workspace-file connectors confine path arguments to the calling bot and run each call on staged copies', async t => {
+test('workspace-file connectors confine path arguments to the calling bot and run each call on staged copies', hostOnly, async t => {
   const f = await fixture(t);
   const script = await writeFileServerFixture(f.root);
   const log = path.join(f.root, 'calls.jsonl');
@@ -534,7 +536,7 @@ test('workspace-file connectors confine path arguments to the calling bot and ru
   assert.deepEqual(await readdir(stage), [], 'every call removes its staging folder');
 });
 
-test('the kordoc template adds a pinned, workspace-confined connector for every bot', async t => {
+test('the kordoc template adds a pinned, workspace-confined connector for every bot', hostOnly, async t => {
   const f = await fixture(t);
   const card = await f.prepare('connectors_add', { template: 'kordoc', scope: 'all' });
   assert.deepEqual([card.risk, card.requireHuman, card.input.commandLine, card.input.workspaceFiles, card.input.preset, card.input.scope], ['host', true, 'npx -y kordoc@4.24.56 mcp', true, 'write', 'all']);
@@ -543,7 +545,7 @@ test('the kordoc template adds a pinned, workspace-confined connector for every 
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
 });
 
-test('obsidian connects one existing vault folder per connection: bot add, app add, duplicates and vault edits are checked', async t => {
+test('obsidian connects one existing vault folder per connection: bot add, app add, duplicates and vault edits are checked', hostOnly, async t => {
   const f = await fixture(t);
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-vaults-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -578,7 +580,7 @@ test('obsidian connects one existing vault folder per connection: bot add, app a
 /** HWP 5 bytes: an OLE compound file header plus the HWP FileHeader signature. */
 const HWP5 = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(504), Buffer.from('HWP Document File')]);
 
-test('only patch_document of the kordoc template files its Korean output as a deliverable; .rewrite.hwpx and other connectors never do', async t => {
+test('only patch_document of the kordoc template files its Korean output as a deliverable; .rewrite.hwpx and other connectors never do', hostOnly, async t => {
   const f = await fixture(t);
   const script = await writeFileServerFixture(f.root);
   const log = path.join(f.root, 'calls.jsonl');
@@ -654,9 +656,7 @@ test('only patch_document of the kordoc template files its Korean output as a de
 
 test('rows made before template_id existed are recognised as kordoc once, by their exact shape', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-kordoc-backfill-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const store = new Store(root);
-  t.after(() => store.close());
   store.db.exec(`CREATE TABLE feature_connectors (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, transport TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', image TEXT NOT NULL DEFAULT '',
     command TEXT NOT NULL DEFAULT '[]', auth TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, catalog_id TEXT NOT NULL DEFAULT '', recipe_id TEXT NOT NULL DEFAULT '',
     instructions TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', executable TEXT NOT NULL DEFAULT '', workspace_files INTEGER NOT NULL DEFAULT 0)`);
@@ -671,7 +671,8 @@ test('rows made before template_id existed are recognised as kordoc once, by the
   const context = { app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(), publish() {}, changed() {}, submission: () => undefined, onEvent: () => () => {}, isReady: () => true, isBusy: () => false } as unknown as FeatureContext;
   const vault: SecretStorage = { async get() { return undefined; }, async set() {}, async delete() {} };
   const service = installConnectors(context, vault, { hostPath: async () => '/usr/bin:/bin', stageRoot: path.join(root, 'stage'), log() {} });
-  t.after(() => service.close());
+  // Windows cannot delete the open database, so close the service and store before removing the folder.
+  t.after(async () => { await service.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const marked = (store.db.prepare('SELECT id, template_id FROM feature_connectors ORDER BY id').all() as { id: string; template_id: string }[]).map(row => [row.id, row.template_id]);
   assert.deepEqual(marked, [['a', 'kordoc'], ['b', 'kordoc'], ['c', ''], ['d', ''], ['e', ''], ['f', '']]);
   assert.equal(isKordocConnector({ template_id: 'kordoc', command: JSON.stringify(['-y', 'kordoc@7', 'mcp']), workspace_files: 1 }), true, 'the version is not compared');

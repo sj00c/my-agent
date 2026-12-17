@@ -15,8 +15,11 @@ import { readInstanceFile, Store } from './store.js';
 
 async function sandbox(t: TestContext) {
   const base = await mkdtemp(path.join(tmpdir(), 'mybot-data-root-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
-  return { base, legacy: path.join(base, 'repo', '.agent-desk'), target: path.join(base, 'Application Support', 'My-bot', 'data') };
+  const open: { close(): void }[] = [];
+  // One hook closes every opened store before the folder goes: Windows cannot delete an open database.
+  t.after(async () => { for (const item of open) item.close(); await rm(base, { recursive: true, force: true }); });
+  const own = <T extends { close(): void }>(item: T) => { open.push(item); return item; };
+  return { base, own, legacy: path.join(base, 'repo', '.agent-desk'), target: path.join(base, 'Application Support', 'My-bot', 'data') };
 }
 
 /** A legacy dev folder with a real database, one saved secret row, one bot and its workspace file. */
@@ -39,7 +42,7 @@ test('default data root is the per-user app data folder on every platform', () =
   assert.equal(defaultDataRoot('win32', { APPDATA: 'C:\\Users\\a\\AppData\\Roaming' }, 'C:\\Users\\a'), 'C:\\Users\\a\\AppData\\Roaming\\My-bot\\data');
   assert.equal(defaultDataRoot('linux', {}, '/home/a'), '/home/a/.local/share/My-bot/data');
   assert.equal(cabinetRoot('darwin', {}, '/Users/a'), '/Users/a/Documents/My-bot');
-  assert.equal(cabinetRoot('darwin', { MYBOT_CABINET_DIR: '/x/My-bot' }, '/Users/a'), '/x/My-bot');
+  assert.equal(cabinetRoot('darwin', { MYBOT_CABINET_DIR: '/x/My-bot' }, '/Users/a'), path.resolve('/x/My-bot'));
   assert.equal(icloudDocumentsStatus('/x/My-bot', 'win32'), 'not-applicable');
 });
 
@@ -49,7 +52,9 @@ test('a store keeps one identity: fresh roots record it, existing roots adopt it
   assert.equal(fresh.instanceOrigin, 'fresh');
   assert.equal(fresh.instanceKey, path.join(base, 'fresh'));
   fresh.close();
-  assert.equal(new Store(path.join(base, 'fresh')).instanceOrigin, 'existing');
+  const existing = new Store(path.join(base, 'fresh'));
+  assert.equal(existing.instanceOrigin, 'existing');
+  existing.close();
 
   const old = path.join(base, 'old');
   new Store(old).close();
@@ -99,7 +104,7 @@ test('preflight: a saved IMAP account counts as saved-credential evidence', asyn
 });
 
 test('phase A moves the legacy folder, keeps the identity and archives the original', async t => {
-  const { legacy, target } = await sandbox(t);
+  const { legacy, target, own } = await sandbox(t);
   const id = await legacyFolder(legacy);
   const report = await migrateDataRoot({ legacy, target, probe: always(true), log: quiet, now: new Date('2026-11-09T00:00:00Z') });
   assert.equal(report.outcome, 'migrated');
@@ -112,8 +117,7 @@ test('phase A moves the legacy folder, keeps the identity and archives the origi
   assert.equal(instance.migratedFrom, legacy);
   assert.equal((await readdir(path.join(target, 'migrations'))).length, 1);
 
-  const store = new Store(target);
-  t.after(() => store.close());
+  const store = own(new Store(target));
   assert.equal(store.instanceKey, legacy);
   assert.equal(store.instanceOrigin, 'migrated');
   assert.equal(store.get(id)?.id, id);
@@ -183,9 +187,8 @@ test('phase C moves every workspace, keeps orphans, is idempotent and refuses tw
 });
 
 test('new bots get their workspace under workspaces/ and deleting removes both owned folders only', async t => {
-  const { base } = await sandbox(t);
-  const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'cabinet') });
-  t.after(() => store.close());
+  const { base, own } = await sandbox(t);
+  const store = own(new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'cabinet') }));
   const { session } = store.create('codex');
   assert.equal(store.workspace(session.id), path.join(base, 'data', 'workspaces', session.id));
   assert.ok(existsSync(store.workspace(session.id)));

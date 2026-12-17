@@ -144,8 +144,10 @@ test('host tools never write into or read from the 서류함 or the data folder'
   await assert.rejects(f.run('host_transfer', { direction: 'to-workspace', hostPath: path.join(cabinetFolder, 'final.pdf'), workspacePath: 'copy.pdf' }), (error: unknown) => forbidden(error) && /deliverable:<id>/.test((error as Error).message), 'cabinet files are used through refs');
   await symlink(cabinetFolder, path.join(f.root, 'cab-link'));
   await assert.rejects(f.run('host_transfer', { direction: 'to-workspace', hostPath: path.join(f.root, 'cab-link', 'final.pdf'), workspacePath: 'copy.pdf' }), forbidden, 'resolved through a symlink');
-  await assert.rejects(f.run('host_command', { command: 'ls', cwd: cabinetFolder }), forbidden, 'no host command runs inside the cabinet');
-  await assert.rejects(f.run('host_command', { command: 'ls', cwd: f.workspace }), forbidden, 'or inside the data folder');
+  if (process.platform !== 'win32') { // host_command is macOS/Linux only by design; on Windows it refuses every call before checking the folder.
+    await assert.rejects(f.run('host_command', { command: 'ls', cwd: cabinetFolder }), forbidden, 'no host command runs inside the cabinet');
+    await assert.rejects(f.run('host_command', { command: 'ls', cwd: f.workspace }), forbidden, 'or inside the data folder');
+  }
 });
 
 test('the shell sandbox mounts in/ and every Korean document read-only', async t => {

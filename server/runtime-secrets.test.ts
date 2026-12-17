@@ -6,7 +6,7 @@ import test from 'node:test';
 import { startContainer } from './runtime.js';
 import type { Session } from '../shared/types.js';
 
-test('the Claude OAuth token reaches the runner on stdin, never in docker arguments or environment', async () => {
+test('the Claude OAuth token reaches the runner on stdin, never in docker arguments or environment', { skip: process.platform === 'win32' && 'the fake docker is a /bin/sh script, which Windows cannot run as a program' }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'runtime-secret-'));
   const savedPath = process.env.PATH;
   try {
