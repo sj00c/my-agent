@@ -25,6 +25,8 @@ import { clearStaleStages, stageLimit, stageWorkspaceFiles, workspaceMount, writ
 import { taskRegistry, type TaskRegistry } from './tasks.js';
 import { mailTurnFlags } from './mail-turn.js';
 import { DELIVERABLE_REF } from '../shared/cabinet.js';
+import type { ToolGroupId } from '../shared/product.js';
+import { toolGroupSettings } from './tool-groups.js';
 import { appCacheDir, readWorkspaceFile } from './files.js';
 import {
   catalogRecipe, classifyConnectorTool, readPresetNotice, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
@@ -1730,20 +1732,23 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
    * The app's own integrations. Their tools are listed only while an account is connected, so a bot without one would not
    * know they exist: connectors_list and connectors_catalog name them with how the user connects them, ahead of any MCP server.
    */
-  const builtIn = [
+  const builtIn: { id: ToolGroupId; name: string; prefix: string; keywords: string[]; tools: string; connect: string }[] = [
     { id: 'dooray', name: '두레이 (My-bot 내장)', prefix: 'dooray_', keywords: ['dooray', '두레이', 'mail', '메일', 'task', '업무', 'calendar', '캘린더', 'messenger', '메신저', 'wiki', '위키', 'drive', '드라이브'],
       tools: '메일 읽기·초안·보내기, 업무, 캘린더, 메신저, 위키, 드라이브, 통합 검색',
       connect: '플러그인 → 두레이에서 회사 두레이 주소와 인증 토큰을 넣고 [확인 후 연결]을 누릅니다. 토큰은 두레이 웹 → 설정 → API → 인증 토큰에서 만듭니다. 토큰은 채팅에 붙여 넣지 않고 그 화면에만 넣습니다. 메일 알림을 켜면 들어온 메일이 받은 요청 봇에 전달됩니다.' },
     { id: 'google', name: 'Google · Gmail (My-bot 내장)', prefix: 'gmail_', keywords: ['google', 'gmail', '구글', '지메일', 'mail', '메일'],
       tools: 'Gmail 검색·읽기·초안·보내기',
       connect: '플러그인 → Google에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
-    { id: 'imap', name: 'IMAP 메일 (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', '다음', 'outlook'],
+    { id: 'imap', name: 'IMAP 메일 (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', 'outlook'],
       tools: '메일 읽기, 임시보관함에 초안 저장(보내지 않음)',
       connect: '플러그인 → IMAP 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
   ];
+  const toolGroups = toolGroupSettings(store.db);
+  // `connected`: the account is linked (its tools are listed); `enabledForThisBot`: the user left the feature on for this bot.
   const builtInView = (entry: typeof builtIn[number], sessionId: string) => ({
     id: entry.id, name: entry.name, tools: entry.tools,
     connected: [...context.tools.values()].some(tool => tool.name.startsWith(entry.prefix) && tool.available?.(sessionId) !== false),
+    enabledForThisBot: !toolGroups.disabled(sessionId).has(entry.id),
     howToConnect: entry.connect,
   });
   const noDraft = { fields: [] };
