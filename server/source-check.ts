@@ -1,13 +1,10 @@
 // Real references for research reports: how authoritative a host is (`sourceTier`), SSRF-safe reading of public pages
 // and PDFs (`web_fetch`), and proof that a cited URL exists and really contains the quoted text (`verify_sources`).
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import zlib from 'node:zlib';
 import { guardedLookup, isPublicAddress, USER_AGENT } from './chat-images.js';
 import { FeatureError, type FeatureContext, type FeatureService, type LocalTool, type ToolContext, type ToolResult } from './feature-context.js';
@@ -434,41 +431,78 @@ function decodeHtml(body: Buffer, contentType: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// PDF → text (poppler)
+// PDF → text (pdf.js)
 
-function popplerBinary(name: 'pdftotext' | 'pdfinfo'): string {
-  // The packaged app does not inherit a login shell PATH, so look in Homebrew's locations first.
-  for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) if (existsSync(path.join(dir, name))) return path.join(dir, name);
-  return name;
-}
+/**
+ * Runs in a worker thread (CommonJS): parsing a large PDF takes seconds of CPU, which would stall every other request
+ * on the server's event loop, and a worker can be stopped mid-parse on timeout or abort. Sends `{ pages, title, created }`;
+ * a parse failure rejects, which surfaces as the worker's `error` event.
+ */
+const PDF_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+(async () => {
+  const { getDocument, PDFDateString } = await import(workerData.pdfjs);
+  const document = await getDocument({
+    data: workerData.data, cMapUrl: workerData.cMapUrl, cMapPacked: true, standardFontDataUrl: workerData.standardFontDataUrl,
+    isEvalSupported: false, verbosity: 0,
+  }).promise;
+  const { info } = await document.getMetadata();
+  const pages = [];
+  for (let number = 1; number <= document.numPages; number++) {
+    const page = await document.getPage(number);
+    const { items } = await page.getTextContent();
+    pages.push(items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\\n' : '') : '').join(''));
+    page.cleanup();
+  }
+  const field = value => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const created = field(info?.CreationDate) && PDFDateString.toDateObject(info.CreationDate);
+  return { pages, title: field(info?.Title), created: created ? created.toISOString() : null };
+})().then(result => parentPort.postMessage(result));
+`;
 
-function run(file: string, args: string[], signal: AbortSignal | undefined): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  execFile(file, args, { encoding: 'utf8', timeout: PDF_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, signal }, (error, stdout) => error ? reject(error) : resolve(stdout));
-  return promise;
+interface PdfContent { pages: string[]; title: string | null; created: string | null }
+
+function extractPdf(body: Buffer, signal: AbortSignal | undefined): Promise<PdfContent> {
+  // pdfjs-dist is a production dependency for this; the packaged app ships it (desktop/package.mjs).
+  const pdfjs = import.meta.resolve('pdfjs-dist/legacy/build/pdf.mjs');
+  // Read as file paths on Node; pdf.js requires the trailing slash.
+  const resource = (name: string) => `${fileURLToPath(new URL(`../../${name}`, pdfjs))}/`;
+  const data = new Uint8Array(body);
+  const worker = new Worker(PDF_WORKER, {
+    eval: true,
+    workerData: { pdfjs, data, cMapUrl: resource('cmaps'), standardFontDataUrl: resource('standard_fonts') },
+    transferList: [data.buffer],
+    resourceLimits: { maxOldGenerationSizeMb: 1024 },
+    // pdf.js prints rendering warnings at load (no @napi-rs/canvas in the packaged app); parse failures arrive as `error`.
+    stdout: true, stderr: true,
+  });
+  worker.stdout.resume();
+  worker.stderr.resume();
+  const { promise, resolve, reject } = Promise.withResolvers<PdfContent>();
+  const timer = setTimeout(() => reject(new Error(`reading took longer than ${PDF_TIMEOUT_MS / 1000} s`)), PDF_TIMEOUT_MS);
+  const abort = () => reject(signal?.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  worker.once('message', resolve);
+  worker.once('error', reject);
+  worker.once('exit', code => reject(new Error(`the PDF reader stopped (exit code ${code})`)));
+  return promise.finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    void worker.terminate();
+  });
 }
 
 async function readPdf(body: Buffer, signal: AbortSignal | undefined): Promise<{ text: string; title: string | null; created: string | null; note?: string }> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'source-check-'));
+  signal?.throwIfAborted();
+  let content: PdfContent;
   try {
-    const file = path.join(dir, 'document.pdf');
-    await writeFile(file, body);
-    const [text, info] = await Promise.allSettled([
-      run(popplerBinary('pdftotext'), ['-q', '-enc', 'UTF-8', file, '-'], signal),
-      run(popplerBinary('pdfinfo'), ['-enc', 'UTF-8', file], signal),
-    ]);
+    content = await extractPdf(body, signal);
+  } catch (error) {
     signal?.throwIfAborted();
-    if (text.status === 'rejected') {
-      const missing = text.reason instanceof Error && 'code' in text.reason && text.reason.code === 'ENOENT';
-      return { text: '', title: null, created: null, note: missing ? 'pdftotext is not installed on this Mac (brew install poppler), so the PDF text could not be read' : 'pdftotext could not read this PDF' };
-    }
-    const details = info.status === 'fulfilled' ? info.value : '';
-    const field = (name: string) => new RegExp(`^${name}:[ \\t]*(\\S.*)$`, 'm').exec(details)?.[1]?.trim() || null;
-    const cleaned = text.value.replace(/\f/g, '\n\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-    return { text: cleaned, title: field('Title'), created: field('CreationDate'), ...(cleaned ? {} : { note: 'the PDF has no extractable text (scanned image?)' }) };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+    return { text: '', title: null, created: null, note: `the PDF could not be read: ${error instanceof Error ? error.message : String(error)}` };
   }
+  const text = content.pages.join('\n\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { text, title: content.title, created: content.created, ...(text ? {} : { note: 'the PDF has no extractable text (scanned image?)' }) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

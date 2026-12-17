@@ -1,6 +1,5 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -36,16 +35,22 @@ const SHELL = `<!doctype html><html><head><title>App</title><script>${'var a=1;'
 const SOFT_404 = '<html><head><title>페이지를 찾을 수 없습니다</title></head><body><h1>요청하신 페이지를 찾을 수 없습니다.</h1></body></html>';
 const HOME = `<html><head><title>Example Wire</title></head><body><p>${'Top stories of the day. '.repeat(40)}</p></body></html>`;
 
-/** A one-page PDF with real text and an Info title, xref offsets computed so pdftotext reads it cleanly. */
-function makePdf(line: string, title: string): Buffer {
-  const content = `BT /F1 18 Tf 72 700 Td (${line}) Tj ET`;
+/**
+ * A one-page PDF drawing `content` with an `info` dictionary, xref offsets computed so strict readers accept it. F1 is
+ * Helvetica; F2 is a non-embedded Korean CID font whose codes go through the predefined KSCms-UHC-H CMap, as in many
+ * Korean government PDFs, so its text is readable only with the CMap files.
+ */
+function makePdf(content: string, info: string): Buffer {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>',
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Title (${title}) >>`,
+    info,
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HYSMyeongJo-Medium /Encoding /KSCms-UHC-H /DescendantFonts [8 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYSMyeongJo-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> /FontDescriptor 9 0 R >>',
+    '<< /Type /FontDescriptor /FontName /HYSMyeongJo-Medium /Flags 6 /FontBBox [0 -148 1001 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>',
   ];
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [];
@@ -77,7 +82,10 @@ before(async () => {
       case '/shell': return html(200, SHELL);
       case '/gzip': return html(200, gzipSync(ARTICLE), { 'Content-Encoding': 'gzip' });
       case '/euc-kr': return html(200, Buffer.concat([Buffer.from('<html><head><meta charset="euc-kr"><title>t</title></head><body><p>'), Buffer.from([0xc7, 0xd1, 0xb1, 0xb9]), Buffer.from(' report</p></body></html>')]), { 'Content-Type': 'text/html' });
-      case '/report.pdf': res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end(makePdf('Physical AI strategy report for national labs', 'National Physical AI Strategy'));
+      case '/report.pdf': res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end(makePdf('BT /F1 18 Tf 72 700 Td (Physical AI strategy report for national labs) Tj ET', "<< /Title (National Physical AI Strategy) /CreationDate (D:20261028090000+09'00') >>"));
+      // "국가 피지컬 AI 전략 보고서" in CP949 bytes; the title "국가 피지컬 AI 전략" as a UTF-16BE text string.
+      case '/korean.pdf': res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end(makePdf('BT /F2 18 Tf 72 700 Td <B1B9B0A120C7C7C1F6C4C320414920C0FCB7AB20BAB8B0EDBCAD> Tj ET', '<< /Title <FEFFAD6DAC000020D53CC9C0CEEC0020004100490020C804B7B5> >>'));
+      case '/broken.pdf': res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end('%PDF-1.7\nthis is not a PDF body\n%%EOF\n');
       case '/js': return html(200, '<script>\nlocation.href = "/article";\n</script>');
       case '/empty': return html(200, '<html><body><p>ok</p></body></html>');
       default: return html(500, 'error');
@@ -210,11 +218,24 @@ test('without the test seam, loopback and private hosts are refused before any r
   assert.equal(hits, before);
 });
 
-test('PDF text is read with pdftotext', { skip: !['/opt/homebrew/bin/pdftotext', '/usr/local/bin/pdftotext', '/usr/bin/pdftotext'].some(existsSync) && 'pdftotext not installed' }, async () => {
+test('PDF text, title and creation date are read without any installed PDF tool', async () => {
   const check = await verifySource({ url: `${base}/report.pdf`, quote: 'Physical AI strategy report for national labs', title: 'National Physical AI Strategy' }, allow);
   assert.equal(check.verdict, 'verified', check.note);
   assert.equal(check.title, 'National Physical AI Strategy');
+  assert.equal(check.publishedAt, '2026-10-28T00:00:00.000Z');
   assert.equal((await verifySource({ url: `${base}/report.pdf`, quote: 'quantum teleportation of cats' }, allow)).verdict, 'quote_not_found');
+});
+
+test('Korean PDF text set in a CID font with a predefined CMap is read', async () => {
+  const check = await verifySource({ url: `${base}/korean.pdf`, quote: '국가 피지컬 AI 전략 보고서', title: '국가 피지컬 AI 전략' }, allow);
+  assert.equal(check.verdict, 'verified', check.note);
+  assert.equal(check.title, '국가 피지컬 AI 전략');
+});
+
+test('an unreadable PDF comes back with a note instead of failing the check', async () => {
+  const check = await verifySource({ url: `${base}/broken.pdf`, quote: 'anything' }, allow);
+  assert.equal(check.verdict, 'blocked');
+  assert.match(check.note ?? '', /the PDF could not be read: .+; no readable text/);
 });
 
 test('tools: web_fetch pages through readable text; verify_sources validates, dedupes and summarizes', async () => {
