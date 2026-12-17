@@ -64,11 +64,16 @@ Paste this in Terminal. Enter your Mac password when asked and accept Docker Des
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot-mac.sh)"
 ```
 
-When the app opens, press **한 번에 준비** on the setup card → sign in with a Claude or ChatGPT account.
+When the app opens, press **한 번에 준비** (Set up everything) on the setup card → sign in with a Claude or ChatGPT account. If it stops, fix what the screen says and run the same line again (finished steps are skipped).
 
-### After install
+## Results and your folders
 
-- When a new version is out, an update button appears in the app header. Press it to get the update and restart.
-- If no button appears for a new version (an older install, or a checkout on a branch other than main), run the install line (Windows or macOS) once more. It moves the install to main and rebuilds; from then on the button appears.
-- If the install stops, fix what the screen says and run the same line again; finished steps are skipped.
-- Conversations and settings stay when you install again.
+- **Results**: files the bots make collect in `Documents/My-bot/output/<date>/`. **Results folder** at the bottom left opens it.
+- **Connected folders**: add your folders at the top of a bot's **Settings** and the bot can read and edit the files in them. A copy of each result also lands in that folder's `output/<date>/`. Credentials, `.env` and key files are never readable.
+
+## Updates
+
+- When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
+- If the button has never appeared (an install made the older way), run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**). From then on the button appears.
+
+Details: [Updates in the install and development guide](docs/INSTALL.en.md#updates).
