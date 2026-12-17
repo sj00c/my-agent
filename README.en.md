@@ -69,5 +69,6 @@ When the app opens, press **한 번에 준비** on the setup card → sign in wi
 ### After install
 
 - When a new version is out, an update button appears in the app header. Press it to get the update and restart.
+- If no button appears for a new version (an older install, or a checkout on a branch other than main), run the install line (Windows or macOS) once more. It moves the install to main and rebuilds; from then on the button appears.
 - If the install stops, fix what the screen says and run the same line again; finished steps are skipped.
 - Conversations and settings stay when you install again.
