@@ -1726,10 +1726,30 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const hostConnectorBoundary = (confined: boolean): string => (confined
     ? '봇이 넘긴 경로는 작업 폴더 안으로 제한하고 결과 파일은 새 이름으로만 가져옵니다(받은 파일 사본 in/ 폴더와 서류함에는 쓰지 않음). 다만 서버 프로그램 자체는 샌드박스 없이 실행되므로, 작업 폴더 밖에 직접 쓰는 파일은 막거나 확인할 수 없습니다.'
     : '샌드박스 없이 사용자 권한으로 실행되므로 이 Mac의 파일을 직접 읽고 쓸 수 있습니다. 이렇게 만든 파일은 My-bot이 막거나 확인할 수 없고, 한글(HWP·HWPX) 결과물로 인정되지 않습니다.');
+  /**
+   * The app's own integrations. Their tools are listed only while an account is connected, so a bot without one would not
+   * know they exist: connectors_list and connectors_catalog name them with how the user connects them, ahead of any MCP server.
+   */
+  const builtIn = [
+    { id: 'dooray', name: '두레이 (My-bot 내장)', prefix: 'dooray_', keywords: ['dooray', '두레이', 'mail', '메일', 'task', '업무', 'calendar', '캘린더', 'messenger', '메신저', 'wiki', '위키', 'drive', '드라이브'],
+      tools: '메일 읽기·초안·보내기, 업무, 캘린더, 메신저, 위키, 드라이브, 통합 검색',
+      connect: '플러그인 → 두레이에서 회사 두레이 주소와 인증 토큰을 넣고 [확인 후 연결]을 누릅니다. 토큰은 두레이 웹 → 설정 → API → 인증 토큰에서 만듭니다. 토큰은 채팅에 붙여 넣지 않고 그 화면에만 넣습니다. 메일 알림을 켜면 들어온 메일이 받은 요청 봇에 전달됩니다.' },
+    { id: 'google', name: 'Google · Gmail (My-bot 내장)', prefix: 'gmail_', keywords: ['google', 'gmail', '구글', '지메일', 'mail', '메일'],
+      tools: 'Gmail 검색·읽기·초안·보내기',
+      connect: '플러그인 → Google에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
+    { id: 'imap', name: 'IMAP 메일 (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', '다음', 'outlook'],
+      tools: '메일 읽기, 임시보관함에 초안 저장(보내지 않음)',
+      connect: '플러그인 → IMAP 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
+  ];
+  const builtInView = (entry: typeof builtIn[number], sessionId: string) => ({
+    id: entry.id, name: entry.name, tools: entry.tools,
+    connected: [...context.tools.values()].some(tool => tool.name.startsWith(entry.prefix) && tool.available?.(sessionId) !== false),
+    howToConnect: entry.connect,
+  });
   const noDraft = { fields: [] };
   const chatTools: LocalTool[] = [{
     name: 'connectors_list', risk: 'read',
-    description: 'List installed MCP connectors: status and error, whether enabled for this bot, tool names, auth, and what the user must still do (needs: login/credential/connect). Never returns secrets.',
+    description: 'List installed MCP connectors: status and error, whether enabled for this bot, tool names, auth, and what the user must still do (needs: login/credential/connect). Also lists the app\'s built-in integrations (Dooray, Google/Gmail, IMAP mail) with whether they are connected and how the user connects them. Never returns secrets.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_input, call) {
       requireSession(context, call.sessionId);
@@ -1745,14 +1765,15 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
           toolCount: state.tools.length, enabledToolCount: usable.length, tools: usable.slice(0, 80),
         };
       });
-      return json({ connectors });
+      return json({ builtIn: builtIn.map(entry => builtInView(entry, call.sessionId)), connectors });
     },
   }, {
     name: 'connectors_catalog', risk: 'read',
-    description: 'Search the verified MCP connector catalog by name, category, or keyword. Returns catalogId/recipeId for connectors_add, connection method (login, token, or advanced = user-registered OAuth app), and the official docs URL.',
+    description: 'Search the verified MCP connector catalog by name, category, or keyword. Returns catalogId/recipeId for connectors_add, connection method (login, token, or advanced = user-registered OAuth app), and the official docs URL. Matching built-in integrations of the app (Dooray, Google/Gmail, IMAP mail) come first in builtIn: for those services guide the user to connect the built-in one (howToConnect) and never suggest a third-party MCP server.',
     inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 200 }, category: { type: 'string', enum: Object.keys(connectorCategoryLabels) } }, additionalProperties: false },
-    async execute(input) {
+    async execute(input, call) {
       const words = typeof input.query === 'string' ? input.query.toLowerCase().split(/\s+/).filter(Boolean) : [];
+      const builtInHits = input.category === undefined ? builtIn.filter(entry => !words.length || words.some(word => [entry.id, entry.name, ...entry.keywords].join(' ').toLowerCase().includes(word))).map(entry => builtInView(entry, call.sessionId)) : [];
       const entries = connectorCatalog.filter(entry => {
         if (input.category !== undefined && entry.category !== input.category) return false;
         const text = [entry.id, entry.name, entry.publisher, entry.description, entry.category, connectorCategoryLabels[entry.category], ...entry.keywords].join(' ').toLowerCase();
@@ -1762,7 +1783,11 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         installed: catalogStatus(entry.id).installed,
         recipes: entry.recipes.map(recipe => ({ recipeId: recipe.id, label: recipe.label, transport: recipe.transport, url: recipe.url, auth: recipe.auth, method: connectMethod(recipe) })),
       }));
-      return json({ entries, note: entries.length ? undefined : '카탈로그에 없으면 서비스가 문서로 제공하는 MCP URL이나 이 Mac에서 실행할 명령으로 connectors_add를 쓸 수 있습니다.' });
+      return json({
+        ...(builtInHits.length ? { builtIn: builtInHits } : {}), entries,
+        note: builtInHits.length ? '이 서비스는 My-bot에 내장되어 있습니다. builtIn의 howToConnect대로 사용자가 연결하게 안내하고, 외부 MCP 서버를 찾거나 권하지 마세요.'
+          : entries.length ? undefined : '카탈로그에 없으면 서비스가 문서로 제공하는 MCP URL이나 이 Mac에서 실행할 명령으로 connectors_add를 쓸 수 있습니다.',
+      });
     },
   }, {
     name: 'connectors_add', risk: 'write', draft: noDraft,
