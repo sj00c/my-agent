@@ -108,6 +108,21 @@ await server.connect(new StdioServerTransport());
 }
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+test('a bot asking how to connect Dooray is pointed at the built-in plugin, connected or not', async t => {
+  const f = await fixture(t);
+  type BuiltIn = { id: string; connected: boolean; howToConnect: string };
+  const asked = await f.call<{ builtIn?: BuiltIn[]; note?: string }>('connectors_catalog', { query: '두레이 연결' });
+  assert.deepEqual(asked.value.builtIn?.map(entry => [entry.id, entry.connected]), [['dooray', false]]);
+  assert.match(asked.value.builtIn![0]!.howToConnect, /플러그인 → 두레이.*인증 토큰/);
+  assert.match(String(asked.value.note), /내장.*외부 MCP 서버를 찾거나 권하지/);
+  assert.equal((await f.call<{ builtIn?: BuiltIn[] }>('connectors_catalog', { query: 'github' })).value.builtIn, undefined, 'other services get no built-in entry');
+  const listed = await f.call<{ builtIn: BuiltIn[] }>('connectors_list', {});
+  assert.deepEqual(listed.value.builtIn.map(entry => [entry.id, entry.connected]), [['dooray', false], ['google', false], ['imap', false]]);
+  // Connected: Dooray tools are listed for this bot (they are only while an account is connected).
+  f.context.tools.set('dooray_me', { name: 'dooray_me', risk: 'read', description: '', inputSchema: {}, available: () => true, async execute() { return { content: [] }; } });
+  assert.equal((await f.call<{ builtIn: BuiltIn[] }>('connectors_list', {})).value.builtIn[0]!.connected, true);
+});
+
 test('host connector specs take one program and literal arguments, never shell syntax or plain secrets', hostOnly, () => {
   const host = (body: Record<string, unknown>, consent = { host: true }) => connectorSpec({ name: 'Local', transport: 'host', auth: 'none', command: 'npx', ...body }, consent);
   const status = (run: () => unknown) => { try { run(); return 200; } catch (error) { return error instanceof FeatureError ? error.status : 500; } };
