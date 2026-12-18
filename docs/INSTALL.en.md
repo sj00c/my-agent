@@ -101,8 +101,9 @@ Only a `main` checkout follows `origin/main`, the release channel. A `dev` or ot
 When a new commit is signed with the release key and has passed CI, an update icon appears in the header. Press the **업데이트** (Update) button once to pull, build and restart (it waits while bots are busy). When a new commit exists but this PC cannot take it, the same spot shows **업데이트 보류** (update on hold); hover it for the reason.
 
 On Windows, only an app packaged on the same PC can update in the app, because it remembers where its checkout is (`source.json`).
-- The update replaces the app folder as a whole. If the swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
-- A PowerShell helper swaps the folders. It runs as a command, not a script file, so a Group Policy execution policy does not block it. If it cannot start, the app and its server stay as they are, and the reason is shown in a dialog and written to `update.log`.
+- Most updates replace only the app files (the built bundles, server assets and image build contexts in `resources\app`) and restart. Electron, the packages and Python stay.
+- An update that changes Electron, the packages (`package-lock.json`), the bundled Python, the packaging script, or the app version or icon replaces the app folder as a whole. If that swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
+- A PowerShell helper does the whole-folder swap after the app exits. It runs as a command, not a script file, so a Group Policy execution policy does not block it. If it cannot start, the app and its server stay as they are, and the reason is shown in a dialog and written to `update.log`.
 - After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` once yourself.
 
 ## Where data lives

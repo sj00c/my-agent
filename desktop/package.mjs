@@ -155,6 +155,10 @@ const WINDOWS_SDISTS = ['pyhwp==0.1b15 --hash=sha256:85146a1d0ef2a4bd356b2f15f78
 const WINDOWS_IMPORTS = ['hwpx', 'hwp5', 'lxml', 'pptx', 'openpyxl', 'fontTools', 'comtypes', 'pypdfium2', 'PIL', 'cryptography', 'olefile', 'xlsxwriter'];
 /** Marks a bundled Python with pythonKey(), so an in-app update can reuse an unchanged one. */
 const PYTHON_KEY_FILE = 'my-bot-python.sha256';
+/** resources/app/<FRAME_FILE> holds frameKey() of the package; an in-app update with the same key writes only APP_LAYER. */
+const FRAME_FILE = 'frame.sha256';
+/** dist/native/<APP_LAYER>: the app layer of an in-app update (desktop/main.ts swaps it into resources/app). */
+const APP_LAYER = 'My-bot-app-layer';
 
 /** Bot images: build contexts (always) and, with --with-images, `docker save`-format linux/amd64 archives. */
 const DOCKER_IMAGES = [{ name: 'runner', tag: 'agent-desk-runner:local' }, { name: 'computer', tag: 'agent-desk-computer:local' }];
@@ -264,23 +268,23 @@ if (launch) {
 async function packageWindows(arch) {
   if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Windows architecture: ${arch}`);
   const outFolder = path.join(root, 'dist/native', `My-bot-win32-${arch}`);
-  stopRunning(outFolder);
   const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const dependencies = serverDependencies(await readFile(path.join(root, 'dist/server.js'), 'utf8'), metadata);
+  const frame = await frameKey(arch, metadata, dependencies);
+  // An in-app update (--installed=<running resources/app>) whose frame is unchanged needs only the app's own files.
+  const installed = option('installed');
+  if (installed && await readFile(path.join(installed, FRAME_FILE), 'utf8').catch(() => '') === frame) {
+    const layer = path.join(root, 'dist/native', APP_LAYER);
+    await rm(layer, { recursive: true, force: true });
+    await writeAppLayer(layer, metadata, dependencies);
+    console.log(`My-bot for Windows (${arch}): app files only in ${layer} (Electron, packages and Python unchanged)`);
+    return layer;
+  }
+  stopRunning(outFolder);
   const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-win-'));
   try {
     const appDirectory = path.join(staging, 'app');
-    for (const entry of ['dist/server.js', 'dist/desktop', 'dist/web', 'server/office-form', 'server/hwp-report']) {
-      await cp(path.join(root, entry), path.join(appDirectory, entry), { recursive: true, filter: source => !/(^|[\\/])__pycache__$|\.(ts|swift)$/.test(source) });
-    }
-    for (const required of ['dist/web/index.html', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
-    // The build stamp tells the app which source it runs; source.json names the checkout the in-app update pulls and
-    // rebuilds (this PC's clone when packaged here, or --source-checkout=<path>). A package cross-built on another
-    // computer has none and cannot update itself.
-    await cp(path.join(root, 'dist/local-build.json'), path.join(appDirectory, 'dist/local-build.json'));
-    const checkout = option('source-checkout') ?? (process.platform === 'win32' ? root : undefined);
-    if (checkout) await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ checkout: path.resolve(checkout) }, null, 2)}\n`);
-    const dependencies = serverDependencies(await readFile(path.join(root, 'dist/server.js'), 'utf8'), metadata);
-    await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({ name: 'my-bot', productName: 'My-bot', version: metadata.version, private: true, type: 'module', main: 'dist/desktop/main.cjs', dependencies }, null, 2)}\n`);
+    await writeAppLayer(appDirectory, metadata, dependencies);
     await cp(path.join(root, 'package-lock.json'), path.join(appDirectory, 'package-lock.json'));
     // Locked versions, target-platform optional binaries (e.g. @koromix/koffi-win32-x64), no install scripts: the
     // packages ship prebuilt binaries and a cross-build cannot run Windows install steps anyway.
@@ -299,12 +303,12 @@ async function packageWindows(arch) {
     // The server only extracts PDF text (server/source-check.ts); pdf.js's optional canvas binary is for rendering.
     await rm(path.join(appDirectory, 'node_modules', '@napi-rs'), { recursive: true, force: true });
     for (const resource of ['legacy/build/pdf.mjs', 'cmaps', 'standard_fonts']) await access(path.join(appDirectory, 'node_modules', 'pdfjs-dist', resource));
-    // An in-app update (--installed=<running resources/app>) reuses the installed Python when its pins are unchanged.
-    const installed = option('installed');
+    // An in-app update reuses the installed Python when its pins are unchanged.
     if (installed && await readFile(path.join(installed, 'python', PYTHON_KEY_FILE), 'utf8').catch(() => '') === pythonKey()) {
       await cp(path.join(installed, 'python'), path.join(appDirectory, 'python'), { recursive: true });
     } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
+    await writeFile(path.join(appDirectory, FRAME_FILE), frame);
     const icon = await windowsIcon(staging);
     // Removed here rather than by the packager's overwrite: antivirus scans and exiting helpers hold files for a moment
     // (EPERM/EBUSY), and rm retries those. What still fails names the file before anything new is written.
@@ -342,6 +346,36 @@ async function packageWindows(arch) {
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+}
+
+/**
+ * The part of resources/app an in-app update can replace while Electron, node_modules, python/ and images/ stay: the
+ * built bundles, the server's assets, the bot images' build contexts, package.json and source.json.
+ */
+async function writeAppLayer(appDirectory, metadata, dependencies) {
+  for (const entry of ['dist/server.js', 'dist/desktop', 'dist/web', 'server/office-form', 'server/hwp-report']) {
+    await cp(path.join(root, entry), path.join(appDirectory, entry), { recursive: true, filter: source => !/(^|[\\/])__pycache__$|\.(ts|swift)$/.test(source) });
+  }
+  for (const required of ['dist/web/index.html', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
+  // The build stamp tells the app which source it runs; source.json names the checkout the in-app update pulls and
+  // rebuilds (this PC's clone when packaged here, or --source-checkout=<path>). A package cross-built on another
+  // computer has none and cannot update itself.
+  await cp(path.join(root, 'dist/local-build.json'), path.join(appDirectory, 'dist/local-build.json'));
+  const checkout = option('source-checkout') ?? (process.platform === 'win32' ? root : undefined);
+  if (checkout) await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ checkout: path.resolve(checkout) }, null, 2)}\n`);
+  await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({ name: 'my-bot', productName: 'My-bot', version: metadata.version, private: true, type: 'module', main: 'dist/desktop/main.cjs', dependencies }, null, 2)}\n`);
+  await writeDockerContexts(appDirectory);
+}
+
+/**
+ * Everything of the Windows package that is not the app layer: the Electron build and its packaging options (this
+ * script), the app version and icon in My-bot.exe, the installed packages and the bundled Python. An update with the
+ * same key replaces only the app layer.
+ */
+async function frameKey(arch, metadata, dependencies) {
+  const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, metadata.version, dependencies, pythonKey()]));
+  for (const file of ['package-lock.json', 'desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
+  return hash.digest('hex');
 }
 
 /**
@@ -529,14 +563,21 @@ async function bundleWindowsPython(target, cache) {
  * --with-images also resources/app/images/<repository>-v<image version>.tar.gz: the linux/amd64 image as a gzipped `docker save`
  * archive keeping its tag (`docker load -i`).
  */
-async function bundleDockerImages(appDirectory, staging) {
-  for (const { name, tag } of DOCKER_IMAGES) {
+async function writeDockerContexts(appDirectory) {
+  for (const { name } of DOCKER_IMAGES) {
     const dockerfile = await readFile(path.join(root, name, 'Dockerfile'), 'utf8');
     const context = path.join(appDirectory, 'docker-contexts', name);
     await mkdir(context, { recursive: true });
     await writeFile(path.join(context, 'Dockerfile'), dockerfile);
     for (const source of dockerCopySources(dockerfile)) await cp(path.join(root, source), path.join(context, source), { recursive: true });
-    if (!withImages) continue;
+  }
+}
+
+async function bundleDockerImages(appDirectory, staging) {
+  if (!withImages) return;
+  for (const { name, tag } of DOCKER_IMAGES) {
+    const dockerfile = await readFile(path.join(root, name, 'Dockerfile'), 'utf8');
+    const context = path.join(appDirectory, 'docker-contexts', name);
     const archive = path.join(staging, `${name}.tar`);
     try {
       execFileSync('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--build-arg', 'AGENT_DESK_APT_MIRROR', '--tag', tag, '--output', `type=docker,dest=${archive}`, context], { stdio: 'inherit' });

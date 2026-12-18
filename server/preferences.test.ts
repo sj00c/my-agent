@@ -203,7 +203,7 @@ test('the staged update build gets scripts/ like npm run build in the checkout, 
   for (const entry of [...SOURCE_DIRECTORIES, 'node_modules']) await mkdir(path.join(checkout, entry));
   for (const file of ['package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), '{}');
   // Like the real build: a prebuild step and a build step that both live in scripts/.
-  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { prebuild: 'node scripts/prebuild.mjs', build: 'node scripts/build.mjs' } }));
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { 'prebuild:bundles': 'node scripts/prebuild.mjs', 'build:bundles': 'node scripts/build.mjs' } }));
   await writeFile(path.join(checkout, 'scripts', 'prebuild.mjs'), "console.log('prebuild ran');");
   await writeFile(path.join(checkout, 'scripts', 'build.mjs'), "import { mkdirSync, writeFileSync } from 'node:fs';\nmkdirSync('dist/web', { recursive: true }); mkdirSync('dist/desktop', { recursive: true }); writeFileSync('dist/server.js', '');\nconsole.error('\\u001b[31mserver/x.ts(1,1): error TS2304: Cannot find name boom.\\u001b[0m'); process.exit(Number(process.argv[2] ?? 0));");
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
@@ -222,7 +222,7 @@ test('the staged update build gets scripts/ like npm run build in the checkout, 
   assert.equal((await apply()).status, 202);
   assert.equal((await settle()).state, 'ready', 'scripts/ is copied, so the prebuild and build steps run');
 
-  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { prebuild: 'node scripts/prebuild.mjs', build: 'node scripts/build.mjs 1' } }));
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0', scripts: { 'prebuild:bundles': 'node scripts/prebuild.mjs', 'build:bundles': 'node scripts/build.mjs 1' } }));
   assert.equal((await apply()).status, 202);
   const failed = await settle();
   assert.equal(failed.state, 'failed');
@@ -265,7 +265,7 @@ writeFileSync('package-args.json', JSON.stringify(process.argv.slice(2)));`);
   assert.equal(status.state, 'ready', status.message);
   const staging = path.join(checkout, '.local-update', (await readdir(path.join(checkout, '.local-update')))[0]!);
   const calls = (await readFile(path.join(staging, 'npm-calls.txt'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; nodeEnv: string | null; port: string | null });
-  assert.deepEqual(calls.map(call => call.args), [['ci', '--include=dev', '--no-audit', '--no-fund'], ['run', 'build']]);
+  assert.deepEqual(calls.map(call => call.args), [['ci', '--include=dev', '--no-audit', '--no-fund'], ['run', 'build:bundles']]);
   assert.deepEqual(calls.map(call => call.nodeEnv), [null, 'production'], 'devDependencies are installed; only the build runs as production');
   assert.deepEqual(calls.map(call => call.port), [null, null], "the server's own settings do not leak into the build");
   const modules = await lstat(path.join(staging, 'node_modules'));

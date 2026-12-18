@@ -291,9 +291,11 @@ export function installPreferences(context: FeatureContext, options: Preferences
       const environment = buildEnvironment();
       const steps: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
       if (install) steps.push({ command: npm[0]!, args: [...npm.slice(1), 'ci', '--include=dev', '--no-audit', '--no-fund'], env: environment });
-      steps.push({ command: npm[0]!, args: [...npm.slice(1), 'run', 'build'], env: { ...environment, NODE_ENV: 'production' } });
-      // The Windows folder app is rebuilt from the staged build (system Node; its CA store for corporate proxies). The
-      // bundled Python is reused when its pins are unchanged; the desktop carries the loaded bot images over.
+      // Bundles only: the type check is CI's, and a release reaches this PC only after CI passed.
+      steps.push({ command: npm[0]!, args: [...npm.slice(1), 'run', 'build:bundles'], env: { ...environment, NODE_ENV: 'production' } });
+      // The Windows folder app from the staged build (system Node; its CA store for corporate proxies): only the app
+      // layer when Electron, the packages and the Python are unchanged, else the whole folder app (the bundled Python is
+      // still reused when its pins are unchanged; the desktop carries the loaded bot images over).
       if (repackage) steps.push({ command: 'node', args: ['--use-system-ca', 'desktop/package.mjs', '--platform=win32', `--arch=${process.arch}`, `--source-checkout=${root}`, `--installed=${installed}`], env: environment });
       // The end of the build's output is what explains a failure; keep only that.
       let output = '';

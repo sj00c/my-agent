@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme,
 import type { Display, IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Point, Rectangle, ShortcutDetails } from 'electron';
 import { spawn, execFile } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { access, appendFile, lstat, mkdir, open, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
+import { access, appendFile, lstat, mkdir, open, readdir, readFile, realpath, rename, writeFile, rm } from 'node:fs/promises';
 import { constants, createWriteStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -477,7 +477,6 @@ async function restartForUpdate(): Promise<void> {
   if (!ownedServer || ownedServer.exitCode !== null || updateRestarting) throw new Error('Restart is only available when this desktop owns its server. Stop an independently launched server yourself, then launch My-bot.');
   if (!sourceDirectory) throw new Error('This app has no source checkout to update from.');
   updateRestarting = true;
-  const replacements = ['server.js', 'web', 'desktop', 'local-build.json'];
   const moved: { from: string; to: string }[] = [];
   let staging: string | undefined;
   try {
@@ -487,9 +486,14 @@ async function restartForUpdate(): Promise<void> {
     staging = await realpath(body.stagedDirectory);
     const allowedParent = await realpath(path.join(sourceDirectory, '.local-update'));
     if (path.dirname(staging) !== allowedParent || !path.basename(staging).startsWith('local-update-')) throw new Error('Invalid staged update directory.');
-    if (standalone) {
-      // The Windows folder app: the staged build was packaged into a whole new folder that replaces this one after exit.
-      if (process.platform !== 'win32') throw new Error('A packaged app updates itself on Windows only.');
+    if (standalone && process.platform !== 'win32') throw new Error('A packaged app updates itself on Windows only.');
+    // What replaces what: the built bundles in dist/ of a checkout app; in the Windows folder app the app layer of
+    // resources/app (desktop/package.mjs APP_LAYER) when Electron, the packages and Python are unchanged.
+    const layer = path.join(staging, 'dist', 'native', 'My-bot-app-layer');
+    const swap = !standalone ? { from: path.join(staging, 'dist'), to: path.join(root, 'dist'), names: ['server.js', 'web', 'desktop', 'local-build.json'], checkout: root }
+      : await access(layer).then(async () => ({ from: layer, to: root, names: await readdir(layer), checkout: sourceDirectory }), () => undefined);
+    if (!swap) {
+      // Otherwise the staged build was packaged into a whole new folder app that replaces this one after exit.
       const stagedApp = path.join(staging, 'dist', 'native', `My-bot-win32-${process.arch}`);
       for (const file of ['My-bot.exe', path.join('resources', 'app', 'dist', 'server.js'), path.join('resources', 'app', 'dist', 'local-build.json')]) await access(path.join(stagedApp, file));
       await mkdir(stateDirectory, { recursive: true });
@@ -525,21 +529,22 @@ async function restartForUpdate(): Promise<void> {
       app.quit();
       return;
     }
-    for (const name of replacements) await access(path.join(staging, 'dist', name));
+    for (const name of ['server.js', 'local-build.json']) await access(path.join(swap.from, standalone ? 'dist' : '', name));
     await persistState();
     await stopOwnedServer();
+    // Renamed in place while this process runs: it holds none of these files open (its own code was read at start).
     const backup = path.join(staging, 'previous');
     await mkdir(backup, { recursive: true });
-    for (const name of replacements) {
-      const installed = path.join(root, 'dist', name), previous = path.join(backup, name);
+    for (const name of swap.names) {
+      const installed = path.join(swap.to, name), previous = path.join(backup, name);
       try { await rename(installed, previous); moved.push({ from: installed, to: previous }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      await rename(path.join(staging, 'dist', name), installed);
-      moved.push({ from: path.join(staging, 'dist', name), to: installed });
+      await rename(path.join(swap.from, name), installed);
+      moved.push({ from: path.join(swap.from, name), to: installed });
     }
-    await installStagedModules(staging, root, moved);
+    await installStagedModules(staging, swap.checkout, moved);
     await recordUpdate(path.join(root, 'dist', 'local-build.json'));
-    app.relaunch();
+    app.relaunch(relaunchOptions());
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     app.quit();
   } catch (error) {
@@ -613,6 +618,11 @@ async function refreshTray(): Promise<void> {
   tray?.update({ locale: preferences.locale, bots, mountedId: state.sessionId, lastId: lastSession, canCapture: !!state.sessionId && !capturing });
 }
 
+/** This start's arguments minus the one-time ones: a failed-update notice or a deep link must not repeat after a restart. */
+function relaunchOptions(): Electron.RelaunchOptions {
+  return { args: process.argv.slice(1).filter(argument => argument !== UPDATE_FAILED_FLAG && !argument.toLowerCase().startsWith(`${deepLinkScheme}:`)) };
+}
+
 async function relaunch(): Promise<void> {
   if (updateRestarting) throw new Error('An update restart is already in progress.');
   const response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
@@ -623,7 +633,7 @@ async function relaunch(): Promise<void> {
     throw new Error(preferences.locale === 'ko' ? '실행 중인 작업이 있어 재시작 불가 · 작업이 끝난 뒤 다시 시도' : 'A task is running · restart after it finishes');
   }
   await persistState();
-  app.relaunch();
+  app.relaunch(relaunchOptions());
   app.quit();
 }
 
