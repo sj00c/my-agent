@@ -1,5 +1,5 @@
 // Restart-to-update for the self-contained Windows folder app. Windows keeps a running program's folder locked, so the
-// rebuilt folder can only replace it after My-bot exits: a detached PowerShell helper waits for the process, swaps
+// rebuilt folder can only replace it after My-bot exits: a PowerShell helper (see startWindowsSwap) waits for it, swaps
 // the folders (keeping the old one until the new one is in place), carries the loaded bot images over and starts the
 // new My-bot.exe. Any failure starts the old app again with UPDATE_FAILED_FLAG, so the PC is never left without the
 // app and the user is told why nothing changed.
