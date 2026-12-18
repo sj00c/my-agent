@@ -275,6 +275,48 @@ writeFileSync('package-args.json', JSON.stringify(process.argv.slice(2)));`);
   assert.equal(JSON.parse(await readFile(path.join(staging, STAMP), 'utf8')).lock, await lockHash(checkout));
 });
 
+test('an update whose web inputs did not change since the running build copies its web bundle and builds only the server and desktop', async t => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'my-bot-web-reuse-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  for (const entry of [...SOURCE_DIRECTORIES, 'node_modules', 'dist/web', 'dist/desktop']) await mkdir(path.join(checkout, entry), { recursive: true });
+  for (const file of ['tsconfig.json', 'vite.config.ts', 'package-lock.json']) await writeFile(path.join(checkout, file), '{}');
+  await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+  await writeFile(path.join(checkout, 'scripts', 'fake-npm.mjs'), `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+appendFileSync('npm-calls.txt', JSON.stringify(process.argv.slice(2)) + '\\n');
+mkdirSync('dist/web', { recursive: true }); mkdirSync('dist/desktop', { recursive: true }); writeFileSync('dist/server.js', '');`);
+  await writeFile(path.join(checkout, 'dist', 'web', 'index.html'), 'the running UI');
+  await writeFile(path.join(checkout, 'dist', 'server.js'), '');
+  // The running app is a clean build of HEAD.
+  await writeStamp(checkout, { source: await fingerprint(checkout, false), build: await fingerprint(checkout, true), lock: await lockHash(checkout) });
+  // A checkout on a branch that follows nothing: the update rebuilds HEAD. `web` is what git diff answers.
+  let web: string | Error = '';
+  const git: Run = async (_command, args) => {
+    if (args[0] === 'rev-parse') return 'a'.repeat(40);
+    if (args[0] === 'symbolic-ref') return 'feature';
+    if (args[0] === 'status') return '';
+    if (args[0] === 'log') return `${'a'.repeat(40)}\x1f2026-12-18T00:00:00Z\x1fhead`;
+    if (args[0] === 'diff') { if (web instanceof Error) throw web; return web; }
+    throw new Error(`unexpected git ${args.join(' ')}`);
+  };
+  const app = await fixture(t, undefined, { root: checkout, run: git, npm: [process.execPath, path.join(checkout, 'scripts', 'fake-npm.mjs')] });
+  const update = async () => {
+    assert.equal((await fetch(`${app.base}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) })).status, 202);
+    let status = { state: 'building', message: '' };
+    for (let i = 0; i < 200 && status.state === 'building'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      status = await (await fetch(`${app.base}/api/preferences/update/status`)).json() as typeof status;
+    }
+    assert.equal(status.state, 'ready', status.message);
+    const staging = path.join(checkout, '.local-update', (await readdir(path.join(checkout, '.local-update')))[0]!);
+    return { npm: JSON.parse(await readFile(path.join(staging, 'npm-calls.txt'), 'utf8')) as string[], ui: await readFile(path.join(staging, 'dist', 'web', 'index.html'), 'utf8').catch(() => null) };
+  };
+  assert.deepEqual(await update(), { npm: ['run', 'build:node'], ui: 'the running UI' });
+  web = 'web/src/App.tsx\n';
+  assert.deepEqual(await update(), { npm: ['run', 'build:bundles'], ui: null }, 'a changed web input rebuilds the web bundle');
+  web = new Error('fatal: bad object');
+  assert.deepEqual(await update(), { npm: ['run', 'build:bundles'], ui: null }, 'a diff git cannot answer counts as changed');
+});
+
 test('a release version bump does not count as a package change, a dependency change does', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'my-bot-lock-hash-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

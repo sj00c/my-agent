@@ -272,8 +272,11 @@ async function packageWindows(arch) {
   const dependencies = serverDependencies(await readFile(path.join(root, 'dist/server.js'), 'utf8'), metadata);
   const frame = await frameKey(arch, dependencies);
   // An in-app update (--installed=<running resources/app>) whose frame is unchanged needs only the app's own files.
+  // The desktop moves the layer into place by renaming, so the checkout and the app must be on the same drive; otherwise
+  // the whole folder app is made, which the update helper copies across drives.
   const installed = option('installed');
-  if (installed && await readFile(path.join(installed, FRAME_FILE), 'utf8').catch(() => '') === frame) {
+  const sameDrive = installed && path.parse(path.resolve(installed)).root.toLowerCase() === path.parse(root).root.toLowerCase();
+  if (sameDrive && await readFile(path.join(installed, FRAME_FILE), 'utf8').catch(() => '') === frame) {
     const layer = path.join(root, 'dist/native', APP_LAYER);
     await rm(layer, { recursive: true, force: true });
     await writeAppLayer(layer, metadata, dependencies);
@@ -374,8 +377,11 @@ async function writeAppLayer(appDirectory, metadata, dependencies) {
  * exe's file properties keep the version it was packaged with).
  */
 async function frameKey(arch, dependencies) {
-  const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, dependencies, pythonKey()]));
-  for (const file of ['package-lock.json', 'desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
+  // The installed packages as the build stamp records them (lockHash: package-lock.json without the app's own version).
+  const { lock } = JSON.parse(await readFile(path.join(root, 'dist/local-build.json'), 'utf8'));
+  if (!lock) throw new Error('dist/local-build.json has no lock hash; run npm run build first.');
+  const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, dependencies, pythonKey(), lock]));
+  for (const file of ['desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
   return hash.digest('hex');
 }
 

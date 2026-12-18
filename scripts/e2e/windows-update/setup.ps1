@@ -28,10 +28,12 @@ $pub = (Get-Content "$E\key.pub" -Raw).Trim() -replace ' e2e$', ''
 Add-Content -LiteralPath "$work\.github\allowed_signers" -Value "e2e@example.com namespaces=`"git`" $pub"
 git -C $work commit -q -am 'e2e release A'
 git -C $work branch release-a
-Add-Content -LiteralPath "$work\server\index.ts" -Value '// e2e release B'
+# A statement, not a comment: the bundler drops comments, and B must change dist/server.js.
+Add-Content -LiteralPath "$work\server\index.ts" -Value "export const e2eRelease = 'B';"
 git -C $work commit -q -am 'e2e release B'
 git -C $work branch release-b
-(Get-Content -Raw "$work\package.json") -replace '"version": "([0-9.]+)"', '"version": "$1-e2e"' | Set-Content -NoNewline "$work\package.json"
+# Like a real release bump: package.json and both version fields of package-lock.json.
+Push-Location $work; npm version prerelease --preid e2e --no-git-tag-version; Pop-Location
 git -C $work commit -q -am 'e2e release C'
 git -C $work branch release-c
 Add-Content -LiteralPath "$work\desktop\package.mjs" -Value '// e2e release D'

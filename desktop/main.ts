@@ -529,7 +529,7 @@ async function restartForUpdate(): Promise<void> {
       app.quit();
       return;
     }
-    for (const name of ['server.js', 'local-build.json']) await access(path.join(swap.from, standalone ? 'dist' : '', name));
+    for (const name of ['server.js', 'local-build.json', path.join('desktop', 'main.cjs'), path.join('web', 'index.html')]) await access(path.join(swap.from, standalone ? 'dist' : '', name));
     await persistState();
     await stopOwnedServer();
     // Renamed in place while this process runs: it holds none of these files open (its own code was read at start).

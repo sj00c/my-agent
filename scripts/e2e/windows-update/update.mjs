@@ -37,7 +37,7 @@ for (let i = 0; ; i++) {
   await sleep(1000);
 }
 const from = (await post('/api/preferences/update/check')).body?.git?.head ?? '';
-log(`running ${from.slice(0, 7)}; publishing ${release} ${target.slice(0, 7)} (version ${targetVersion}), expecting a ${expected === 'layer' ? 'app layer' : 'whole folder'} swap`);
+log(`running ${from.slice(0, 7)}; publishing ${release} ${target.slice(0, 7)} (version ${targetVersion}), expecting ${expected === 'layer' ? 'an app layer' : 'a whole folder'} swap`);
 const linesBefore = logLines().length;
 
 execFileSync('git', ['-C', work, 'push', '-q', 'C:/e2e/github.com/e2e/upd.git', `${release}:refs/heads/main`], { stdio: 'inherit' });

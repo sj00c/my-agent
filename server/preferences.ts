@@ -294,7 +294,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
       if (!install) await symlink(path.join(root, 'node_modules'), path.join(staging, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       // The web bundle (vite, most of the build time) is copied from the running build when nothing it is built from
       // changed since: the running build is intact (its stamp's hash) and no input differs between its commit and HEAD.
-      const reuseWeb = builtHead !== undefined && !install && saved?.build === await fingerprint(true, installed).catch(() => undefined)
+      const reuseWeb = builtHead !== undefined && !install && saved?.build !== undefined && saved.build === await fingerprint(true, installed).catch(() => undefined)
         // A diff git cannot answer (the commit is gone from the history) counts as changed.
         && !(await (options.run ?? runCommand)('git', ['diff', '--name-only', builtHead, 'HEAD', '--', ...WEB_INPUTS], root).catch(() => 'unknown')).trim();
       if (reuseWeb) await cp(path.join(installed, 'dist', 'web'), path.join(staging, 'dist', 'web'), { recursive: true });
