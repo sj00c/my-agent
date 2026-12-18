@@ -5,7 +5,7 @@ import { defaultPreferences, isValidTimezone, shortcutKey, shortcutPattern, type
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
-import { devChannel, pullChannel, type Run } from './dev-updates.js';
+import { devChannel, pullChannel, run as runCommand, type Run } from './dev-updates.js';
 import { taskRegistry } from './tasks.js';
 import type { CabinetTaskKind } from '../shared/cabinet.js';
 import { cleanTitle } from './cabinet.js';
@@ -16,6 +16,8 @@ const updating = new WeakSet<FeatureContext>();
 export const isLocalUpdateBusy = (context: FeatureContext): boolean => updating.has(context);
 
 const BUILD_OUTPUT_KEEP = 64 * 1024;
+/** Everything `vite build` (dist/web) reads: web/ imports shared/ and the packages; nothing else. */
+const WEB_INPUTS = ['web', 'shared', 'vite.config.ts', 'package.json', 'package-lock.json', 'tsconfig.json'];
 
 /**
  * What the staged build's tools may see of this process's environment: the OS basics npm, node and Electron need on
@@ -261,9 +263,12 @@ export function installPreferences(context: FeatureContext, options: Preferences
     updating.add(context);
     // Incoming dev commits are fast-forwarded first, and only when their CI passed.
     let git: DevChannel | null = null;
+    let builtHead: string | undefined;
     try {
       git = await devChannel(root, options.run ? { run: options.run } : {});
       if (git?.blocked) throw new FeatureError(409, git.blocked);
+      // The commit the running build was made from, when it is a clean build of HEAD: its web bundle may be reused.
+      if (git?.head && !git.dirty && (await running)?.source === await fingerprint(false)) builtHead = git.head;
       if (git?.following && git.behind > 0 && git.remote) {
         if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}${git.error ? `: ${git.error}` : ''}). 통과한 커밋만 받습니다.`);
         try { await pullChannel(root, git.remote, options.run); }
@@ -287,12 +292,17 @@ export function installPreferences(context: FeatureContext, options: Preferences
       for (const entry of SOURCE_ENTRIES) await cp(path.join(root, entry), path.join(staging, entry), { recursive: true, filter: async sourcePath => !(await lstat(sourcePath)).isSymbolicLink() });
       // A junction needs no Developer Mode or admin rights on Windows, unlike a directory symlink.
       if (!install) await symlink(path.join(root, 'node_modules'), path.join(staging, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      // The web bundle (vite, most of the build time) is copied from the running build when nothing it is built from
+      // changed since: the running build is intact (its stamp's hash) and no input differs between its commit and HEAD.
+      const reuseWeb = builtHead !== undefined && !install && saved?.build === await fingerprint(true, installed).catch(() => undefined)
+        && !(await (options.run ?? runCommand)('git', ['diff', '--name-only', builtHead, 'HEAD', '--', ...WEB_INPUTS], root)).trim();
+      if (reuseWeb) await cp(path.join(installed, 'dist', 'web'), path.join(staging, 'dist', 'web'), { recursive: true });
       const npm = options.npm ?? ['npm'];
       const environment = buildEnvironment();
       const steps: { command: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
       if (install) steps.push({ command: npm[0]!, args: [...npm.slice(1), 'ci', '--include=dev', '--no-audit', '--no-fund'], env: environment });
       // Bundles only: the type check is CI's, and a release reaches this PC only after CI passed.
-      steps.push({ command: npm[0]!, args: [...npm.slice(1), 'run', 'build:bundles'], env: { ...environment, NODE_ENV: 'production' } });
+      steps.push({ command: npm[0]!, args: [...npm.slice(1), 'run', reuseWeb ? 'build:node' : 'build:bundles'], env: { ...environment, NODE_ENV: 'production' } });
       // The Windows folder app from the staged build (system Node; its CA store for corporate proxies): only the app
       // layer when Electron, the packages and the Python are unchanged, else the whole folder app (the bundled Python is
       // still reused when its pins are unchanged; the desktop carries the loaded bot images over).

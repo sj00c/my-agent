@@ -102,7 +102,7 @@ npm run desktop:package:win:full
 
 Windows는 이 PC에서 패키징한 앱만 앱 안에서 업데이트할 수 있습니다. 앱이 자기 체크아웃 위치(`source.json`)를 기억하기 때문입니다.
 - 대부분의 업데이트는 앱 파일(`resources\app`의 빌드 결과·서버 자료·이미지 빌드 재료)만 바꾸고 재시작합니다. Electron·패키지·Python은 그대로 둡니다.
-- Electron, 패키지(`package-lock.json`), 번들 Python, 패키징 스크립트, 앱 버전·아이콘 중 하나가 바뀐 업데이트는 새 폴더로 통째로 바꿉니다. 바꾸다 실패하면 이전 앱을 다시 켜고 이유를 창으로 알려 줍니다(기록: `%APPDATA%\My-bot\data\desktop\update.log`).
+- Electron, 패키지(`package-lock.json`), 번들 Python, 패키징 스크립트, 아이콘 중 하나가 바뀐 업데이트는 새 폴더로 통째로 바꿉니다. 바꾸다 실패하면 이전 앱을 다시 켜고 이유를 창으로 알려 줍니다(기록: `%APPDATA%\My-bot\data\desktop\update.log`).
 - 통째로 바꾸는 일은 PowerShell 도우미가 앱이 종료된 뒤에 합니다. 스크립트 파일이 아니라 명령으로 실행되어 그룹 정책의 실행 정책에 막히지 않습니다. 도우미가 뜨지 못하면 앱과 서버를 그대로 둔 채 이유를 창으로 알려 주고 `update.log`에 남깁니다.
 - 봇 이미지(Dockerfile)가 바뀐 업데이트 뒤에는 `npm run desktop:package:win:full`을 직접 한 번 실행해야 합니다.
 

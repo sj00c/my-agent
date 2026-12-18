@@ -270,7 +270,7 @@ async function packageWindows(arch) {
   const outFolder = path.join(root, 'dist/native', `My-bot-win32-${arch}`);
   const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   const dependencies = serverDependencies(await readFile(path.join(root, 'dist/server.js'), 'utf8'), metadata);
-  const frame = await frameKey(arch, metadata, dependencies);
+  const frame = await frameKey(arch, dependencies);
   // An in-app update (--installed=<running resources/app>) whose frame is unchanged needs only the app's own files.
   const installed = option('installed');
   if (installed && await readFile(path.join(installed, FRAME_FILE), 'utf8').catch(() => '') === frame) {
@@ -369,11 +369,12 @@ async function writeAppLayer(appDirectory, metadata, dependencies) {
 
 /**
  * Everything of the Windows package that is not the app layer: the Electron build and its packaging options (this
- * script), the app version and icon in My-bot.exe, the installed packages and the bundled Python. An update with the
- * same key replaces only the app layer.
+ * script), the icon in My-bot.exe, the installed packages and the bundled Python. An update with the same key replaces
+ * only the app layer. The app version is not part of it: the app reads it from the layer's package.json (only the
+ * exe's file properties keep the version it was packaged with).
  */
-async function frameKey(arch, metadata, dependencies) {
-  const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, metadata.version, dependencies, pythonKey()]));
+async function frameKey(arch, dependencies) {
+  const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, dependencies, pythonKey()]));
   for (const file of ['package-lock.json', 'desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
   return hash.digest('hex');
 }
