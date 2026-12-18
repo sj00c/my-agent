@@ -104,6 +104,7 @@ On Windows, only an app packaged on the same PC can update in the app, because i
 - Most updates replace only the app files (the built bundles, server assets and image build contexts in `resources\app`) and restart. Electron, the packages and Python stay.
 - An update that changes Electron, the packages (`package-lock.json`), the bundled Python, the packaging script, or the icon replaces the app folder as a whole. If that swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
 - A PowerShell helper does the whole-folder swap after the app exits. It runs as a command, not a script file, so a Group Policy execution policy does not block it. If it cannot start, the app and its server stay as they are, and the reason is shown in a dialog and written to `update.log`.
+- Windows apps installed before the release that fixed the update helper (December 2026) cannot start the helper, so every update stops with "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the helper did not run, exit code 0). Quit My-bot from the tray and run the install line once more; from then on updates work in the app.
 - After an update that changes a bot image (its Dockerfile), run `npm run desktop:package:win:full` once yourself.
 
 ## Where data lives

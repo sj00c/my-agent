@@ -75,5 +75,6 @@ When the app opens, press **한 번에 준비** (Set up everything) on the setup
 
 - When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
 - If the button has never appeared (an install made the older way), run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**). From then on the button appears.
+- If pressing the button on Windows shows "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the update helper did not run, exit code 0), that app has a broken updater. Quit My-bot and run the install line **once** more; later updates then work from the button.
 
 Details: [Updates in the install and development guide](docs/INSTALL.en.md#updates).

@@ -1,0 +1,51 @@
+# The Windows in-app update end to end, on a real Windows runner: install release A, then update in the app to B (app
+# layer), C (new version, app layer) and D (whole folder app). Run by hand before a release that touches the update path
+# (server/preferences.ts, server/dev-updates.ts, desktop/main.ts, desktop/windows-update.ts, desktop/package.mjs);
+# about 15 minutes. Not part of every push: the unit tests cover the pieces, this covers how they run together.
+name: windows-update-e2e
+on: workflow_dispatch
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    env:
+      # Spaces and non-ASCII characters, like a Korean Windows user folder.
+      CHECKOUT: 'C:\e2e-사용자 폴더\my-agent'
+      AGENT_DESK_DATA_DIR: 'C:\e2e\data'
+    steps:
+      - uses: actions/checkout@v5
+        # The full history: setup.ps1 publishes these commits to a fresh origin, which refuses a shallow push.
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install release A
+        run: ./scripts/e2e/windows-update/setup.ps1 -Repo $env:CHECKOUT
+      - name: Start My-bot
+        run: |
+          $env:PATH = "C:\e2e\bin;$env:PATH"
+          $env:MYBOT_BUILD_PYTHON = (python -c 'import sys; print(sys.executable)')
+          Start-Process -FilePath (Join-Path $env:CHECKOUT 'dist\native\My-bot-win32-x64\My-bot.exe') -ArgumentList '--remote-debugging-port=9222'
+      - name: Update to B (server code, app layer)
+        run: node scripts/e2e/windows-update/update.mjs $env:CHECKOUT release-b layer
+      - name: Update to C (app version, app layer)
+        run: node scripts/e2e/windows-update/update.mjs $env:CHECKOUT release-c layer
+      - name: Update to D (packaging script, whole folder app)
+        run: node scripts/e2e/windows-update/update.mjs $env:CHECKOUT release-d whole
+      - name: Screen and logs
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force C:\e2e\out | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+          $bitmap = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+          [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
+          $bitmap.Save('C:\e2e\out\screen.png')
+          Copy-Item C:\e2e\data\desktop\update.log C:\e2e\out -ErrorAction SilentlyContinue
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-e2e
+          path: C:\e2e\out
