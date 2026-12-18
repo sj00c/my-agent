@@ -566,9 +566,7 @@ async function bundleWindowsPython(target, cache) {
 
 /**
  * resources/app/docker-contexts/<name>: the image's Dockerfile at the context root plus exactly the repository files
- * its COPY instructions name, at their repository paths (`docker build -t <tag> <context>` on the PC). With
- * --with-images also resources/app/images/<repository>-v<image version>.tar.gz: the linux/amd64 image as a gzipped `docker save`
- * archive keeping its tag (`docker load -i`).
+ * its COPY instructions name, at their repository paths (`docker build -t <tag> <context>` on the PC).
  */
 async function writeDockerContexts(appDirectory) {
   for (const { name } of DOCKER_IMAGES) {
@@ -580,6 +578,10 @@ async function writeDockerContexts(appDirectory) {
   }
 }
 
+/**
+ * With --with-images, resources/app/images/<repository>-v<image version>.tar.gz: the linux/amd64 image built from its
+ * docker-contexts/ folder, as a gzipped `docker save` archive keeping its tag (`docker load -i`).
+ */
 async function bundleDockerImages(appDirectory, staging) {
   if (!withImages) return;
   for (const { name, tag } of DOCKER_IMAGES) {
