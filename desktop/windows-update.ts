@@ -45,7 +45,8 @@ if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Fail "My-bot did n
 # can a server or a second copy that lost track of it. They get a moment to exit, then are stopped; the app is being replaced.
 $inside = [IO.Path]::Combine($Install, '')
 if (-not $inside.EndsWith([IO.Path]::DirectorySeparatorChar)) { $inside += [IO.Path]::DirectorySeparatorChar }
-function Holders { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }
+# Path is read once: a process that exits between two reads returns null the second time, which would stop this script.
+function Holders { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $null; try { $p = $_.Path } catch {}; $_.Id -ne $PID -and $p -and $p.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }
 for ($i = 0; $i -lt 20 -and (Holders).Count; $i++) { Start-Sleep -Milliseconds 500 }
 $left = Holders
 if ($left.Count) {

@@ -395,7 +395,8 @@ function stopRunning(folder) {
   if (process.platform !== 'win32') return;
   const script = [
     '$inside = $env:MYBOT_PACKAGE_OUT.TrimEnd("\\") + "\\"',
-    'function Holders { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }',
+    // Path is read once: a process that exits between two reads returns null the second time.
+    'function Holders { @(Get-Process | Where-Object { $p = $null; try { $p = $_.Path } catch {}; $p -and $p.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }',
     '$found = Holders',
     'if ($found.Count) { $found | ForEach-Object { "stopped $($_.ProcessName) ($($_.Id))" }; $found | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }',
     'Holders | ForEach-Object { "left $($_.ProcessName) ($($_.Id))" }',
