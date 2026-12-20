@@ -346,6 +346,23 @@ print(z.getinfo("BinData/image1.png").compress_type, b'href="BinData/image1.png"
   await assert.rejects(f.run('office_fill', { path: 'form.hwp', edits: [{ op: 'image', id: 't1.r1.c1', file: 'receipt.png' }] }), /HWPX forms only/);
 });
 
+test('two pictures into the same HWPX cell both land', { skip }, async t => {
+  const f = await fixture(t);
+  py('import sys; from PIL import Image; Image.new("RGB", (2000, 1000), "red").save(sys.argv[1])', path.join(f.root, 'receipt.png'));
+  const cell = (json(await f.run('office_inspect', { path: 'form.hwpx' })).slots as Slot[]).find(slot => slot.text === '기관명')!;
+  const filled = await f.run('office_fill', { path: 'form.hwpx', edits: [
+    { op: 'image', id: cell.id, file: 'receipt.png', heightMm: 20 }, { op: 'image', id: cell.id, file: 'receipt.png', heightMm: 20 }] });
+  assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
+  const result = json(filled) as { verify: { picturesFound: boolean } };
+  assert.equal(result.verify.picturesFound, true);
+  const placed = py(String.raw`
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+s = z.read("Contents/section0.xml")
+print(s.count(b'binaryItemIDRef="image1"'), s.count(b'binaryItemIDRef="image2"'))`, f.filed(result));
+  assert.equal(placed.trim(), '1 1', 'both pictures placed in the section');
+});
+
 test('a Korean form the bot made itself is refused as a source; a registered one or a pptx is not', { skip }, async t => {
   const f = await fixture(t);
   py(SPLIT_RUNS, f.root);

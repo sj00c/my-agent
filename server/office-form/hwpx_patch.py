@@ -875,7 +875,10 @@ def _converted(data: bytes) -> bytes:
             src, dst = os.path.join(tmp, "in.heic"), os.path.join(tmp, "out.jpg")
             with open(src, "wb") as f:
                 f.write(data)
-            done = subprocess.run(["sips", "-s", "format", "jpeg", src, "--out", dst], capture_output=True, timeout=60)
+            try:
+                done = subprocess.run(["sips", "-s", "format", "jpeg", src, "--out", dst], capture_output=True, timeout=60)
+            except (subprocess.TimeoutExpired, OSError):
+                raise HwpxError("converting this HEIC photo took too long or failed; convert it to JPEG or PNG first") from None
             if done.returncode != 0 or not os.path.exists(dst):
                 raise HwpxError("could not convert this HEIC photo; convert it to JPEG or PNG first")
             with open(dst, "rb") as f:
@@ -886,6 +889,9 @@ def _converted(data: bytes) -> bytes:
             if im.format not in ("WEBP", "TIFF"):
                 raise OSError(im.format)
             buf = io.BytesIO()
+            # PNG cannot store every mode (CMYK, YCbCr, 32-bit ints ...).
+            if im.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
+                im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
             im.save(buf, "PNG")
             return buf.getvalue()
     except Exception:  # noqa: BLE001 - Pillow missing, unreadable or another format: one answer for all
@@ -914,12 +920,15 @@ def _image(data: bytes) -> tuple[str, bytes, int, int]:
             except ImportError:
                 raise HwpxError("this JPEG is stored rotated (EXIF orientation); turn it upright (e.g. save it again as PNG) "
                                 "and insert that file") from None
-            with Image.open(io.BytesIO(data)) as im:
-                upright = ImageOps.exif_transpose(im)
-                buf = io.BytesIO()
-                upright.convert("RGB").save(buf, "JPEG", quality=92)
-                data = buf.getvalue()
-                w, h = upright.size
+            try:
+                with Image.open(io.BytesIO(data)) as im:
+                    upright = ImageOps.exif_transpose(im)
+                    buf = io.BytesIO()
+                    upright.convert("RGB").save(buf, "JPEG", quality=92)
+                    data = buf.getvalue()
+                    w, h = upright.size
+            except OSError:
+                raise HwpxError("could not read this JPEG to turn it upright; save it again as PNG or JPEG and insert that file") from None
     else:
         return _image(_converted(data))
     if w <= 0 or h <= 0:
@@ -1442,7 +1451,10 @@ class _Editor:
         """Inline picture (placed like a character, as Hancom inserts one): at the end of paragraph *sid*, or in a new
         paragraph at the end of cell *sid*. It is as wide as the cell (body) allows, never wider than its own size at
         100 %, keeps its proportions, and is no taller than height_mm when given."""
-        ext, data, px_w, px_h = _image(data)
+        try:
+            ext, data, px_w, px_h = _image(data)
+        except struct.error:
+            raise HwpxError("the picture is truncated or damaged") from None
         entry = self.resolve(sid)
         if entry[0] == "p":
             sec, p = entry[1], entry[2]
@@ -1543,7 +1555,9 @@ class _Editor:
                                           "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
         etree.SubElement(pic, hp("outMargin"), {"left": "0", "right": "0", "top": "0", "bottom": "0"})
         if p is None:
-            last = paras[-1]
+            # Anchor on the last ORIGINAL paragraph: followers of paragraphs inserted during this fill are not written
+            # out, while the anchor's follower chain keeps earlier insertions (and their order) intact.
+            last = next((q for q in reversed(paras) if q in sec.originals), paras[-1])
             p = self._insert_lines_after(sec, last, last, [""])[0]
             run = next(p.iterchildren(_RUN))
             run.insert(0, pic)
@@ -1860,7 +1874,8 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
             else:
                 raise HwpxError(f"unknown op {op!r}")
             applied.append({"id": edit.get("id", edit.get("find")), "op": op, **res})
-        except (HwpxError, KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:
+        except (HwpxError, KeyError, TypeError, ValueError, AttributeError, binascii.Error, struct.error, OSError,
+                subprocess.TimeoutExpired) as e:
             failed.append({"edit": {k: v for k, v in edit.items() if k != "data"}, "error": str(e) or e.__class__.__name__})
     if failed:
         return result

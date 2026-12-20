@@ -243,7 +243,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     const work = await scratchDir('mybot-form-');
     const file = path.join(work, `form.${ext}`);
     await writeFile(file, bytes, { mode: 0o600 });
-    return { work, file, ext, name, input };
+    return { work, file, ext, name, input, size: bytes.byteLength };
   };
 
   const inspectTool: LocalTool = {
@@ -289,7 +289,7 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
       + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■; '
-      + 'HWPX forms: {op:"image", id, file, widthMm?, heightMm?} inserts a picture (a workspace path such as a received photo under in/…, or a `deliverable:<id>` ref; PNG, JPEG, GIF, BMP, and WebP/TIFF/HEIC converted, phone photos turned upright) like a character at the end of paragraph id, or in a new paragraph at the end of cell id; it is as wide as the cell allows (never enlarged) — give heightMm to keep a row from growing, and delete the placeholder line ("(영수증 등 삽입)") it replaces. '
+      + 'HWPX forms: {op:"image", id, file, widthMm?, heightMm?} inserts a picture (a workspace path such as a received photo under in/…, or a `deliverable:<id>` ref; PNG, JPEG, GIF, BMP, and WebP/TIFF/HEIC converted, phone photos turned upright) like a character at the end of paragraph id, or in a new paragraph at the end of cell id; it is as wide as the cell allows (never enlarged) — give heightMm to keep a row from growing, inserting into a paragraph id keeps that paragraph, so to replace a placeholder line ("(영수증 등 삽입)") insert with the cell id and delete the placeholder line. '
       + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words into number/amount/date cells — leave them empty and list them, or formulas break. '
       + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
       + 'Only text (and pictures you insert) changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
@@ -338,12 +338,15 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         const wantPreview = raw.preview !== false && options.preview !== false;
         const registry = taskRegistry(context.store);
         // Pictures are read here (a workspace path or a deliverable ref, like the form) and passed to the engine as bytes.
+        let imageBytes = 0;
         const engineEdits = await Promise.all(edits.map(async edit => {
           if (edit.op !== 'image') return edit;
-          const { file, ...rest } = edit;
-          const { bytes } = await registry.resolveOutgoing(call.sessionId, file, MAX_IMAGE_BYTES);
-          return { ...rest, data: Buffer.from(bytes).toString('base64') };
+          const { bytes } = await registry.resolveOutgoing(call.sessionId, edit.file, MAX_IMAGE_BYTES);
+          imageBytes += bytes.byteLength;
+          // `file` stays so a failed edit can be identified; the engine ignores unknown keys and its failures omit `data`.
+          return { ...edit, data: Buffer.from(bytes).toString('base64') };
         }));
+        if (staged.size + imageBytes > MAX_FORM_BYTES) return bad(`The form and its pictures together are ${Math.ceil((staged.size + imageBytes) / 1024 / 1024)} MB, over the ${MAX_FORM_BYTES / 1024 / 1024} MB limit; use fewer or smaller pictures, or split them across several fills of the result.`);
         const result = await runEngine(python, ['fill', staged.file, out, ...(wantPreview ? ['--preview', dir] : [])], JSON.stringify({ edits: engineEdits }), call.signal);
         if (result.ok !== true) return { content: [text({ error: 'Nothing was written: fix the failed edits and fill again.', ...result })], isError: true };
         const stem = raw.filename === undefined ? reportFilename(`${path.basename(staged.name, path.extname(staged.name)).replace(/^mail-\d+-/, '')}-작성`) : reportFilename(raw.filename);
