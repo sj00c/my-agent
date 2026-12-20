@@ -132,6 +132,11 @@ process.exit(existsSync(${JSON.stringify(ready)}) ? 0 : 2);
   assert.equal(quit, 0, 'the helper reported it runs before the app quit');
   for (let i = 0; i < 150 && !(await readFile(log, 'utf8').catch(() => '')).includes('Updated and restarted.'); i++) await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(await readFile(path.join(install, 'version.txt'), 'utf8').catch(() => 'old'), 'new', await readFile(log, 'utf8').catch(() => 'no update.log'));
+  // The helper still cleans up after logging; it runs in `base`, which Windows cannot remove until it exits.
+  const helper = Number((await readFile(ready, 'utf8')).trim());
+  const running = () => { try { process.kill(helper, 0); return true; } catch { return false; } };
+  for (let i = 0; i < 150 && running(); i++) await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(running(), false, 'the helper exits once the swap is done');
 });
 
 test('the failure shown to the user is the last run of the helper, without timestamps', () => {
