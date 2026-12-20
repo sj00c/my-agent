@@ -4,11 +4,23 @@ A work agent that runs on your own PC, as a desktop app for macOS and Windows.
 
 [한국어](README.md) · [Detailed install and development](docs/INSTALL.en.md) · [Technical notes (Korean)](docs/TECHNICAL.md)
 
-Bots take the requests that arrive as Dooray mail and tasks and turn them into ready-to-use results: reply drafts, Hangul reports, and filled-in copies of the forms you received.
+Bots take the requests that arrive by mail (Dooray, Gmail, IMAP) and as Dooray tasks, and turn them into ready-to-use results:
+
+- Reply drafts
+- Hangul reports
+- Filled-in copies of the forms you received. Pictures such as receipts and photos also go into HWPX form cells.
+
+How it works:
 
 - It runs on your Claude and ChatGPT subscriptions and needs no API keys.
 - Conversations and files stay on the PC, and bots run in Docker containers isolated from it.
-- Anything that leaves the PC, such as sending mail or transferring files, is asked about before it runs.
+- Asked before it runs:
+  - Sending, posting or deleting
+  - Saving memory, skills or routines, changing connectors, handing work to another bot
+  - Commands that delete files on this PC
+  - File copies that overwrite an existing file on this PC or bring in credential and key files
+- Runs without asking: creating and saving inside the bot's workspace, mail drafts, other commands and file copies on this PC.
+- Web logins and API keys are kept in the macOS Keychain (Windows: Credential Manager), and bots cannot see the values. Manage them in **Settings → 계정·비밀값** (Accounts & secrets).
 
 ## Install on Windows
 
@@ -76,5 +88,6 @@ When the app opens, press **한 번에 준비** (Set up everything) on the setup
 - When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
 - If the button has never appeared (an install made the older way), run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**). From then on the button appears.
 - If pressing the button on Windows shows "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the update helper did not run, exit code 0), that app has a broken updater. Quit My-bot and run the install line **once** more; later updates then work from the button.
+- If an update on macOS stays at "빌드 중" (Building) for more than 10 minutes, that is a bug in older versions. Quit My-bot, run `rm -rf ~/my-agent/.local-update/local-update-*` in Terminal, and open it again; the update continues. It does not come back after one update.
 
 Details: [Updates in the install and development guide](docs/INSTALL.en.md#updates).
