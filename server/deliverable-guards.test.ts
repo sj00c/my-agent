@@ -11,6 +11,9 @@ import { installHostTools } from './host-tools.js';
 import { isReadOnlyInput, isReadOnlyInputRelative } from './workspace-files.js';
 import { taskRegistry } from './tasks.js';
 import { zipSync } from 'fflate';
+import { spawnSync } from 'node:child_process';
+import { DEFAULT_PYTHONS, pythonEnv } from './hwp-report.js';
+import { findPillowPython } from './image-preview.js';
 
 async function fixture(t: TestContext) {
   const reviewed: Record<string, unknown>[] = [];
@@ -182,6 +185,29 @@ test('the shell is refused rather than run with Korean documents it cannot prote
   await assert.rejects(shellReadOnlyBinds(f.workspace), (error: FeatureError) => error.status === 413);
 });
 
+const pillowPython = await findPillowPython(DEFAULT_PYTHONS);
+
+test('workspace_read shows a photo over 4 MiB downscaled to a JPEG under 4 MiB', { skip: pillowPython ? false : 'no Python with Pillow is installed' }, async t => {
+  const f = await fixture(t);
+  const photo = path.join(f.workspace, 'photo.png');
+  // Noise does not compress, so a 2600x2000 RGB PNG is well over 4 MiB; the EXIF-free source is landscape.
+  const made = spawnSync(pillowPython!, ['-c', 'import sys, os; from PIL import Image; Image.frombytes("RGB", (2600, 2000), os.urandom(2600 * 2000 * 3)).save(sys.argv[1])', photo], { env: pythonEnv() });
+  assert.equal(made.status, 0, String(made.stderr));
+  const size = (await readFile(photo)).length;
+  assert.ok(size > 4 * 1024 * 1024, `fixture is ${size} bytes`);
+  const result = await f.run('workspace_read', { path: 'photo.png' });
+  const block = result.content[1] as { type: string; data: string; mimeType: string };
+  assert.equal(block.type, 'image');
+  assert.equal(block.mimeType, 'image/jpeg');
+  const jpeg = Buffer.from(block.data, 'base64');
+  assert.ok(jpeg.length <= 4 * 1024 * 1024 && jpeg[0] === 0xff && jpeg[1] === 0xd8);
+  const info = JSON.parse((result.content[0] as { text: string }).text);
+  assert.equal(info.shown, 'downscaled');
+  assert.equal(info.mimeType, 'image/jpeg');
+  assert.deepEqual([info.originalWidth, info.originalHeight], [2600, 2000]);
+  assert.ok(Math.max(info.width, info.height) <= 2048 && info.width > 0 && info.height > 0);
+});
+
 test('workspace_read returns an image block for pictures and stays text-only for everything else', async t => {
   const f = await fixture(t);
   const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('synthetic')]);
@@ -195,7 +221,7 @@ test('workspace_read returns an image block for pictures and stays text-only for
   assert.deepEqual((await f.run('workspace_read', { path: 'notes.md' })).content, [{ type: 'text', text: '# 메모' }]);
 
   await writeFile(path.join(f.workspace, 'big.png'), Buffer.concat([png, Buffer.alloc(4 * 1024 * 1024)]));
-  await assert.rejects(f.run('workspace_read', { path: 'big.png' }), /Images up to 4 MiB/);
+  await assert.rejects(f.run('workspace_read', { path: 'big.png' }), /Images over 4 MiB are shown downscaled, which needs the app's Python with Pillow .*this one is 4\.0 MiB/);
   await writeFile(path.join(f.workspace, 'big.txt'), 'a'.repeat(262145));
   await assert.rejects(f.run('workspace_read', { path: 'big.txt' }), /256 KiB/);
 });
