@@ -213,7 +213,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     // The bot's host-command setting runs a command without asking (sandboxed, or set to full). An exact ask rule and the
     // bot's ask-first settings still win; the bridge never marks human-only calls or received-mail turns.
     const hostAutonomy = status === 'pending' && !human && input.risk === 'host' && (input.hostAutonomous === 'sandbox' || input.hostAutonomous === 'full') && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0 ? input.hostAutonomous : undefined;
-    if (hostAutonomy) { status = 'allowed'; reason = input.tool === 'folder_write' ? '연결된 폴더 안 쓰기라 묻지 않고 실행' : hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '이 컴퓨터 명령 전부 자동 실행 설정 (위험 명령 제외)'; }
+    if (hostAutonomy) { status = 'allowed'; reason = input.tool === 'folder_write' ? '연결된 폴더 안 쓰기라 묻지 않고 실행' : input.tool === 'host_transfer' ? '파일 복사라 묻지 않고 실행' : hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '묻지 않고 실행 (지우는 명령만 물음)'; }
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
     // Making and saving inside the bot's own space (workspace files, sandboxed shell, deliverables, drafts) needs no per-call approval;
     // deleting, sending, publishing and host commands still ask. Only calls the bridge marked localWrite qualify; a human-only call and

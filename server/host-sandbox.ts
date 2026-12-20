@@ -67,53 +67,60 @@ export function sandboxFailureNote(level: SandboxLevel, writable: string[], appr
     ? approved ? 'The user approved this risky local command, and it ran with credential files, .env files and private keys unreadable'
       : 'This command ran automatically: credential files, .env files and private keys are unreadable'
     : `This command ran in the sandbox: writes are allowed only in ${writable.length ? writable.join(', ') : '(no work folder is set for this bot)'} and temp folders (not in .git/hooks or .git/config), the internet is blocked (localhost works), and credential files, .env files and private keys are unreadable`;
-  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; the user is asked to approve that run${approved ? ' again' : ''}.${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
+  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; that run has no sandbox (the user is asked only in ask mode or for a deleting command).${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
 }
 
 const segment = '[^;&|\\n]*';
-/** `unsandboxed`: the command needs something the read-protect profile blocks (credential reads, Docker socket, Apple events, LaunchServices, protected-home writes) or changes the whole system, so an approved run has no sandbox. */
-const cautions: [RegExp, string, boolean][] = [
-  [new RegExp(`(?:^|[^\\w.-])(?:\\S*/)?rm\\b${segment}\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b`), '폴더째 삭제 (rm -r)', false],
-  [new RegExp(`\\bfind\\b${segment}\\s-delete\\b`), 'find로 일괄 삭제', false],
-  [/(?:^|[^\w.-])(?:sudo|doas)\s/, '관리자 권한 (sudo)', true],
-  [/\b(?:shutdown|reboot|halt)\b/, '컴퓨터 종료·재시동', true],
-  [/\b(?:mkfs(?:\.\w+)?|diskutil\s+(?:erase\w*|partitionDisk|zeroDisk|secureErase|reformat)|tmutil\s+delete)\b/, '디스크·백업 지우기', true],
-  [new RegExp(`(?:^|[^\\w.-])dd\\b${segment}\\bof=`), '디스크 직접 쓰기 (dd)', true],
-  [/>\s*\/dev\/r?disk/, '디스크 직접 쓰기', true],
-  [new RegExp(`\\bgit\\b${segment}\\bpush\\b${segment}(?:\\s(?:-f|--force(?:-with-lease)?|--mirror|--delete|-d|--no-verify)\\b|\\s\\+\\S)`), '강제·삭제 push', true],
-  [new RegExp(`\\bgit\\b${segment}\\breset\\b${segment}\\s--hard\\b`), '변경 내용 버림 (git reset --hard)', false],
-  [new RegExp(`\\bgit\\b${segment}\\bclean\\b${segment}\\s-[a-zA-Z]*f`), '추적 안 된 파일 삭제 (git clean)', false],
-  [new RegExp(`\\bgit\\b${segment}\\bcheckout\\b${segment}(?:\\s--\\s|\\s\\.(?:\\s|$))`), '변경 내용 버림 (git checkout --)', false],
-  [new RegExp(`\\bgit\\b${segment}\\brestore\\b(?!${segment}--staged)`), '변경 내용 버림 (git restore)', false],
-  [new RegExp(`\\bgit\\b${segment}\\b(?:stash\\s+(?:drop|clear)|branch\\s${segment}-D\\b)`), 'stash·브랜치 삭제', false],
-  [new RegExp(`\\bgit\\b${segment}\\bconfig\\b${segment}\\bcore\\.(?:hooksPath|fsmonitor|sshCommand)`), 'git 실행 설정 변경', true],
-  [/\.git\/hooks\b/, 'git hook 변경', false],
-  [new RegExp(`(?:^|[^\\w.-])(?:mv|rm)\\b${segment}\\s(?:\\S*/)?\\.git/?(?:\\s|$)`), '.git 폴더 이동·삭제', false],
-  [new RegExp(`\\b(?:chmod|chown|chgrp)\\b${segment}\\s-[a-zA-Z]*R`), '권한 일괄 변경', false],
-  [/\b(?:curl|wget)\b[^;\n]*\|\s*(?:sudo\s+)?(?:\S*\/)?(?:ba|z|da|k)?sh\b/, '내려받은 스크립트 바로 실행', false],
-  [/(?:^|[^\w.-])(?:osascript|launchctl|crontab)\b/, '다른 앱·예약 작업 제어', true],
-  [/(?:^|[;&|(\n]\s*)open\s/, '다른 앱 열기 (open)', true],
-  [/(?:^|[^\w.-])security\s+(?:find|dump|export|unlock|delete|add|set|import)-?/, '키체인 접근', true],
-  [/\bkill\s+-\S+\s+-1\b/, '모든 프로세스 종료', false],
+/**
+ * `unsandboxed`: the command needs something the read-protect profile blocks (credential reads, Docker socket, Apple events,
+ * LaunchServices, protected-home writes) or changes the whole system, so it runs without a sandbox. `deletes`: it removes files,
+ * history or disk contents, which a person always decides; the rest is shown on the card of a run that asked for another reason.
+ */
+const cautions: [RegExp, string, boolean, boolean][] = [
+  [new RegExp(`(?:^|[^\\w.-])(?:\\S*/)?rm\\b${segment}\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b`), '폴더째 삭제 (rm -r)', false, true],
+  [/(?:^|[^\w.-])(?:\S*\/)?(?:rm|rmdir|unlink)\s/, '파일 삭제 (rm)', false, true],
+  [new RegExp(`\\bfind\\b${segment}\\s-delete\\b`), 'find로 일괄 삭제', false, true],
+  [/(?:^|[^\w.-])(?:sudo|doas)\s/, '관리자 권한 (sudo)', true, false],
+  [/\b(?:shutdown|reboot|halt)\b/, '컴퓨터 종료·재시동', true, false],
+  [/\b(?:mkfs(?:\.\w+)?|diskutil\s+(?:erase\w*|partitionDisk|zeroDisk|secureErase|reformat)|tmutil\s+delete)\b/, '디스크·백업 지우기', true, true],
+  [new RegExp(`(?:^|[^\\w.-])dd\\b${segment}\\bof=`), '디스크 직접 쓰기 (dd)', true, true],
+  [/>\s*\/dev\/r?disk/, '디스크 직접 쓰기', true, true],
+  [new RegExp(`\\bgit\\b${segment}\\bpush\\b${segment}(?:\\s(?:-f|--force(?:-with-lease)?|--mirror|--delete|-d|--no-verify)\\b|\\s\\+\\S)`), '강제·삭제 push', true, true],
+  [new RegExp(`\\bgit\\b${segment}\\breset\\b${segment}\\s--hard\\b`), '변경 내용 버림 (git reset --hard)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bclean\\b${segment}\\s-[a-zA-Z]*f`), '추적 안 된 파일 삭제 (git clean)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bcheckout\\b${segment}(?:\\s--\\s|\\s\\.(?:\\s|$))`), '변경 내용 버림 (git checkout --)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\brestore\\b(?!${segment}--staged)`), '변경 내용 버림 (git restore)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\b(?:stash\\s+(?:drop|clear)|branch\\s${segment}-D\\b)`), 'stash·브랜치 삭제', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bconfig\\b${segment}\\bcore\\.(?:hooksPath|fsmonitor|sshCommand)`), 'git 실행 설정 변경', true, false],
+  [/\.git\/hooks\b/, 'git hook 변경', false, false],
+  [new RegExp(`(?:^|[^\\w.-])(?:mv|rm)\\b${segment}\\s(?:\\S*/)?\\.git/?(?:\\s|$)`), '.git 폴더 이동·삭제', false, true],
+  [new RegExp(`\\b(?:chmod|chown|chgrp)\\b${segment}\\s-[a-zA-Z]*R`), '권한 일괄 변경', false, false],
+  [/\b(?:curl|wget)\b[^;\n]*\|\s*(?:sudo\s+)?(?:\S*\/)?(?:ba|z|da|k)?sh\b/, '내려받은 스크립트 바로 실행', false, false],
+  [/(?:^|[^\w.-])(?:osascript|launchctl|crontab)\b/, '다른 앱·예약 작업 제어', true, false],
+  [/(?:^|[;&|(\n]\s*)open\s/, '다른 앱 열기 (open)', true, false],
+  [/(?:^|[^\w.-])security\s+(?:find|dump|export|unlock|delete|add|set|import)-?/, '키체인 접근', true, false],
+  [/\bkill\s+-\S+\s+-1\b/, '모든 프로세스 종료', false, false],
   // Leaks: source made public, files sent out, credentials read or printed.
-  [new RegExp(`\\bgh\\s+(?:repo\\s+(?:create|edit|fork)|gist\\b|release\\s+create|api\\b${segment}\\s(?:-X|--method)\\s*(?:POST|PUT|PATCH|DELETE))`), 'GitHub 저장소·gist 공개·변경', true],
-  [/\b(?:npm|pnpm|yarn|bun)\s+publish\b|\btwine\s+upload\b|\b(?:poetry|uv|cargo|gem)\s+publish\b|\bgem\s+push\b|\b(?:docker|podman)\s+push\b/, '패키지·이미지 공개 배포', true],
-  [new RegExp(`\\bgit\\b${segment}\\bremote\\s+(?:add|set-url)\\b`), 'git 원격 저장소 변경', true],
-  [new RegExp(`\\b(?:curl|wget|http|https|xh)\\b${segment}(?:\\s(?:-T|--upload-file|-F|--form|--post-file|--body-file)\\b|\\s(?:-d|--data(?:-binary|-raw|-urlencode)?)\\s*['"]?@)`), '파일 업로드·전송', true],
-  [/(?:^|[^\w.-])(?:scp|sftp|rsync|nc|ncat|netcat|socat|ftp)\s/, '다른 컴퓨터로 파일 전송', true],
-  [/(?:^|[^\w.-])(?:docker|podman|colima|kubectl)\s/, '컨테이너·클러스터 제어', true],
-  [/(?:^|[\s"'=:/])(?:~|\$HOME|\/Users\/[^/\s]+)\/(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.docker\/config|\.kube|\.config\/(?:gh|gcloud|op)|\.codex\/auth|\.claude\/\.credentials|Library\/Keychains)/, '자격 증명 파일 접근', true],
-  [/(?:^|[\s"'=/])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.(?:pem|p12|pfx)|id_(?:rsa|ecdsa|ed25519))(?:[\s"';|&)]|$)/, '비밀 파일 접근 (.env·개인 키)', true],
+  [new RegExp(`\\bgh\\s+(?:repo\\s+(?:create|edit|fork)|gist\\b|release\\s+create|api\\b${segment}\\s(?:-X|--method)\\s*(?:POST|PUT|PATCH|DELETE))`), 'GitHub 저장소·gist 공개·변경', true, false],
+  [/\b(?:npm|pnpm|yarn|bun)\s+publish\b|\btwine\s+upload\b|\b(?:poetry|uv|cargo|gem)\s+publish\b|\bgem\s+push\b|\b(?:docker|podman)\s+push\b/, '패키지·이미지 공개 배포', true, false],
+  [new RegExp(`\\bgit\\b${segment}\\bremote\\s+(?:add|set-url)\\b`), 'git 원격 저장소 변경', true, false],
+  [new RegExp(`\\b(?:curl|wget|http|https|xh)\\b${segment}(?:\\s(?:-T|--upload-file|-F|--form|--post-file|--body-file)\\b|\\s(?:-d|--data(?:-binary|-raw|-urlencode)?)\\s*['"]?@)`), '파일 업로드·전송', true, false],
+  [/(?:^|[^\w.-])(?:scp|sftp|rsync|nc|ncat|netcat|socat|ftp)\s/, '다른 컴퓨터로 파일 전송', true, false],
+  [/(?:^|[^\w.-])(?:docker|podman|colima|kubectl)\s/, '컨테이너·클러스터 제어', true, false],
+  [/(?:^|[\s"'=:/])(?:~|\$HOME|\/Users\/[^/\s]+)\/(?:\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.docker\/config|\.kube|\.config\/(?:gh|gcloud|op)|\.codex\/auth|\.claude\/\.credentials|Library\/Keychains)/, '자격 증명 파일 접근', true, false],
+  [/(?:^|[\s"'=/])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.(?:pem|p12|pfx)|id_(?:rsa|ecdsa|ed25519))(?:[\s"';|&)]|$)/, '비밀 파일 접근 (.env·개인 키)', true, false],
 ];
 
-export interface HostCaution { reason: string; unsandboxed: boolean }
+export interface HostCaution { reason: string; unsandboxed: boolean; deletes: boolean }
 
 /**
- * Every reason a host command needs the user even when the bot runs commands without asking. A pattern check is a second layer, not a
+ * What a host command does that the card names (and, for deleting, why it asks). A pattern check is a second layer, not a
  * boundary: shell and script code can hide anything, which the sandbox (not this list) contains.
  */
 export function hostCommandCautions(command: string): HostCaution[] {
-  return cautions.filter(([pattern]) => pattern.test(command)).map(([, reason, unsandboxed]) => ({ reason, unsandboxed }));
+  const found = cautions.filter(([pattern]) => pattern.test(command)).map(([, reason, unsandboxed, deletes]) => ({ reason, unsandboxed, deletes }));
+  // `rm -r` already names the delete.
+  return found.some(item => item.reason === '폴더째 삭제 (rm -r)') ? found.filter(item => item.reason !== '파일 삭제 (rm)') : found;
 }
 
 export interface ApprovedSandboxInput { mode: 'ask' | 'sandbox' | 'full'; secretEnv: boolean; outsideSandbox: boolean; available: boolean }
@@ -121,12 +128,12 @@ export interface ApprovedSandbox { level: SandboxLevel | undefined; cautions: st
 
 /**
  * How a host command runs, decided from the command and the bot's setting. No level means no sandbox: none exists (not macOS),
- * stored secrets or `outsideSandbox` were asked for, any matching caution needs what the profile blocks, or ask mode has no caution.
- * A command whose cautions are all local destructive ones runs read-protect in every mode, but a caution always waits for the user.
+ * stored secrets or `outsideSandbox` were asked for, a matching caution needs what the profile blocks, or ask mode has no caution.
+ * Any other caution runs read-protect. Only ask mode and deleting commands wait for a person; everything else runs without asking.
  */
 export function approvedSandbox(command: string, input: ApprovedSandboxInput): ApprovedSandbox {
   const found = hostCommandCautions(command);
   const level: SandboxLevel | undefined = !input.available || input.secretEnv || input.outsideSandbox || found.some(item => item.unsandboxed) ? undefined
     : found.length ? 'read-protect' : input.mode === 'ask' ? undefined : input.mode === 'sandbox' ? 'workspace-write' : 'read-protect';
-  return { level, cautions: found.map(item => item.reason), requireHuman: !level || found.length > 0 };
+  return { level, cautions: found.map(item => item.reason), requireHuman: input.mode === 'ask' || found.some(item => item.deletes) };
 }
