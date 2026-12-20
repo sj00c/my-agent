@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cleanLeftoverContainers, leftoverContainers, removeInterruptedContainers, startContainer, type RuntimeOptions } from './runtime.js';
+import { cleanLeftoverContainers, leftoverContainers, removeInterruptedContainers, startContainer, turnClock, type RuntimeOptions } from './runtime.js';
 import type { ToolBridge } from './tool-bridge.js';
 import type { Session } from '../shared/types.js';
 
@@ -89,4 +89,17 @@ test('once Docker answers, the containers kept in leftoverContainers are removed
   assert.deepEqual([...leftoverContainers], ['agent-desk-s2-t2'], 'retried at the next Docker-ready');
   await cleanLeftoverContainers(async () => '');
   assert.equal(leftoverContainers.size, 0, 'a container that is already gone counts as cleaned');
+});
+
+test('time the computer spends asleep counts toward neither the idle limit nor the deadline', () => {
+  let now = 0;
+  const clock = turnClock(15 * 60_000, 3 * 60 * 60_000, () => now);
+  const step = (ms: number) => { now += ms; return clock.tick(); };
+  assert.equal(step(clock.tickMs), null);
+  assert.equal(step(16 * 60_000), null, 'a 16-minute sleep is not 16 quiet minutes');
+  // Awake and quiet so far: the first tick and the tick the sleep ended in.
+  for (let quiet = 2 * clock.tickMs; quiet < 15 * 60_000 - clock.tickMs; quiet += clock.tickMs) assert.equal(step(clock.tickMs), null);
+  assert.equal(step(clock.tickMs), 'idle', 'awake quiet time still stops the turn');
+  clock.activity();
+  assert.equal(step(4 * 60 * 60_000), null, 'four hours asleep do not use up the three-hour cap');
 });

@@ -101,9 +101,31 @@ export function parseEvent(value: unknown): RunnerEvent | undefined {
 }
 
 /**
+ * The idle and deadline limits of one turn, checked every `tickMs`. Timers keep running through system sleep (libuv's
+ * clock includes it), so a gap between ticks far longer than a tick is time asleep: it is added back to both start points,
+ * and a turn the Mac slept through is not stopped on wake as unresponsive.
+ */
+export function turnClock(idleMs: number, deadlineMs: number, now: () => number = Date.now) {
+  const tickMs = Math.max(20, Math.min(10_000, Math.floor(Math.min(idleMs, deadlineMs) / 10)));
+  const start = now();
+  let asleep = 0, last = start, quietSince = start;
+  return {
+    tickMs,
+    activity() { quietSince = now(); },
+    tick(): 'deadline' | 'idle' | null {
+      const at = now();
+      if (at - last > tickMs + 30_000) { const gap = at - last - tickMs; asleep += gap; quietSince += gap; }
+      last = at;
+      if (at - start - asleep >= deadlineMs) return 'deadline';
+      return at - quietSince >= idleMs ? 'idle' : null;
+    },
+  };
+}
+
+/**
  * A turn is stopped when the runner goes quiet for `idleMs` (no output while no tool call is in flight; tool calls carry
  * their own bounds: approval 10 min, MCP call 15 min) or when it reaches the absolute `deadlineMs` cap. Long multi-step
- * work keeps running as long as it makes progress.
+ * work keeps running as long as it makes progress. Time the computer spends asleep counts toward neither (`turnClock`).
  */
 export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number; idleMs?: number }
 const turnDeadlineMs = 3 * 60 * 60 * 1000;
@@ -162,22 +184,17 @@ export function startContainer(session: Session, turnId: string, workspace: stri
   const deadlineMs = options.deadlineMs ?? turnDeadlineMs;
   const idleMs = options.idleMs ?? turnIdleMs;
   const resume = '대화 맥락은 남아 있으니 "계속"이라고 보내면 이어서 진행합니다.';
-  const deadline = setTimeout(() => {
-    // Armed when the runner starts: time spent waiting in the queue behind another turn of this bot does not count.
-    terminalError ??= `실행 제한 시간(실행 시작 후 ${Math.round(deadlineMs / 60000)}분, 대기열 시간 제외)을 초과했습니다. ${resume}`; void stop();
-  }, deadlineMs);
-  deadline.unref();
   let inFlight = 0;
-  let idle: NodeJS.Timeout | undefined;
-  const armIdle = () => {
-    clearTimeout(idle);
-    if (inFlight > 0 || cancelled) return;
-    idle = setTimeout(() => {
-      terminalError ??= `실행기가 ${Math.round(idleMs / 60000)}분 동안 응답하지 않아 중단했습니다. ${resume}`; void stop();
-    }, idleMs);
-    idle.unref();
-  };
-  armIdle();
+  const limits = turnClock(idleMs, deadlineMs);
+  const armIdle = () => limits.activity();
+  const clock = setInterval(() => {
+    const due = limits.tick();
+    if (cancelled || settled || !due) return;
+    // The deadline is armed when the runner starts: time spent waiting in the queue behind another turn of this bot does not count.
+    if (due === 'deadline') { terminalError ??= `실행 제한 시간(실행 시작 후 ${Math.round(deadlineMs / 60000)}분, 대기열 시간 제외)을 초과했습니다. ${resume}`; void stop(); }
+    else if (inFlight === 0) { terminalError ??= `실행기가 ${Math.round(idleMs / 60000)}분 동안 응답하지 않아 중단했습니다. ${resume}`; void stop(); }
+  }, limits.tickMs);
+  clock.unref();
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
@@ -195,7 +212,7 @@ export function startContainer(session: Session, turnId: string, workspace: stri
         if (line.startsWith('{"type":"bridge-request"')) {
           if (!bridge) throw new Error('Review-only runners cannot call tools.');
           const request = bridgeRequestSchema.parse(JSON.parse(line));
-          inFlight++; clearTimeout(idle);
+          inFlight++;
           const finished = () => { inFlight--; armIdle(); };
           void bridge.handle(request).then(
             result => { finished(); if (!cancelled && !settled) child.stdin.write(JSON.stringify({ type: 'bridge-response', id: request.id, result }) + '\n'); },
@@ -220,7 +237,7 @@ export function startContainer(session: Session, turnId: string, workspace: stri
   let settled = false;
   const settle = (success: boolean, error?: string) => {
     if (settled) return;
-    settled = true; clearTimeout(deadline); clearTimeout(idle);
+    settled = true; clearInterval(clock);
     runAbort.abort(); bridge?.close(); child.stdin.end();
     const safeError = error ? sanitize(error).slice(-8000) : undefined;
     void credential.dispose().catch(() => {}).then(() => resolve({ cancelled, success, ...(safeError ? { error: safeError } : {}) }));
