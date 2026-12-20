@@ -53,14 +53,15 @@ export function SecretRequestCards({ sessionId, t }: { sessionId: string; t: Tra
 
 function RequestedSecret({ request, disabled, submit, t }: { request: SecretRequest; disabled: boolean; submit(id: string, value?: string): Promise<boolean>; t: Translate }) {
   const [value, setValue] = useState('');
+  const day = new Date(request.createdAt).toLocaleDateString(t('ko-KR', 'en-US'), { month: 'short', day: 'numeric' });
   return <form className="connector-card secret-request" onSubmit={event => { event.preventDefault(); void submit(request.id, value).then(saved => { if (saved) setValue(''); }); }}>
-    <h3>{t(`${request.title} 입력`, `Enter ${request.title}`)}</h3>
+    <h3>{t(`${request.title} 입력 요청`, `${request.title} requested`)}</h3>
     <p>{request.purpose}</p>
     {request.steps.length > 0 && <ol className="secret-request-steps">{request.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
     {request.link && <p><a href={request.link} target="_blank" rel="noreferrer">{t('발급 페이지 열기', 'Open the page')} ↗</a> <code>{new URL(request.link).host}</code></p>}
     <label>{request.title}<input required type="password" autoComplete="new-password" value={value} onChange={event => setValue(event.target.value)} /></label>
     <div className="connector-actions"><button disabled={disabled}>{t('저장', 'Save')}</button><button type="button" disabled={disabled} onClick={() => void submit(request.id)}>{t('필요 없음', 'Not needed')}</button></div>
-    <small>{t(`이 봇만 쓰고, 대화에는 보이지 않습니다. ${new Date(request.createdAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} 요청`, `Only this bot uses it; it never shows in the chat. Requested ${new Date(request.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`)}</small>
+    <small>{t(`이 봇만 사용 · 대화에 안 보임 · ${day} 요청`, `This bot only · never shown in the chat · requested ${day}`)}</small>
   </form>;
 }
 
@@ -71,9 +72,10 @@ export function SecretsPanel({ sessionId, t }: { sessionId?: string; t: Translat
   const [supported, setSupported] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
-  const [global, setGlobal] = useState(true);
+  const [onlyThisBot, setOnlyThisBot] = useState(false);
   const [replacing, setReplacing] = useState<string | null>(null);
   const [replacement, setReplacement] = useState('');
   const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
@@ -88,24 +90,36 @@ export function SecretsPanel({ sessionId, t }: { sessionId?: string; t: Translat
     catch (reason) { setError(reason instanceof Error ? reason.message : t('보관소 작업 실패', 'Secure storage failed.')); return false; }
     finally { setBusy(false); }
   }
+  const scope = (secret: SecretInfo) => !secret.sessionId ? t('모든 봇', 'All bots') : sessionId ? t('현재 봇만', 'Current bot only') : t('특정 봇만', 'One bot only');
   return <section aria-label={t('비밀값', 'Secret values')}>
-    <p>{t(`API 키 등 봇이 참조하는 값 · ${SECURE_STORE}에 보관`, `API keys and other values bots reference · kept in ${SECURE_STORE}`)}</p>
-    <p>{t('값은 대화 기록과 AI에 전달되지 않음 · 저장 후 다시 볼 수 없음', 'Values never reach the chat history or the AI · cannot be viewed after saving')}</p>
+    <ul className="settings-facts">
+      <li>{t('API 키처럼 봇이 ID로 불러 쓰는 값', 'Values such as API keys that bots use by ID')}</li>
+      <li>{t(`${SECURE_STORE}에 보관 · 대화 기록과 AI에 전달 안 됨`, `Kept in ${SECURE_STORE} · never sent to the chat or the AI`)}</li>
+      <li>{t('저장 후 다시 볼 수 없음 · 교체만 가능', 'Cannot be viewed after saving · replace only')}</li>
+    </ul>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {!supported && <p role="alert">{t(`${SECURE_STORE} 필요 · 평문 저장은 하지 않음`, `${SECURE_STORE} required · plaintext storage is never used`)}</p>}
+    {!supported && <p role="alert">{t(`${SECURE_STORE} 필요 · 평문 저장 안 함`, `${SECURE_STORE} required · never stored as plain text`)}</p>}
     {requests.map(request => <RequestedSecret key={request.id} request={request} t={t} disabled={busy || !supported} submit={(id, secret) => act(() => submitRequest(id, secret))} />)}
-    <form className="connector-card" onSubmit={event => { event.preventDefault(); void act(async () => { await secureRequest('/api/secrets', 'POST', { name, value, sessionId: global || !sessionId ? null : sessionId }); setName(''); setValue(''); }); }}>
-      <h3>{t('비밀값 추가', 'Add a secret value')}</h3>
-      <label>{t('이름', 'Name')}<input required value={name} maxLength={120} onChange={event => setName(event.target.value)} placeholder={t('서비스 API 키', 'Service API key')} autoComplete="off" /></label>
-      <label>{t('값', 'Value')}<input required type="password" value={value} maxLength={32000} onChange={event => setValue(event.target.value)} autoComplete="new-password" /></label>
-      {sessionId ? <label className="connector-check"><input type="checkbox" checked={global} onChange={event => setGlobal(event.target.checked)} />{t('모든 봇이 사용 (해제 시 현재 봇만)', 'All bots can use it (off: current bot only)')}</label> : <p>{t('선택된 봇 없음 → 모든 봇이 사용', 'No bot selected → all bots can use it')}</p>}
-      <button disabled={busy || !supported}>{t(`${SECURE_STORE}에 저장`, `Save in ${SECURE_STORE}`)}</button>
-    </form>
-    <div className="connector-actions"><h3>{t('저장된 비밀값', 'Saved secret values')}</h3><button disabled={busy} onClick={() => void act(load)}>{t('새로고침', 'Refresh')}</button></div>
-    {!secrets.length && <p>{t('저장된 비밀값 없음', 'No saved secret values')}</p>}
-    {secrets.map(secret => <article className="connector-card" key={secret.id}><h3>{secret.name}</h3><p>•••••••• · {secret.sessionId ? (sessionId ? t('현재 봇만', 'Current bot only') : t('특정 봇만', 'One bot only')) : t('모든 봇', 'All bots')}</p><small>ID: <code>{secret.id}</code> · {t('수정', 'Updated')} {new Date(secret.updatedAt).toLocaleString()}</small>
-      <div className="connector-actions"><button disabled={busy} onClick={() => { setReplacing(replacing === secret.id ? null : secret.id); setReplacement(''); }}>{t('값 교체', 'Replace value')}</button><button disabled={busy} onClick={() => { if (window.confirm(t(`${secret.name}을(를) ${SECURE_STORE}에서 삭제합니다.`, `Delete ${secret.name} from ${SECURE_STORE}?`))) void act(() => secureRequest(`/api/secrets/${secret.id}`, 'DELETE')); }}>{t('삭제', 'Delete')}</button></div>
-      {replacing === secret.id && <form onSubmit={event => { event.preventDefault(); void act(async () => { await secureRequest(`/api/secrets/${secret.id}`, 'PUT', { value: replacement }); setReplacement(''); setReplacing(null); }); }}><label>{t('새 값', 'New value')}<input required type="password" value={replacement} autoComplete="new-password" onChange={event => setReplacement(event.target.value)} /></label><button disabled={busy}>{t('교체 저장', 'Save replacement')}</button></form>}
-    </article>)}
+    <div className="gk-card settings-list">
+      {!secrets.length && <p className="settings-empty">{t('저장된 비밀값 없음', 'No saved secret values')}</p>}
+      {secrets.map(secret => <div key={secret.id} className="settings-list-item">
+        <div className="settings-account-row">
+          <div><strong>{secret.name}</strong><small>{t('수정', 'Updated')} {new Date(secret.updatedAt).toLocaleDateString()}</small></div>
+          <span className="gk-badge">{scope(secret)}</span>
+          <button type="button" disabled={busy} onClick={() => { setReplacing(replacing === secret.id ? null : secret.id); setReplacement(''); }}>{t('교체', 'Replace')}</button>
+          <button type="button" disabled={busy} onClick={() => { if (window.confirm(t(`${secret.name} 삭제`, `Delete ${secret.name}?`))) void act(() => secureRequest(`/api/secrets/${secret.id}`, 'DELETE')); }}>{t('삭제', 'Delete')}</button>
+        </div>
+        {replacing === secret.id && <form className="settings-account-form" onSubmit={event => { event.preventDefault(); void act(async () => { await secureRequest(`/api/secrets/${secret.id}`, 'PUT', { value: replacement }); setReplacement(''); setReplacing(null); }); }}>
+          <label>{t('새 값', 'New value')}<input required autoFocus type="password" value={replacement} autoComplete="new-password" onChange={event => setReplacement(event.target.value)} /></label>
+          <div className="connector-actions"><button disabled={busy || !supported}>{t('저장', 'Save')}</button><button type="button" onClick={() => setReplacing(null)}>{t('취소', 'Cancel')}</button></div>
+        </form>}
+      </div>)}
+      {adding ? <form className="settings-account-form" onSubmit={event => { event.preventDefault(); void act(async () => { await secureRequest('/api/secrets', 'POST', { name, value, sessionId: onlyThisBot && sessionId ? sessionId : null }); setName(''); setValue(''); setOnlyThisBot(false); setAdding(false); }); }}>
+        <label>{t('이름', 'Name')}<input required autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} placeholder={t('예: OpenAI API 키', 'e.g. OpenAI API key')} autoComplete="off" /></label>
+        <label>{t('값', 'Value')}<input required type="password" value={value} maxLength={32000} onChange={event => setValue(event.target.value)} autoComplete="new-password" /></label>
+        {sessionId && <label>{t('사용할 봇', 'Bots')}<select value={onlyThisBot ? 'one' : 'all'} onChange={event => setOnlyThisBot(event.target.value === 'one')}><option value="all">{t('모든 봇', 'All bots')}</option><option value="one">{t('현재 봇만', 'Current bot only')}</option></select></label>}
+        <div className="connector-actions"><button disabled={busy || !supported}>{t('저장', 'Save')}</button><button type="button" onClick={() => setAdding(false)}>{t('취소', 'Cancel')}</button></div>
+      </form> : <button type="button" className="settings-add" disabled={!supported} onClick={() => setAdding(true)}>{t('+ 비밀값 추가', '+ Add a secret value')}</button>}
+    </div>
   </section>;
 }

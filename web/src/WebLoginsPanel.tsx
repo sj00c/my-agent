@@ -10,30 +10,29 @@ import './connectors.css';
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const botName = (bot: ProductBot) => bot.profile.label || bot.title || bot.id;
 
-function LoginForm({ login, bots, busy, onSubmit, onCancel, t }: { login?: WebLoginInfo; bots: ProductBot[]; busy: boolean; onSubmit(body: Record<string, unknown>): Promise<boolean>; onCancel?: () => void; t: Translate }) {
+function LoginForm({ login, bots, busy, onSubmit, onCancel, t }: { login?: WebLoginInfo; bots: ProductBot[]; busy: boolean; onSubmit(body: Record<string, unknown>): Promise<boolean>; onCancel(): void; t: Translate }) {
   const [label, setLabel] = useState(login?.label ?? '');
   const [origins, setOrigins] = useState(login?.origins.join('\n') ?? '');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [limited, setLimited] = useState(login ? !login.allBots : false);
   const [botIds, setBotIds] = useState<string[]>(login?.botIds ?? []);
-  return <form onSubmit={event => {
+  return <form className="settings-account-form" onSubmit={event => {
     event.preventDefault();
     const body: Record<string, unknown> = { label, origins: origins.split(/[\s,]+/).filter(Boolean), botIds: limited ? botIds : [] };
     if (username) body.username = username;
     if (password) body.password = password;
-    void onSubmit(body).then(saved => { if (saved) { setUsername(''); setPassword(''); if (!login) { setLabel(''); setOrigins(''); setLimited(false); setBotIds([]); } } });
+    void onSubmit(body).then(saved => { if (saved) { setUsername(''); setPassword(''); } });
   }}>
-    <label>{t('이름', 'Name')}<input required autoComplete="off" value={label} maxLength={60} onChange={event => setLabel(event.target.value)} placeholder="KIST 통합로그인" /></label>
-    <label>{t('사이트 주소 (한 줄에 하나, https만)', 'Site address (one per line, https only)')}<textarea required rows={2} value={origins} onChange={event => setOrigins(event.target.value)} placeholder="https://nsso.kist.re.kr" /></label>
-    <small>{t('봇 브라우저의 현재 탭 주소가 등록한 주소와 같을 때만 입력됨', 'Filled only when the bot browser’s current tab matches a registered address')}</small>
-    <label>{t('아이디', 'Username')}{login && <small> ({t(`바꿀 때만 입력 · 현재 ${login.usernameHint || '저장됨'}`, `enter only to change · now ${login.usernameHint || 'saved'}`)})</small>}<input required={!login} autoComplete="off" value={username} maxLength={256} onChange={event => setUsername(event.target.value)} /></label>
-    <label>{t('비밀번호', 'Password')}{login && <small> ({t('바꿀 때만 입력 · 저장된 값은 표시되지 않음', 'enter only to change · the saved value is never shown')})</small>}<input required={!login} type="password" autoComplete="new-password" value={password} maxLength={512} onChange={event => setPassword(event.target.value)} /></label>
-    <label className="connector-check"><input type="checkbox" checked={limited} onChange={event => setLimited(event.target.checked)} />{t('일부 봇만 사용 (해제 시 모든 봇)', 'Only some bots (off: all bots)')}</label>
+    <label>{t('이름', 'Name')}<input required autoFocus autoComplete="off" value={label} maxLength={60} onChange={event => setLabel(event.target.value)} placeholder={t('예: 회사 통합로그인', 'e.g. Company SSO')} /></label>
+    <label>{t('사이트 주소', 'Site address')}<textarea required rows={2} value={origins} onChange={event => setOrigins(event.target.value)} placeholder="https://sso.example.com" /><small>{t('https만 · 한 줄에 하나 · 이 주소에서만 입력됨', 'https only · one per line · filled only on these addresses')}</small></label>
+    <label>{t('아이디', 'Username')}<input required={!login} autoComplete="off" value={username} maxLength={256} onChange={event => setUsername(event.target.value)} placeholder={login ? t(`현재 ${login.usernameHint || '저장됨'} · 바꿀 때만 입력`, `Now ${login.usernameHint || 'saved'} · enter only to change`) : undefined} /></label>
+    <label>{t('비밀번호', 'Password')}<input required={!login} type="password" autoComplete="new-password" value={password} maxLength={512} onChange={event => setPassword(event.target.value)} placeholder={login ? t('바꿀 때만 입력', 'Enter only to change') : undefined} /></label>
+    <label>{t('사용할 봇', 'Bots')}<select value={limited ? 'some' : 'all'} onChange={event => setLimited(event.target.value === 'some')}><option value="all">{t('모든 봇', 'All bots')}</option><option value="some">{t('일부 봇', 'Some bots')}</option></select></label>
     {limited && <fieldset>{!bots.length && <p><small>{t('봇 목록을 불러오지 못함', 'Could not load the bot list')}</small></p>}
       {bots.map(bot => <label className="connector-check" key={bot.id}><input type="checkbox" checked={botIds.includes(bot.id)} onChange={event => setBotIds(current => event.target.checked ? [...current, bot.id] : current.filter(id => id !== bot.id))} />{botName(bot)}</label>)}
     </fieldset>}
-    <div className="connector-actions"><button disabled={busy || limited && !botIds.length}>{login ? t('변경 저장', 'Save changes') : t(`${SECURE_STORE}에 저장`, `Save in ${SECURE_STORE}`)}</button>{onCancel && <button type="button" onClick={onCancel}>{t('취소', 'Cancel')}</button>}</div>
+    <div className="connector-actions"><button disabled={busy || limited && !botIds.length}>{t('저장', 'Save')}</button><button type="button" onClick={onCancel}>{t('취소', 'Cancel')}</button></div>
   </form>;
 }
 
@@ -45,6 +44,7 @@ export function WebLoginsPanel({ t }: { t: Translate }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   async function load() {
     const vault = await api<{ logins: WebLoginInfo[]; supported: boolean }>('/api/web-logins');
     setLogins(vault.logins); setSupported(vault.supported);
@@ -64,19 +64,28 @@ export function WebLoginsPanel({ t }: { t: Translate }) {
     finally { setBusy(false); }
   }
   const names = new Map(bots.map(bot => [bot.id, botName(bot)]));
+  const host = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
   return <section aria-label={t('웹 로그인', 'Web logins')}>
-    <p>{t(`회사 SSO 등 자주 쓰는 사이트를 한 번 저장 → 봇이 로그인 화면에서 직접 로그인 (${SECURE_STORE}에 보관)`, `Save a frequently used site such as company SSO once → the bot logs in on the sign-in page (kept in ${SECURE_STORE})`)}</p>
-    <p>{t('봇은 값을 볼 수 없음 · 등록한 사이트에서만 입력됨 · OTP·보안 문자는 직접 처리', 'The bot cannot see the values · filled only on registered sites · OTP and CAPTCHA are handled by you')}</p>
+    <ul className="settings-facts">
+      <li>{t('봇 브라우저가 등록한 사이트에서 대신 로그인', 'The bot browser signs in on the registered sites')}</li>
+      <li>{t(`${SECURE_STORE}에 보관 · 봇은 아이디·비밀번호를 볼 수 없음`, `Kept in ${SECURE_STORE} · the bot cannot see the username or password`)}</li>
+      <li>{t('OTP·보안 문자는 직접 입력', 'OTP and CAPTCHA are entered by you')}</li>
+    </ul>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {!supported && <p role="alert">{t(`${SECURE_STORE} 필요 · 평문 저장은 하지 않음`, `${SECURE_STORE} required · plaintext storage is never used`)}</p>}
-    <details className="connector-card"><summary>{t('웹 로그인 추가', 'Add a web login')}</summary><LoginForm t={t} bots={bots} busy={busy || !supported} onSubmit={body => act(() => api('/api/web-logins', json('POST', body)))} /></details>
-    {!logins.length && <p>{t('저장된 웹 로그인 없음', 'No saved web logins')}</p>}
-    {logins.map(login => <article className="connector-card" key={login.id}>
-      <div className="connector-title"><h3>{login.label}</h3><span>{login.allBots ? t('모든 봇', 'All bots') : login.botIds.map(id => names.get(id) ?? id).join(', ') || t('허용된 봇 없음', 'No bots allowed')}</span></div>
-      <p>{login.origins.join(', ')}</p>
-      <p><small>{t('아이디', 'Username')} {login.usernameHint || '••••••'} · {t('비밀번호', 'Password')} •••••••• · {t('수정', 'Updated')} {new Date(login.updatedAt).toLocaleString()}</small></p>
-      <div className="connector-actions"><button disabled={busy} onClick={() => setEditing(editing === login.id ? null : login.id)}>{t('편집', 'Edit')}</button><button disabled={busy} onClick={() => { if (window.confirm(t(`${login.label} 로그인을 ${SECURE_STORE}에서 삭제합니다.`, `Delete the ${login.label} login from ${SECURE_STORE}?`))) void act(() => api(`/api/web-logins/${login.id}`, { method: 'DELETE' })); }}>{t('삭제', 'Delete')}</button></div>
-      {editing === login.id && <LoginForm t={t} key={login.updatedAt} login={login} bots={bots} busy={busy} onSubmit={body => act(() => api(`/api/web-logins/${login.id}`, json('PUT', body))).then(saved => { if (saved) setEditing(null); return saved; })} onCancel={() => setEditing(null)} />}
-    </article>)}
+    {!supported && <p role="alert">{t(`${SECURE_STORE} 필요 · 평문 저장 안 함`, `${SECURE_STORE} required · never stored as plain text`)}</p>}
+    <div className="gk-card settings-list">
+      {!logins.length && <p className="settings-empty">{t('저장된 웹 로그인 없음', 'No saved web logins')}</p>}
+      {logins.map(login => <div key={login.id} className="settings-list-item">
+        <div className="settings-account-row">
+          <div><strong>{login.label}</strong><small>{login.origins.map(host).join(' · ')} · {t('아이디', 'username')} {login.usernameHint || '••••••'}</small></div>
+          <span className="gk-badge">{login.allBots ? t('모든 봇', 'All bots') : login.botIds.map(id => names.get(id) ?? id).join(', ') || t('허용된 봇 없음', 'No bots allowed')}</span>
+          <button type="button" disabled={busy} onClick={() => { setAdding(false); setEditing(editing === login.id ? null : login.id); }}>{t('편집', 'Edit')}</button>
+          <button type="button" disabled={busy} onClick={() => { if (window.confirm(t(`${login.label} 로그인 삭제`, `Delete the ${login.label} login?`))) void act(() => api(`/api/web-logins/${login.id}`, { method: 'DELETE' })); }}>{t('삭제', 'Delete')}</button>
+        </div>
+        {editing === login.id && <LoginForm t={t} key={login.updatedAt} login={login} bots={bots} busy={busy} onSubmit={body => act(() => api(`/api/web-logins/${login.id}`, json('PUT', body))).then(saved => { if (saved) setEditing(null); return saved; })} onCancel={() => setEditing(null)} />}
+      </div>)}
+      {adding ? <LoginForm t={t} bots={bots} busy={busy || !supported} onSubmit={body => act(() => api('/api/web-logins', json('POST', body))).then(saved => { if (saved) setAdding(false); return saved; })} onCancel={() => setAdding(false)} />
+        : <button type="button" className="settings-add" disabled={!supported} onClick={() => { setEditing(null); setAdding(true); }}>{t('+ 웹 로그인 추가', '+ Add a web login')}</button>}
+    </div>
   </section>;
 }

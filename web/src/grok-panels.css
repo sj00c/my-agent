@@ -219,3 +219,16 @@
 .settings-main-body .approval-heading > div > :is(.ci, .ci-svg),
 .bot-pane-body :is(.approval-heading, .computer-heading) > :is(.ci, .ci-svg),
 .bot-pane-body .approval-heading > div > :is(.ci, .ci-svg) { display: none; }
+/* 계정·비밀값: every saved credential is one row in a card; forms open in place under their row. */
+.settings-credentials > h3 { margin: 20px 0 8px; }
+.settings-credentials > h3:first-child { margin-top: 0; }
+.settings-facts { margin: 0 0 10px; padding-left: 1.2em; display: grid; gap: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.settings-facts li { margin: 0; padding: 0; }
+.settings-list { gap: 0; }
+.settings-list-item { border-bottom: 1px solid var(--sand-border-tertiary); }
+.settings-list-item .settings-account-row { border-bottom: 0; }
+.settings-account-row small { color: var(--sand-text-tertiary); overflow-wrap: anywhere; }
+.settings-account-form { display: grid; gap: 12px; padding: 4px 0 14px; }
+.settings-account-form label > small { color: var(--sand-text-tertiary); font-size: 12px; }
+.settings-empty { margin: 0; padding: 12px 0; color: var(--sand-text-tertiary); font-size: 13px; border-bottom: 1px solid var(--sand-border-tertiary); }
+.settings-add { justify-self: start; margin-top: 12px; }
