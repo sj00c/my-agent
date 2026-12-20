@@ -110,7 +110,9 @@ test('a process left running from the app folder is stopped, so the folder can b
 
 test('the helper My-bot starts outlives it and swaps the folder after it quits', { skip: process.platform !== 'win32' && 'starts Windows PowerShell as the app does' }, async t => {
   const base = await realpath(await mkdtemp(path.join(tmpdir(), 'my-bot-start-')));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  // Windows keeps the script the stand-in app just ran (app.mts) locked for about a second after every process exited
+  // (seen in 5 of 12 CI runs, nothing of the test still running), so removal is retried.
+  t.after(() => rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const install = path.join(base, 'My-bot'), staging = path.join(base, 'checkout', '.local-update', 'local-update-1');
   const staged = path.join(staging, 'dist', 'native', 'My-bot-win32-x64');
   const whoami = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe');
@@ -132,7 +134,7 @@ process.exit(existsSync(${JSON.stringify(ready)}) ? 0 : 2);
   assert.equal(quit, 0, 'the helper reported it runs before the app quit');
   for (let i = 0; i < 150 && !(await readFile(log, 'utf8').catch(() => '')).includes('Updated and restarted.'); i++) await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(await readFile(path.join(install, 'version.txt'), 'utf8').catch(() => 'old'), 'new', await readFile(log, 'utf8').catch(() => 'no update.log'));
-  // The helper still cleans up after logging; it runs in `base`, which Windows cannot remove until it exits.
+  // The helper still cleans up after logging.
   const helper = Number((await readFile(ready, 'utf8')).trim());
   const running = () => { try { process.kill(helper, 0); return true; } catch { return false; } };
   for (let i = 0; i < 150 && running(); i++) await new Promise(resolve => setTimeout(resolve, 200));
