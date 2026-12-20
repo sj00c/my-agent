@@ -6,7 +6,7 @@ import path from 'node:path';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService, type LocalTool, type PreparedCall, type ToolContext, type ToolResult } from './feature-context.js';
 import { hostCommandModes, type HostCommandPolicy } from '../shared/host-command.js';
 import { SANDBOX_EXEC, approvedSandbox, sandboxArgs, sandboxAvailable, sandboxFailureNote, type SandboxLevel } from './host-sandbox.js';
-import { hostSettings, normalizeWorkFolders, saveHostSettings } from './host-policy.js';
+import { hostSettings, normalizeWorkFolders, resolveConnectedPath, saveHostSettings } from './host-policy.js';
 import { resolveSecret, redactSecrets, redactTokenPatterns } from './secrets.js';
 import { copyWorkspaceFileAtomic, readWorkspaceFile } from './files.js';
 import { taskRegistry } from './tasks.js';
@@ -88,6 +88,17 @@ export function installHostTools(context: FeatureContext): FeatureService {
     const input = { ...rest, cwd, sandbox: level ?? 'none', ...(caution ? { caution } : {}) };
     if (requireHuman) return { input, requireHuman: true };
     return { input, hostAutonomous: mode === 'full' ? 'full' : 'sandbox' };
+  };
+  /**
+   * A copy to or from a folder the user connected to this bot runs without asking, like folder_write there (unless the user
+   * chose to be asked every time). Anywhere else on this computer a person decides each copy (no remembered rule or reviewer).
+   * The connected-folder gate also refuses credential folders, secret files, .git and the app's own folders, so those ask.
+   */
+  const prepareTransfer = async (raw: Record<string, unknown>, scope: ToolContext): Promise<PreparedCall> => {
+    const { mode, folders } = hostSettings(db, scope.sessionId);
+    const connected = mode !== 'ask' && folders.length > 0 && (raw.direction === 'to-workspace' || raw.direction === 'from-workspace')
+      && await resolveConnectedPath(folders, raw.hostPath, appRoots(), { write: raw.direction === 'from-workspace' }).then(() => true, () => false);
+    return connected ? { input: raw, hostAutonomous: 'sandbox' } : { input: raw, requireHuman: true };
   };
   const beforeDelete = async (sessionId: string) => { for (const [controller, id] of controllers) if (id === sessionId) controller.abort(); };
   context.beforeDeleteSession.add(beforeDelete);
@@ -213,7 +224,7 @@ export function installHostTools(context: FeatureContext): FeatureService {
   }
   // Windows has no /bin/sh: the bridge leaves the tool out of the bot's list and refuses a call before any approval card.
   const command: LocalTool = { name: 'host_command', risk: 'host', available: () => process.platform !== 'win32', description: 'Execute the exact visible /bin/sh -c command on the host. cwd: an absolute specific folder (not home/root); omit it to use the bot\'s first work folder. timeoutMs (default 30000, max 120000), outputLimit bytes (default 32768, max 262144). secretEnv maps env names to saved secret IDs, resolved only after approval. The user\'s setting for this bot decides how it runs: asking every time; without asking inside a sandbox (reads anywhere; writes only in the bot\'s work folders and temp folders, not .git/hooks or .git/config; no internet except localhost); or without asking, writing anywhere with internet. Automatic runs can never read credential files, .env files or private keys. Risky commands (recursive delete, sudo, force push, discarding git changes, publishing, uploads, credential files, docker, ...) always ask the user. When a command needs more than its setting allows, set outsideSandbox: true with a one-line justification; the user is asked. Put results the user should keep in the work folder. A cwd inside the user\'s 서류함 or the My-bot data folder is refused.', inputSchema: { type: 'object', required: ['command'], additionalProperties: false, properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Absolute folder; default: the bot\'s first work folder.' }, timeoutMs: { type: 'integer', minimum: 100, maximum: 120000, default: 30000 }, outputLimit: { type: 'integer', minimum: 1024, maximum: 262144, default: 32768 }, secretEnv: { type: 'object', additionalProperties: { type: 'string' } }, outsideSandbox: { type: 'boolean', default: false, description: 'Ask the user to run this command without the sandbox.' }, justification: { type: 'string', maxLength: 500, description: 'Why the command needs to run outside the sandbox (shown to the user).' } } }, prepare: prepareCommand, execute: runCommand };
-  const files: LocalTool = { name: 'host_transfer', risk: 'host', description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path (the app handles approval). Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. Cannot copy into in/ (read-only received copies), and cannot copy to or from the user\'s 서류함 or the My-bot data folder (use deliverable:<id> refs with send tools instead); a .hwp/.hwpx leaves the workspace only as a registered deliverable or the unchanged received original. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, prepare: input => ({ input, requireHuman: true }), execute: transfer };
+  const files: LocalTool = { name: 'host_transfer', risk: 'host', prepare: prepareTransfer, description: 'Copy one explicitly selected file (up to 100 MiB) between host absolute path and session workspace relative path. Inside a folder the user connected to this bot it runs without asking (unless the user chose to be asked every time); anywhere else the user approves each copy, so work in a connected folder when you can. Existing parent folders required, no directory mounts, no traversal or workspace symlink escapes. Cannot copy into in/ (read-only received copies), and cannot copy to or from the user\'s 서류함 or the My-bot data folder (use deliverable:<id> refs with send tools instead); a .hwp/.hwpx leaves the workspace only as a registered deliverable or the unchanged received original. overwrite defaults false.', inputSchema: { type: 'object', required: ['direction', 'hostPath', 'workspacePath'], additionalProperties: false, properties: { direction: { enum: ['to-workspace', 'from-workspace'] }, hostPath: { type: 'string' }, workspacePath: { type: 'string' }, overwrite: { type: 'boolean', default: false } } }, execute: transfer };
   context.tools.set(command.name, command); context.tools.set(files.name, files);
   for (const [name, tool, normalize] of [['command', command, commandInput], ['transfer', files, transferInput]] as const) {
     context.app.post(`/api/host/:sessionId/${name}`, route(async (req, res) => {

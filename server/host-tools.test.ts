@@ -244,6 +244,36 @@ test('a command given stored secrets always asks, and a received mail\'s command
   assert.equal(f.pendingCount(), 0);
 });
 
+test('host_transfer into or out of a connected folder runs without a card; elsewhere, or in ask mode, a person decides', async t => {
+  const f = await fixture(t);
+  const handle = f.bridge.openRun(f.sessionId, 'user-turn', new AbortController().signal);
+  let id = 0;
+  const transfer = (input: Record<string, unknown>) => handle.handle({ type: 'bridge-request', capability: handle.capability, id: `t${++id}`, method: 'call', tool: 'host_transfer', input }) as Promise<{ isError?: boolean; content: { text: string }[] }>;
+  const workspace = f.store.workspace(f.sessionId);
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, 'result.txt'), 'result');
+  await writeFile(path.join(f.project, 'receipt.txt'), 'receipt');
+  await f.policy({ folders: [f.project] });
+
+  const out = await transfer({ direction: 'from-workspace', hostPath: path.join(f.project, 'result.txt'), workspacePath: 'result.txt' });
+  assert.notEqual(out.isError, true, out.content[0]?.text);
+  const back = await transfer({ direction: 'to-workspace', hostPath: path.join(f.project, 'receipt.txt'), workspacePath: 'receipt.txt' });
+  assert.notEqual(back.isError, true, back.content[0]?.text);
+  assert.deepEqual([await readFile(path.join(f.project, 'result.txt'), 'utf8'), await readFile(path.join(workspace, 'receipt.txt'), 'utf8')], ['result', 'receipt']);
+  assert.equal(f.pendingCount(), 0, 'no card inside the connected folder');
+
+  const outside = transfer({ direction: 'from-workspace', hostPath: path.join(f.outside, 'result.txt'), workspacePath: 'result.txt' });
+  assert.match((await f.pendingRow()).reason, /직접 결정/, 'outside the folder a person decides');
+  await f.resolve((await f.pendingRow()).id, 'deny');
+  assert.equal((await outside).isError, true);
+  assert.equal(existsSync(path.join(f.outside, 'result.txt')), false);
+
+  await f.policy({ mode: 'ask' });
+  const asked = transfer({ direction: 'from-workspace', hostPath: path.join(f.project, 'again.txt'), workspacePath: 'result.txt' });
+  await f.resolve((await f.pendingRow()).id, 'deny');
+  assert.equal((await asked).isError, true, 'ask mode asks inside the folder too');
+});
+
 test('the bot ask-first setting overrides the host command setting', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
   const f = await fixture(t);
   const call = f.run();
