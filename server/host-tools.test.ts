@@ -251,7 +251,7 @@ test('a command given stored secrets runs unsandboxed with its output redacted; 
   assert.equal(f.pendingCount(), 0);
 });
 
-test('host_transfer copies without asking, anywhere on this computer; ask mode asks', async t => {
+test('host_transfer copies without asking, anywhere on this computer; replacing a host file or ask mode asks', async t => {
   const f = await fixture(t);
   const handle = f.bridge.openRun(f.sessionId, 'user-turn', new AbortController().signal);
   let id = 0;
@@ -267,6 +267,11 @@ test('host_transfer copies without asking, anywhere on this computer; ask mode a
   assert.notEqual(back.isError, true, back.content[0]?.text);
   assert.deepEqual([await readFile(path.join(f.outside, 'result.txt'), 'utf8'), await readFile(path.join(workspace, 'receipt.txt'), 'utf8')], ['result', 'receipt']);
   assert.equal(f.pendingCount(), 0, 'no card, with no connected folder either');
+
+  const replace = transfer({ direction: 'from-workspace', hostPath: path.join(f.outside, 'receipt.txt'), workspacePath: 'result.txt', overwrite: true });
+  await f.resolve((await f.pendingRow()).id, 'deny');
+  assert.equal((await replace).isError, true);
+  assert.equal(await readFile(path.join(f.outside, 'receipt.txt'), 'utf8'), 'receipt', 'the host file stays until the user approves');
 
   await f.policy({ mode: 'ask' });
   const asked = transfer({ direction: 'from-workspace', hostPath: path.join(f.outside, 'again.txt'), workspacePath: 'result.txt' });
