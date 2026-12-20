@@ -199,7 +199,7 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
     {!snapshot ? <p role="status">승인 정보를 불러오는 중…</p> : <>
       <fieldset className="approval-policy" disabled={Boolean(busy)}><legend>모든 봇</legend>
         <label><input type="checkbox" checked={snapshot.allowAll} onChange={event => void mutate('global','/api/approvals/global','PUT',{ sessionId, allowAll: event.target.checked })} /> 모든 작업 승인 없이 실행</label>
-        <small>켜면 메일 발송·일정 변경·삭제도 묻지 않고 실행 / ※ 컴퓨터 명령은 아래 봇별 명령 실행 설정을 따름 / 파일 전송·카드·비밀번호 입력·{THIS_COMPUTER}에서 실행하는 외부 연동 추가는 계속 직접 승인 / 직접 만든 거절 규칙은 유지, 실행 기록 남음</small>
+        <small>켜면 메일 발송·일정 변경·삭제도 묻지 않고 실행 / ※ 컴퓨터 명령은 아래 봇별 명령 실행 설정을 따름 / {THIS_COMPUTER}의 기존 파일 덮어쓰기·카드·비밀번호 입력·{THIS_COMPUTER}에서 실행하는 외부 연동 추가는 계속 직접 승인 / 직접 만든 거절 규칙은 유지, 실행 기록 남음</small>
       </fieldset>
       {hostPolicy && <HostCommandModeField name={`host-mode-${sessionId}`} mode={hostPolicy.mode} sandboxAvailable={hostPolicy.sandboxAvailable} disabled={Boolean(busy)} t={korean}
         onChange={mode => void mutate('host', `/api/host/${encodeURIComponent(sessionId)}/policy`, 'PUT', { mode })} />}

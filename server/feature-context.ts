@@ -56,7 +56,7 @@ export interface PreparedCall {
   risk?: LocalTool['risk'];
   /** Only an explicit human decision approves this call: remembered allow rules, read auto-allow and automatic review are skipped. */
   requireHuman?: boolean;
-  /** A host command the bot's host-command setting runs without asking: inside the sandbox or, set to full, without one. */
+  /** A host command the bot's host-command setting runs without asking: inside the sandbox ('sandbox') or read-protect with credentials unreadable ('full'); deleting commands and ask mode are human-only instead. */
   hostAutonomous?: 'sandbox' | 'full';
 }
 export interface DraftField {

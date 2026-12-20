@@ -1,11 +1,12 @@
 /**
- * How a bot's host_command calls are approved (Codex-style):
- * - `ask`: every command waits for the user.
- * - `sandbox`: runs without asking inside a macOS sandbox: writes only in the bot's work folders and temp folders, no
- *   internet except localhost, credentials unreadable. The model asks the user to run outside it.
- * - `full`: runs without asking, writing anywhere and using the internet, but still with credentials unreadable.
- * Without a sandbox (not macOS) every command asks. In every mode, risky commands (recursive delete, sudo, force push,
- * publishing, uploads, credential files, ...), received-mail turns and turns carrying outside data wait for the user.
+ * How a bot's host_command and host_transfer calls are approved (Codex-style):
+ * - `ask`: every call waits for the user.
+ * - `sandbox`: commands run without asking inside a macOS sandbox: writes only in the bot's work folders and temp folders,
+ *   no internet except localhost, credentials unreadable. The model may rerun one outside it (outsideSandbox) without asking.
+ * - `full`: commands run without asking, writing anywhere and using the internet, with credentials unreadable (read-protect).
+ * In every mode only these wait for the user: deleting commands (rm, find -delete, discarding git changes, force push,
+ * disk erase, ...), host_transfer that overwrites an existing host file or copies a credential/.env/key file in,
+ * received-mail turns and turns carrying outside data. Everything else, including sudo, publishing and uploads, runs unasked.
  */
 export type HostCommandMode = 'ask' | 'sandbox' | 'full';
 export const hostCommandModes: HostCommandMode[] = ['ask', 'sandbox', 'full'];

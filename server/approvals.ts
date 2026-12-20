@@ -209,9 +209,10 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     // requireHuman calls are never allowed by remembered rules, read autopermission, or the automatic reviewer.
     const human = input.requireHuman === true;
     let status: ApprovalStatus = rule?.decision === 'deny' ? 'denied' : !human && !settings.askFirst && settings.askFirstInstructions.length === 0 && rule?.decision !== 'ask' && (rule?.decision === 'allow' || input.risk === 'read' && settings.allowReads) ? 'allowed' : 'pending';
-    let reason = status === 'pending' ? human ? '이 PC에서 실행되는 작업이라 직접 결정이 필요합니다' : '입력 내용 검토를 기다리는 중입니다' : rule ? '저장된 규칙(같은 입력)' : '읽기 전용 허용 정책';
-    // The bot's host-command setting runs a command without asking (sandboxed, or set to full). An exact ask rule and the
-    // bot's ask-first settings still win; the bridge never marks human-only calls or received-mail turns.
+    let reason = status === 'pending' ? human ? '직접 결정이 필요한 작업입니다' : '입력 내용 검토를 기다리는 중입니다' : rule ? '저장된 규칙(같은 입력)' : '읽기 전용 허용 정책';
+    // Host tools run without asking: host_command in the sandbox (workspace-write) or read-protect, host_transfer as a plain copy.
+    // The bridge marks a call human-only when it deletes, overwrites a host file or the bot is in ask mode; an exact ask rule and the
+    // bot's ask-first settings still win, and received-mail turns never get this.
     const hostAutonomy = status === 'pending' && !human && input.risk === 'host' && (input.hostAutonomous === 'sandbox' || input.hostAutonomous === 'full') && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0 ? input.hostAutonomous : undefined;
     if (hostAutonomy) { status = 'allowed'; reason = input.tool === 'folder_write' ? '연결된 폴더 안 쓰기라 묻지 않고 실행' : input.tool === 'host_transfer' ? '파일 복사라 묻지 않고 실행' : hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '묻지 않고 실행 (지우는 명령만 물음)'; }
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }

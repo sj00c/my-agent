@@ -62,10 +62,9 @@ export function sandboxArgs(command: string, level: SandboxLevel, paths: Sandbox
 }
 
 /** Appended to a failed sandboxed command so the model asks for the run it needs instead of working around the sandbox. */
-export function sandboxFailureNote(level: SandboxLevel, writable: string[], approved = false): string {
+export function sandboxFailureNote(level: SandboxLevel, writable: string[]): string {
   const where = level === 'read-protect'
-    ? approved ? 'The user approved this risky local command, and it ran with credential files, .env files and private keys unreadable'
-      : 'This command ran automatically: credential files, .env files and private keys are unreadable'
+    ? 'This command ran with credential files, .env files and private keys unreadable'
     : `This command ran in the sandbox: writes are allowed only in ${writable.length ? writable.join(', ') : '(no work folder is set for this bot)'} and temp folders (not in .git/hooks or .git/config), the internet is blocked (localhost works), and credential files, .env files and private keys are unreadable`;
   return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; that run has no sandbox (the user is asked only in ask mode or for a deleting command).${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
 }
@@ -78,30 +77,37 @@ const segment = '[^;&|\\n]*';
  */
 const cautions: [RegExp, string, boolean, boolean][] = [
   [new RegExp(`(?:^|[^\\w.-])(?:\\S*/)?rm\\b${segment}\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b`), '폴더째 삭제 (rm -r)', false, true],
-  [/(?:^|[^\w.-])(?:\S*\/)?(?:rm|rmdir|unlink)\s/, '파일 삭제 (rm)', false, true],
+  [/(?:^|[^\w.-])(?:\S*\/)?(?:rm|rmdir|unlink)(?=\s|$|[;&|)])/, '파일 삭제 (rm)', false, true],
   [new RegExp(`\\bfind\\b${segment}\\s-delete\\b`), 'find로 일괄 삭제', false, true],
   [/(?:^|[^\w.-])(?:sudo|doas)\s/, '관리자 권한 (sudo)', true, false],
   [/\b(?:shutdown|reboot|halt)\b/, '컴퓨터 종료·재시동', true, false],
   [/\b(?:mkfs(?:\.\w+)?|diskutil\s+(?:erase\w*|partitionDisk|zeroDisk|secureErase|reformat)|tmutil\s+delete)\b/, '디스크·백업 지우기', true, true],
   [new RegExp(`(?:^|[^\\w.-])dd\\b${segment}\\bof=`), '디스크 직접 쓰기 (dd)', true, true],
   [/>\s*\/dev\/r?disk/, '디스크 직접 쓰기', true, true],
-  [new RegExp(`\\bgit\\b${segment}\\bpush\\b${segment}(?:\\s(?:-f|--force(?:-with-lease)?|--mirror|--delete|-d|--no-verify)\\b|\\s\\+\\S)`), '강제·삭제 push', true, true],
+  [new RegExp(`\\bgit\\b${segment}\\bpush\\b${segment}(?:\\s(?:-f|--force(?:-with-lease)?|--mirror|--delete|-d|--no-verify)\\b|\\s[+:]\\S)`), '강제·삭제 push', true, true],
   [new RegExp(`\\bgit\\b${segment}\\breset\\b${segment}\\s--hard\\b`), '변경 내용 버림 (git reset --hard)', false, true],
-  [new RegExp(`\\bgit\\b${segment}\\bclean\\b${segment}\\s-[a-zA-Z]*f`), '추적 안 된 파일 삭제 (git clean)', false, true],
-  [new RegExp(`\\bgit\\b${segment}\\bcheckout\\b${segment}(?:\\s--\\s|\\s\\.(?:\\s|$))`), '변경 내용 버림 (git checkout --)', false, true],
-  [new RegExp(`\\bgit\\b${segment}\\brestore\\b(?!${segment}--staged)`), '변경 내용 버림 (git restore)', false, true],
-  [new RegExp(`\\bgit\\b${segment}\\b(?:stash\\s+(?:drop|clear)|branch\\s${segment}-D\\b)`), 'stash·브랜치 삭제', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bclean\\b${segment}\\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\\b`), '추적 안 된 파일 삭제 (git clean)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bcheckout\\b${segment}(?:\\s--\\s|\\s\\.(?:\\s|$)|\\s(?:-f|--force)\\b)`), '변경 내용 버림 (git checkout)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\bswitch\\b${segment}\\s(?:--discard-changes|-f|--force)\\b`), '변경 내용 버림 (git switch)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\brestore\\b(?:(?!${segment}\\s(?:--staged|-[a-zA-Z]*S)\\b)|${segment}\\s(?:--worktree|-[a-zA-Z]*W)\\b)`), '변경 내용 버림 (git restore)', false, true],
+  [new RegExp(`\\bgit\\b${segment}\\b(?:stash\\s+(?:drop|clear)|branch\\b${segment}\\s(?:-[a-zA-Z]*[dD][a-zA-Z]*|--delete)\\b)`), 'stash·브랜치 삭제', false, true],
   [new RegExp(`\\bgit\\b${segment}\\bconfig\\b${segment}\\bcore\\.(?:hooksPath|fsmonitor|sshCommand)`), 'git 실행 설정 변경', true, false],
   [/\.git\/hooks\b/, 'git hook 변경', false, false],
   [new RegExp(`(?:^|[^\\w.-])(?:mv|rm)\\b${segment}\\s(?:\\S*/)?\\.git/?(?:\\s|$)`), '.git 폴더 이동·삭제', false, true],
   [new RegExp(`\\b(?:chmod|chown|chgrp)\\b${segment}\\s-[a-zA-Z]*R`), '권한 일괄 변경', false, false],
   [/\b(?:curl|wget)\b[^;\n]*\|\s*(?:sudo\s+)?(?:\S*\/)?(?:ba|z|da|k)?sh\b/, '내려받은 스크립트 바로 실행', false, false],
+  [new RegExp(`\\bgh\\s+\\S+\\s+delete\\b|\\bgh\\s+api\\b${segment}\\s(?:-X|--method)[\\s=]*DELETE\\b`, 'i'), 'GitHub 항목 삭제 (gh delete)', true, true],
+  [new RegExp(`\\brsync\\b${segment}\\s--(?:delete|remove-source-files)`), '파일 일괄 삭제 (rsync --delete)', false, true],
+  [new RegExp(`(?:^|[^\\w.-])crontab\\b${segment}\\s-[a-zA-Z]*r`), '예약 작업 삭제 (crontab -r)', true, true],
+  [/(?:^|[^\w.-])security\s+delete-/, '키체인 항목 삭제', true, true],
+  [new RegExp(`(?:^|[^\\w.-])kubectl\\b${segment}\\sdelete\\b`), '클러스터 리소스 삭제 (kubectl delete)', true, true],
+  [/(?:^|[^\w.-])(?:docker|podman)\s+(?:rm|rmi|(?:system|volume|image|container|network|builder)\s+(?:prune|rm|rmi))\b/, '컨테이너·이미지 삭제 (docker)', true, true],
   [/(?:^|[^\w.-])(?:osascript|launchctl|crontab)\b/, '다른 앱·예약 작업 제어', true, false],
   [/(?:^|[;&|(\n]\s*)open\s/, '다른 앱 열기 (open)', true, false],
-  [/(?:^|[^\w.-])security\s+(?:find|dump|export|unlock|delete|add|set|import)-?/, '키체인 접근', true, false],
+  [/(?:^|[^\w.-])security\s+(?:find|dump|export|unlock|add|set|import)-?/, '키체인 접근', true, false],
   [/\bkill\s+-\S+\s+-1\b/, '모든 프로세스 종료', false, false],
   // Leaks: source made public, files sent out, credentials read or printed.
-  [new RegExp(`\\bgh\\s+(?:repo\\s+(?:create|edit|fork)|gist\\b|release\\s+create|api\\b${segment}\\s(?:-X|--method)\\s*(?:POST|PUT|PATCH|DELETE))`), 'GitHub 저장소·gist 공개·변경', true, false],
+  [new RegExp(`\\bgh\\s+(?:repo\\s+(?:create|edit|fork)|gist\\b|release\\s+create|api\\b${segment}\\s(?:-X|--method)[\\s=]*(?:POST|PUT|PATCH))`), 'GitHub 저장소·gist 공개·변경', true, false],
   [/\b(?:npm|pnpm|yarn|bun)\s+publish\b|\btwine\s+upload\b|\b(?:poetry|uv|cargo|gem)\s+publish\b|\bgem\s+push\b|\b(?:docker|podman)\s+push\b/, '패키지·이미지 공개 배포', true, false],
   [new RegExp(`\\bgit\\b${segment}\\bremote\\s+(?:add|set-url)\\b`), 'git 원격 저장소 변경', true, false],
   [new RegExp(`\\b(?:curl|wget|http|https|xh)\\b${segment}(?:\\s(?:-T|--upload-file|-F|--form|--post-file|--body-file)\\b|\\s(?:-d|--data(?:-binary|-raw|-urlencode)?)\\s*['"]?@)`), '파일 업로드·전송', true, false],
@@ -114,8 +120,9 @@ const cautions: [RegExp, string, boolean, boolean][] = [
 export interface HostCaution { reason: string; unsandboxed: boolean; deletes: boolean }
 
 /**
- * What a host command does that the card names (and, for deleting, why it asks). A pattern check is a second layer, not a
- * boundary: shell and script code can hide anything, which the sandbox (not this list) contains.
+ * What a host command does that the card names (and, for deleting, why it asks). This pattern list is the only gate that
+ * decides whether a delete asks: deletes inside scripts (python shutil.rmtree, node fs.rmSync) are not caught, and the sandbox
+ * only limits where they can write.
  */
 export function hostCommandCautions(command: string): HostCaution[] {
   const found = cautions.filter(([pattern]) => pattern.test(command)).map(([, reason, unsandboxed, deletes]) => ({ reason, unsandboxed, deletes }));

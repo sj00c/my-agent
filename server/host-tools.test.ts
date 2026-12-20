@@ -69,11 +69,23 @@ test('every matching caution is collected, and the sandbox stage follows what th
   assert.equal(stage('ls', 'full', { available: false }).level, undefined);
 });
 
-test('the failure note of an approved risky run does not claim it ran automatically', () => {
-  const approved = sandboxFailureNote('read-protect', [], true);
-  assert.doesNotMatch(approved, /ran automatically/);
-  assert.match(approved, /approved/); assert.match(approved, /outsideSandbox: true/);
-  assert.match(sandboxFailureNote('read-protect', [], false), /ran automatically/);
+test('the failure note does not claim whether the run was automatic or approved', () => {
+  const note = sandboxFailureNote('read-protect', []);
+  assert.doesNotMatch(note, /ran automatically|approved/);
+  assert.match(note, /outsideSandbox: true/);
+});
+
+test('every deleting form asks, and look-alikes that delete nothing do not', () => {
+  const ask = (command: string) => approvedSandbox(command, { mode: 'sandbox', secretEnv: false, outsideSandbox: false, available: true }).requireHuman;
+  for (const command of ['ls | xargs rm', 'ls | xargs -n1 rm', 'git clean --force', 'git branch -d x', 'git branch --delete x', 'git push origin :old', 'git checkout -f', 'git switch --discard-changes x',
+    'git restore --staged --worktree a', 'git restore -W a', 'rsync -a --delete a/ b/', 'rsync -a --remove-source-files a/ b/', 'gh repo delete x', 'gh release delete v1', 'gh api -X DELETE /x', 'gh api --method DELETE /x',
+    'crontab -r', 'security delete-generic-password -s x', 'kubectl delete pod x', 'docker volume prune', 'docker system prune -af', 'docker rm c', 'docker rmi img']) {
+    assert.ok(hostCommandCautions(command).some(item => item.deletes), command);
+    assert.equal(ask(command), true, command);
+  }
+  for (const command of ['git branch', 'git branch -a', 'git push origin main', 'git push origin HEAD:main', 'docker ps', 'rsync -a a/ b/', 'git restore --staged a', 'gh api /x', 'gh repo list', 'crontab -l', 'kubectl get pods', 'ls | xargs echo']) {
+    assert.ok(!hostCommandCautions(command).some(item => item.deletes), command);
+  }
 });
 
 test('command output hides private keys and common token formats', () => {
@@ -129,7 +141,7 @@ async function fixture(t: TestContext) {
   return { store, context, bridge, sessionId, scope, root, turns, outside, project, policy, run, pendingRow, resolve, pendingCount };
 }
 
-test('host command setting: sandboxed by default, asks outside the sandbox and for risky commands, ask and full modes', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
+test('host command setting: sandboxed by default, runs without a card except deleting commands, mail turns and ask mode', { skip: !sandboxAvailable() && 'needs the macOS sandbox' }, async t => {
   const f = await fixture(t);
   const call = f.run();
   assert.deepEqual((await f.policy()).body, { mode: 'sandbox', folders: [], sandboxAvailable: true }, 'bots without a choice run sandboxed');
@@ -185,7 +197,7 @@ test('host command setting: sandboxed by default, asks outside the sandbox and f
   const approvedResult = await approvedRun;
   assert.equal(existsSync(path.join(f.project, 'sub')), false, 'the approved rm -r ran');
   assert.equal(approvedResult.isError, true); assert.doesNotMatch(approvedResult.content[0]!.text, /synthetic/);
-  assert.match(approvedResult.content[0]!.text, /Operation not permitted/); assert.match(approvedResult.content[0]!.text, /approved/); assert.doesNotMatch(approvedResult.content[0]!.text, /ran automatically/);
+  assert.match(approvedResult.content[0]!.text, /Operation not permitted/);
   // A deleting command that also needs what the profile blocks asks, and runs without a sandbox.
   const unboxed = call({ command: 'open --help; rm -r nothing-here; true' });
   assert.match((await f.pendingRow()).preview, /"sandbox": "none"/);
@@ -272,6 +284,13 @@ test('host_transfer copies without asking, anywhere on this computer; replacing 
   await f.resolve((await f.pendingRow()).id, 'deny');
   assert.equal((await replace).isError, true);
   assert.equal(await readFile(path.join(f.outside, 'receipt.txt'), 'utf8'), 'receipt', 'the host file stays until the user approves');
+
+  // Copying a secret file into the workspace reads it, so it shows a card.
+  await writeFile(path.join(f.outside, '.env'), 'API_KEY=synthetic');
+  const secret = transfer({ direction: 'to-workspace', hostPath: path.join(f.outside, '.env'), workspacePath: 'copied-env.txt' });
+  await f.resolve((await f.pendingRow()).id, 'deny');
+  assert.equal((await secret).isError, true);
+  assert.equal(existsSync(path.join(workspace, 'copied-env.txt')), false);
 
   await f.policy({ mode: 'ask' });
   const asked = transfer({ direction: 'from-workspace', hostPath: path.join(f.outside, 'again.txt'), workspacePath: 'result.txt' });

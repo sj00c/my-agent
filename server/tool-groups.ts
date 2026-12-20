@@ -10,7 +10,7 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
   core: { label: '기본 기능', description: '작업 파일, 웹 검색, 요청 목표 점검, 메모리, 루틴, 스킬, 참고 자료, 연결 관리, 다른 봇과 협업 — 항상 켜져 있습니다.' },
   documents: { label: '한글·오피스 문서', description: '한글(HWP·HWPX) 보고서를 만들고, 받은 한글·PowerPoint·Excel 양식을 확인하고 채웁니다.' },
   browser: { label: '봇 전용 브라우저', description: '이 봇의 브라우저로 웹페이지를 열고 클릭·입력합니다.' },
-  host: { label: '이 컴퓨터 명령·파일 전달', description: '이 컴퓨터에서 명령 실행 (봇의 명령 실행 설정에 따라 샌드박스 자동 실행 또는 승인) · 연결된 폴더의 파일 목록·읽기·쓰기 (쓰기는 봇 설정에 따라 묻지 않고 실행) · 파일을 연결된 폴더와 주고받음 (항상 승인)' },
+  host: { label: '이 컴퓨터 명령·파일 전달', description: '이 컴퓨터에서 명령 실행 · 연결된 폴더 목록·읽기·쓰기 · 이 컴퓨터와 파일 주고받기 / 봇의 명령 실행 설정을 따름 · 묻는 것: 지우는 명령, 기존 파일 덮어쓰기, 자격 증명·키 파일 가져오기, 매번 묻기 설정' },
   google: { label: 'Google', description: 'Gmail 검색·읽기 · 초안·보내기' },
   imap: { label: 'IMAP 메일', description: 'IMAP 메일함 메일 읽기 · 임시보관함에 초안 저장 (보내지 않음)' },
   dooray: { label: 'Dooray', description: '두레이 메일·업무·캘린더·메신저·위키' },
