@@ -116,9 +116,8 @@ const tokenHash = (token: string) => createHash('sha256').update(token).digest()
 export function installEvents(context: FeatureContext, options: EventsOptions): FeatureService & { api: EventsApi } {
   const { db } = context.store;
   const automation = automationApi(context);
-  db.exec(`CREATE TABLE IF NOT EXISTS automation_event_deliveries (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, delivered_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
-    CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);
-    CREATE TABLE IF NOT EXISTS automation_event_queue (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, trigger TEXT NOT NULL, payload TEXT NOT NULL, summary TEXT NOT NULL, log_id INTEGER NOT NULL, run_id TEXT, queued_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
+  // automation_event_deliveries is created by automation.ts, installed first (automationApi above requires it).
+  db.exec(`CREATE TABLE IF NOT EXISTS automation_event_queue (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, trigger TEXT NOT NULL, payload TEXT NOT NULL, summary TEXT NOT NULL, log_id INTEGER NOT NULL, run_id TEXT, queued_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
     CREATE TABLE IF NOT EXISTS automation_event_log (id INTEGER PRIMARY KEY AUTOINCREMENT, routine_id TEXT NOT NULL, at TEXT NOT NULL, summary TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, run_id TEXT);
     CREATE INDEX IF NOT EXISTS automation_event_log_routine ON automation_event_log(routine_id,id);
     CREATE TABLE IF NOT EXISTS automation_event_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, routine_id TEXT NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL, log_id INTEGER NOT NULL, text TEXT NOT NULL);`);

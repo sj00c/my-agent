@@ -289,7 +289,11 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL, turn_id TEXT, started_at TEXT NOT NULL, completed_at TEXT, error TEXT, trigger TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS automation_runs_routine ON automation_runs(routine_id,started_at DESC);
     CREATE INDEX IF NOT EXISTS automation_runs_turn ON automation_runs(turn_id);
-    CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);`);
+    CREATE TABLE IF NOT EXISTS automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);
+    -- Event delivery keys (written by events.ts): created here because this module's tick prunes them and a deleted bot's
+    -- routines drop theirs, also where no event source is installed.
+    CREATE TABLE IF NOT EXISTS automation_event_deliveries (routine_id TEXT NOT NULL, event_key TEXT NOT NULL, delivered_at TEXT NOT NULL, PRIMARY KEY(routine_id,event_key));
+    CREATE INDEX IF NOT EXISTS automation_event_deliveries_age ON automation_event_deliveries(delivered_at);`);
   // Whether the run's turn used a tool (kept across a restart: a cut-off run that acted is not handed on as untouched).
   if (!(db.prepare('PRAGMA table_info(automation_runs)').all() as { name: string }[]).some(column => column.name === 'acted')) db.exec('ALTER TABLE automation_runs ADD COLUMN acted INTEGER NOT NULL DEFAULT 0');
   if (!(db.prepare('PRAGMA table_info(automation_builtin_skills)').all() as { name: string }[]).some(column => column.name === 'hash')) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN hash TEXT');
