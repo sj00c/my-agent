@@ -12,7 +12,6 @@
 .connector-fields p { margin: 0; font-size: 12px; }
 .connector-actions, .connector-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; }
 .connector-actions > label:not(.connector-check) { flex: 1 1 140px; }
-.connector-actions > h3 { flex: 1; margin: 0; }
 .connector-title { justify-content: space-between; }
 .connector-title h3, .connector-title strong { margin: 0; font-size: 14px; }
 .connector-title > span { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }

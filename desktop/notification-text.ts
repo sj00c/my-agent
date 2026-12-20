@@ -1,6 +1,7 @@
 /**
- * What a native notification says: the title names who (the bot, or My-bot), the first line what happened ("<state>: <what>"),
- * a second line only a deadline, a reason or what to do. Never the conversation, the mail or the reply.
+ * What a native notification says: for bot activity, routine events, updates, setup and sign-in the title names who (the bot, or My-bot);
+ * sweep, suggestion, reconnect and mail-owner notices use the event and count as the title. The first line is what happened
+ * ("<state>: <what>"), a second line only a deadline, a reason or what to do. Never the conversation, the mail or the reply.
  */
 
 export interface NotificationSetting {
@@ -46,7 +47,7 @@ export function sweepNotice(sweep: CabinetSweepNotice, ko: boolean): Notice | nu
   const lines = sweep.closed.slice(0, SWEEP_LINES).map(entry => `- ${entry.title} (${entry.reason})`);
   const rest = sweep.closed.length - SWEEP_LINES;
   if (rest > 0) lines.push(ko ? `외 ${rest}건` : `+${rest} more`);
-  return { title: ko ? `받은 요청 ${sweep.closed.length}건 자동 정리` : `${sweep.closed.length} requests closed automatically`, body: lines.join('\n'), groupId: SWEEP_GROUP };
+  return { title: ko ? `받은 요청 ${sweep.closed.length}건 자동 정리` : `${sweep.closed.length} ${sweep.closed.length === 1 ? 'request' : 'requests'} closed automatically`, body: lines.join('\n'), groupId: SWEEP_GROUP };
 }
 
 /** Events a routine did not run (over a limit, condition not checked…): titled with the bot, one per bot replacing the older. */
@@ -62,7 +63,7 @@ export function mailOwnerNotice(entries: { subject: string; reason: string }[], 
   if (!entries.length) return null;
   const lines = entries.slice(0, SWEEP_LINES).map(entry => `- ${entry.subject || (ko ? '(제목 없음)' : '(no subject)')} (${entry.reason})`);
   if (entries.length > SWEEP_LINES) lines.push(ko ? `외 ${entries.length - SWEEP_LINES}건` : `+${entries.length - SWEEP_LINES} more`);
-  return { title: ko ? `메일 처리 변경 ${entries.length}건` : `${entries.length} mail handling changes`, body: lines.join('\n'), groupId: 'my-bot', id: 'my-bot:mail-owners' };
+  return { title: ko ? `메일 처리 변경 ${entries.length}건` : `${entries.length} mail handling ${entries.length === 1 ? 'change' : 'changes'}`, body: lines.join('\n'), groupId: 'my-bot', id: 'my-bot:mail-owners' };
 }
 
 /** New 다시 연결 cards (a card offered again counts too): up to three titles, then the rest as a count; one notice replacing the older. */
@@ -78,7 +79,7 @@ export function suggestionNotice(sessionId: string, titles: string[], ko: boolea
   if (!titles.length) return null;
   const lines = titles.slice(0, SWEEP_LINES).map(title => `- ${title}`);
   if (titles.length > SWEEP_LINES) lines.push(ko ? `외 ${titles.length - SWEEP_LINES}건` : `+${titles.length - SWEEP_LINES} more`);
-  return { title: ko ? `새 제안 ${titles.length}건` : `${titles.length} new suggestions`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
+  return { title: ko ? `새 제안 ${titles.length}건` : `${titles.length} new ${titles.length === 1 ? 'suggestion' : 'suggestions'}`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
 }
 
 /** A new release this app can install (one per commit; a newer one replaces the older): what it changes, and how to install it. */

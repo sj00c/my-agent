@@ -394,7 +394,7 @@ test('the notification setting names the bot and what started the turn', async t
   context.tools.set('mail_send', { title: '메일 보내기' } as never);
   const approval = async (tool: string) => (await (await fetch(`${base}/api/preferences/notifications/${bot.id}?tool=${tool}`)).json() as Record<string, unknown>).approval;
   assert.equal(await approval('mail_send'), '메일 보내기');
-  assert.equal(await approval('unknown_tool'), null);
+  assert.equal(await approval('unknown_tool'), 'unknown_tool');
   assert.equal((await read(bot.id, 'handoff-turn')).source, 'other');
   assert.equal((await read(bot.id, 'unknown-turn')).source, 'other');
   assert.equal((await read(bot.id)).source, 'other');

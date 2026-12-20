@@ -63,6 +63,8 @@ import { apiSessionRoutes, LOGIN_PATH, loadApiSecret, PROOF_PATH, requireApiSecr
 // The packaged desktop runs this server on Electron's Node; programs it launches (host commands, MCP servers, apps
 // built on Electron) must not inherit that switch.
 delete process.env.ELECTRON_RUN_AS_NODE;
+// ELECTRON_NO_ASAR is read by Electron at startup (so fs treats .asar as plain files); children must not inherit it.
+delete process.env.ELECTRON_NO_ASAR;
 // Outgoing fetches use HTTP/1.1. Node's built-in fetch (undici) can negotiate HTTP/2, and an HTTP/2 request aborted
 // before its response (closing a remote MCP connection, a request timeout) later emits an unhandled 'error' on its
 // stream at the session idle timeout, which ends the whole server process.

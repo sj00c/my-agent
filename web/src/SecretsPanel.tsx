@@ -104,9 +104,9 @@ export function SecretsPanel({ sessionId, t }: { sessionId?: string; t: Translat
       {!secrets.length && <p className="settings-empty">{t('저장된 비밀값 없음', 'No saved secret values')}</p>}
       {secrets.map(secret => <div key={secret.id} className="settings-list-item">
         <div className="settings-account-row">
-          <div><strong>{secret.name}</strong><small>{t('수정', 'Updated')} {new Date(secret.updatedAt).toLocaleDateString()}</small></div>
+          <div><strong>{secret.name}</strong><small>ID <code>{secret.id}</code> · {t('수정', 'Updated')} {new Date(secret.updatedAt).toLocaleDateString()}</small></div>
           <span className="gk-badge">{scope(secret)}</span>
-          <button type="button" disabled={busy} onClick={() => { setReplacing(replacing === secret.id ? null : secret.id); setReplacement(''); }}>{t('교체', 'Replace')}</button>
+          <button type="button" disabled={busy} onClick={() => { setAdding(false); setReplacing(replacing === secret.id ? null : secret.id); setReplacement(''); }}>{t('교체', 'Replace')}</button>
           <button type="button" disabled={busy} onClick={() => { if (window.confirm(t(`${secret.name} 삭제`, `Delete ${secret.name}?`))) void act(() => secureRequest(`/api/secrets/${secret.id}`, 'DELETE')); }}>{t('삭제', 'Delete')}</button>
         </div>
         {replacing === secret.id && <form className="settings-account-form" onSubmit={event => { event.preventDefault(); void act(async () => { await secureRequest(`/api/secrets/${secret.id}`, 'PUT', { value: replacement }); setReplacement(''); setReplacing(null); }); }}>
@@ -118,8 +118,8 @@ export function SecretsPanel({ sessionId, t }: { sessionId?: string; t: Translat
         <label>{t('이름', 'Name')}<input required autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} placeholder={t('예: OpenAI API 키', 'e.g. OpenAI API key')} autoComplete="off" /></label>
         <label>{t('값', 'Value')}<input required type="password" value={value} maxLength={32000} onChange={event => setValue(event.target.value)} autoComplete="new-password" /></label>
         {sessionId && <label>{t('사용할 봇', 'Bots')}<select value={onlyThisBot ? 'one' : 'all'} onChange={event => setOnlyThisBot(event.target.value === 'one')}><option value="all">{t('모든 봇', 'All bots')}</option><option value="one">{t('현재 봇만', 'Current bot only')}</option></select></label>}
-        <div className="connector-actions"><button disabled={busy || !supported}>{t('저장', 'Save')}</button><button type="button" onClick={() => setAdding(false)}>{t('취소', 'Cancel')}</button></div>
-      </form> : <button type="button" className="settings-add" disabled={!supported} onClick={() => setAdding(true)}>{t('+ 비밀값 추가', '+ Add a secret value')}</button>}
+        <div className="connector-actions"><button disabled={busy || !supported}>{t('저장', 'Save')}</button><button type="button" onClick={() => { setName(''); setValue(''); setOnlyThisBot(false); setAdding(false); }}>{t('취소', 'Cancel')}</button></div>
+      </form> : <button type="button" className="settings-add" disabled={!supported} onClick={() => { setReplacing(null); setAdding(true); }}>{t('+ 비밀값 추가', '+ Add a secret value')}</button>}
     </div>
   </section>;
 }

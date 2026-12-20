@@ -39,6 +39,7 @@ test('a sweep lists up to three closed requests with reasons, then the count of 
   assert.equal(sweepNotice({ at: 'a', closed: closed(3) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)');
   assert.equal(sweepNotice({ at: 'a', closed: closed(5) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)\n외 2건');
   assert.equal(sweepNotice({ at: 'a', closed: closed(4) }, false)?.body.split('\n').pop(), '+1 more');
+  assert.equal(sweepNotice({ at: 'a', closed: closed(1) }, false)?.title, '1 request closed automatically');
 });
 
 test('a routine event notice is titled with the bot and replaces the bot\'s older one', () => {
@@ -56,11 +57,13 @@ test('new 제안 cards are one notice per bot: up to three titles, then a count'
   assert.equal(suggestionNotice('bot-1', [], true), null);
   assert.deepEqual(suggestionNotice('bot-1', ['아침 요약'], true), { title: '새 제안 1건', body: '- 아침 요약', groupId: 'bot-1', id: 'bot-1:initiative' });
   assert.equal(suggestionNotice('bot-1', ['1', '2', '3', '4'], false)?.title, '4 new suggestions');
+  assert.equal(suggestionNotice('bot-1', ['1'], false)?.title, '1 new suggestion');
   assert.equal(suggestionNotice('bot-1', ['1', '2', '3', '4'], true)?.body, '- 1\n- 2\n- 3\n외 1건');
 });
 
 test('mail handed back to the inbox is one app notice: subject and reason, up to three, then a count', () => {
   assert.equal(mailOwnerNotice([], true), null);
   assert.deepEqual(mailOwnerNotice([{ subject: '견적 요청', reason: '주간 보고 루틴이 실행하지 못함: 승인 시간 초과' }], true), { title: '메일 처리 변경 1건', body: '- 견적 요청 (주간 보고 루틴이 실행하지 못함: 승인 시간 초과)', groupId: 'my-bot', id: 'my-bot:mail-owners' });
+  assert.equal(mailOwnerNotice([{ subject: 'S', reason: 'r' }], false)?.title, '1 mail handling change');
   assert.equal(mailOwnerNotice([1, 2, 3, 4].map(n => ({ subject: n === 2 ? '' : `S${n}`, reason: 'r' })), true)?.body, '- S1 (r)\n- (제목 없음) (r)\n- S3 (r)\n외 1건');
 });
