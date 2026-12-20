@@ -545,6 +545,9 @@ async function restartForUpdate(): Promise<void> {
     await installStagedModules(staging, swap.checkout, moved);
     await recordUpdate(path.join(root, 'dist', 'local-build.json'));
     app.relaunch(relaunchOptions());
+    // The previous files include Electron's default_app.asar, on which Electron's own fs.rm never settles (see
+    // ELECTRON_NO_ASAR): plain files from here on, as the app quits next.
+    process.noAsar = true;
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     app.quit();
   } catch (error) {
@@ -983,6 +986,9 @@ async function ensureServer(): Promise<void> {
   // Electron runs the server as plain Node on every OS, so the server always gets Electron's Node — the version CI
   // tests (.node-version) — and never whatever Node happens to be on PATH.
   environment.ELECTRON_RUN_AS_NODE = '1';
+  // Electron's fs treats .asar files as folders, and its fs.rm never settles on a tree holding one (an Electron build's
+  // default_app.asar under an old update folder), which left updates "building" forever. The server reads no archives.
+  environment.ELECTRON_NO_ASAR = '1';
   let cwd = root;
   if (standalone) {
     // No Node.js install is needed (agent SDKs run inside Docker). The cwd is the writable data folder; read-only assets
