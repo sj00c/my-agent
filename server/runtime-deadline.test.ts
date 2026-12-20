@@ -56,7 +56,9 @@ test('a tool call in flight (approval wait, long tool) does not count as idle', 
 });
 
 test('the absolute cap still stops a turn that never finishes', { skip: noShell }, async () => {
-  const result = await run(`while true; do echo '${text(0)}'; sleep 0.1; done`, { idleMs: 1000, deadlineMs: 1500 });
+  // The idle limit stays well beyond the cap: under a loaded test run the fake runner's output can pause for over a
+  // second, and the idle stop would then answer first.
+  const result = await run(`while true; do echo '${text(0)}'; sleep 0.1; done`, { idleMs: 10_000, deadlineMs: 1500 });
   assert.equal(result.success, false);
   assert.match(result.error ?? '', /실행 제한 시간/);
 });
