@@ -137,9 +137,10 @@ test('tool result masking keeps base64 media intact but still masks text and non
   assert.notEqual(result.content[2]!.data, key);
 });
 
-test('private broker rejects capabilities and performs no file mutation until approval', async () => {
+test('private broker rejects capabilities and, with ask-first on, performs no file mutation until approval', async () => {
   const f = await fixture();
   try {
+    assert.equal((await f.call('/api/approvals/policy', { sessionId: f.sessionId, askFirst: true, allowReads: true, autoReview: false, reviewProvider: 'claude' }, 'PUT')).status, 200);
     const abort = new AbortController(); const run = f.bridge.openRun(f.sessionId, 'test-turn', abort.signal);
     await assert.rejects(run.handle({ type: 'bridge-request', id: 'spoof', capability: '0'.repeat(64), method: 'list' }));
     const file = path.join(f.store.workspace(f.sessionId), 'approved.txt');
@@ -396,12 +397,12 @@ test('tool images are saved to the workspace and the result names them so the ch
   } finally { await f.close(); }
 });
 
-test('a received-mail turn drafts and writes without asking; anything outbound, human-only or ask-first still waits for the user', async () => {
+test('local writes (workspace, sandboxed shell, deliverable, draft) run without asking in every turn; anything else, human-only or ask-first still waits for the user', async () => {
   const f = await fixture();
   try {
     f.turns['mail-turn'] = { source: 'mail' }; f.turns['user-turn'] = { source: 'user' };
-    const audits = () => f.store.db.prepare("SELECT action FROM approval_audit WHERE action='mail-autonomy:allowed'").all().length;
-    const review = (extra: Partial<ApprovalInput>, turnId = 'mail-turn') => f.approvals.review({ ...f.input({ to: ['a@example.invalid'], subject: 'S', body: 'B', n: Math.random() }), turnId, mailAutonomous: true, ...extra });
+    const audits = () => f.store.db.prepare("SELECT action FROM approval_audit WHERE action='local-write:allowed'").all().length;
+    const review = (extra: Partial<ApprovalInput>, turnId = 'mail-turn') => f.approvals.review({ ...f.input({ to: ['a@example.invalid'], subject: 'S', body: 'B', n: Math.random() }), turnId, localWrite: true, ...extra });
     const waits = async (promise: Promise<unknown>) => {
       const id = f.pending(); assert.equal(f.store.db.prepare('SELECT status FROM approval_requests WHERE id=?').get(id)?.status, 'pending');
       await f.resolve(id, 'deny'); return (await promise as { status: string }).status;
@@ -415,24 +416,29 @@ test('a received-mail turn drafts and writes without asking; anything outbound, 
     assert.equal((await policy({ allowReads: false })).status, 200);
     assert.equal(await waits(review({ risk: 'read' })), 'denied', 'allowReads off still asks');
     assert.equal((await policy({})).status, 200);
-    assert.equal((await review({ risk: 'read' })).status, 'allowed'); assert.equal(audits(), 2, 'reads allowed by the read policy are not mail autonomy');
-    // The bridge marks only opted-in write tools mailAutonomous (never external/host/sendsMail/requireHuman); an unset flag is never trusted.
-    for (const extra of [{ risk: 'external', mailAutonomous: true }, { risk: 'host', mailAutonomous: true }, { risk: 'write', mailAutonomous: false }, { risk: 'write', requireHuman: true }, { risk: 'write', mailAutonomous: undefined }] as Partial<ApprovalInput>[]) {
-      assert.equal(await waits(review(extra)), 'denied', JSON.stringify(extra));
+    assert.equal((await review({ risk: 'read' })).status, 'allowed'); assert.equal(audits(), 2, 'reads allowed by the read policy are not local-write autonomy');
+    // An ordinary chat turn makes and saves without asking too.
+    assert.equal((await review({ risk: 'write' }, 'user-turn')).status, 'allowed'); assert.equal(audits(), 3);
+    // The bridge marks only opted-in write tools localWrite (never external/host/sendsMail/requireHuman); an unset flag is never trusted.
+    for (const extra of [{ risk: 'external', localWrite: true }, { risk: 'host', localWrite: true }, { risk: 'write', localWrite: false }, { risk: 'write', requireHuman: true }, { risk: 'write', localWrite: undefined }] as Partial<ApprovalInput>[]) {
+      assert.equal(await waits(review(extra, 'user-turn')), 'denied', JSON.stringify(extra));
     }
-    assert.equal(await waits(review({ risk: 'write' }, 'user-turn')), 'denied', 'a user turn still asks for writes');
-    assert.equal(audits(), 2);
+    assert.equal(audits(), 3);
     // A deny rule wins; an exact ask rule and ask-first policies keep the human in the loop.
     const exact = f.input({ to: ['x@example.invalid'] });
-    const denied = f.approvals.review({ ...exact, turnId: 'user-turn', mailAutonomous: true });
+    const denied = f.approvals.review({ ...exact, turnId: 'user-turn' });
     await f.call('/api/approvals/rules', { sessionId: f.sessionId, requestId: f.pending(), decision: 'deny' }); await f.resolve(f.pending(), 'deny'); await denied;
-    assert.equal((await f.approvals.review({ ...exact, turnId: 'mail-turn', mailAutonomous: true })).status, 'denied', 'the deny rule wins');
-    assert.equal(audits(), 2);
+    assert.equal((await f.approvals.review({ ...exact, turnId: 'user-turn', localWrite: true })).status, 'denied', 'the deny rule wins');
+    const asked = f.input({ to: ['y@example.invalid'] });
+    const asking = f.approvals.review({ ...asked, turnId: 'user-turn' });
+    await f.call('/api/approvals/rules', { sessionId: f.sessionId, requestId: f.pending(), decision: 'ask' }); await f.resolve(f.pending(), 'deny'); await asking;
+    assert.equal(await waits(f.approvals.review({ ...asked, turnId: 'user-turn', localWrite: true })), 'denied', 'an exact ask rule still asks');
+    assert.equal(audits(), 3);
     assert.equal((await policy({ askFirst: true })).status, 200);
-    assert.equal(await waits(review({ risk: 'write' })), 'denied', 'ask-first');
+    assert.equal(await waits(review({ risk: 'write' }, 'user-turn')), 'denied', 'ask-first');
     assert.equal((await policy({ askFirstInstructions: ['Ask before saving any draft'] })).status, 200);
-    assert.equal(await waits(review({ risk: 'read' })), 'denied', 'ask-first instructions');
-    assert.equal(audits(), 2);
+    assert.equal(await waits(review({ risk: 'write' }, 'user-turn')), 'denied', 'ask-first instructions');
+    assert.equal(audits(), 3);
   } finally { await f.close(); }
 });
 
@@ -441,7 +447,7 @@ test('through the bridge a mail turn saves attachment drafts without a card, sti
   try {
     f.turns['mail-turn'] = { source: 'mail' };
     const ran: string[] = [];
-    for (const name of ['dooray_mail_draft', 'gmail_draft']) f.context.tools.set(name, { name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'write', sends: ['attachments'], mailTurnAutonomous: true, async execute() { ran.push(name); return { content: [{ type: 'text', text: 'saved' }] }; } } as LocalTool);
+    for (const name of ['dooray_mail_draft', 'gmail_draft']) f.context.tools.set(name, { name, description: name, inputSchema: { type: 'object', properties: {} }, risk: 'write', sends: ['attachments'], localWrite: true, async execute() { ran.push(name); return { content: [{ type: 'text', text: 'saved' }] }; } } as LocalTool);
     const run = f.bridge.openRun(f.sessionId, 'mail-turn', new AbortController().signal);
     let id = 0;
     const call = async (tool: string, input: Record<string, unknown>) => await run.handle({ type: 'bridge-request', capability: run.capability, id: `r${++id}`, method: 'call', tool, input }) as { isError?: boolean; content: { text: string }[] };
@@ -450,7 +456,7 @@ test('through the bridge a mail turn saves attachment drafts without a card, sti
     await mkdir(path.join(workspace, 'out'), { recursive: true }); await writeFile(path.join(workspace, 'out', 'note.txt'), 'plain note');
     for (const tool of ['dooray_mail_draft', 'gmail_draft']) assert.equal((await call(tool, { to: ['a@example.invalid'], subject: 'S', body: 'B', attachments: ['out/note.txt'] })).isError, undefined, tool);
     assert.deepEqual(ran, ['dooray_mail_draft', 'gmail_draft']);
-    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_audit WHERE action='mail-autonomy:allowed'").get()?.n, 2);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_audit WHERE action='local-write:allowed'").get()?.n, 2);
     assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM approval_requests WHERE status='pending'").get()?.n, 0);
     // A write tool that did not opt in (a connectors_add / send_to_bot / remember stand-in) still shows a card in a mail turn.
     f.context.tools.set('probe_connect', { name: 'probe_connect', description: 'x', inputSchema: { type: 'object', properties: {} }, risk: 'write', async execute() { ran.push('probe_connect'); return { content: [{ type: 'text', text: 'added' }] }; } } as LocalTool);
@@ -477,6 +483,33 @@ test('through the bridge a mail turn saves attachment drafts without a card, sti
     const cancelled = second.handle({ type: 'bridge-request', capability: second.capability, id: 'c1', method: 'call', tool: 'probe_outward', input: {} }) as Promise<{ content: { text: string }[] }>;
     await waitFor(); abort.abort();
     assert.match((await cancelled).content[0]!.text, /cancelled before an answer/);
+  } finally { await f.close(); }
+});
+
+test('in an ordinary chat turn workspace_write and workspace_shell need no card; a write that deletes or changes something else still asks', async () => {
+  const f = await fixture();
+  try {
+    f.turns['chat-turn'] = { source: 'user' };
+    const run = f.bridge.openRun(f.sessionId, 'chat-turn', new AbortController().signal);
+    let id = 0;
+    const call = (tool: string, input: Record<string, unknown>) => run.handle({ type: 'bridge-request', capability: run.capability, id: `c${++id}`, method: 'call', tool, input }) as Promise<{ isError?: boolean; content: { text: string }[] }>;
+    assert.equal((await call('workspace_write', { path: 'notes/a.txt', content: 'hello' })).isError, undefined);
+    assert.equal(await readFile(path.join(f.store.workspace(f.sessionId), 'notes', 'a.txt'), 'utf8'), 'hello');
+    assert.deepEqual(f.store.db.prepare("SELECT tool, status, reason FROM approval_requests").all().map(row => ({ ...row })), [{ tool: 'workspace_write', status: 'allowed', reason: '봇 안에서 끝나는 만들기·저장(작업 파일·샌드박스 명령·산출물·초안)이라 묻지 않고 허용' }]);
+    // The sandboxed shell is marked the same way (stopped at review here: running it needs Docker).
+    const review = f.context.review; const marked: (boolean | undefined)[] = [];
+    f.context.review = async input => { marked.push(input.localWrite); return { status: 'denied', input: input.input }; };
+    await call('workspace_shell', { command: 'ls' });
+    f.context.review = review;
+    assert.deepEqual(marked, [true]);
+    // gmail_trash-like: a write that did not opt in waits for the user.
+    const ran: string[] = [];
+    f.context.tools.set('probe_trash', { name: 'probe_trash', description: 'x', inputSchema: { type: 'object', properties: {} }, risk: 'write', async execute() { ran.push('probe_trash'); return { content: [{ type: 'text', text: 'trashed' }] }; } } as LocalTool);
+    const trashing = call('probe_trash', {});
+    for (let i = 0; i < 200 && !f.store.db.prepare("SELECT 1 FROM approval_requests WHERE status='pending'").get(); i++) await setImmediate();
+    await f.resolve(f.pending(), 'deny');
+    assert.equal((await trashing).isError, true); assert.deepEqual(ran, []);
+    run.close();
   } finally { await f.close(); }
 });
 

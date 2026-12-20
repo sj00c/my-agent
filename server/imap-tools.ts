@@ -171,7 +171,7 @@ export function createImapTools(host: ImapToolHost): { tools: LocalTool[]; readT
   };
 
   const draftTool: LocalTool = {
-    name: 'imap_draft', risk: 'write', draft: imapDraft, sends: ['attachments'], mailTurnAutonomous: true,
+    name: 'imap_draft', risk: 'write', draft: imapDraft, sends: ['attachments'], localWrite: true,
     get description() {
       const users = host.accounts().map(item => item.user);
       return `Save a plain-text email as a draft in the mailbox's 임시보관함 (the IMAP \\Drafts folder). It is NOT sent: no tool here sends mail; the user reviews and sends it in their mail app. mailKey (the mail being answered) threads the draft and picks the mailbox; attachments are workspace files or deliverable:<id> references.${users.length ? ` Connected mailbox${users.length > 1 ? 'es' : ''}: ${users.join(', ')}.` : ''}`;

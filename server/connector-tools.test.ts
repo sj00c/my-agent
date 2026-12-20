@@ -759,6 +759,15 @@ const remoteTools = (f: Awaited<ReturnType<typeof fixture>>) => {
   return { run };
 };
 
+test('a read-tier connector tool follows the read policy; any other connector tool acts outside and asks', async t => {
+  const f = await fixture(t);
+  const remote = await fakeRemoteMcp(t);
+  const added = await f.call('connectors_add', (await f.prepare('connectors_add', { name: 'Remote', transport: 'http', auth: 'none', url: remote.url })).input);
+  assert.equal(added.value.status, 'connected', added.text);
+  const risks = Object.fromEntries([...f.context.tools.values()].filter(entry => entry.name.startsWith('mcp_')).map(entry => [entry.title, entry.risk]));
+  assert.deepEqual(risks, { 'Remote · ping': 'read', 'Remote · send_message': 'external' });
+});
+
 test('a write tool cut short by a reconnect is not sent again, a read-only one is', async t => {
   const f = await fixture(t, { reconnectDrainMs: 200 });
   const remote = await fakeRemoteMcp(t);

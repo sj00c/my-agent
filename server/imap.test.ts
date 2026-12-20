@@ -583,7 +583,7 @@ test('imap_draft APPENDs the MIME message with its attachment to the \\Drafts fo
   const drafted = await f.call('imap_draft', input, { turn: 'mail-turn', mail: true });
   assert.equal(drafted.isError, false, drafted.text);
   assert.deepEqual(f.reviews.at(-1)!.draft?.fields.map(field => field.key), ['to', 'cc', 'subject', 'body']);
-  assert.equal(f.reviews.at(-1)!.mailAutonomous, true, 'runs without approval in a mail turn');
+  assert.equal(f.reviews.at(-1)!.localWrite, true, 'runs without approval in a mail turn');
   assert.equal(f.reviews.at(-1)!.risk, 'write');
   const result = JSON.parse(drafted.text) as { drafted: boolean; folder: string; threaded: boolean; attachments: string[]; note: string };
   assert.deepEqual([result.drafted, result.folder, result.threaded, result.attachments], [true, 'Drafts', true, ['보고서.txt']]);

@@ -194,7 +194,7 @@ export function ApprovalPanel({ sessionId }: { sessionId: string }) {
   const history = snapshot?.requests.filter(item => item.status !== 'pending') ?? [];
   return <section className="approval-panel" aria-label="실행 승인">
     <header className="approval-heading"><div><Icon name="shield-check" size={20} /><h2>실행 승인</h2>{pending.length > 0 && <span className="approval-count">{pending.length}</span>}</div><button className="icon-button" aria-label="승인 새로고침" onClick={() => void refresh()}><Icon name="refresh" size={16} /></button></header>
-    <p className="approval-help">실제 입력 확인 후 허용 / 브라우저 조작·외부 전송은 실행 전 대기, 명령 실행은 아래 명령 실행 설정을 따름 / 비밀 값은 가림</p>
+    <p className="approval-help">봇 안에서 끝나는 작업 파일·샌드박스 명령·결과물·초안 저장은 묻지 않음 / 삭제·정리·외부 전송·게시·브라우저 조작은 실제 입력 확인 후 허용, 명령 실행은 아래 명령 실행 설정을 따름 / 비밀 값은 가림</p>
     {error && <p className="notice danger" role="alert">{error}</p>}
     {!snapshot ? <p role="status">승인 정보를 불러오는 중…</p> : <>
       <fieldset className="approval-policy" disabled={Boolean(busy)}><legend>모든 봇</legend>

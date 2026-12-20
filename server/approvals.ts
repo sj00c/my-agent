@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { ApprovalInput, DraftField, FeatureContext, FeatureService, ReviewResult, ToolDraft } from './feature-context.js';
 import { FeatureError, requireSession, route } from './feature-context.js';
-import { isMailTurn } from './mail-turn.js';
 import { redactTokenPatterns } from './secrets.js';
 
 export type ApprovalStatus = 'pending' | 'allowed' | 'denied' | 'expired' | 'cancelled';
@@ -216,10 +215,11 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const hostAutonomy = status === 'pending' && !human && input.risk === 'host' && (input.hostAutonomous === 'sandbox' || input.hostAutonomous === 'full') && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0 ? input.hostAutonomous : undefined;
     if (hostAutonomy) { status = 'allowed'; reason = input.tool === 'folder_write' ? '연결된 폴더 안 쓰기라 묻지 않고 실행' : hostAutonomy === 'sandbox' ? '샌드박스에서 묻지 않고 실행 (작업 폴더 안에서만 쓰기, 인터넷 차단)' : '이 컴퓨터 명령 전부 자동 실행 설정 (위험 명령 제외)'; }
     if (status === 'pending' && !human && allowAll()) { status = 'allowed'; reason = '묻지 않고 모두 허용 (전체 설정)'; }
-    // A received-mail turn works toward a draft: workspace files, deliverables and drafts need no per-call approval (reads follow the read policy).
-    // Only calls the bridge marked mailAutonomous qualify; a human-only call and any ask-first/ask rule still wait, a deny already won above.
-    const mailAutonomy = status === 'pending' && !human && isMailTurn(context, input.turnId) && input.mailAutonomous === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
-    if (mailAutonomy) { status = 'allowed'; reason = '받은 메일 처리 중: 작업 파일·산출물·초안은 묻지 않고 허용'; }
+    // Making and saving inside the bot's own space (workspace files, sandboxed shell, deliverables, drafts) needs no per-call approval;
+    // deleting, sending, publishing and host commands still ask. Only calls the bridge marked localWrite qualify; a human-only call and
+    // any ask-first/ask rule still wait, a deny already won above.
+    const localAutonomy = status === 'pending' && !human && input.localWrite === true && input.risk === 'write' && rule?.decision !== 'ask' && !settings.askFirst && settings.askFirstInstructions.length === 0;
+    if (localAutonomy) { status = 'allowed'; reason = '봇 안에서 끝나는 만들기·저장(작업 파일·샌드박스 명령·산출물·초안)이라 묻지 않고 허용'; }
     if (status === 'pending' && !human && settings.autoReview && !settings.askFirst && rule?.decision !== 'ask') {
       let review: ActionReview = { decision: 'ask', reason: 'Reviewer unavailable' };
       const id = randomUUID(), abort = new AbortController();
@@ -249,7 +249,7 @@ export function installApprovals(context: FeatureContext, options: { review?: Ac
     const row: RequestRow = { id: randomUUID(), session_id: input.sessionId, turn_id: input.turnId, tool: input.tool, risk: input.risk, fingerprint, preview, status, reason, created_at: now.toISOString(), expires_at: new Date(now.getTime() + 10 * 60_000).toISOString(), resolved_at: status === 'pending' ? null : now.toISOString(), draft: draft && JSON.stringify(draft), edited: null, proposal: reviewerProposal };
     db.prepare('INSERT INTO approval_requests(id,session_id,turn_id,tool,risk,fingerprint,preview,status,reason,created_at,expires_at,resolved_at,draft,edited,proposal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.session_id,row.turn_id,row.tool,row.risk,row.fingerprint,row.preview,row.status,row.reason,row.created_at,row.expires_at,row.resolved_at,row.draft,row.edited,row.proposal);
     audit(row.session_id, row.id, row.status);
-    if (mailAutonomy) audit(row.session_id, row.id, 'mail-autonomy:allowed');
+    if (localAutonomy) audit(row.session_id, row.id, 'local-write:allowed');
     if (hostAutonomy) audit(row.session_id, row.id, `host-autonomy:${hostAutonomy}`);
     if (status !== 'pending') { publish(row); return { status: status as ReviewResult['status'], input: input.input }; }
     return new Promise<ReviewResult>(resolve => {

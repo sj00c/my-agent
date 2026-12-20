@@ -665,8 +665,10 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       if (!setting?.enabled) continue;
       const name = `${prefix(accountId)}${createHash('sha256').update(tool.name).digest('hex').slice(0, 16)}`;
       names.add(name);
+      // A read-tier tool (the same classification the read preset trusts) follows the read policy; every other tool acts on the
+      // outside service and asks.
       context.tools.set(name, {
-        name, title: redact(`${item.name} · ${tool.name}`), description: redact(`${label}${setting.description}`), inputSchema: tool.inputSchema, risk: 'external', ...mailTurnFlags(tool.name),
+        name, title: redact(`${item.name} · ${tool.name}`), description: redact(`${label}${setting.description}`), inputSchema: tool.inputSchema, risk: setting.access === 'read' ? 'read' : 'external', ...mailTurnFlags(tool.name),
         available(sessionId) {
           if (connection.controller.signal.aborted || connections.get(accountId) !== connection || connection.status !== 'connected' || context.deletingSessions.has(sessionId) || !sessionExists.get(sessionId)) return false;
           return permitted(item.id, accountId, tool.name, sessionId);

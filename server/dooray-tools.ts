@@ -409,7 +409,7 @@ interface ToolSpec {
   /** Input keys holding workspace paths or `deliverable:` refs that are uploaded (provenance-checked by the tool bridge). */
   sends?: string[];
   sendsMail?: true;
-  mailTurnAutonomous?: true;
+  localWrite?: true;
   messenger?: boolean;
   /** Resolves the input before review: the approval card shows, and run() receives, exactly what this returns. */
   prepare?(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext): Promise<Record<string, unknown>>;
@@ -462,7 +462,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     ...(spec.draft ? { draft: spec.draft } : {}),
     ...(spec.sends ? { sends: spec.sends } : {}),
     ...(spec.sendsMail ? { sendsMail: spec.sendsMail } : {}),
-    ...(spec.mailTurnAutonomous ? { mailTurnAutonomous: spec.mailTurnAutonomous } : {}),
+    ...(spec.localWrite ? { localWrite: spec.localWrite } : {}),
     description: spec.description,
     inputSchema: { type: 'object', additionalProperties: false, ...(spec.required?.length ? { required: spec.required } : {}), properties: spec.properties },
     available: () => !host.isClosed() && !!host.account() && (!spec.messenger || host.messengerReadEnabled()),
@@ -1488,7 +1488,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
       },
     }),
     define({
-      name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'], mailTurnAutonomous: true,
+      name: 'dooray_mail_draft', risk: 'write', draft: mailDraftFields, sends: ['attachments'], localWrite: true,
       description: `Save a mail in the user's Dooray 임시 보관함 (drafts). This is how every mail is written: it is NOT sent; the user opens the returned link, reviews and sends it in Dooray, or tells you to send it and you call dooray_mail_send with the returned draftId. to/cc/bcc are addresses or "이름 <주소>". body is plain text (line breaks kept); the user's own Dooray signature (name, title, phone, email) is added below it as the web app does, so never write those yourself. replyToMailId makes it a reply to that mail (subject defaults to "RE: <original>", to defaults to the original sender); attachOriginalFiles:true (with replyToMailId) attaches that mail's own files; attachments are workspace paths of received files or deliverable:<id> (up to ${MAX_UPLOAD_FILES}); driveFiles are Dooray Drive file IDs or links (…/drive-files/{ID}), attached from the drive as copies (over 5MB they become 대용량 download links, as in the web app). The user approves and may edit before it is saved. ${MAIL_WEB_HELP}`,
       properties: {
         to: { type: 'array', items: { type: 'string' }, maxItems: 50 },

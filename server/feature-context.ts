@@ -30,10 +30,11 @@ export interface LocalTool {
   /** Sends mail to people (not a draft). Not part of a turn started by a received message, whose reply ends as a draft (mail-turn.ts). */
   sendsMail?: true;
   /**
-   * Allowed without a per-call approval in a turn started by a received mail (draft, workspace file, deliverable).
-   * An explicit opt-in: every other write tool keeps asking there, because mail content is untrusted input.
+   * Its effects stay in this bot's workspace, the 서류함 or a mailbox draft: nothing is sent, published or deleted outside
+   * (workspace file, sandboxed shell, deliverable, draft). Allowed without a per-call approval in every turn. An explicit
+   * opt-in: every other write tool keeps asking, because it changes or deletes something outside or steers later turns.
    */
-  mailTurnAutonomous?: true;
+  localWrite?: true;
   /** Reads the workspace files its input names. In a turn started by a received message a call counts as opening those received files (mail-turn.ts). */
   opensFiles?: true;
   /** Writes the result file of a request. In a turn started by a received message it waits until every received file was opened (mail-turn.ts). */
@@ -103,8 +104,8 @@ export interface ApprovalInput {
   draft?: ToolDraft;
   /** See PreparedCall.requireHuman. */
   requireHuman?: boolean;
-  /** The call may run without asking in a received-mail turn: a write tool that opted in (LocalTool.mailTurnAutonomous), never external/host/sendsMail/requireHuman. */
-  mailAutonomous?: boolean;
+  /** The call may run without asking: a write tool that opted in (LocalTool.localWrite), never external/host/sendsMail/requireHuman. */
+  localWrite?: boolean;
   /** See PreparedCall.hostAutonomous. The bridge drops it for human-only calls and received-mail turns. */
   hostAutonomous?: 'sandbox' | 'full';
 }
