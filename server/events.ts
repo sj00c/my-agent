@@ -150,7 +150,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     const last = db.prepare('SELECT at,log_id AS logId FROM automation_event_notices WHERE routine_id=? ORDER BY id DESC LIMIT 1').get(routine.id) as { at: string; logId: number } | undefined;
     if (last && Date.now() - Date.parse(last.at) < NOTICE_EVERY) return;
     const count = Number((db.prepare(`SELECT count(*) AS n FROM automation_event_log WHERE routine_id=? AND id>? AND id<=? AND outcome IN (${NOT_RUN.map(() => '?').join(',')})`).get(routine.id, last?.logId ?? 0, logId, ...NOT_RUN) as { n: number }).n);
-    db.prepare('INSERT INTO automation_event_notices(routine_id,session_id,at,log_id,text) VALUES(?,?,?,?,?)').run(routine.id, routine.sessionId, now(), logId, `${routine.name}: 이벤트 ${Math.max(1, count)}건을 실행하지 않음 (${reason})`);
+    db.prepare('INSERT INTO automation_event_notices(routine_id,session_id,at,log_id,text) VALUES(?,?,?,?,?)').run(routine.id, routine.sessionId, now(), logId, `${routine.name}: 이벤트 ${Math.max(1, count)}건 건너뜀\n이유: ${reason}`);
     db.prepare('DELETE FROM automation_event_notices WHERE id NOT IN (SELECT id FROM automation_event_notices ORDER BY id DESC LIMIT 200)').run();
     context.changed('routine-event-notices');
   };

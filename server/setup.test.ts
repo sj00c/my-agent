@@ -801,24 +801,24 @@ test('setup notice stage: the PC comes first, then the sign-in, and a fix in pro
   assert.equal(setupNotification(status(fresh, { run: run('running') })), undefined);
   assert.equal(setupNotification(status(fresh, { run: run('cancelled') })), undefined, 'the user stopped it');
   assert.equal(setupNotification(status(ready, { run: run('done', []) })), undefined, 'a run with nothing to do is silent');
-  assert.match(setupNotification(status(ready, { run: run('done') }))!.ko, /봇을 쓸 수 있습니다/);
-  assert.match(setupNotification(status(prepared, { run: run('done') }))!.ko, /로그인하면/);
-  assert.match(setupNotification(status(fresh, { run: run('done') }))!.ko, /남았습니다: docker, images$/);
+  assert.match(setupNotification(status(ready, { run: run('done') }))!.ko, /^준비 완료: 이제 봇을 쓸 수 있음$/);
+  assert.match(setupNotification(status(prepared, { run: run('done') }))!.ko, /^준비 완료: 로그인 필요\n/);
+  assert.match(setupNotification(status(fresh, { run: run('done') }))!.ko, /^준비 끝, 확인 필요\ndocker, images$/);
   assert.match(setupNotification(status(fresh, { run: run('restart') }))!.ko, /다시 시작/);
-  assert.match(setupNotification(status(fresh, { run: run('failed') }))!.ko, /문제가 생겼습니다\. m$/);
+  assert.match(setupNotification(status(fresh, { run: run('failed') }))!.ko, /^준비 실패\nm$/);
   assert.notEqual(setupNotification(status(ready, { run: run('done') }))!.key, setupNotification(status(ready, { run: { ...run('done'), startedAt: '2026-01-02T00:00:00.000Z' } }))!.key, 'each run is announced once');
 });
 
 test('sign-in notification: only the attempt that was pending and has now connected or failed', () => {
   const login = (state: OAuthStatus['state'], attemptId?: string): OAuthStatus => ({ provider: 'codex', state, configured: state === 'connected', canLogin: true, message: '사유', requiresCode: false, ...attemptId ? { attemptId } : {} });
-  assert.match(loginNotification(login('waiting', 'a'), login('connected', 'a'))!.ko, /^Codex 로그인을 마쳤습니다/);
-  assert.match(loginNotification(login('starting', 'a'), login('failed', 'a'))!.ko, /^Codex 로그인에 실패했습니다\. 사유$/);
+  assert.match(loginNotification(login('waiting', 'a'), login('connected', 'a'))!.ko, /^Codex 로그인 완료$/);
+  assert.match(loginNotification(login('starting', 'a'), login('failed', 'a'))!.ko, /^Codex 로그인 실패\n사유$/);
   assert.equal(loginNotification(login('waiting', 'a'), login('cancelled', 'a')), undefined, 'the user cancelled it');
   assert.equal(loginNotification(login('waiting', 'a'), login('waiting', 'a')), undefined);
   assert.equal(loginNotification(undefined, login('connected', 'a')), undefined, 'already connected when the app started');
   assert.equal(loginNotification(login('connected', 'a'), login('connected', 'a')), undefined);
   assert.equal(loginNotification(login('waiting', 'a'), login('connected', 'b')), undefined, 'a different attempt');
-  assert.match(loginNotification({ ...login('waiting', 'a'), provider: 'claude' }, { ...login('connected', 'a'), provider: 'claude' })!.en, /^Claude is connected/);
+  assert.match(loginNotification({ ...login('waiting', 'a'), provider: 'claude' }, { ...login('connected', 'a'), provider: 'claude' })!.en, /^Claude signed in$/);
 });
 
 test('a run announces its ending once, and a sign-in drops the cached checklist', async () => {

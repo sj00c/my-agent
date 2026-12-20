@@ -162,6 +162,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
       source,
       routine: source === 'routine' ? submission?.label ?? null : null,
       mail: turnId ? mailRequest(req.params.sessionId, turnId) : null,
+      approval: typeof req.query.tool === 'string' ? context.tools.get(req.query.tool)?.title ?? null : null,
     });
   }));
   context.app.put('/api/preferences/notifications/:sessionId', route((req, res) => {

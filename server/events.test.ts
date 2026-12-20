@@ -195,7 +195,7 @@ test('an event that arrives during a run waits and runs afterwards; a repeated k
   f.emit(bot.id, f.submissions[1]!.turnId, { type: 'status', status: 'completed' });
   await until(() => !f.store.db.prepare('SELECT 1 FROM automation_event_queue').get(), 'queue empty');
   assert.deepEqual(outcomes(f, routine.id), ['run', 'run', 'before_enable', 'rejected']);
-  assert.deepEqual(notices(f).map(item => item.text), ['Mentions: 이벤트 1건을 실행하지 않음 (이벤트 내용이 64 KiB를 넘습니다)']);
+  assert.deepEqual(notices(f).map(item => item.text), ['Mentions: 이벤트 1건 건너뜀\n이유: 이벤트 내용이 64 KiB를 넘습니다']);
   const runs = (f.store.db.prepare('SELECT trigger, status FROM automation_runs WHERE routine_id=?').all(routine.id) as { trigger: string; status: string }[]);
   assert.deepEqual(runs.map(run => [run.trigger, run.status]), [['event', 'succeeded'], ['event', 'succeeded']]);
 });
@@ -222,7 +222,7 @@ test('the condition is checked by a model before an event run: no → filtered, 
   await until(() => outcomes(f, routine.id)[2] === 'judge_failed', 'failed check');
   assert.equal(f.submissions.length, 1);
   assert.deepEqual(outcomes(f, routine.id), ['filtered', 'run', 'judge_failed']);
-  assert.deepEqual(notices(f).map(item => item.text), ['Bugs: 이벤트 1건을 실행하지 않음 (조건을 확인하지 못했습니다)']);
+  assert.deepEqual(notices(f).map(item => item.text), ['Bugs: 이벤트 1건 건너뜀\n이유: 조건을 확인하지 못했습니다']);
 });
 
 test('a routine already at its hourly limit does not spend a condition check on a waiting event', async t => {
@@ -331,7 +331,7 @@ test('caps: the 21st event run in an hour and the 51st waiting event are not run
   await until(() => !f.store.db.prepare('SELECT 1 FROM automation_event_queue').get(), 'all ran');
   assert.equal(f.events.api.enqueue(busy, mention('e21')), 'limit');
   assert.equal(f.events.api.enqueue(busy, mention('e22')), 'limit');
-  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건을 실행하지 않음 (이 루틴은 1시간에 20번까지만 이벤트로 실행합니다)'], 'one notice an hour per routine');
+  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건 건너뜀\n이유: 이 루틴은 1시간에 20번까지만 이벤트로 실행합니다'], 'one notice an hour per routine');
   assert.equal(f.events.api.log(busy.id)[0]!.outcome, 'limit');
 
   const flood = eventRoutine(f, bot.id, 'Flood');
@@ -340,7 +340,7 @@ test('caps: the 21st event run in an hour and the 51st waiting event are not run
   assert.equal(f.events.api.enqueue(flood, mention('f51')), 'dropped');
   await until(() => f.submissions.length === before + 1, 'only the first runs while the rest wait');
   assert.equal(notices(f).filter(item => item.routineId === flood.id).length, 1);
-  assert.match(notices(f).at(-1)!.text, /^Flood: 이벤트 1건을 실행하지 않음 \(실행을 기다리는 이벤트가 이미 50건입니다\)$/);
+  assert.match(notices(f).at(-1)!.text, /^Flood: 이벤트 1건 건너뜀\n이유: 실행을 기다리는 이벤트가 이미 50건입니다$/);
 });
 
 test('a condition is refused on a timed routine and kept on an event routine', async t => {

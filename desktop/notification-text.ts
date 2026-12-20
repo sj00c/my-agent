@@ -1,4 +1,7 @@
-/** What a native notification says. Short labelled lines, never the conversation, the mail or the reply. */
+/**
+ * What a native notification says: the title names who (the bot, or My-bot), the first line what happened ("<state>: <what>"),
+ * a second line only a deadline, a reason or what to do. Never the conversation, the mail or the reply.
+ */
 
 export interface NotificationSetting {
   enabled?: boolean;
@@ -6,6 +9,8 @@ export interface NotificationSetting {
   source?: 'user' | 'routine' | 'mail' | 'other';
   routine?: string | null;
   mail?: { title: string; deadline: string | null } | null;
+  /** The waiting approval's tool, as the approval card names it. */
+  approval?: string | null;
 }
 
 export interface Notice { title: string; body: string; groupId: string; id?: string }
@@ -13,18 +18,21 @@ export interface Notice { title: string; body: string; groupId: string; id?: str
 /** A bot's notification: titled with the bot, grouped per bot, one per kind so a newer one replaces the older. */
 export function activityNotice(sessionId: string, kind: 'completed' | 'approval', setting: NotificationSetting, ko: boolean, due: (deadline: string) => string): Notice | null {
   const base = { title: setting.bot || 'My-bot', groupId: sessionId, id: `${sessionId}:${kind}` };
-  if (kind === 'approval') return { ...base, body: ko ? '승인 필요' : 'Approval needed' };
+  if (kind === 'approval') {
+    const label = ko ? '승인 대기' : 'Waiting for approval';
+    return { ...base, body: setting.approval ? `${label}: ${setting.approval}` : label };
+  }
   if (setting.source === 'mail') {
     // A mail turn that filed no request (a notice, an ad) only counts as unread.
     if (!setting.mail) return null;
-    const deadline = setting.mail.deadline ? ` · ${ko ? '마감' : 'due'} ${due(setting.mail.deadline)}` : '';
+    const deadline = setting.mail.deadline ? `\n${ko ? '마감' : 'Due'} ${due(setting.mail.deadline)}` : '';
     return { ...base, body: `${ko ? '회신 초안 준비' : 'Reply draft ready'}: ${setting.mail.title}${deadline}` };
   }
   if (setting.source === 'routine') {
-    const label = ko ? '정기 실행 끝' : 'Routine finished';
+    const label = ko ? '정기 실행 완료' : 'Routine finished';
     return { ...base, body: setting.routine ? `${label}: ${setting.routine}` : label };
   }
-  return { ...base, body: ko ? '답변 도착' : 'Reply ready' };
+  return { ...base, body: ko ? '답변 완료' : 'Reply ready' };
 }
 
 export interface CabinetSweepNotice { at: string; closed: { title: string; reason: string }[] }
@@ -38,7 +46,7 @@ export function sweepNotice(sweep: CabinetSweepNotice, ko: boolean): Notice | nu
   const lines = sweep.closed.slice(0, SWEEP_LINES).map(entry => `- ${entry.title} (${entry.reason})`);
   const rest = sweep.closed.length - SWEEP_LINES;
   if (rest > 0) lines.push(ko ? `외 ${rest}건` : `+${rest} more`);
-  return { title: ko ? '받은 요청 정리' : 'Requests cleaned up', body: lines.join('\n'), groupId: SWEEP_GROUP };
+  return { title: ko ? `받은 요청 ${sweep.closed.length}건 자동 정리` : `${sweep.closed.length} requests closed automatically`, body: lines.join('\n'), groupId: SWEEP_GROUP };
 }
 
 /** Events a routine did not run (over a limit, condition not checked…): titled with the bot, one per bot replacing the older. */
@@ -70,5 +78,11 @@ export function suggestionNotice(sessionId: string, titles: string[], ko: boolea
   if (!titles.length) return null;
   const lines = titles.slice(0, SWEEP_LINES).map(title => `- ${title}`);
   if (titles.length > SWEEP_LINES) lines.push(ko ? `외 ${titles.length - SWEEP_LINES}건` : `+${titles.length - SWEEP_LINES} more`);
-  return { title: ko ? `제안 ${titles.length}건` : `${titles.length} suggestions`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
+  return { title: ko ? `새 제안 ${titles.length}건` : `${titles.length} new suggestions`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
+}
+
+/** A new release this app can install (one per commit; a newer one replaces the older): what it changes, and how to install it. */
+export function updateNotice(subject: string, ko: boolean): Notice {
+  const what = subject.trim() || (ko ? '새 버전' : 'A new version');
+  return { title: ko ? 'My-bot 업데이트' : 'My-bot update', body: `${what}\n${ko ? '머리글의 업데이트 버튼으로 설치' : 'Install it with the update button in the header'}`, groupId: 'my-bot', id: 'my-bot:update' };
 }

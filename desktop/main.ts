@@ -20,7 +20,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, updateNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, startWindowsSwap } from './windows-update.js';
@@ -266,7 +266,7 @@ function showNotification(options: { title: string; body: string; groupId: strin
 /** Update, setup and sign-in notices are not about one bot: they share the 'my-bot' group. */
 const appNotification = (body: string, onClick?: () => void) => showNotification({ title: 'My-bot', body, groupId: 'my-bot', onClick });
 
-async function notifyActivity(sessionId: string, kind: 'completed' | 'approval', turnId?: string): Promise<void> {
+async function notifyActivity(sessionId: string, kind: 'completed' | 'approval', turnId?: string, tool?: string): Promise<void> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
   const visible = (mainWindow?.isFocused() && viewedSession === sessionId) || (panelWindow?.isFocused() && state.sessionId === sessionId);
   if (visible) { markRead(sessionId); return; }
@@ -274,7 +274,7 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
   updateBadge();
   await persistState();
   if (mainWindow?.isFocused() || panelWindow?.isFocused() || !preferences.notifications.enabled || !preferences.notifications[kind] || !Notification.isSupported()) return;
-  const query = kind === 'completed' && turnId ? `?turnId=${encodeURIComponent(turnId)}` : '';
+  const query = kind === 'completed' && turnId ? `?turnId=${encodeURIComponent(turnId)}` : kind === 'approval' && tool ? `?tool=${encodeURIComponent(tool)}` : '';
   const response = await serverFetch(`${origin}/api/preferences/notifications/${encodeURIComponent(sessionId)}${query}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   const setting = response.ok ? await response.json() as NotificationSetting : undefined;
   if (!setting?.enabled || mainWindow?.isFocused() || panelWindow?.isFocused()) return;
@@ -369,7 +369,7 @@ async function notifyUpdate(): Promise<void> {
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
   notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  appNotification(preferences.locale === 'ko' ? '업데이트 있음 · 머리글의 업데이트 버튼을 누르면 받아서 설치함' : 'Update available · press the header update button to download and install it', () => { mainWindow?.show(); mainWindow?.focus(); });
+  showNotification({ ...updateNotice(status.git!.target!.subject ?? '', preferences.locale === 'ko'), onClick: () => { mainWindow?.show(); mainWindow?.focus(); } });
 }
 
 /** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
@@ -441,7 +441,7 @@ async function consumeActivity(): Promise<void> {
                 const event = payload.event;
                 if (event.type === 'status') scheduleTray();
                 if (event.type === 'status' && event.status === 'completed' && !event.quiet) await notifyActivity(payload.sessionId, 'completed', typeof event.turnId === 'string' ? event.turnId : undefined);
-                if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval');
+                if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval', undefined, typeof event.tool === 'string' ? event.tool : undefined);
               }
             } catch { /* An individual malformed frame must not terminate native activity. */ }
           }
@@ -1481,7 +1481,7 @@ function registerIPC(): void {
   ipcMain.handle('desktop:testNotification', async event => {
     authorize(event, 'main');
     if (!Notification.isSupported()) throw new Error('This OS does not support native notifications.');
-    appNotification(preferences.locale === 'ko' ? '알림 테스트입니다. 대화 내용은 표시되지 않습니다.' : 'Test notification. Conversation content is never shown.');
+    appNotification(preferences.locale === 'ko' ? '알림 테스트\n알림에는 대화 내용이 보이지 않음' : 'Test notification\nNotifications never show conversation content');
     return nativeStatus();
   });
   registerCaptureIPC();

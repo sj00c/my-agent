@@ -114,14 +114,14 @@ export function setupNotification(status: SetupStatus): SetupNotification | unde
   const run = status.run;
   if (!run || run.state === 'running' || run.state === 'cancelled') return undefined;
   const key = `${run.startedAt}:${run.state}`;
-  if (run.state === 'restart') return { key, ko: '설치를 마쳤습니다. PC를 다시 시작하면 남은 준비를 이어서 진행합니다.', en: 'Installed. Restart this PC and My-bot continues the remaining setup.' };
-  if (run.state === 'failed') return { key, ko: `준비 중 문제가 생겼습니다. ${run.message}`, en: 'Setup ran into a problem. Open My-bot to see what happened.' };
+  if (run.state === 'restart') return { key, ko: '설치 완료: PC 다시 시작 필요\n다시 시작하면 남은 준비를 이어서 진행', en: 'Installed: restart this PC\nMy-bot continues the remaining setup after the restart' };
+  if (run.state === 'failed') return { key, ko: `준비 실패\n${run.message}`, en: 'Setup failed\nOpen My-bot to see what happened' };
   if (!run.ran.length) return undefined;
   const stage = setupStage(status);
-  if (stage === 'ready') return { key, ko: '이 PC 준비를 마쳤습니다. 이제 봇을 쓸 수 있습니다.', en: 'This PC is ready. You can use your bots now.' };
-  if (stage === 'accounts') return { key, ko: '이 PC 준비를 마쳤습니다. Claude 또는 Codex에 로그인하면 바로 시작할 수 있습니다.', en: 'This PC is ready. Sign in to Claude or Codex to start.' };
+  if (stage === 'ready') return { key, ko: '준비 완료: 이제 봇을 쓸 수 있음', en: 'Ready: you can use your bots now' };
+  if (stage === 'accounts') return { key, ko: '준비 완료: 로그인 필요\nClaude 또는 Codex에 로그인하면 시작', en: 'Ready: sign-in needed\nSign in to Claude or Codex to start' };
   const left = blockingItems(status.items).filter(item => item.id !== 'accounts').map(item => item.label).join(', ');
-  return { key, ko: `준비를 마쳤지만 확인할 항목이 남았습니다: ${left}`, en: `Setup finished, but some items still need attention: ${left}` };
+  return { key, ko: `준비 끝, 확인 필요\n${left}`, en: `Setup finished, needs attention\n${left}` };
 }
 
 /**
@@ -132,7 +132,7 @@ export function loginNotification(before: OAuthStatus | undefined, after: OAuthS
   const pending = before?.state === 'starting' || before?.state === 'waiting';
   if (!pending || before.attemptId !== after.attemptId) return undefined;
   const name = after.provider === 'claude' ? 'Claude' : 'Codex';
-  if (after.state === 'connected') return { ko: `${name} 로그인을 마쳤습니다. My-bot으로 돌아오세요.`, en: `${name} is connected. Come back to My-bot.` };
-  if (after.state === 'failed') return { ko: `${name} 로그인에 실패했습니다. ${after.message}`, en: `${name} sign-in failed. Open My-bot to try again.` };
+  if (after.state === 'connected') return { ko: `${name} 로그인 완료`, en: `${name} signed in` };
+  if (after.state === 'failed') return { ko: `${name} 로그인 실패\n${after.message}`, en: `${name} sign-in failed\nOpen My-bot to try again` };
   return undefined;
 }

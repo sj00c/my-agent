@@ -130,7 +130,7 @@ test('a mail goes to the first routine that takes it; the request is made at onc
   f.emit(f.bot, submitted.turnId, { type: 'status', status: 'completed' });
   await until(() => f.owners.api.owner('gmail:m2')!.state === 'done', 'done');
   assert.deepEqual(f.mailbox.deliveries, []);
-  assert.equal(history(f, 'gmail:m2').some(entry => entry.notify === 1), false, 'a finished run is told by its own 정기 실행 끝');
+  assert.equal(history(f, 'gmail:m2').some(entry => entry.notify === 1), false, 'a finished run is told by its own 정기 실행 완료');
   // A sender the filter does not take goes past the routine to the next one.
   assert.equal(f.owners.api.intake(mail(3, { from: 'other@else.example' })), 'routine');
   assert.notEqual(f.owners.api.owner('gmail:m3')!.routineId, routine.id);
