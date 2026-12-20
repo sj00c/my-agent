@@ -87,7 +87,7 @@ test('deliverables: only registered results are sendable; a re-save keeps the ol
   assert.deepEqual(sent.bytes, second);
   assert.equal(sent.filename, '보고서.hwp');
   assert.match(sent.source, /등록된 결과물/);
-  await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${first.id}`, 1e6), forbidden(404), 'a previous version is not sendable');
+  await assert.rejects(registry.resolveOutgoing(bot.id, `deliverable:${first.id}`, 1e6), (error: unknown) => forbidden(409)(error) && (error as Error).message.includes(`최신 판: deliverable:${replaced.id}`), 'a previous version is not sendable and names the version that replaced it');
   assert.throws(() => registry.assertSendable(bot.id, 'x.hwp', HWP), forbidden(403), 'previous bytes are no longer registered as sendable');
 
   await writeFile(path.join(cabinet, replaced.path!), Buffer.concat([second, Buffer.from('edited by hand')]));

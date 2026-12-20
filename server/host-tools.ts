@@ -177,7 +177,9 @@ export function installHostTools(context: FeatureContext): FeatureService {
         if (output.endsWith(secret.slice(0, length))) { output = `${output.slice(0, -length)}[REDACTED]`; break; }
       }
       const failed = code !== 0 || !!reason;
-      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${level && failed ? `\n${sandboxFailureNote(level, writable)}` : ''}` }], isError: failed });
+      // A pipe (`git pull | head`) can hide a denied step behind exit 0: a sandbox denial in the output gets the note too.
+      const denied = failed || /Operation not permitted/.test(output);
+      resolve({ content: [{ type: 'text', text: `${reason || `Exit ${code ?? signal}`}\n${scrub(output, secrets)}${level && denied ? `\n${sandboxFailureNote(level, writable)}` : ''}` }], isError: failed });
     });
     return promise;
   }

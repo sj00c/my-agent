@@ -165,6 +165,8 @@ test('host command setting: sandboxed by default, runs without a card except del
   const escaped = await call({ command: 'printf x > ../outside.txt', sandbox: 'none' });
   assert.equal(escaped.isError, true); assert.match(escaped.content[0]!.text, /Operation not permitted/); assert.match(escaped.content[0]!.text, /outsideSandbox: true/);
   assert.equal(existsSync(path.join(f.outside, 'outside.txt')), false);
+  const piped = await call({ command: 'printf x 2>&1 > ../outside.txt | head -1; true' });
+  assert.equal(piped.isError, false); assert.match(piped.content[0]!.text, /outsideSandbox: true/, 'a denial hidden behind exit 0 still gets the note');
   const network = await call({ command: 'python3 -c "import socket; socket.create_connection((\'1.1.1.1\', 443), 3)"' });
   assert.equal(network.isError, true); assert.match(network.content[0]!.text, /Operation not permitted/);
   // Secrets stay unreadable even inside the work folder (the commands hide the names from the risky-command check).

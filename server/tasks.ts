@@ -595,6 +595,11 @@ export function taskRegistry(store: Store): TaskRegistry {
       const raw = value.trim();
       if (raw.startsWith(DELIVERABLE_REF)) {
         const file = getFile(raw.slice(DELIVERABLE_REF.length));
+        if (file?.owner === owner && file.role === 'previous') {
+          // A later save of the same name moved this one to 이전 판: name the version that replaced it.
+          const latest = db.prepare("SELECT id FROM cabinet_files WHERE owner = ? AND role = 'deliverable' AND task_id = ? AND name = ? ORDER BY created_at DESC LIMIT 1").get(owner, file.taskId, file.name) as { id: string } | undefined;
+          throw new FeatureError(409, `이전 판이 된 결과물입니다(같은 이름으로 다시 저장됨)${latest ? `. 최신 판: ${DELIVERABLE_REF}${latest.id}` : ''}: ${file.name}`);
+        }
         if (!file || file.owner !== owner || file.role !== 'deliverable' || !file.path) throw new FeatureError(404, `이 봇의 결과물이 아닙니다: ${raw}`);
         if (file.size > limit) throw new FeatureError(413, `파일이 너무 큽니다: ${file.name}`);
         const full = absolute(file.path);
@@ -607,7 +612,7 @@ export function taskRegistry(store: Store): TaskRegistry {
         }
         if (sha256(bytes) !== file.sha256) {
           db.prepare("UPDATE cabinet_files SET state = 'changed' WHERE id = ?").run(file.id);
-          throw new FeatureError(403, `서류함에서 내용이 바뀐 파일입니다. 보내려면 서류함에서 수정본 등록을 누르세요: ${file.name}`);
+          throw new FeatureError(403, `서류함에서 내용이 바뀐 파일입니다(사람이 고쳤다면 서류함에서 수정본 등록을 누르면 그 내용으로 보내거나 이어서 작성 가능): ${file.name}`);
         }
         return { bytes, filename: file.name, source: sourceLabel(file), fileId: file.id };
       }
