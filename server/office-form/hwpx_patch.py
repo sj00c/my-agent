@@ -4,7 +4,9 @@ Fidelity strategy
 -----------------
 * Only ``Contents/section*.xml`` members that hold an edited paragraph (and ``Preview/PrvText.txt``) are rewritten.
   Every other zip member is copied as raw bytes (local header + compressed data), so names, order, compression
-  method, timestamps and payload stay identical; ``mimetype`` stays first and stored.
+  method, timestamps and payload stay identical; ``mimetype`` stays first and stored. ``image`` edits append their
+  pictures as new stored members ``BinData/imageN.<ext>`` after the original ones and add a manifest item to
+  ``content.hpf`` (the layout Hancom itself writes: no header binDataList).
 * Inside an edited section the XML is NOT re-serialised as a whole. lxml is used to understand and edit the tree,
   but the output is produced by splicing: each edited paragraph's original byte span is replaced by the lxml
   serialisation of that paragraph only; inserted paragraphs are spliced in after their anchor; deleted ones are cut.
@@ -45,12 +47,16 @@ inside its 1022-unit window.
 """
 from __future__ import annotations
 
+import base64
 import binascii
 import io
 import logging
 import os
+import random
 import re
 import struct
+import subprocess
+import sys
 import tempfile
 import warnings
 import zipfile
@@ -76,6 +82,7 @@ _BUTTONS = (f"{{{_HP}}}checkBtn", f"{{{_HP}}}radioBtn")
 _BOX_EMPTY = "□☐▢❏❑"
 _BOX_FULL = "■☑▣"
 _DRAWTEXT = f"{{{_HP}}}drawText"
+_HCORE = "http://www.hancom.co.kr/hwpml/2011/core"
 _NON_BODY = ("header", "footer", "fieldBegin", "footNote", "endNote")
 # Table roles (agreed with the hwp module).
 _INSTRUCTION_RE = re.compile(r"작성\s*(내용|요령|방법)|해당\s*란|√|∨|체크|표시\s*\)|기재|기입")
@@ -823,12 +830,111 @@ class _Doc:
         return "\n".join(out)
 
 
+# ----------------------------------------------------------------------------------------------------------- pictures
+# Formats Hancom embeds as they are (BinData/<id>.<ext>, stored); anything else is refused with a hint to convert.
+_IMAGE_MEDIA = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp"}
+_PX_HWPUNIT = 75  # 1 px at 96 dpi = 7200/96 HWPUNIT: the size Hancom gives a picture inserted at 100 %
+
+
+def _jpeg_info(data: bytes) -> tuple[int, int, int]:
+    """(width, height, EXIF orientation) of a JPEG."""
+    orientation = 1
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            raise HwpxError("broken JPEG")
+        marker = data[i + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        length = struct.unpack(">H", data[i + 2:i + 4])[0]
+        seg = data[i + 4:i + 2 + length]
+        if marker == 0xE1 and seg[:6] == b"Exif\0\0":
+            tiff = seg[6:]
+            end = "<" if tiff[:2] == b"II" else ">"
+            if len(tiff) >= 8:
+                ifd = struct.unpack(end + "I", tiff[4:8])[0]
+                if ifd + 2 <= len(tiff):
+                    for k in range(struct.unpack(end + "H", tiff[ifd:ifd + 2])[0]):
+                        e = ifd + 2 + 12 * k
+                        if e + 12 <= len(tiff) and struct.unpack(end + "H", tiff[e:e + 2])[0] == 0x0112:
+                            orientation = struct.unpack(end + "H", tiff[e + 8:e + 10])[0]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h, w = struct.unpack(">HH", seg[1:5])
+            return w, h, orientation
+        i += 2 + length
+    raise HwpxError("JPEG without a frame header")
+
+
+def _converted(data: bytes) -> bytes:
+    """A format Hancom cannot embed, as PNG (WebP, TIFF via Pillow) or JPEG (HEIC/HEIF phone photos via macOS sips)."""
+    if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"heim", b"heis", b"hevc", b"mif1", b"msf1"):
+        if sys.platform != "darwin":
+            raise HwpxError("HEIC photos can only be converted on a Mac; convert it to JPEG or PNG first")
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = os.path.join(tmp, "in.heic"), os.path.join(tmp, "out.jpg")
+            with open(src, "wb") as f:
+                f.write(data)
+            done = subprocess.run(["sips", "-s", "format", "jpeg", src, "--out", dst], capture_output=True, timeout=60)
+            if done.returncode != 0 or not os.path.exists(dst):
+                raise HwpxError("could not convert this HEIC photo; convert it to JPEG or PNG first")
+            with open(dst, "rb") as f:
+                return f.read()
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            if im.format not in ("WEBP", "TIFF"):
+                raise OSError(im.format)
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001 - Pillow missing, unreadable or another format: one answer for all
+        raise HwpxError("not a picture Hancom can embed (PNG, JPEG, GIF, BMP; WebP, TIFF and HEIC are converted)") from None
+
+
+def _image(data: bytes) -> tuple[str, bytes, int, int]:
+    """(extension, bytes to embed, width px, height px). A JPEG rotated by its EXIF orientation (phone photos) is turned
+    upright first: Hancom ignores the tag and would show it sideways."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        ext = "png"
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", data[6:10])
+        ext = "gif"
+    elif data[:2] == b"BM" and len(data) >= 26:
+        w, h = struct.unpack("<ii", data[18:26])
+        h = abs(h)
+        ext = "bmp"
+    elif data[:3] == b"\xff\xd8\xff":
+        w, h, orientation = _jpeg_info(data)
+        ext = "jpg"
+        if orientation != 1:
+            try:
+                from PIL import Image, ImageOps
+            except ImportError:
+                raise HwpxError("this JPEG is stored rotated (EXIF orientation); turn it upright (e.g. save it again as PNG) "
+                                "and insert that file") from None
+            with Image.open(io.BytesIO(data)) as im:
+                upright = ImageOps.exif_transpose(im)
+                buf = io.BytesIO()
+                upright.convert("RGB").save(buf, "JPEG", quality=92)
+                data = buf.getvalue()
+                w, h = upright.size
+    else:
+        return _image(_converted(data))
+    if w <= 0 or h <= 0:
+        raise HwpxError("image has no size")
+    return ext, data, w, h
+
+
 # ------------------------------------------------------------------------------------------------------------ editing
 class _Editor:
     def __init__(self, doc: _Doc):
         self.doc = doc
         self.next_pid = self._first_free_pid()
         self.doc_counts = self._run_counts([sec.root for sec in doc.sections])
+        # Pictures inserted by op_image: (zip member, bytes, manifest item id, media type).
+        self.images: list[tuple[str, bytes, str, str]] = []
 
     def _first_free_pid(self) -> int:
         top = 2147483648
@@ -1332,6 +1438,133 @@ class _Editor:
             raise HwpxError(f"replace: {find!r} not found")
         return {"lines": [], "font": None, "box": None, "lineSpacing": None, "count": count}
 
+    def op_image(self, sid: str, data: bytes, width_mm=None, height_mm=None) -> dict:
+        """Inline picture (placed like a character, as Hancom inserts one): at the end of paragraph *sid*, or in a new
+        paragraph at the end of cell *sid*. It is as wide as the cell (body) allows, never wider than its own size at
+        100 %, keeps its proportions, and is no taller than height_mm when given."""
+        ext, data, px_w, px_h = _image(data)
+        entry = self.resolve(sid)
+        if entry[0] == "p":
+            sec, p = entry[1], entry[2]
+            if p in sec.deleted or p.getparent() is None:
+                raise HwpxError("paragraph was deleted by an earlier edit")
+            tc = _nearest(p, _TC)
+        elif entry[0] == "cell":
+            sec, tc = entry[1], entry[2]
+            paras = _cell_paras(tc)
+            if not paras:
+                raise HwpxError("cell has no paragraph")
+            p = None
+        else:
+            raise HwpxError(f"id {sid!r} must be a cell or paragraph id")
+        anchor_el = p if p is not None else tc
+        if any(_local(a) == "drawText" for a in anchor_el.iterancestors()):
+            raise HwpxError("pictures go into body paragraphs or table cells, not into text boxes")
+        prefix = next((k for k, v in sec.root.nsmap.items() if v == _HCORE), None)
+        if prefix is None:
+            raise HwpxError(f"{sec.name} does not declare the Hancom core namespace; cannot add a picture")
+        box = self._box(tc) if tc is not None else None
+        if tc is not None:
+            sz = tc.find(f"{{{_HP}}}cellSz")
+            margin = tc.find(f"{{{_HP}}}cellMargin")
+            if tc.get("hasMargin") in ("0", "false") or margin is None:
+                tbl = _nearest(tc, _TBL)
+                margin = tbl.find(f"{{{_HP}}}inMargin") if tbl is not None else margin
+            avail = _int(sz.get("width") if sz is not None else 0) - (
+                _int(margin.get("left")) + _int(margin.get("right")) if margin is not None else 0)
+        else:
+            page = sec.root.find(f".//{{{_HP}}}pagePr")
+            pm = page.find(f"{{{_HP}}}margin") if page is not None else None
+            if page is None or pm is None:
+                raise HwpxError(f"{sec.name} has no page setup; cannot size the picture")
+            width = _int(page.get("height")) if page.get("landscape") == "NARROWLY" else _int(page.get("width"))
+            avail = width - _int(pm.get("left")) - _int(pm.get("right")) - _int(pm.get("gutter"))
+        if avail <= 0:
+            raise HwpxError("no room for a picture here")
+        nat_w, nat_h = px_w * _PX_HWPUNIT, px_h * _PX_HWPUNIT
+        notes = []
+        w = round(width_mm / _HWPUNIT_MM) if width_mm else min(avail, nat_w)
+        if w > avail:
+            notes.append(f"widthMm {width_mm} is wider than the space ({_mm(avail)} mm); used {_mm(avail)} mm")
+            w = avail
+        h = round(w * nat_h / nat_w)
+        if height_mm and h > round(height_mm / _HWPUNIT_MM):
+            cap = round(height_mm / _HWPUNIT_MM)
+            w, h = max(1, round(w * cap / h)), cap
+        if box and h / 7200 * 25.4 > box["heightMm"] - box["marginsMm"][2] - box["marginsMm"][3]:
+            notes.append(f"the picture ({_mm(h)} mm) is taller than the cell ({box['heightMm']} mm); the row grows to fit "
+                         "it (pass heightMm to keep the row height)")
+        # Manifest id and part name unique in the package (and among pictures added by earlier edits).
+        names = set(self.doc.zf.namelist()) | {m for m, *_ in self.images}
+        hpf = next((n for n in names if n.endswith("content.hpf")), None)
+        if hpf is None:
+            raise HwpxError("package has no content.hpf manifest")
+        taken = set(re.findall(rb'\bid="([^"]+)"', self.doc.zf.read(hpf))) | {i.encode() for _, _, i, _ in self.images}
+        n = 1
+        while f"image{n}".encode() in taken or f"BinData/image{n}.{ext}" in names:
+            n += 1
+        item = f"image{n}"
+        self.images.append((f"BinData/{item}.{ext}", data, item, _IMAGE_MEDIA[ext]))
+        shape_ids = {v for s in self.doc.sections for el in s.root.iter() if isinstance(el.tag, str)
+                     for v in (el.get("id"), el.get("instid")) if v}
+        z = max([_int(el.get("zOrder"), -1) for el in sec.root.iter() if isinstance(el.tag, str)] + [-1]) + 1
+
+        def fresh() -> str:
+            while True:
+                v = str(random.randint(1 << 28, (1 << 31) - 1))
+                if v not in shape_ids:
+                    shape_ids.add(v)
+                    return v
+
+        hp = lambda tag: f"{{{_HP}}}{tag}"  # noqa: E731
+        hc = lambda tag: f"{{{_HCORE}}}{tag}"  # noqa: E731
+        pic = etree.Element(hp("pic"), {"id": fresh(), "zOrder": str(z), "numberingType": "PICTURE", "textWrap": "TOP_AND_BOTTOM",
+                                        "textFlow": "BOTH_SIDES", "lock": "0", "dropcapstyle": "None", "href": "",
+                                        "groupLevel": "0", "instid": fresh(), "reverse": "0"})
+        etree.SubElement(pic, hp("offset"), {"x": "0", "y": "0"})
+        etree.SubElement(pic, hp("orgSz"), {"width": str(w), "height": str(h)})
+        etree.SubElement(pic, hp("curSz"), {"width": str(w), "height": str(h)})
+        etree.SubElement(pic, hp("flip"), {"horizontal": "0", "vertical": "0"})
+        etree.SubElement(pic, hp("rotationInfo"), {"angle": "0", "centerX": str(w // 2), "centerY": str(h // 2), "rotateimage": "1"})
+        rendering = etree.SubElement(pic, hp("renderingInfo"))
+        for matrix in ("transMatrix", "scaMatrix", "rotMatrix"):
+            etree.SubElement(rendering, hc(matrix), {"e1": "1", "e2": "0", "e3": "0", "e4": "0", "e5": "1", "e6": "0"})
+        etree.SubElement(pic, hc("img"), {"binaryItemIDRef": item, "bright": "0", "contrast": "0", "effect": "REAL_PIC", "alpha": "0"})
+        rect = etree.SubElement(pic, hp("imgRect"))
+        for k, (x, y) in enumerate(((0, 0), (w, 0), (w, h), (0, h))):
+            etree.SubElement(rect, hc(f"pt{k}"), {"x": str(x), "y": str(y)})
+        etree.SubElement(pic, hp("imgClip"), {"left": "0", "right": str(nat_w), "top": "0", "bottom": str(nat_h)})
+        etree.SubElement(pic, hp("inMargin"), {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        etree.SubElement(pic, hp("imgDim"), {"dimwidth": str(nat_w), "dimheight": str(nat_h)})
+        etree.SubElement(pic, hp("effects"))
+        etree.SubElement(pic, hp("sz"), {"width": str(w), "widthRelTo": "ABSOLUTE", "height": str(h), "heightRelTo": "ABSOLUTE", "protect": "0"})
+        etree.SubElement(pic, hp("pos"), {"treatAsChar": "1", "affectLSpacing": "0", "flowWithText": "1", "allowOverlap": "0",
+                                          "holdAnchorAndSO": "0", "vertRelTo": "PARA", "horzRelTo": "PARA", "vertAlign": "TOP",
+                                          "horzAlign": "LEFT", "vertOffset": "0", "horzOffset": "0"})
+        etree.SubElement(pic, hp("outMargin"), {"left": "0", "right": "0", "top": "0", "bottom": "0"})
+        if p is None:
+            last = paras[-1]
+            p = self._insert_lines_after(sec, last, last, [""])[0]
+            run = next(p.iterchildren(_RUN))
+            run.insert(0, pic)
+        else:
+            trun = _target_run(p)
+            run = etree.Element(_RUN, {"charPrIDRef": trun.get("charPrIDRef", "0") if trun is not None else "0"})
+            run.append(pic)
+            etree.SubElement(run, _T)
+            runs = list(p.iterchildren(_RUN))
+            if runs:
+                runs[-1].addnext(run)
+            else:
+                p.insert(0, run)
+            self._strip_layout(p)
+            self._mark(sec, p)
+        res = {"lines": [], "font": None, "box": box, "lineSpacing": None,
+               "image": {"item": item, "pixels": [px_w, px_h], "widthMm": _mm(w), "heightMm": _mm(h)}}
+        if notes:
+            res["notes"] = notes
+        return res
+
 
 def _text_pieces(p) -> list:
     """The paragraph's own text as [element, attribute] pieces in reading order ('text' of an hp:t, 'tail' of a child
@@ -1450,7 +1683,10 @@ def _splice_section(sec: _Section) -> tuple[bytes, set[int], set[int], dict[int,
 
 
 # -------------------------------------------------------------------------------------------------------------- zip
-def _rewrite_zip(raw: bytes, zf: zipfile.ZipFile, replacements: dict[str, bytes]) -> bytes:
+def _rewrite_zip(raw: bytes, zf: zipfile.ZipFile, replacements: dict[str, bytes],
+                 additions: list[tuple[str, bytes]] = ()) -> bytes:
+    """The package with *replacements* rewritten in place and *additions* appended as new stored members (pictures are
+    compressed already; Hancom stores its own BinData the same way)."""
     infos = zf.infolist()
     if any(i.file_size >= 0xFFFFFFFF or i.compress_size >= 0xFFFFFFFF or i.header_offset >= 0xFFFFFFFF for i in infos):
         raise HwpxError("ZIP64 packages are not supported")
@@ -1490,6 +1726,16 @@ def _rewrite_zip(raw: bytes, zf: zipfile.ZipFile, replacements: dict[str, bytes]
         out += struct.pack("<IHHHHHIIIHH", sig, ver, flags, method, mtime, mdate, crc, len(comp), len(payload), nlen, xlen)
         out += name_extra + comp
         new_meta[info.filename] = (new_off, flags, crc, len(comp), len(payload))
+    added: list[tuple[bytes, int, int, int]] = []
+    if additions:
+        first = order[0].header_offset
+        mtime, mdate = struct.unpack_from("<HH", raw, first + 10)
+        for name, payload in additions:
+            encoded = name.encode("ascii")
+            crc = binascii.crc32(payload) & 0xFFFFFFFF
+            added.append((encoded, len(out), crc, len(payload)))
+            out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, mtime, mdate, crc, len(payload), len(payload), len(encoded), 0)
+            out += encoded + payload
     # Central directory: original records, patched offsets/sizes.
     new_cd_off = len(out)
     pos = cd_off
@@ -1507,8 +1753,12 @@ def _rewrite_zip(raw: bytes, zf: zipfile.ZipFile, replacements: dict[str, bytes]
         struct.pack_into("<I", rec, 42, off)
         out += rec
         pos += len(rec)
+    for encoded, off, crc, size in added:
+        out += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, mtime, mdate, crc, size, size, len(encoded), 0, 0, 0, 0, 0, off)
+        out += encoded
     cd_len = len(out) - new_cd_off
     end = bytearray(raw[eocd:eocd + 22 + clen])
+    struct.pack_into("<HH", end, 8, n_total + len(added), n_total + len(added))
     struct.pack_into("<II", end, 12, cd_len, new_cd_off)
     out += end
     return bytes(out)
@@ -1604,11 +1854,14 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
                 res = ed.op_tick(str(edit["id"]), str(edit.get("option") or ""), _as_bool(edit.get("value", True)))
             elif op == "replace":
                 res = ed.op_replace(str(edit.get("find") or ""), str(edit.get("replace") or ""))
+            elif op == "image":
+                res = ed.op_image(str(edit["id"]), base64.b64decode(edit["data"], validate=True),
+                                  edit.get("widthMm"), edit.get("heightMm"))
             else:
                 raise HwpxError(f"unknown op {op!r}")
             applied.append({"id": edit.get("id", edit.get("find")), "op": op, **res})
-        except (HwpxError, KeyError, TypeError, ValueError, AttributeError) as e:
-            failed.append({"edit": edit, "error": str(e) or e.__class__.__name__})
+        except (HwpxError, KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:
+            failed.append({"edit": {k: v for k, v in edit.items() if k != "data"}, "error": str(e) or e.__class__.__name__})
     if failed:
         return result
     expected = _final_texts(doc)
@@ -1633,7 +1886,17 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
                                            "exactly, so its format is approximated")
                 else:
                     verify["notes"].append("Preview/PrvText.txt regenerated in Hancom's format")
-        package = _rewrite_zip(doc.raw, doc.zf, replacements)
+        additions = [(member, data) for member, data, _, _ in ed.images]
+        if ed.images:
+            hpf = next(n for n in names if n.endswith("content.hpf"))
+            manifest = replacements.get(hpf, doc.zf.read(hpf))
+            close = re.search(rb"</(\w+:)?manifest>", manifest)
+            if close is None:
+                raise HwpxError(f"{hpf} has no manifest")
+            items = b"".join(b'<' + (close.group(1) or b"") + b'item id="' + item.encode() + b'" href="' + member.encode()
+                             + b'" media-type="' + media.encode() + b'" isEmbeded="1"/>' for member, _, item, media in ed.images)
+            replacements[hpf] = manifest[:close.start()] + items + manifest[close.start():]
+        package = _rewrite_zip(doc.raw, doc.zf, replacements, additions)
     except HwpxError as e:
         failed.append({"edit": None, "error": str(e)})
         return result
@@ -1648,8 +1911,8 @@ def fill(path: str, out: str, edits: list[dict]) -> dict:
         with os.fdopen(fd, "wb") as fh:
             fh.write(package)
         os.chmod(tmp, 0o644)
-        _verify(doc, tmp, replacements, checks, expected, verify)
-        if verify["reopened"] and verify["textsFound"] and verify["untouchedIdentical"]:
+        _verify(doc, tmp, replacements, checks, expected, verify, ed.images)
+        if verify["reopened"] and verify["textsFound"] and verify["untouchedIdentical"] and verify.get("picturesFound", True):
             os.replace(tmp, out)
             tmp = None
             result["ok"] = True
@@ -1686,15 +1949,27 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
-def _verify(doc: _Doc, tmp: str, replacements: dict, checks: dict, expected: list[str], verify: dict) -> None:
+def _verify(doc: _Doc, tmp: str, replacements: dict, checks: dict, expected: list[str], verify: dict,
+            images: list[tuple[str, bytes, str, str]] = ()) -> None:
     notes = verify["notes"]
-    # 1. zip members: same names/order/compression; untouched members byte-identical.
+    # 1. zip members: same names/order/compression, added pictures after them; untouched members byte-identical.
     ok_zip = True
     with zipfile.ZipFile(tmp) as nz:
         old_infos, new_infos = doc.zf.infolist(), nz.infolist()
-        if [i.filename for i in old_infos] != [i.filename for i in new_infos]:
+        if [i.filename for i in old_infos] + [m for m, *_ in images] != [i.filename for i in new_infos]:
             ok_zip = False
             notes.append("zip member list/order changed")
+        if images:
+            # 1b. every added picture is stored as given, listed in the manifest and placed in a section.
+            hpf = next(n for n in nz.namelist() if n.endswith("content.hpf"))
+            manifest = nz.read(hpf)
+            placed = b"".join(nz.read(name) for name in replacements if _SECTION_RE.match(name))
+            missing = [item for member, data, item, _ in images
+                       if nz.read(member) != data or f'id="{item}" href="{member}"'.encode() not in manifest
+                       or f'binaryItemIDRef="{item}"'.encode() not in placed]
+            verify["picturesFound"] = not missing
+            notes.append(f"pictures not stored, listed or placed: {', '.join(missing)}" if missing
+                         else f"{len(images)} picture(s) stored in BinData, listed in {hpf} and placed")
         for a, b in zip(old_infos, new_infos):
             if a.compress_type != b.compress_type:
                 ok_zip = False

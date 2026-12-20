@@ -16,6 +16,9 @@ import { taskRegistry } from './tasks.js';
 export const ENGINE = resourcePath('server', 'office-form', 'engine.py');
 const FORM_EXTENSIONS = ['hwp', 'hwpx', 'pptx', 'xlsx'] as const;
 const MAX_FORM_BYTES = 60 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGES = 30;
+const MAX_IMAGE_MM = 1000;
 const MAX_EDITS = 400;
 const MAX_EDIT_TEXT = 20_000;
 const ENGINE_TIMEOUT_MS = 240_000;
@@ -36,7 +39,8 @@ export type FormEdit =
   | { op: 'check'; id: string; value: boolean; option?: string }
   | { op: 'tick'; id: string; option: string }
   | { op: 'add_slide'; like: string; after?: string; set?: Record<string, string> }
-  | { op: 'delete_slide'; id: string };
+  | { op: 'delete_slide'; id: string }
+  | { op: 'image'; id: string; file: string; widthMm?: number; heightMm?: number };
 
 const bad = (message: string): never => { throw new FeatureError(400, message); };
 const str = (value: unknown, field: string, max: number, allowEmpty = false): string => {
@@ -62,6 +66,12 @@ const marks = (raw: Record<string, unknown>, field: string): { check?: boolean; 
 const OP_KEYS: Record<FormEdit['op'], readonly string[]> = {
   set: ['id', 'text', 'plain', 'check', 'note'], insert_after: ['id', 'text', 'like', 'plain', 'check', 'note'], delete: ['id'], replace: ['find', 'replace'],
   check: ['id', 'value', 'option'], tick: ['id', 'option'], add_slide: ['like', 'after', 'set'], delete_slide: ['id'],
+  image: ['id', 'file', 'widthMm', 'heightMm'],
+};
+const size = (value: unknown, field: string): number | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 5 || value > MAX_IMAGE_MM) return bad(`${field} must be a number of millimetres from 5 to ${MAX_IMAGE_MM}.`);
+  return value;
 };
 
 /** Validates the edit list; throws FeatureError(400). */
@@ -135,7 +145,7 @@ export function boundInspect(result: Record<string, unknown>, within?: string, o
 
 export function parseEdits(value: unknown): FormEdit[] {
   if (!Array.isArray(value) || !value.length || value.length > MAX_EDITS) return bad(`edits must be an array of 1–${MAX_EDITS} edits.`);
-  return value.map((item: unknown, index): FormEdit => {
+  const edits = value.map((item: unknown, index): FormEdit => {
     const field = `edits[${index}]`;
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return bad(`${field} must be an object.`);
     const raw = item as Record<string, unknown>;
@@ -166,9 +176,15 @@ export function parseEdits(value: unknown): FormEdit[] {
         return { op: 'add_slide', like: str(raw.like, `${field}.like`, 50), ...(raw.after === undefined ? {} : { after: str(raw.after, `${field}.after`, 50) }), ...(set ? { set } : {}) };
       }
       case 'delete_slide': return { op: 'delete_slide', id: id() };
-      default: return bad(`${field}.op must be set, insert_after, delete, replace, check, tick, add_slide or delete_slide.`);
+      case 'image': {
+        const widthMm = size(raw.widthMm, `${field}.widthMm`), heightMm = size(raw.heightMm, `${field}.heightMm`);
+        return { op: 'image', id: id(), file: str(raw.file, `${field}.file`, 500), ...(widthMm === undefined ? {} : { widthMm }), ...(heightMm === undefined ? {} : { heightMm }) };
+      }
+      default: return bad(`${field}.op must be set, insert_after, delete, replace, check, tick, add_slide, delete_slide or image.`);
     }
   });
+  if (edits.filter(edit => edit.op === 'image').length > MAX_IMAGES) return bad(`At most ${MAX_IMAGES} image edits per fill; put the rest in a second fill of the result.`);
+  return edits;
 }
 
 function extensionOf(relative: string): typeof FORM_EXTENSIONS[number] {
@@ -272,10 +288,11 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     description: 'Fill a received form IN PLACE and file the result in the user\'s 서류함 output/<date>/ folder, linked to this request (the original is never changed; a same-named earlier result moves to its previous versions). Call office_inspect first and use its ids. '
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
-      + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■. '
+      + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■; '
+      + 'HWPX forms: {op:"image", id, file, widthMm?, heightMm?} inserts a picture (a workspace path such as a received photo under in/…, or a `deliverable:<id>` ref; PNG, JPEG, GIF, BMP, and WebP/TIFF/HEIC converted, phone photos turned upright) like a character at the end of paragraph id, or in a new paragraph at the end of cell id; it is as wide as the cell allows (never enlarged) — give heightMm to keep a row from growing, and delete the placeholder line ("(영수증 등 삽입)") it replaces. '
       + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words into number/amount/date cells — leave them empty and list them, or formulas break. '
       + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
-      + 'Only text changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
+      + 'Only text (and pictures you insert) changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
       + 'HWP marks (outside the body): check:true writes the text in red, for your own judgment the user must confirm; note:"근거: …" attaches a Hancom memo beside it with the source it rests on (and "확인: …" for red text). Never write [확인 필요] or source notes into the body itself. '
       + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat, only when a font of the text you wrote is missing on Windows or on this computer; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '
       + 'Never sends anything; the user reviews the file. The result is returned as deliverable.ref (`deliverable:<id>`): pass that ref to a send tool as the attachment, or to office_inspect/office_fill to continue from the result; the user finds the file in 서류함.',
@@ -286,10 +303,13 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         edits: {
           type: 'array', minItems: 1, maxItems: MAX_EDITS, items: {
             type: 'object', required: ['op'], properties: {
-              op: { type: 'string', enum: ['set', 'insert_after', 'delete', 'replace', 'check', 'tick', 'add_slide', 'delete_slide'] },
+              op: { type: 'string', enum: ['set', 'insert_after', 'delete', 'replace', 'check', 'tick', 'add_slide', 'delete_slide', 'image'] },
               after: { type: 'string' }, set: { type: 'object', additionalProperties: { type: 'string' }, description: 'add_slide: shape id in the `like` slide → text.' },
               id: { type: 'string' }, text: { type: 'string' }, like: { type: 'string' },
               find: { type: 'string' }, replace: { type: 'string' }, value: { type: 'boolean' }, option: { type: 'string' },
+              file: { type: 'string', description: 'image: workspace path of the picture or a `deliverable:<id>` ref.' },
+              widthMm: { type: 'number', description: 'image: width in mm (default: the cell or text width, at most the picture\'s own size).' },
+              heightMm: { type: 'number', description: 'image: largest height in mm; the picture shrinks (keeping its proportions) to fit.' },
               plain: { type: 'boolean', description: 'set/insert_after over blue/red/italic guide text: true forces the document\'s black style, false keeps the guide style; omit for automatic.' },
               check: { type: 'boolean', description: 'HWP set/insert_after: write this text in red because it is your judgment, not a fact a source states; the user confirms it.' },
               note: { type: 'string', description: 'HWP set/insert_after: a Hancom memo beside the text with its basis ("근거: <file, page or mail and date>") and, for red text, what to confirm ("확인: …"). Not part of the body.' },
@@ -308,15 +328,26 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
         await rm(staged.work, { recursive: true, force: true });
         return bad(`check and note (red text, memos) are made for HWP forms only; this form is ${staged.ext}. Fill without them and list each spot written on your own judgment, with its basis and what to confirm, for your user (dooray_messenger_to_me when Dooray is connected, and your report).`);
       }
+      if (staged.ext !== 'hwpx' && edits.some(edit => edit.op === 'image')) {
+        await rm(staged.work, { recursive: true, force: true });
+        return bad(`image inserts pictures into HWPX forms only; this form is ${staged.ext}. Tell your user the pictures could not be placed and list them so they can be added in the app.`);
+      }
       try {
         const out = path.join(staged.work, `filled.${staged.ext}`);
         const dir = path.join(staged.work, 'preview');
         const wantPreview = raw.preview !== false && options.preview !== false;
-        const result = await runEngine(python, ['fill', staged.file, out, ...(wantPreview ? ['--preview', dir] : [])], JSON.stringify({ edits }), call.signal);
+        const registry = taskRegistry(context.store);
+        // Pictures are read here (a workspace path or a deliverable ref, like the form) and passed to the engine as bytes.
+        const engineEdits = await Promise.all(edits.map(async edit => {
+          if (edit.op !== 'image') return edit;
+          const { file, ...rest } = edit;
+          const { bytes } = await registry.resolveOutgoing(call.sessionId, file, MAX_IMAGE_BYTES);
+          return { ...rest, data: Buffer.from(bytes).toString('base64') };
+        }));
+        const result = await runEngine(python, ['fill', staged.file, out, ...(wantPreview ? ['--preview', dir] : [])], JSON.stringify({ edits: engineEdits }), call.signal);
         if (result.ok !== true) return { content: [text({ error: 'Nothing was written: fix the failed edits and fill again.', ...result })], isError: true };
         const stem = raw.filename === undefined ? reportFilename(`${path.basename(staged.name, path.extname(staged.name)).replace(/^mail-\d+-/, '')}-작성`) : reportFilename(raw.filename);
         call.signal.throwIfAborted();
-        const registry = taskRegistry(context.store);
         const saved = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${stem}.${staged.ext}`, bytes: await readFile(out), tool: 'office_fill', source: 'office_fill' });
         const folder = saved.path ? path.dirname(saved.path) : '';
         context.changed('artifacts', call.sessionId);

@@ -323,6 +323,29 @@ test('a fill with any failing edit writes nothing', { skip }, async t => {
   assert.deepEqual(await readdir(f.cabinet).catch(() => []), [], 'nothing is filed');
 });
 
+test('an HWPX cell takes a picture from the workspace, sized to the cell; HWP and non-pictures are refused', { skip }, async t => {
+  const f = await fixture(t);
+  py('import sys; from PIL import Image; Image.new("RGB", (2000, 1000), "red").save(sys.argv[1])', path.join(f.root, 'receipt.png'));
+  await writeFile(path.join(f.root, 'notes.txt'), 'not a picture');
+  const cell = (json(await f.run('office_inspect', { path: 'form.hwpx' })).slots as Slot[]).find(slot => slot.text === '기관명')!;
+  const filled = await f.run('office_fill', { path: 'form.hwpx', edits: [{ op: 'image', id: cell.id, file: 'receipt.png', heightMm: 20 }] });
+  assert.notEqual(filled.isError, true, JSON.stringify(json(filled)));
+  const result = json(filled) as { applied: { image: { widthMm: number; heightMm: number } }[]; verify: { picturesFound: boolean } };
+  assert.deepEqual(result.applied[0]!.image, { item: 'image1', pixels: [2000, 1000], widthMm: 40, heightMm: 20 }, 'proportions kept, capped by heightMm');
+  assert.equal(result.verify.picturesFound, true);
+  const package_ = py(String.raw`
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+print(z.getinfo("BinData/image1.png").compress_type, b'href="BinData/image1.png"' in z.read("Contents/content.hpf"), b'binaryItemIDRef="image1"' in z.read("Contents/section0.xml"))`, f.filed(result));
+  assert.equal(package_.trim(), '0 True True', 'stored, listed in the manifest and placed');
+  const outline = String(json(await f.run('office_inspect', { path: (json(filled) as { deliverable: { ref: string } }).deliverable.ref })).outline);
+  assert.match(outline, new RegExp(`\\[${cell.id.replace(/\./g, '\\.')}\\].*\\{pic×1\\}`), 'Hancom-style picture the reader finds again');
+  const refused = await f.run('office_fill', { path: 'form.hwpx', edits: [{ op: 'image', id: cell.id, file: 'notes.txt' }] });
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(json(refused).failed), /not a picture Hancom can embed/);
+  await assert.rejects(f.run('office_fill', { path: 'form.hwp', edits: [{ op: 'image', id: 't1.r1.c1', file: 'receipt.png' }] }), /HWPX forms only/);
+});
+
 test('a Korean form the bot made itself is refused as a source; a registered one or a pptx is not', { skip }, async t => {
   const f = await fixture(t);
   py(SPLIT_RUNS, f.root);
