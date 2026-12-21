@@ -13,7 +13,7 @@ import { sha256 } from './cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imageMimeType } from './files.js';
 import { inputStrings, isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks, savesReply, unopenedReceived, unopenedRefusal } from './mail-turn.js';
-import { downscaleImage } from './image-preview.js';
+import { NO_PILLOW, downscaleImage, isHeic } from './image-preview.js';
 import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
 const exec = promisify(execFile);
@@ -185,7 +185,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
     return { ...result, content: [{ type: 'text', text: note }, ...result.content] };
   };
   const owned: LocalTool[] = [
-    { name: 'workspace_read', description: `Read a file in this session workspace: UTF-8 text up to 256 KiB, or a PNG/JPEG/WebP/GIF image up to ${MAX_IMAGE_SOURCE_BYTES / 1024 / 1024} MiB returned as an image you can look at (screenshots, received pictures; images over ${referenceLimits.imageBytes / 1024 / 1024} MiB, such as phone photos, are shown downscaled to a JPEG). No private SDK state or host files.`, risk: 'read', opensFiles: true, inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
+    { name: 'workspace_read', description: `Read a file in this session workspace: UTF-8 text up to 256 KiB, or a PNG/JPEG/WebP/GIF/HEIC image up to ${MAX_IMAGE_SOURCE_BYTES / 1024 / 1024} MiB returned as an image you can look at (screenshots, received pictures; iPhone HEIC photos and images over ${referenceLimits.imageBytes / 1024 / 1024} MiB are shown as a downscaled JPEG). No private SDK state or host files.`, risk: 'read', opensFiles: true, inputSchema: objectSchema({ path: { type: 'string' } }, ['path']), async execute(input, scope) {
       scope.signal.throwIfAborted();
       const target = await confinedPath(scope.sessionId, input.path, false);
       const file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -195,19 +195,24 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
         const head = Buffer.alloc(Math.min(stat.size, 12));
         await file.read(head, 0, head.length, 0);
         const image = imageMimeType(head);
-        if (image) {
-          if (stat.size > referenceLimits.imageBytes) {
-            const mib = (stat.size / 1024 / 1024).toFixed(1);
-            if (stat.size > MAX_IMAGE_SOURCE_BYTES) throw new FeatureError(400, `Images up to ${MAX_IMAGE_SOURCE_BYTES / 1024 / 1024} MiB can be read; this one is ${mib} MiB.`);
-            const original = await file.readFile();
-            try {
-              const small = await downscaleImage(original, referenceLimits.imageBytes, scope.signal);
-              return { content: [{ type: 'text', text: JSON.stringify({ path: input.path, size: small.data.length, mimeType: 'image/jpeg', shown: 'downscaled', width: small.width, height: small.height, originalWidth: small.originalWidth, originalHeight: small.originalHeight }) }, { type: 'image', data: small.data.toString('base64'), mimeType: 'image/jpeg' }] };
-            } catch (error) {
-              scope.signal.throwIfAborted();
-              throw new FeatureError(400, `Images over ${referenceLimits.imageBytes / 1024 / 1024} MiB are shown downscaled, which needs the app's Python with Pillow (설정 › 준비 상태); this one is ${mib} MiB.${error instanceof Error && error.message !== 'no Python with Pillow' ? ` (${error.message})` : ''}`);
-            }
+        const heic = isHeic(head);
+        // A HEIC photo (which the model cannot take as is) or an image over the limit is shown as a downscaled JPEG.
+        if (heic || image && stat.size > referenceLimits.imageBytes) {
+          const mib = (stat.size / 1024 / 1024).toFixed(1);
+          if (stat.size > MAX_IMAGE_SOURCE_BYTES) throw new FeatureError(400, `Images up to ${MAX_IMAGE_SOURCE_BYTES / 1024 / 1024} MiB can be read; this one is ${mib} MiB.`);
+          const original = await file.readFile();
+          try {
+            const small = await downscaleImage(original, referenceLimits.imageBytes, scope.signal);
+            return { content: [{ type: 'text', text: JSON.stringify({ path: input.path, size: small.data.length, mimeType: 'image/jpeg', shown: 'downscaled', originalSize: stat.size, width: small.width, height: small.height, originalWidth: small.originalWidth, originalHeight: small.originalHeight }) }, { type: 'image', data: small.data.toString('base64'), mimeType: 'image/jpeg' }] };
+          } catch (error) {
+            scope.signal.throwIfAborted();
+            const why = error instanceof Error ? error.message : String(error);
+            throw new FeatureError(400, why === NO_PILLOW
+              ? `HEIC photos and images over ${referenceLimits.imageBytes / 1024 / 1024} MiB are shown as a downscaled JPEG, which needs the app's Python with Pillow (설정 › 준비 상태); this one is ${mib} MiB.`
+              : `This ${mib} MiB image could not be converted for viewing (${why}); it may be damaged.`);
           }
+        }
+        if (image) {
           return { content: [{ type: 'text', text: JSON.stringify({ path: input.path, size: stat.size, mimeType: image }) }, { type: 'image', data: (await file.readFile()).toString('base64'), mimeType: image }] };
         }
         if (stat.size > 262144) throw new FeatureError(400, 'Only text files up to 256 KiB or images can be read.');

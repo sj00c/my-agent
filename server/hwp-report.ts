@@ -273,11 +273,11 @@ export async function verifyReferences(references: readonly ReportReference[], v
   return results;
 }
 
-/** The interpreter to use when `python` can import python-hwpx (the `py` launcher resolves to its python.exe). */
-function probePython(python: string): Promise<string | undefined> {
+/** The interpreter to use when `python` can import `module` (the `py` launcher resolves to its python.exe). */
+function probePython(python: string, module: string): Promise<string | undefined> {
   const { promise, resolve } = Promise.withResolvers<string | undefined>();
   const launcher = python === PY_LAUNCHER;
-  const args = launcher ? ['-3', '-c', 'import hwpx.document, sys; print(sys.executable)'] : ['-c', 'import hwpx.document'];
+  const args = launcher ? ['-3', '-c', `import ${module}, sys; print(sys.executable)`] : ['-c', `import ${module}`];
   const child = spawn(python, args, { stdio: ['ignore', launcher ? 'pipe' : 'ignore', 'ignore'], env: pythonEnv(), timeout: PROBE_TIMEOUT_MS, windowsHide: true });
   let out = '';
   child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { out += chunk; });
@@ -285,13 +285,15 @@ function probePython(python: string): Promise<string | undefined> {
   child.on('close', code => resolve(code !== 0 ? undefined : launcher ? out.trim() || undefined : python));
   return promise;
 }
-export async function findHwpPython(candidates: readonly string[]): Promise<string | undefined> {
+/** The first candidate that can import `module` (default python-hwpx). */
+export async function findPython(candidates: readonly string[], module = 'hwpx.document'): Promise<string | undefined> {
   for (const python of candidates) {
-    const found = await probePython(python);
+    const found = await probePython(python, module);
     if (found) return found;
   }
   return undefined;
 }
+export const findHwpPython = (candidates: readonly string[]) => findPython(candidates);
 
 /** How often availability checks re-probe after no interpreter was found. */
 export const PYTHON_RETRY_MS = 30_000;

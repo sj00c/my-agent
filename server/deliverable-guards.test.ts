@@ -208,6 +208,17 @@ test('workspace_read shows a photo over 4 MiB downscaled to a JPEG under 4 MiB',
   assert.ok(Math.max(info.width, info.height) <= 2048 && info.width > 0 && info.height > 0);
 });
 
+test('workspace_read shows an iPhone HEIC photo as a JPEG', { skip: process.platform !== 'darwin' ? 'HEIC is converted with macOS sips' : pillowPython ? false : 'no Python with Pillow is installed' }, async t => {
+  const f = await fixture(t);
+  const source = path.join(f.workspace, 'small.png');
+  assert.equal(spawnSync(pillowPython!, ['-c', 'import sys; from PIL import Image; Image.new("RGB", (300, 200), (200, 30, 30)).save(sys.argv[1])', source], { env: pythonEnv() }).status, 0);
+  assert.equal(spawnSync('sips', ['-s', 'format', 'heic', source, '--out', path.join(f.workspace, 'IMG_1.HEIC')]).status, 0);
+  const result = await f.run('workspace_read', { path: 'IMG_1.HEIC' });
+  assert.equal((result.content[1] as { mimeType: string }).mimeType, 'image/jpeg');
+  const info = JSON.parse((result.content[0] as { text: string }).text);
+  assert.deepEqual([info.shown, info.width, info.height], ['downscaled', 300, 200]);
+});
+
 test('workspace_read returns an image block for pictures and stays text-only for everything else', async t => {
   const f = await fixture(t);
   const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('synthetic')]);
@@ -221,7 +232,8 @@ test('workspace_read returns an image block for pictures and stays text-only for
   assert.deepEqual((await f.run('workspace_read', { path: 'notes.md' })).content, [{ type: 'text', text: '# 메모' }]);
 
   await writeFile(path.join(f.workspace, 'big.png'), Buffer.concat([png, Buffer.alloc(4 * 1024 * 1024)]));
-  await assert.rejects(f.run('workspace_read', { path: 'big.png' }), /Images over 4 MiB are shown downscaled, which needs the app's Python with Pillow .*this one is 4\.0 MiB/);
+  // A damaged picture over 4 MiB: the Pillow conversion fails (or, without Pillow, the error names what is missing).
+  await assert.rejects(f.run('workspace_read', { path: 'big.png' }), pillowPython ? /This 4\.0 MiB image could not be converted/ : /needs the app's Python with Pillow .*this one is 4\.0 MiB/);
   await writeFile(path.join(f.workspace, 'big.txt'), 'a'.repeat(262145));
   await assert.rejects(f.run('workspace_read', { path: 'big.txt' }), /256 KiB/);
 });

@@ -1,20 +1,36 @@
 import { spawn } from 'node:child_process';
-import { PY_LAUNCHER, DEFAULT_PYTHONS, pythonEnv, pythonResolver, type PythonResolver } from './hwp-report.js';
+import { DEFAULT_PYTHONS, findPython, pythonEnv, pythonResolver, type PythonResolver } from './hwp-report.js';
 
 const TIMEOUT_MS = 30_000;
-const PROBE_TIMEOUT_MS = 30_000;
 const MAX_STDERR = 16_384;
 /** Long edges tried in turn until the JPEG fits. */
 const EDGES = [2048, 1536, 1024];
 
-// stdin: image bytes; stdout: JPEG bytes; stderr: warnings, then one last JSON line {width,height,originalWidth,originalHeight}.
+// stdin: image bytes (HEIC converted with macOS sips first); stdout: JPEG bytes; stderr: warnings, then one last JSON line {width,height,originalWidth,originalHeight}.
 const SCRIPT = String.raw`
 import sys, io, json
 from PIL import Image, ImageOps
+HEIC_BRANDS = (b'heic', b'heix', b'heim', b'heis', b'hevc', b'mif1', b'msf1')
 limit = int(sys.argv[1])
 edges = [int(edge) for edge in sys.argv[2:]]
-image = Image.open(io.BytesIO(sys.stdin.buffer.read()))
-original = image.size
+data = sys.stdin.buffer.read()
+if data[4:8] == b'ftyp' and data[8:12] in HEIC_BRANDS:
+    # iPhone photos: Pillow has no HEIC decoder, macOS sips does.
+    if sys.platform != 'darwin':
+        sys.stderr.write('HEIC photos can only be viewed on a Mac; convert it to JPEG first\n')
+        sys.exit(4)
+    import os, subprocess, tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = os.path.join(tmp, 'in.heic'), os.path.join(tmp, 'out.jpg')
+        with open(src, 'wb') as f:
+            f.write(data)
+        subprocess.run(['sips', '-s', 'format', 'jpeg', src, '--out', dst], capture_output=True, timeout=20, check=True)
+        with open(dst, 'rb') as f:
+            data = f.read()
+image = Image.open(io.BytesIO(data))
+# Report the original size the way the picture is shown: EXIF orientations 5-8 swap width and height.
+original = image.size[::-1] if image.getexif().get(274) in (5, 6, 7, 8) else image.size
+image.draft('RGB', (edges[0], edges[0]))  # JPEG: decode at a reduced scale instead of the full 24 MP
 image = ImageOps.exif_transpose(image).convert('RGB')
 out = None
 for edge in edges:
@@ -33,26 +49,18 @@ sys.stdout.buffer.flush()
 sys.stderr.write('\n' + json.dumps({'width': out[1][0], 'height': out[1][1], 'originalWidth': original[0], 'originalHeight': original[1]}) + '\n')
 `;
 
+/** An iPhone HEIC/HEIF photo (ISO BMFF `ftyp` box with a HEIF brand); `head` holds at least the first 12 bytes. */
+export function isHeic(head: Buffer): boolean {
+  return head.toString('ascii', 4, 8) === 'ftyp' && ['heic', 'heix', 'heim', 'heis', 'hevc', 'mif1', 'msf1'].includes(head.toString('ascii', 8, 12));
+}
+
+/** The error message when no Python with Pillow is installed. */
+export const NO_PILLOW = 'no Python with Pillow';
+
 export interface Downscaled { data: Buffer; width: number; height: number; originalWidth: number; originalHeight: number }
 
-/** The first interpreter that can import Pillow (the `py` launcher resolves to its python.exe). */
-function probePillow(python: string): Promise<string | undefined> {
-  const { promise, resolve } = Promise.withResolvers<string | undefined>();
-  const launcher = python === PY_LAUNCHER;
-  const child = spawn(python, [...(launcher ? ['-3'] : []), '-c', 'import PIL.Image, sys; print(sys.executable)'], { stdio: ['ignore', 'pipe', 'ignore'], env: pythonEnv(), timeout: PROBE_TIMEOUT_MS, windowsHide: true });
-  let out = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => { out += chunk; });
-  child.on('error', () => resolve(undefined));
-  child.on('close', code => resolve(code !== 0 ? undefined : launcher ? out.trim() || undefined : python));
-  return promise;
-}
-export async function findPillowPython(candidates: readonly string[]): Promise<string | undefined> {
-  for (const python of candidates) {
-    const found = await probePillow(python);
-    if (found) return found;
-  }
-  return undefined;
-}
+/** The first interpreter that can import Pillow. */
+export const findPillowPython = (candidates: readonly string[]) => findPython(candidates, 'PIL.Image');
 
 let resolver: PythonResolver | undefined;
 /** The app's Python with Pillow, probed on first use. */
@@ -62,14 +70,15 @@ export const pillowPython = (): PythonResolver => resolver ??= pythonResolver(DE
 export async function downscaleImage(image: Buffer, limit: number, signal: AbortSignal, python?: string): Promise<Downscaled> {
   signal.throwIfAborted();
   const interpreter = python ?? await pillowPython().resolve();
-  if (!interpreter) throw new Error('no Python with Pillow');
+  if (!interpreter) throw new Error(NO_PILLOW);
   signal.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<Downscaled>();
   const child = spawn(interpreter, ['-c', SCRIPT, String(limit), ...EDGES.map(String)], { stdio: ['pipe', 'pipe', 'pipe'], env: pythonEnv(), timeout: TIMEOUT_MS, signal, windowsHide: true });
   const chunks: Buffer[] = [];
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { if (stderr.length < MAX_STDERR) stderr += chunk; });
+  // Keep the tail: the size line is the last one, after any warnings.
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-MAX_STDERR); });
   child.stdin.on('error', () => {}); // a script that exits early closes the pipe; the close handler reports why
   child.on('error', reject);
   child.on('close', (code, killed) => {
