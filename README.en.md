@@ -8,19 +8,19 @@ Bots take the requests that arrive by mail (Dooray, Gmail, IMAP) and as Dooray t
 
 - Reply drafts
 - Hangul reports
-- Filled-in copies of the forms you received. Pictures such as receipts and photos also go into HWPX form cells.
+- Filled-in copies of the forms you received (receipts and photos go into HWPX form cells too)
 
-How it works:
+## How it works
 
-- It runs on your Claude and ChatGPT subscriptions and needs no API keys.
-- Conversations and files stay on the PC, and bots run in Docker containers isolated from it.
-- Asked before it runs:
+- **Accounts**: runs on your Claude and ChatGPT subscriptions. No API keys needed.
+- **Isolation**: conversations and files stay on the PC. Bots run in Docker containers isolated from it.
+- **Asked before it runs**:
   - Sending, posting or deleting
   - Saving memory, skills or routines, changing connectors, handing work to another bot
   - Commands that delete files on this PC
-  - File copies that overwrite an existing file on this PC or bring in credential and key files
-- Runs without asking: creating and saving inside the bot's workspace, mail drafts, other commands and file copies on this PC.
-- Web logins and API keys are kept in the macOS Keychain (Windows: Credential Manager), and bots cannot see the values. Manage them in **Settings → 계정·비밀값** (Accounts & secrets).
+  - Copies that overwrite an existing file on this PC, or bring in credential and key files
+- **Runs without asking**: creating and saving inside the bot's workspace, mail drafts, other commands and file copies on this PC.
+- **Secrets**: web logins and API keys are kept in the macOS Keychain (Windows: Credential Manager). Bots cannot see the values. Manage them in **Settings → 계정·비밀값** (Accounts & secrets).
 
 ## Install on Windows
 
@@ -85,9 +85,12 @@ When the app opens, press **한 번에 준비** (Set up everything) on the setup
 
 ## Updates
 
-- When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
-- If the button has never appeared (an install made the older way), run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**). From then on the button appears.
-- If pressing the button on Windows shows "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the update helper did not run, exit code 0), that app has a broken updater. Quit My-bot and run the install line **once** more; later updates then work from the button.
-- If an update on macOS stays at "빌드 중" (Building) for more than 10 minutes, that is a bug in older versions. Quit My-bot, run `rm -rf ~/my-agent/.local-update/local-update-*` in Terminal, and open it again; the update continues. It does not come back after one update.
+When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
+
+| When | Do |
+|---|---|
+| The button has never appeared (an install made the older way) | Run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**) |
+| Windows: "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the update helper did not run) | An older version with a broken updater. Install **once** more as above |
+| macOS: stays at "빌드 중" (Building) for more than 10 minutes | A bug in older versions. Quit My-bot, run `rm -rf ~/my-agent/.local-update/local-update-*` in Terminal, and open it again |
 
 Details: [Updates in the install and development guide](docs/INSTALL.en.md#updates).
