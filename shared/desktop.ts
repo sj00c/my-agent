@@ -104,6 +104,17 @@ declare global {
 /** Window zoom steps (Chrome's): ⌘/Ctrl + and − move one step, ⌘/Ctrl 0 returns to 100%. */
 export const ZOOM_FACTORS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const;
 
+/** The header scales with page zoom, but macOS draws its buttons in window points. */
+export function macWindowControls(zoom: number, fullscreen: boolean) {
+  const position = { x: 18, y: Math.round(26 * zoom) - 8 };
+  // Reserve the three native buttons (up to 58pt across) plus 12pt of clearance.
+  return {
+    position,
+    left: fullscreen ? 0 : (position.x + 58 + 12) / zoom,
+    top: fullscreen ? 0 : (position.y + 16 + 12) / zoom,
+  };
+}
+
 /** The zoom a key press asks for, or undefined when it is not a zoom key. `code` keeps it independent of the keyboard layout. */
 export function zoomKey(input: { type: string; code: string; meta: boolean; control: boolean; alt: boolean }, mac: boolean): 1 | -1 | 0 | undefined {
   if (input.type !== 'keyDown' || input.alt || !(mac ? input.meta : input.control)) return undefined;

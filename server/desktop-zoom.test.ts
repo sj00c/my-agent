@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextZoom, zoomKey } from '../shared/desktop.js';
+import { macWindowControls, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
+
+test('macOS window controls stay clear of header actions and the compact rail at every zoom', () => {
+  for (const zoom of ZOOM_FACTORS) {
+    const { position, left, top } = macWindowControls(zoom, false);
+    assert.ok(Math.abs(position.y + 8 - 26 * zoom) <= 0.5);
+    assert.ok(left * zoom >= position.x + 58 + 11.99);
+    assert.ok(top * zoom >= position.y + 16 + 11.99);
+    assert.ok(left + 2 * 24 + 4 + 8 <= 239, 'both controls fit in the narrowest sidebar');
+    const full = macWindowControls(zoom, true);
+    assert.equal(full.left, 0);
+    assert.equal(full.top, 0);
+  }
+});
 
 test('⌘ on macOS and Ctrl on Windows zoom in, out and back, by key position', () => {
   const key = (code: string, mods: { meta?: boolean; control?: boolean; alt?: boolean } = {}, type = 'keyDown') => ({ type, code, meta: false, control: false, alt: false, ...mods });

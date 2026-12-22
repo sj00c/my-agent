@@ -12,6 +12,12 @@ if (process.argv.includes('--my-bot-capture-overlay')) {
   };
   contextBridge.exposeInMainWorld('agentDeskCapture', capture);
 } else {
+  if (process.platform === 'darwin') {
+    ipcRenderer.on('desktop:windowInsets', (_event, left: number, top: number) => {
+      document.documentElement.style.setProperty('--mac-controls-left', `${left}px`);
+      document.documentElement.style.setProperty('--mac-controls-top', `${top}px`);
+    });
+  }
   const bridge: DesktopBridge = {
     platform: process.platform,
     readState: () => ipcRenderer.invoke('desktop:readState'),

@@ -13,7 +13,7 @@ import type { InitiativeHistoryEntry } from '../shared/initiative.js';
 import type { MailOwnerHistoryEntry } from '../shared/mail-owners.js';
 import type { CabinetOpenRequest } from '../shared/cabinet.js';
 import { OUTPUT_DIR, formatDeadline, isKoreanDocumentName } from '../shared/cabinet.js';
-import { desktopPanelMetrics, desktopSurfaces, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
+import { desktopPanelMetrics, desktopSurfaces, macWindowControls, nextZoom, ZOOM_FACTORS, zoomKey } from '../shared/desktop.js';
 import { API_COOKIE, PROOF_PATH, equalSecret, proofFor } from '../server/api-secret.js';
 import { dataMoving, startupTrack, startupWait, type StartupStatus } from '../shared/startup-wait.js';
 import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutRequest, DesktopNativeStatus, DesktopSurface, NotificationPermission, SystemSettingsPane } from '../shared/desktop.js';
@@ -1125,9 +1125,18 @@ function titleBarOverlay(): Electron.TitleBarOverlay {
 }
 
 let zoom = 1;
+function syncMacControls(window: BrowserWindow): void {
+  if (process.platform !== 'darwin') return;
+  const { position, left, top } = macWindowControls(zoom, window.isFullScreen());
+  if (!window.isFullScreen()) window.setWindowButtonPosition(position);
+  window.webContents.send('desktop:windowInsets', left, top);
+}
+
 /** The main window's zoom, kept across restarts (the panel is on another host, so it stays at 100%). */
 function applyZoom(): void {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(zoom);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.setZoomFactor(zoom);
+  syncMacControls(mainWindow);
 }
 function changeZoom(direction: 1 | -1 | 0): void {
   const next = nextZoom(zoom, direction);
@@ -1143,7 +1152,7 @@ function zoomKeys(window: BrowserWindow): void {
     event.preventDefault();
     changeZoom(direction);
   });
-  window.webContents.on('did-finish-load', () => window.webContents.setZoomFactor(zoom));
+  window.webContents.on('did-finish-load', applyZoom);
 }
 
 function showMain(): void {
@@ -1153,14 +1162,17 @@ function showMain(): void {
     mainWindow = new BrowserWindow({
       title: 'My-bot', icon: path.join(root, 'dist/web/my-bot.png'), width: 1220, height: 850, minWidth: 760, minHeight: 540, show: false,
       titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-      // The native buttons are 14x16 frames placed `y` below the top, so their centre (y + 8) sits on the 52px header's centre (26).
-      ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 18, y: 18 } } : { titleBarOverlay: titleBarOverlay() }),
+      ...(process.platform === 'darwin' ? { trafficLightPosition: macWindowControls(zoom, false).position } : { titleBarOverlay: titleBarOverlay() }),
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
       webPreferences: { preload: preloadPath, nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false },
     });
     const window = mainWindow;
     secureWindow(window, false);
     zoomKeys(window);
+    if (process.platform === 'darwin') {
+      window.on('enter-full-screen', () => syncMacControls(window));
+      window.on('leave-full-screen', () => syncMacControls(window));
+    }
     window.webContents.on('did-start-loading', () => { rendererReady = false; commandReady = false; });
     window.webContents.once('did-finish-load', () => { console.log(`My-bot desktop ready pid=${process.pid} origin=${origin}`); });
     window.once('ready-to-show', () => { if (!quitting) { window.show(); window.focus(); } });
