@@ -685,7 +685,7 @@ function connectionSummary(item: ConnectorInfo, perBot: boolean) {
   return { active, accounts, status } as const;
 }
 
-function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, busy, act, onReload }: { item: ConnectorInfo; connectors: ConnectorInfo[]; scope: 'global' | 'bot'; sessionId?: string; callbackUrl: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void> }) {
+function InstalledConnector({ item, summary, connectors, scope, sessionId, callbackUrl, busy, act, onReload }: { item: ConnectorInfo; summary: ReturnType<typeof connectionSummary>; connectors: ConnectorInfo[]; scope: 'global' | 'bot'; sessionId?: string; callbackUrl: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void> }) {
   const [panel, setPanel] = useState<'none' | 'permissions' | 'add' | 'more'>('none');
   const [editing, setEditing] = useState(false);
   const [vault, setVault] = useState(false);
@@ -694,7 +694,7 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
   const current = presetOf(item);
   const recommended = entry?.recommendedPreset;
   const perBot = scope === 'bot' && Boolean(sessionId);
-  const { active, accounts, status } = connectionSummary(item, perBot);
+  const { active, accounts, status } = summary;
   const scopeLabel = perBot ? '현재 봇' : item.botOnly ? '선택한 봇만' : '전체 기본값';
   const show = (next: typeof panel) => setPanel(panel === next ? 'none' : next);
   return <details className="connector-card connector-installed">
@@ -857,14 +857,14 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
     const stop = watchFeatures(topic => { if (topic === 'connectors') reload(); }, reload);
     return () => { disposed = true; stop(); };
   }, [query]);
-  const act = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
+  const act = useCallback(async (action?: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true); setError('');
-    try { await action(); await load(); return true; } catch (reason) { setError(reason instanceof Error ? reason.message : '작업에 실패했습니다.'); return false; }
+    try { if (action) await action(); await load(); return true; } catch (reason) { setError(reason instanceof Error ? reason.message : '작업에 실패했습니다.'); return false; }
     finally { setBusy(false); }
   }, [load]);
-  const statuses = connectors.map(item => connectionSummary(item, scope === 'bot' && Boolean(sessionId)).status);
-  const connected = statuses.filter(status => status === 'connected').length;
-  const attention = statuses.filter(status => status !== 'connected' && status !== 'off' && status !== 'connecting').length;
+  const installed = view === 'installed' ? connectors.map(item => ({ item, summary: connectionSummary(item, scope === 'bot' && Boolean(sessionId)) })) : [];
+  const connected = installed.filter(({ summary }) => summary.status === 'connected').length;
+  const attention = installed.filter(({ summary: { status } }) => status !== 'connected' && status !== 'off' && status !== 'connecting').length;
   return <section className="connections-panel" aria-label="연결된 앱">
     {error && <p className="connector-error" role="alert">{error}</p>}
     {view === 'catalog' && <Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} />}
@@ -873,10 +873,10 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
       <section aria-label="가져오기·내보내기"><h3>가져오기·내보내기</h3><ImportExport busy={busy} act={act} onImported={() => onView('installed')} /></section>
     </>}
     {view === 'installed' && <>
-      <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" />{sessionId && <label className="connector-scope">사용 권한<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">전체 설정</option><option value="bot">현재 봇만</option></select></label>}<button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act(load)}><Icon name="refresh" size={16} /></button></div>
+      <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" />{sessionId && <label className="connector-scope">사용 권한<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">전체 설정</option><option value="bot">현재 봇만</option></select></label>}<button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act()}><Icon name="refresh" size={16} /></button></div>
       {connectors.length > 0 && <p className="connector-help">앱을 펼쳐 계정과 권한을 관리하세요. 사용 여부와 권한은 바꾸는 즉시 적용됩니다.{!sessionId && ' 봇별 권한은 대화에서 봇을 선택한 뒤 변경할 수 있습니다.'}</p>}
       {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결된 앱 없음</p><button type="button" onClick={() => onView('catalog')}>앱 목록 열기</button></div>}
-      {connectors.map(item => <InstalledConnector key={item.id} item={item} connectors={connectors} scope={scope} sessionId={sessionId} callbackUrl={callbackUrl} busy={busy} act={act} onReload={load} />)}
+      {installed.map(({ item, summary }) => <InstalledConnector key={item.id} item={item} summary={summary} connectors={connectors} scope={scope} sessionId={sessionId} callbackUrl={callbackUrl} busy={busy} act={act} onReload={load} />)}
     </>}
   </section>;
 }
