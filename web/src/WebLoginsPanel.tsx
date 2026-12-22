@@ -10,9 +10,11 @@ import './connectors.css';
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const botName = (bot: ProductBot) => bot.profile.label || bot.title || bot.id;
 
-function LoginForm({ login, bots, busy, onSubmit, onCancel, t }: { login?: WebLoginInfo; bots: ProductBot[]; busy: boolean; onSubmit(body: Record<string, unknown>): Promise<boolean>; onCancel(): void; t: Translate }) {
-  const [label, setLabel] = useState(login?.label ?? '');
-  const [origins, setOrigins] = useState(login?.origins.join('\n') ?? '');
+const kistOrigin = 'https://nsso.kist.re.kr';
+
+function LoginForm({ login, kist, bots, busy, onSubmit, onCancel, t }: { login?: WebLoginInfo; kist?: boolean; bots: ProductBot[]; busy: boolean; onSubmit(body: Record<string, unknown>): Promise<boolean>; onCancel(): void; t: Translate }) {
+  const [label, setLabel] = useState(login?.label ?? (kist ? t('KIST 통합로그인', 'KIST SSO') : ''));
+  const [origins, setOrigins] = useState(login?.origins.join('\n') ?? (kist ? kistOrigin : ''));
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [limited, setLimited] = useState(login ? !login.allBots : false);
@@ -44,7 +46,7 @@ export function WebLoginsPanel({ t }: { t: Translate }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<false | 'kist' | 'custom'>(false);
   async function load() {
     const vault = await api<{ logins: WebLoginInfo[]; supported: boolean }>('/api/web-logins');
     setLogins(vault.logins); setSupported(vault.supported);
@@ -84,8 +86,11 @@ export function WebLoginsPanel({ t }: { t: Translate }) {
         </div>
         {editing === login.id && <LoginForm t={t} key={login.updatedAt} login={login} bots={bots} busy={busy} onSubmit={body => act(() => api(`/api/web-logins/${login.id}`, json('PUT', body))).then(saved => { if (saved) setEditing(null); return saved; })} onCancel={() => setEditing(null)} />}
       </div>)}
-      {adding ? <LoginForm t={t} bots={bots} busy={busy || !supported} onSubmit={body => act(() => api('/api/web-logins', json('POST', body))).then(saved => { if (saved) setAdding(false); return saved; })} onCancel={() => setAdding(false)} />
-        : <button type="button" className="settings-add" disabled={!supported} onClick={() => { setEditing(null); setAdding(true); }}>{t('+ 웹 로그인 추가', '+ Add a web login')}</button>}
+      {adding ? <LoginForm t={t} kist={adding === 'kist'} bots={bots} busy={busy || !supported} onSubmit={body => act(() => api('/api/web-logins', json('POST', body))).then(saved => { if (saved) setAdding(false); return saved; })} onCancel={() => setAdding(false)} />
+        : <>
+          {!logins.some(login => login.origins.includes(kistOrigin)) && <button type="button" className="settings-add" disabled={!supported} onClick={() => { setEditing(null); setAdding('kist'); }}>{t('+ KIST 통합로그인', '+ KIST SSO')} · {host(kistOrigin)}</button>}
+          <button type="button" className="settings-add" disabled={!supported} onClick={() => { setEditing(null); setAdding('custom'); }}>{t('+ 웹 로그인 추가', '+ Add a web login')}</button>
+        </>}
     </div>
   </section>;
 }
