@@ -437,7 +437,9 @@ body.desktop-body #root {
 .dp-empty .bot-avatar { margin-bottom: 6px; filter: drop-shadow(0 6px 10px rgb(20 26 70 / .25)); }
 .dp-empty strong { color: var(--dp-ink); font-size: 15px; font-weight: 650; }
 .dp-empty span { font-size: 13px; }
-.dp-transcript { display: flex; flex-direction: column; min-height: 100%; justify-content: flex-end; }
+.dp-scroll > .transcript-body { display: flex; flex-direction: column; min-height: 100%; justify-content: flex-end; }
+.dp-scroll .dp-empty { flex: 1; }
+
 .dp-earlier { align-self: center; margin: 0 0 12px; padding: 3px 11px; border: 0; border-radius: 11px; background: var(--g-pill); box-shadow: var(--g-pill-shadow); color: var(--dp-soft); font-size: 11px; line-height: 16px; }
 .dp-earlier:hover { color: var(--dp-ink); }
 .dp-earlier:active { background: var(--g-pressed); box-shadow: var(--g-pressed-shadow); }

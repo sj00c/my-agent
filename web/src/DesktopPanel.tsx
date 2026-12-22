@@ -11,6 +11,7 @@ import { MASCOT_VIEWBOX, mascotOutline } from './mascot';
 import { useSetupStatus } from './SetupPanel';
 import { blockerSummary, environmentBlocker } from '../../shared/setup';
 import { Icon } from './Icon';
+import { ChatScroll } from './ChatScroll';
 import { MascotArt } from './Icons';
 import InlineTool, { hiddenTool } from './InlineTool';
 import MessageAttachments from './MessageAttachments';
@@ -95,8 +96,6 @@ export default function DesktopPanel() {
   const menu = useRef<HTMLDivElement>(null);
   const switcher = useRef<HTMLDivElement>(null);
   const surfaceElement = useRef<HTMLElement | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-  const stickToEnd = useRef(true);
   const input = useRef<HTMLInputElement>(null);
   const picking = useRef(false);
   const hoverTimer = useRef<number | undefined>(undefined);
@@ -234,7 +233,7 @@ export default function DesktopPanel() {
     pointerOver.current = Boolean(document.querySelector('[data-desktop-hit]:hover'));
     updateInteractive();
   }, [native.surface, dragging, updateInteractive]);
-  useEffect(() => { setPreview(false); setMenuOpen(false); setSwitcherOpen(false); stickToEnd.current = true; }, [id]);
+  useEffect(() => { setPreview(false); setMenuOpen(false); setSwitcherOpen(false); }, [id]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -383,11 +382,6 @@ export default function DesktopPanel() {
   const lastEntry = transcript.entries.at(-1);
   const waitingForText = running && !(lastEntry?.kind === 'message' && lastEntry.message.key === streamingKey);
 
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (element && stickToEnd.current) element.scrollTop = element.scrollHeight;
-  }, [transcript, approvals, waitingForText, settled]);
-
   function startCapture() {
     if (!bridge || !id || capturing) return;
     setCapturing(true);
@@ -406,7 +400,6 @@ export default function DesktopPanel() {
     window.clearTimeout(hideTimer.current);
     setPreview(false);
     setMenuOpen(false);
-    stickToEnd.current = true;
     setMode('companion');
   }
 
@@ -473,7 +466,6 @@ export default function DesktopPanel() {
       for (const capture of attached) uploadedCaptures.current.delete(`${id}:${capture.name}`);
       if ((versions.current[id] || 0) === revision) setDrafts(current => ({ ...current, [id]: '' }));
       setNotices(current => ({ ...current, [id]: result.queued ? t('추가 지시가 대기열에 있습니다.', 'Additional instruction queued.') : '' }));
-      if (currentId.current === id) stickToEnd.current = true;
     } catch (cause) {
       setErrors(current => ({ ...current, [id]: errorMessage(cause) }));
     } finally {
@@ -678,14 +670,14 @@ export default function DesktopPanel() {
       </header>
       {switcherOpen && <div ref={switcher} className="dp-switcher dp-menu" role="menu" aria-label={t('봇 전환', 'Switch bot')} onKeyDown={menuKeyDown}>{botChoices(closeSwitcher)}</div>}
 
-      <div ref={scroller} className="dp-scroll" onScroll={event => { const element = event.currentTarget; stickToEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
+      <ChatScroll key={id} className="dp-scroll" t={t}>
         {loading ? <p className="dp-empty" role="status">{t('대화 불러오는 중…', 'Loading conversation…')}</p>
           : !transcript.entries.length && !running ? <div className="dp-empty">
             <BotAvatar profile={profile ?? undefined} id={id ?? undefined} title={session?.title} size={52} decorative />
             <strong>{name}</strong>
             <span>{t('무엇을 도와드릴까요?', 'How can I help?')}</span>
           </div>
-          : <div className="dp-transcript">
+          : <>
             {transcript.earlier > 0 && <button type="button" className="dp-earlier" onClick={() => { if (id) void bridge.openSession(id).catch(cause => setErrors(current => ({ ...current, [id]: errorMessage(cause) }))); }}>{t(`이전 메시지 ${transcript.earlier}개 · 전체 대화에서 보기`, `${transcript.earlier} earlier messages · open full conversation`)}</button>}
             {transcript.entries.map(entry => entry.kind === 'tools'
               ? <ToolChip key={`tools:${entry.key}`} tools={entry.tools} turnStatuses={state.turnStatuses} activeTurnId={running ? session?.activeTurnId : undefined} sessionId={id!} locale={locale} t={t} />
@@ -706,8 +698,8 @@ export default function DesktopPanel() {
             </div>}
             {waitingForText && <div className="dp-working" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span><span>{currentBusy === 'stopping' ? t('중지하는 중…', 'Stopping…') : approvalKey ? t('승인을 기다리는 중', 'Waiting for your approval') : state.statusMessage || t('응답을 준비하고 있습니다…', 'Preparing a response…')}</span></div>}
             {!running && session?.status === 'cancelled' && <p className="dp-status-line">{t('실행을 중지했습니다. 이어서 대화할 수 있습니다.', 'Execution stopped. You can continue the conversation.')}</p>}
-          </div>}
-      </div>
+          </>}
+      </ChatScroll>
 
       <form className="dp-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         {(inlineError || notice) && <div className={`dp-notice${inlineError ? ' is-error' : ''}`} role={inlineError ? 'alert' : 'status'} title={inlineError || notice}><span>{inlineError || notice}</span>{permissionHelp && inlineError && <button type="button" className="dp-inline-link" onClick={() => { void bridge.openSystemSettings('screen-recording').catch(cause => { if (id) setErrors(current => ({ ...current, [id]: errorMessage(cause) })); }); }}>{t('설정 열기', 'Open Settings')}</button>}</div>}

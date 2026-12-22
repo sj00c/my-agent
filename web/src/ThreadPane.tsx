@@ -5,6 +5,7 @@ import type { ThreadBranch } from '../../shared/threads';
 import { threadLimits } from '../../shared/threads';
 import type { Provider } from '../../shared/types';
 import { Icon } from './Icon';
+import { ChatScroll } from './ChatScroll';
 import InlineTool, { hiddenTool } from './InlineTool';
 import IssueDialog, { useIssueReports } from './IssueDialog';
 import MessageMarkdown from './MessageMarkdown';
@@ -28,7 +29,6 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
-  const scroll = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const lock = useRef(false);
   /** The "GitHub에 제보" turn the bot is writing the draft in, then the finished one whose draft is open. */
@@ -54,7 +54,6 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
     else setError(t('이슈 초안을 쓰지 못했습니다. 스레드의 오류를 확인하고 다시 누르세요.', 'The issue draft was not written. Check the thread for the error and try again.'));
     setReportTurn(null);
   }, [reportTurn, reportStatus, t]);
-  useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [state.messages, state.tools]);
 
   useEscapeLayer(true, onClose, 'thread');
 
@@ -112,7 +111,7 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
     <button className="thread-back" onClick={() => onBack(rootEventId)}><Icon name="arrow-left" size={12} />{t('메인 대화의 원본 메시지로', 'Back to the original message')}</button>
     <blockquote className="thread-root"><span>{target.kind === 'new' ? (target.rootRole === 'user' ? t('나', 'You') : providerName) : t('원본 메시지', 'Original message')}</span>{rootText.length > threadLimits.rootPreviewChars ? `${rootText.slice(0, threadLimits.rootPreviewChars)}…` : rootText}</blockquote>
     <p className="thread-notice">{t(`새 ${providerName} 대화(같은 모델)로 실행되며, 원본 메시지까지의 최근 메시지 최대 ${threadLimits.contextMessages}개만 첫 요청의 맥락으로 전달됩니다. 파일, 도구 결과, 외부 작업은 복제되거나 되돌려지지 않으며 스레드는 별도의 빈 작업 공간을 씁니다.`, `Runs as a new ${providerName} conversation (same model). Only the last ${threadLimits.contextMessages} messages up to the original message are passed as context with the first request. Files, tool results and external effects are not copied or rolled back; the thread uses its own empty workspace.`)}</p>
-    <div className="thread-scroll" ref={scroll}>
+    <ChatScroll key={branchId ?? rootEventId} className="thread-scroll" t={t}>
       {branchId && loading && <p className="thread-status" role="status"><Icon name="loading" size={14} />{t('스레드를 불러오는 중입니다.', 'Loading thread.')}</p>}
       {branchId && loadError && <div className="feature-error" role="alert">{loadError} <button className="text-button" onClick={reload}>{t('다시 불러오기', 'Reload')}</button></div>}
       {target.kind === 'new' && <p className="thread-status">{t('첫 답글을 보내면 스레드가 만들어집니다.', 'Send the first reply to create the thread.')}</p>}
@@ -127,7 +126,7 @@ export function ThreadPane({ parentId, parentTitle, provider, target, sendBlocke
           </div>
         </article>)}
       {running && <p className="thread-status" role="status"><Icon name="loading" size={14} />{stopping ? t('실행을 중지하고 있습니다', 'Stopping execution') : reportTurn ? t('GitHub 이슈 초안을 쓰는 중', 'Writing the GitHub issue draft') : state.statusMessage || t('응답 중', 'Responding')}</p>}
-    </div>
+    </ChatScroll>
     {error && <p className="feature-error thread-error" role="alert">{error}</p>}
     <form className="thread-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
       <label className="sr-only" htmlFor="thread-composer">{t('스레드 답글', 'Thread reply')}</label>

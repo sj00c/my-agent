@@ -35,6 +35,7 @@ import { InitiativeCards } from './InitiativeCards';
 import { applyFormat, continueList, shortcutFormat, type FormatKind, type TextEdit } from './composer-format';
 import { withAttachments } from '../../shared/attachments';
 import { ThreadPane, type ThreadTarget } from './ThreadPane';
+import { ChatScroll } from './ChatScroll';
 import IssueDialog, { useIssueReports } from './IssueDialog';
 import { TemplateImportConfirm } from './TemplateGallery';
 import { WebAuthnConsent } from './WebAuthnConsent';
@@ -103,7 +104,6 @@ export default function App() {
   const [sections, setSections] = useState<BotSection[]>([]);
   const { t, locale, spellCheck, preferencesError } = useShellPreferences();
   const statusLabels: Record<SessionStatus, string> = { idle: t('대기 중', 'Idle'), running: t('실행 중', 'Running'), completed: t('완료', 'Completed'), failed: t('실패', 'Failed'), cancelled: t('중단됨', 'Stopped') };
-  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [plugins, setPlugins] = useState<{ page?: PluginsPage } | null>(null);
   const [settings, setSettings] = useState<{ page?: SettingsPage } | null>(null);
   const [detailTab, setDetailTab] = useState<BotDetailTab | null>(null);
@@ -222,8 +222,6 @@ export default function App() {
   // Disabling a focused textarea (session reload) drops focus to <body>, possibly without any blur event.
   const composerFocusWanted = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const chatScroll = useRef<HTMLDivElement>(null);
-  const stickToBottom = useRef(true);
   const draftKey = selectedId || 'new';
   const draft = drafts[draftKey] || '';
   const sessionAttachments = attachments[draftKey] ?? [];
@@ -348,7 +346,7 @@ export default function App() {
     if (jumpEvent === undefined || loading) return;
     const target = state.messages.findLast(message => message.order <= jumpEvent);
     const element = document.getElementById(`message-${target?.order ?? jumpEvent}`);
-    if (element) { stickToBottom.current = false; element.scrollIntoView({ block: 'center' }); element.focus(); setJumpEvent(undefined); }
+    if (element) { element.scrollIntoView({ block: 'center' }); element.focus({ preventScroll: true }); setJumpEvent(undefined); }
   }, [jumpEvent, loading, state.messages]);
   const session = state.session;
   const summary = sessions.find(item => item.id === selectedId);
@@ -449,8 +447,6 @@ export default function App() {
     modelLock.current = false;
     submitLock.current = false;
     stopLock.current = false;
-    stickToBottom.current = true;
-    setAwayFromBottom(false);
     setThreadTarget(null);
     setResending('');
     setDragging(false);
@@ -498,10 +494,6 @@ export default function App() {
       element.style.height = `${Math.min(element.scrollHeight, 176)}px`;
     }
   }, [draft]);
-
-  useEffect(() => {
-    if (stickToBottom.current && chatScroll.current) chatScroll.current.scrollTop = chatScroll.current.scrollHeight;
-  }, [state.messages, state.tools, running]);
 
 
   function selectSession(id: string | null) {
@@ -586,8 +578,6 @@ export default function App() {
       setDrafts(current => current[id] === item.text ? { ...current, [id]: '' } : current);
       setAttachments(current => ({ ...current, [id]: (current[id] ?? []).filter(entry => !(entry.status === 'attached' && item.attachments.includes(entry.name))) }));
     }
-    stickToBottom.current = true;
-    setAwayFromBottom(false);
     onSessionActivity();
   }
 
@@ -987,7 +977,7 @@ export default function App() {
         {selectedId && <SecretRequestCards key={selectedId} sessionId={selectedId} t={t} />}
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
       </div>
-      <div className="chat-scroll" ref={chatScroll} onScroll={() => { const element = chatScroll.current; if (element) { const away = element.scrollHeight - element.scrollTop - element.clientHeight > 110; stickToBottom.current = !away; setAwayFromBottom(away); } }}>
+      <ChatScroll key={selectedId} className="chat-scroll" t={t}>
         {loading && selectedId ? <div className="chat-loading" role="status"><Icon name="loading" size={20} /><p>{t('대화 불러오는 중', 'Loading conversation.')}</p></div> : sessionError && selectedId ? <div className="chat-load-error" role="alert"><Icon name="error" size={24} /><h2>{t('대화를 불러오지 못함', 'Could not load conversation')}</h2><p>{sessionError}</p><button className="sand-button" onClick={reload}>{t('다시 불러오기', 'Reload')}</button></div> : <>
           {transcript.length === 0 && <section className="empty-stage" aria-labelledby="welcome-title">
             {currentBot ? <BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={64} decorative /> : <MyBotIcon className="welcome-mark" size={56} />}
@@ -1010,9 +1000,8 @@ export default function App() {
             {session && !running && (session.status === 'failed' || session.status === 'cancelled') && <div className={`turn-status ${session.status}`} role="status"><Icon name={session.status === 'failed' ? 'error' : 'stop'} size={14} /><span>{statusLabels[session.status]}{state.statusMessage && !state.messages.some(message => message.role === 'error' && message.text === state.statusMessage) ? ` · ${state.statusMessage}` : ''}</span></div>}
           </div>
         </>}
-      </div>
+      </ChatScroll>
       <div className="composer-section">
-        {awayFromBottom && <button className="jump-to-latest" onClick={() => { if (chatScroll.current) chatScroll.current.scrollTop = chatScroll.current.scrollHeight; stickToBottom.current = true; setAwayFromBottom(false); }}><Icon name="arrow-down" size={14} />{t('최근 메시지', 'Latest message')}</button>}
         <div className="composer-inner">
           {(preferencesError || conversationFeatures.error) && <p role="alert" className="feature-error">{preferencesError || conversationFeatures.error}</p>}
           {selectedId && <QueueStatus key={selectedId} sessionId={selectedId} revision={queueRevision} t={t} />}

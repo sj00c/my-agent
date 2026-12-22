@@ -107,7 +107,8 @@
 .thread-root { margin: 8px 16px 4px; padding: 8px 12px; border-left: 2px solid var(--sand-border-primary); border-radius: 0 var(--sand-radius-base) var(--sand-radius-base) 0; background: var(--sand-fill-quaternary); color: var(--sand-text-secondary); font-size: 13px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow-y: auto; }
 .thread-root span { display: block; color: var(--sand-text-tertiary); font-size: 11px; font-weight: var(--sand-font-weight-semibold); }
 .thread-notice { margin: 4px 16px 8px; color: var(--sand-text-tertiary); font-size: 11px; line-height: 16px; }
-.thread-scroll { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; border-top: 1px solid var(--sand-border-quaternary); }
+.thread-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px; border-top: 1px solid var(--sand-border-quaternary); }
+.thread-scroll > .transcript-body { display: flex; flex-direction: column; }
 .thread-scroll .message-body { max-width: 88%; }
 .thread-status { display: flex; align-items: center; gap: 6px; color: var(--sand-text-secondary); font-size: 12px; padding: 6px 0; }
 .thread-error { padding: 4px 16px; }
