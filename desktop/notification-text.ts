@@ -1,5 +1,5 @@
 /**
- * What a native notification says: for bot activity, routine events, updates, setup and sign-in the title names who (the bot, or My-bot);
+ * Task completions show only the status and session name. For other bot activity, routine events, updates, setup and sign-in the title names who (the bot, or My-bot);
  * sweep, suggestion, reconnect and mail-owner notices use the event and count as the title. The first line is what happened
  * ("<state>: <what>"), a second line only a deadline, a reason or what to do. Never the conversation, the mail or the reply.
  */
@@ -14,9 +14,9 @@ export interface NotificationSetting {
   approval?: string | null;
 }
 
-export interface Notice { title: string; body: string; groupId: string; id?: string }
+export interface Notice { title: string; body: string; groupId: string; id?: string; icon?: string }
 
-/** A bot's notification: titled with the bot, grouped per bot, one per kind so a newer one replaces the older. */
+/** Grouped per bot, one per kind so a newer one replaces the older. */
 export function activityNotice(sessionId: string, kind: 'completed' | 'approval', setting: NotificationSetting, ko: boolean, due: (deadline: string) => string): Notice | null {
   const base = { title: setting.bot || 'My-bot', groupId: sessionId, id: `${sessionId}:${kind}` };
   if (kind === 'approval') {
@@ -33,7 +33,7 @@ export function activityNotice(sessionId: string, kind: 'completed' | 'approval'
     const label = ko ? '정기 실행 완료' : 'Routine finished';
     return { ...base, body: setting.routine ? `${label}: ${setting.routine}` : label };
   }
-  return { ...base, body: ko ? '답변 완료' : 'Reply ready' };
+  return { ...base, title: ko ? '작업 완료' : 'Task complete', body: base.title, icon: 'task-complete.png' };
 }
 
 export interface CabinetSweepNotice { at: string; closed: { title: string; reason: string }[] }

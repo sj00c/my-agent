@@ -3,10 +3,14 @@
 import { execFileSync } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { mascotMarkup, mascotTemplateMarkup, mascotTile } from '../web/src/mascot';
+import { mascotCompletionMarkup, mascotMarkup, mascotTemplateMarkup, mascotTile } from '../web/src/mascot';
 
 const root = path.resolve(import.meta.dirname, '..');
 const out = (name: string) => path.join(root, 'web/public', name);
+
+// Keep the face and check legible at notification size without the app tile or glow.
+const completion = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 14 88 88">${mascotCompletionMarkup()}</svg>`;
+execFileSync('rsvg-convert', ['-w', '128', '-h', '128', '-o', out('task-complete.png')], { input: completion });
 
 // macOS icon grid: an 824px rounded square centred on the 1024 canvas, in a pale tint of the mascot body; the robot
 // (with its contact shadow) fills ~70% of it.
@@ -26,4 +30,4 @@ writeFileSync(traySource, tray);
 execFileSync('rsvg-convert', ['-w', '18', '-h', '18', '-o', out('my-bot-trayTemplate.png'), traySource]);
 execFileSync('rsvg-convert', ['-w', '36', '-h', '36', '-o', out('my-bot-trayTemplate@2x.png'), traySource]);
 rmSync(traySource);
-console.log('wrote my-bot.svg, my-bot.png, my-bot-trayTemplate.png, my-bot-trayTemplate@2x.png');
+console.log('wrote task-complete.png, my-bot.svg, my-bot.png, my-bot-trayTemplate.png, my-bot-trayTemplate@2x.png');

@@ -20,7 +20,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, updateNotice, type CabinetSweepNotice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, updateNotice, type CabinetSweepNotice, type Notice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, startWindowsSwap } from './windows-update.js';
@@ -256,9 +256,14 @@ async function refreshPreferences(): Promise<void> {
 }
 
 /** Shows one native notification, with the OS notification sound when sound is on. A newer one with the same `id` replaces the older. */
-function showNotification(options: { title: string; body: string; groupId: string; id?: string; onClick?: () => void }): void {
+function showNotification(options: Notice & { onClick?: () => void }): void {
   if (options.id && process.platform === 'darwin') Notification.remove(options.id);
-  const notification = new Notification({ title: options.title, body: options.body, groupId: options.groupId, ...(options.id ? { id: options.id } : {}), silent: !preferences.sound.enabled });
+  const notification = new Notification({
+    title: options.title, body: options.body, groupId: options.groupId,
+    ...(options.id ? { id: options.id } : {}),
+    ...(options.icon ? { icon: path.join(root, 'dist/web', options.icon) } : {}),
+    silent: !preferences.sound.enabled,
+  });
   if (options.onClick) notification.on('click', options.onClick);
   notification.show();
 }

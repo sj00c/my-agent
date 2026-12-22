@@ -359,7 +359,7 @@ async function writeAppLayer(appDirectory, metadata, dependencies) {
   for (const entry of ['dist/server.js', 'dist/desktop', 'dist/web', 'server/office-form', 'server/hwp-report']) {
     await cp(path.join(root, entry), path.join(appDirectory, entry), { recursive: true, filter: source => !/(^|[\\/])__pycache__$|\.(ts|swift)$/.test(source) });
   }
-  for (const required of ['dist/web/index.html', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
+  for (const required of ['dist/web/index.html', 'dist/web/task-complete.png', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
   // The build stamp tells the app which source it runs; source.json names the checkout the in-app update pulls and
   // rebuilds (this PC's clone when packaged here, or --source-checkout=<path>). A package cross-built on another
   // computer has none and cannot update itself.

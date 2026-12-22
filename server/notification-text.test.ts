@@ -4,10 +4,10 @@ import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, 
 
 const due = (deadline: string) => `D(${deadline})`;
 
-test('a user turn says the answer arrived, titled and grouped by bot, one id per kind', () => {
-  assert.deepEqual(activityNotice('s1', 'completed', { bot: '네이버 봇', source: 'user' }, true, due), { title: '네이버 봇', groupId: 's1', id: 's1:completed', body: '답변 완료' });
-  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'other' }, false, due)?.body, 'Reply ready');
-  assert.equal(activityNotice('s1', 'completed', {}, true, due)?.title, 'My-bot');
+test('a task completion shows only status and session name with a check icon', () => {
+  assert.deepEqual(activityNotice('s1', 'completed', { bot: '네이버 봇', source: 'user' }, true, due), { title: '작업 완료', groupId: 's1', id: 's1:completed', body: '네이버 봇', icon: 'task-complete.png' });
+  assert.equal(activityNotice('s1', 'completed', { bot: 'A', source: 'other' }, false, due)?.title, 'Task complete');
+  assert.equal(activityNotice('s1', 'completed', {}, true, due)?.body, 'My-bot');
 });
 
 test('a routine names itself; one without a name still says it finished', () => {

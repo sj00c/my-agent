@@ -36,9 +36,9 @@ export function mascotOutline(scale = 1) {
 }
 
 /** Face parts on the screen. `eyeFill` lets the glow layer reuse them in a flat colour. */
-const faceMarkup = (eyeFill: string) =>
+const faceMarkup = (eyeFill: string, smile: string = colors.eye) =>
   EYES.map(x => `<path d="M${x - 5.5} ${EYE_Y - 5}H${x + 5.5}Q${x + 5.5} ${EYE_Y + 3} ${x} ${EYE_Y + 3}Q${x - 5.5} ${EYE_Y + 3} ${x - 5.5} ${EYE_Y - 5}Z" fill="${eyeFill}"/>`).join('')
-  + `<path d="M${MID - 6} ${EYE_Y + 9}Q${MID} ${EYE_Y + 12} ${MID + 6} ${EYE_Y + 9}" fill="none" stroke="${colors.eye}" stroke-width="2.2" stroke-linecap="round"/>`;
+  + `<path d="M${MID - 6} ${EYE_Y + 9}Q${MID} ${EYE_Y + 12} ${MID + 6} ${EYE_Y + 9}" fill="none" stroke="${smile}" stroke-width="2.2" stroke-linecap="round"/>`;
 
 /**
  * Inner SVG markup (no <svg> wrapper). `uid` prefixes every id so several copies can share a page; `shadow` adds a soft
@@ -79,7 +79,17 @@ export function mascotMarkup(uid: string, { shadow = false, hitClass = '' }: { s
 export function mascotTemplateMarkup(uid: string) {
   const { x: sx, y: sy, w: sw, h: sh, r: sr } = SCREEN;
   return `<mask id="${uid}m"><rect width="100" height="100" fill="#fff"/><path d="${rr(sx, sy, sw, sh, sr)}" fill="#000"/>`
-    + faceMarkup('#fff').replaceAll(colors.eye, '#fff') + `</mask><path d="${mascotOutline()}" fill="#000" mask="url(#${uid}m)"/>`;
+    + faceMarkup('#fff', '#fff') + `</mask><path d="${mascotOutline()}" fill="#000" mask="url(#${uid}m)"/>`;
+}
+
+export function mascotCompletionMarkup() {
+  const { x, y, w, h, r } = SCREEN;
+  const mint = '#8BE4CE', charcoal = '#182127';
+  return `<path d="${mascotOutline()}" fill="${charcoal}"/>
+    <path d="${rr(x, y, w, h, r)}" fill="none" stroke="#617277" stroke-width="2"/>
+    ${faceMarkup(mint, mint)}
+    <circle cx="79" cy="77" r="16" fill="${mint}" stroke="${charcoal}" stroke-width="3"/>
+    <path d="M71 77l5.5 5.5L87 71" fill="none" stroke="${charcoal}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
 }
 
 /** App icon tile colours (top → bottom), a pale tint of the body. */
