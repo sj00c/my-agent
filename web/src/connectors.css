@@ -119,7 +119,23 @@
 .connector-recommend > span { flex: 1 1 260px; }
 .connector-recommend > .ci, .connector-recommend > .ci-svg { color: var(--sand-accent-text); }
 /* Installed list: one status row per service and per account. */
-.connector-installed { gap: 12px; }
+.connector-card.connector-installed { display: block; padding: 0; background: transparent; border-bottom: 1px solid var(--sand-border-tertiary); border-radius: 0; }
+.connector-installed > summary.connector-installed-row { margin: 0; padding: 10px 6px; }
+.connector-installed > summary:hover { background: var(--sand-hover); }
+.connector-installed > summary::before { order: 1; }
+.connector-manage { color: var(--sand-text-secondary); font-size: 13px; flex: none; }
+.connector-settings, .connector-scope-controls { display: grid; min-width: 0; gap: 12px; }
+.connector-settings { padding: 6px 6px 18px; grid-template-columns: minmax(0, 1fr); }
+.connector-scope-controls { gap: 6px; }
+.connector-installed .connector-account-actions { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .connector-installed-head > strong { flex-basis: 100%; }
+  .connector-installed-head .gk-spacer { display: none; }
+  .connector-installed-head .gk-icon-button { margin-left: auto; }
+  .connector-installed > summary.connector-installed-row { gap: 8px; padding-inline: 0; }
+  .connector-manage { display: none; }
+  .connector-installed .connector-account-actions { width: 100%; }
+}
 .connector-installed-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .connector-installed-row .gk-tile { width: 40px; height: 40px; border-radius: var(--sand-radius-lg); font-size: 16px; }
 .connector-installed-text { display: grid; flex: 1; gap: 2px; min-width: 0; }

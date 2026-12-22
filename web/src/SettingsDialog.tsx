@@ -14,6 +14,15 @@ import './grok-panels.css';
 
 /** Pages whose settings belong to one bot; they show a bot picker above the content. */
 const perBot: Partial<Record<SettingsPage, true>> = { host: true };
+const pageHints: Record<SettingsPage, [string, string]> = {
+  general: ['화면, 언어, 단축키와 앱 시작 방식을 바꿉니다.', 'Choose appearance, language, shortcuts and startup behavior.'],
+  notifications: ['작업 완료와 승인 요청 등 알림을 받을 상황을 선택합니다.', 'Choose when to receive alerts, including task completion and approvals.'],
+  credentials: ['로그인한 계정과 봇이 사용할 비밀값을 관리합니다.', 'Manage signed-in accounts and secrets available to bots.'],
+  setup: ['실행에 필요한 항목을 확인하고 준비가 안 된 항목을 해결합니다.', 'Check what is required to run tasks and resolve missing prerequisites.'],
+  usage: ['이번 달 사용량을 확인하고 한도를 설정하거나 앱을 업데이트합니다.', 'Review monthly usage, set limits or update the app.'],
+  host: ['선택한 봇과 파일을 주고받거나 이 컴퓨터에서 명령 실행을 요청합니다.', 'Transfer files for the selected bot or request a command on this computer.'],
+  history: ['이 컴퓨터에 저장된 이전 에이전트 대화를 확인합니다.', 'Review past agent conversations stored on this computer.'],
+};
 
 interface Props { onClose: () => void; initialPage?: SettingsPage; sessionId?: string | null; bots: ProductBot[]; health: Health | null; setup: SetupHook; onAccounts: () => void; onOpen: (target: PanelTarget) => void; t: Translate }
 
@@ -45,7 +54,8 @@ function SettingsSheet({ onClose, initialPage, sessionId, bots, health, setup, o
     <div className="settings-main">
       <button type="button" className="gk-icon-button gk-modal-close" onClick={onClose} aria-label={t('닫기', 'Close')} title={t('닫기', 'Close')}><Icon name="close" size={18} /></button>
       <header className="settings-main-head"><h2 id="settings-dialog-title">{t(current.ko, current.en)}</h2></header>
-      <div className="settings-main-body">
+      <div key={page} className="settings-main-body">
+        <p className="settings-hint">{t(...pageHints[page])}</p>
         {perBot[page] && <div className="settings-bot-picker">
           <label>{t('적용할 봇', 'Bot')}<select value={botId} onChange={event => setPickedBot(event.target.value)} disabled={!bots.length}>{!bots.length && <option value="">{t('봇 없음', 'No bots')}</option>}{bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}</option>)}</select></label>
         </div>}

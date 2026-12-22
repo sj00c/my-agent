@@ -54,8 +54,9 @@ export function classifyConnectorTool(tool: { name: string; annotations?: { read
 }
 
 /** Why a connection attempt failed, mapped to plain-language Korean for people who are not developers. */
-export type ConnectorErrorKind = 'auth' | 'cancelled' | 'network' | 'timeout' | 'not-found' | 'rate-limit' | 'server' | 'container' | 'host' | 'secret' | 'duplicate' | 'unknown';
+export type ConnectorErrorKind = 'auth' | 'login-unavailable' | 'cancelled' | 'network' | 'timeout' | 'not-found' | 'rate-limit' | 'server' | 'container' | 'host' | 'secret' | 'duplicate' | 'unknown';
 export const connectorErrorMessages: Record<ConnectorErrorKind, string> = {
+  'login-unavailable': '서비스에서 로그인 주소를 보내지 않았습니다. 서비스 주소와 인증 방식을 확인하세요.',
   auth: '토큰이 잘못되었거나 권한이 부족합니다. 토큰과 권한을 확인한 뒤 다시 시도하세요.',
   cancelled: '로그인 창에서 허용하지 않았거나 창을 닫았습니다. 다시 시도하면 로그인 창이 다시 열립니다.',
   network: '서비스에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.',

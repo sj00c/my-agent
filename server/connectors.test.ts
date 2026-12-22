@@ -582,12 +582,21 @@ test('adding a connector by hand refuses an address that is already connected', 
   assert.equal((JSON.parse((await request('/api/connectors')).text) as { connectors: unknown[] }).connectors.length, 1);
 });
 
+test('a missing OAuth endpoint is not reported as a missing login flow', async t => {
+  const { base, request } = await connectorFixture(t);
+  const created = JSON.parse((await request('/api/connectors', 'POST', { name: 'Missing endpoint', transport: 'http', url: `${base}/missing-endpoint`, auth: 'oauth', hostConsent: true })).text) as ConnectorInfo;
+  const connected = JSON.parse((await request(`/api/connectors/${created.id}/connect`, 'POST', {})).text) as ConnectorInfo;
+  assert.equal(connected.accounts[0].errorKind, 'not-found');
+  assert.equal(connected.accounts[0].message, connectorErrorMessages['not-found']);
+});
+
 test('an OAuth server that lists tools without a login offers no tools until the account has signed in', async t => {
   const { context, base, request, sessions } = await connectorFixture(t);
   const created = JSON.parse((await request('/api/connectors', 'POST', { name: 'Synthetic anonymous list', transport: 'http', url: `${base}/synthetic-session`, auth: 'oauth', hostConsent: true })).text) as ConnectorInfo;
   const connected = JSON.parse((await request(`/api/connectors/${created.id}/connect`, 'POST', {})).text) as ConnectorInfo;
   assert.equal(connected.status, 'error');
-  assert.match(connected.accounts[0].message ?? '', /로그인되지 않았습니다/);
+  assert.equal(connected.accounts[0].errorKind, 'login-unavailable');
+  assert.equal(connected.accounts[0].message, connectorErrorMessages['login-unavailable']);
   assert.equal([...context.tools.values()].some(entry => entry.name.startsWith('mcp_')), false);
   assert.equal(sessions.ran, 0);
 });

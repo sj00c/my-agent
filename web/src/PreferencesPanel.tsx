@@ -31,7 +31,7 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
   const [native, setNative] = useState<DesktopNativeStatus | null>(null);
   const [update, setUpdate] = useState<LocalUpdateStatus | null>(null);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [saveState, setSaveState] = useState<'initial' | 'changed' | 'saved'>('initial');
   const [busy, setBusy] = useState(false);
   const label = (en: string, korean: string) => preferences.locale === 'ko' ? korean : en;
   const nativeAction = async (action: () => Promise<DesktopNativeStatus | void>) => {
@@ -58,7 +58,7 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
     stream.onopen = () => { void loadUsage().catch(() => undefined); void api<LocalUpdateStatus>('/api/preferences/update/status').then(value => { if (live) setUpdate(value); }).catch(() => undefined); };
     return () => { live = false; stream.close(); };
   }, [loadUsage]);
-  const change = (next: Preferences) => { setPreferences(next); setSaved(false); };
+  const change = (next: Preferences) => { setPreferences(next); setSaveState('changed'); };
   const save = async () => {
     setBusy(true); setError('');
     try {
@@ -66,7 +66,7 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
       setPreferences(result);
       window.dispatchEvent(new CustomEvent('my-bot:preferences', { detail: result }));
       if (window.agentDeskDesktop) setNative(await window.agentDeskDesktop.refreshPreferences());
-      setSaved(true);
+      setSaveState('saved');
     } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
   };
   const updateAction = async (action: 'check' | 'apply' | 'restart') => {
@@ -92,13 +92,13 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
         <label>{label('Quick chat (blank = off)', '빠른 대화 (비우면 사용 안 함)')}<input value={preferences.quickChatShortcut} spellCheck={false} onChange={event => change({ ...preferences, quickChatShortcut: event.target.value })} placeholder="CommandOrControl+Shift+Space" /></label>
         <label>{label('Screen capture (blank = off)', '화면 캡처 (비우면 사용 안 함)')}<input value={preferences.captureShortcut} spellCheck={false} onChange={event => change({ ...preferences, captureShortcut: event.target.value })} placeholder="Alt+Shift+Space" /></label>
         <small>{label('Capture works only while a bot is pinned to the desktop', '캡처는 봇을 바탕화면에 고정했을 때만 동작')}</small>
-        <ul>
+        <details><summary>{label('Built-in shortcuts', '기본 단축키 보기')}</summary><ul>
           <li>{mod}+N · {label('New chat', '새 대화')}</li>
           <li>{mod}+K · {label('Search', '검색')}</li>
           <li>{mod}+, · {label('Preferences', '환경설정')}</li>
           <li>{mod}+1…9 · {label('Go to the Nth bot (9: last)', 'N번째 봇으로 이동 (9: 마지막)')}</li>
           <li>{mod}+ +/−/0 · {label('Zoom in/out/reset', '확대/축소/원래 크기')}</li>
-        </ul>
+        </ul></details>
         {native?.shortcutError && <p role="alert" className="native-error">{native.shortcutError}</p>}
         {native?.captureShortcutError && <p role="alert" className="native-error">{native.captureShortcutError}</p>}
       </fieldset>
@@ -116,7 +116,8 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
       </>}
       {section === 'notifications' && <>
       <fieldset disabled={busy}><legend>{label('Desktop notifications', '데스크탑 알림')}</legend>
-        {(['enabled', 'completed', 'approval', 'badge'] as const).filter(key => key !== 'badge' || !isWindows).map(key => <label className="native-check" key={key}><input type="checkbox" checked={preferences.notifications[key]} onChange={event => change({ ...preferences, notifications: { ...preferences.notifications, [key]: event.target.checked } })} />{{ enabled: label('Show notifications', '알림 사용'), completed: label('Task completed', '작업 완료'), approval: label('Approval needed', '승인 요청'), badge: label('Unread badge on the Dock icon', '독 아이콘에 읽지 않은 알림 표시') }[key]}</label>)}
+        {(['enabled', 'completed', 'approval', 'badge'] as const).filter(key => key !== 'badge' || !isWindows).map(key => <label className="native-check" key={key}><input type="checkbox" disabled={(key === 'completed' || key === 'approval') && !preferences.notifications.enabled} checked={preferences.notifications[key]} onChange={event => change({ ...preferences, notifications: { ...preferences.notifications, [key]: event.target.checked } })} />{{ enabled: label('Show notifications', '알림 사용'), completed: label('Task completed', '작업 완료'), approval: label('Approval needed', '승인 요청'), badge: label('Unread badge on the Dock icon', '독 아이콘에 읽지 않은 알림 표시') }[key]}</label>)}
+        {!preferences.notifications.enabled && <small>{label('Turn on notifications to choose task and approval alerts.', '알림 사용을 켜면 작업 완료와 승인 요청을 선택할 수 있습니다.')}</small>}
         <label className="native-check"><input type="checkbox" checked={preferences.sound.enabled} onChange={event => change({ ...preferences, sound: { enabled: event.target.checked } })} />{label('Play the system notification sound', '시스템 알림음 재생')}</label>
         <small>{label('Shown only while My-bot is not in focus · no conversation content included', 'My-bot이 비활성일 때만 표시 · 대화 내용은 포함하지 않음')}</small>
         {!window.agentDeskDesktop && <p>{label('Notifications work in the desktop app only', '알림은 데스크탑 앱에서만 사용 가능')}</p>}
@@ -141,7 +142,10 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
         {usage && <dl><dt>{usage.month} · {label('Input / output tokens', '입력 / 출력 토큰')}</dt><dd>{usage.inputTokens.toLocaleString()} / {usage.outputTokens.toLocaleString()}</dd><dt>{label('Reported cost', '보고된 비용')}</dt><dd>${usage.reportedCostUsd.toFixed(4)} · {usage.costReportedEvents}/{usage.events} {label('events include cost', '건에 비용 포함')}</dd><dt>{label('Counting since', '집계 시작')}</dt><dd>{new Date(usage.since).toLocaleString(preferences.locale, { timeZone: resolveTimezone(preferences) })}</dd></dl>}
       </fieldset>
       </>}
-      <div className="native-actions"><button type="submit" disabled={busy}>{saved ? <Icon name="check" size={16} /> : null}{label('Save', '저장')}</button>{saved && <span role="status">{label('Saved', '저장됨')}</span>}</div>
+      <div className="native-actions settings-save" data-state={saveState}>
+        <span role="status">{saveState === 'changed' ? label('Unsaved changes', '저장하지 않은 변경사항') : saveState === 'saved' ? label('Saved', '저장됨') : label('Save to apply changes', '저장하면 적용됩니다')}</span>
+        <button type="submit" className="gk-primary" disabled={busy || saveState !== 'changed'}>{label('Save changes', '변경사항 저장')}</button>
+      </div>
     </form>}
     {section === 'usage' && <fieldset><legend>{label('Update', '업데이트')}</legend>
       {update && <><p>{label('Version', '버전')}: {update.version} · {label(...updateStateLabels[update.state])}</p><p role="status">{update.message}</p></>}

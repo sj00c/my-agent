@@ -38,6 +38,11 @@ const brandColors: Record<string, string> = { github: '#24292f', notion: '#19191
 
 function ServiceTile({ entry, name, small }: { entry?: ConnectorCatalogEntry; name: string; small?: boolean }) {
   const color = entry && brandColors[entry.id];
+  const service = name.trim().toLowerCase();
+  if (service === 'google calendar' || service === 'google drive') {
+    const calendar = service === 'google calendar';
+    return <span className={`gk-tile connector-logo${small ? ' small' : ''}`} style={{ background: calendar ? '#315eb6' : '#167460', color: '#fff' }} aria-hidden><Icon name={calendar ? 'calendar' : 'folder'} size={small ? 16 : 21} /></span>;
+  }
   return <span className={`gk-tile connector-logo${small ? ' small' : ''}`} style={color ? { background: color, color: '#fff' } : undefined} aria-hidden>{name.slice(0, 1).toUpperCase()}</span>;
 }
 function StatusChip({ status, hasCredentials }: { status: ConnectorInfo['status']; hasCredentials?: boolean }) {
@@ -231,20 +236,20 @@ function PermissionPanel({ item, entry, scope, sessionId, busy, act }: { item: C
   const groups: ToolAccess[] = ['read', 'write', 'full'];
   if (!item.tools.length) return <section className="connector-permissions"><p className="connector-help">연결하면 도구 목록·권한 설정 표시</p></section>;
   return <section className="connector-permissions" aria-label={`${item.name} 권한`}>
-    <div className="connector-permissions-head"><strong>봇이 할 수 있는 일</strong><span>켜진 도구 {item.tools.filter(tool => tool.enabled).length}/{item.tools.length}</span></div>
+    <div className="connector-permissions-head"><strong>{perBot ? '현재 봇에 허용할 도구' : '기본 권한 · 모든 봇에 적용'}</strong><span>켜진 도구 {item.tools.filter(tool => tool.enabled && (!perBot || tool.sessionEnabled !== false)).length}/{item.tools.length}</span></div>
     {item.notice && <p className="connector-note" role="status"><Icon name="info" size={14} />{item.notice} <button type="button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/notice`, 'POST', {}))}>확인</button></p>}
-    <div className="connector-presets" role="radiogroup" aria-label="권한 설정">
+    {!perBot && <div className="connector-presets" role="radiogroup" aria-label="권한 설정">
       {toolPresets.map(preset => <label key={preset} className="connector-preset" data-selected={current === preset || undefined}>
         <input type="radio" name={`preset-${item.id}`} checked={current === preset} disabled={busy} onChange={() => apply(preset)} />
         <span><strong>{toolPresetLabels[preset]}{preset === recommended && <span className="gk-badge accent">추천</span>}</strong><small>{toolPresetDescriptions[preset]}</small><small className="connector-preset-count">도구 {item.tools.filter(tool => presetAllows(preset, tool.access)).length}개</small></span>
       </label>)}
-    </div>
-    {!current && <p className="connector-help">상태: 도구를 하나씩 직접 고름{recommended ? ` · 권장: ${toolPresetLabels[recommended]}` : ''}</p>}
+    </div>}
+    {!perBot && !current && <p className="connector-help">상태: 도구를 하나씩 직접 고름{recommended ? ` · 권장: ${toolPresetLabels[recommended]}` : ''}</p>}
     <p className="connector-note"><Icon name="shield-check" size={14} />외부 서비스 작업 전에는 항상 승인 요청 ("항상 허용"한 작업만 예외)</p>
-    <details className="connector-tool-list"><summary>도구별로 고르기{perBot ? ' · 현재 봇에만 적용' : ''}</summary>
+    <details className="connector-tool-list" open={perBot}><summary>도구별로 고르기{perBot ? ' · 현재 봇에만 적용' : ''}</summary>
       {groups.map(access => { const tools = item.tools.filter(tool => tool.access === access); return tools.length ? <div key={access} className="connector-tool-group">
         <span className={`gk-badge ${access === 'full' ? 'danger' : access === 'write' ? 'warn' : 'ok'}`}>{toolAccessLabels[access]} {tools.length}</span>
-        {tools.map(tool => <label className="connector-tool" key={tool.name}><input type="checkbox" disabled={busy} checked={perBot ? tool.sessionEnabled !== false : tool.enabled} onChange={event => toggle(tool.name, event.target.checked)} /><span><strong>{tool.name}</strong>{!tool.available && <small> · 다시 연결하면 사용 가능</small>}<span>{tool.description}</span></span></label>)}
+        {tools.map(tool => <label className="connector-tool" key={tool.name}><input type="checkbox" disabled={busy || (perBot && !tool.enabled)} checked={tool.enabled && (!perBot || tool.sessionEnabled !== false)} onChange={event => toggle(tool.name, event.target.checked)} /><span><strong>{tool.name}</strong>{perBot && !tool.enabled ? <small> · 전체 설정에서 꺼짐</small> : !tool.available && <small> · 다시 연결하면 사용 가능</small>}<span>{tool.description}</span></span></label>)}
       </div> : null; })}
     </details>
   </section>;
@@ -599,7 +604,7 @@ function InstructionsEditor({ item, busy, act }: { item: ConnectorInfo; busy: bo
 }
 
 /** One status row per account: name, state, and one-click reconnect/disconnect; token problems can be fixed inline. */
-function AccountStatusRow({ item, account, recipe, connectors, sessionId, busy, act, onReload }: { item: ConnectorInfo; account: ConnectorAccount; recipe?: ConnectorRecipe; connectors: ConnectorInfo[]; sessionId?: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void> }) {
+function AccountStatusRow({ item, account, recipe, connectors, sessionId, busy, act, onReload, onConfigure }: { item: ConnectorInfo; account: ConnectorAccount; recipe?: ConnectorRecipe; connectors: ConnectorInfo[]; sessionId?: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void>; onConfigure(): void }) {
   const { flow, setFlow, start, cancel } = useConnectFlow(connectors, onReload);
   const [token, setToken] = useState('');
   const reconnect = () => void start(async () => ({ connector: await request<ConnectorInfo>(`/api/connectors/${item.id}/connect`, 'POST', { accountId: account.id, sessionId }), accountId: account.id }));
@@ -607,19 +612,22 @@ function AccountStatusRow({ item, account, recipe, connectors, sessionId, busy, 
   const authProblem = (flow.phase === 'failed' && flow.kind === 'auth') || (flow.phase === 'idle' && account.errorKind === 'auth');
   const canPasteToken = item.catalogId !== null && recipe?.auth === 'headers' && item.auth === 'headers';
   const name = account.identity || account.label;
-  const detail = account.status === 'connected' ? `도구 ${account.availableTools.length}개 사용 가능` : account.status === 'authorization-required' ? '브라우저에서 로그인 완료 시 연결됨' : account.status === 'error' ? account.message : account.hasCredentials || item.auth === 'none' ? '앱 재시작 후 다시 연결 필요할 수 있음' : '로그인 전';
+  const configure = account.errorKind === 'login-unavailable' || account.errorKind === 'not-found';
+  const disabled = !item.enabled || !account.enabled;
+  const detail = disabled ? '사용 범위에서 앱과 계정을 켜면 연결할 수 있습니다.'
+    : working || flow.phase === 'failed' ? null : account.status === 'error' ? account.message
+    : account.status === 'authorization-required' ? '브라우저에서 로그인을 마치세요.' : null;
   return <li className="connector-account-row">
     <div className="connector-account-main">
-      <div className="connector-account-text"><strong>{name}{account.identity && account.label !== account.identity && <small> · {account.label}</small>}</strong><small className="connector-detail">{detail}</small></div>
-      <StatusChip status={account.status} hasCredentials={account.hasCredentials || item.auth === 'none'} />
+      <div className="connector-account-text"><strong>{name}{account.identity && account.label !== account.identity && <small> · {account.label}</small>}</strong>{detail && <small className="connector-detail">{detail}</small>}</div>
+      {item.accounts.length > 1 && <StatusChip status={account.status} hasCredentials={account.hasCredentials || item.auth === 'none'} />}
       <div className="connector-account-actions">
-        <button type="button" className={account.status === 'connected' ? undefined : 'gk-primary'} disabled={busy || working || !item.enabled || !account.enabled} onClick={reconnect}>{working ? <Icon name="loading" size={14} /> : null}{account.status === 'connected' ? '다시 연결' : item.auth === 'none' ? '연결' : item.auth === 'oauth' || !account.hasCredentials ? '로그인' : '다시 연결'}</button>
+        {!working && flow.phase !== 'failed' && <button type="button" className={account.status === 'connected' ? undefined : 'gk-primary'} disabled={busy || disabled || account.status === 'connecting'} onClick={configure ? onConfigure : reconnect}>{configure ? '연결 설정 확인' : account.status === 'connected' ? '다시 연결' : account.status === 'error' && !authProblem ? '다시 시도' : item.auth === 'oauth' ? '로그인' : '연결'}</button>}
         {(account.hasCredentials || account.status !== 'disconnected') && <button type="button" disabled={busy || working} onClick={() => { if (window.confirm(`${name} 연결 해제 + 저장된 로그인 정보 삭제`)) void act(() => request(`/api/connectors/${item.id}/disconnect`, 'POST', { accountId: account.id })); }}>연결 해제</button>}
       </div>
     </div>
     {account.status === 'authorization-required' && account.authorizationUrl && flow.phase === 'idle' && <p className="connector-help"><a href={account.authorizationUrl} target="_blank" rel="noopener noreferrer">로그인 창 열기</a><br />※ 로그인 페이지 주소가 해당 서비스인지 확인 후 진행</p>}
-    {flow.phase !== 'idle' && flow.phase !== 'done' && <FlowStatus flow={flow} onCancel={() => void cancel()} onRetry={reconnect} />}
-    {flow.phase === 'done' && <p className="connector-help" role="status"><Icon name="check-circle" size={14} /> 다시 연결됨</p>}
+    {!disabled && flow.phase !== 'idle' && flow.phase !== 'done' && <FlowStatus flow={flow} onCancel={() => void cancel()} onRetry={configure ? onConfigure : reconnect} retryLabel={configure ? '연결 설정 확인' : undefined} />}
     {authProblem && canPasteToken && recipe && <form className="connect-body" onSubmit={event => { event.preventDefault(); if (tokenReady(token)) void start(() => request<ConnectorConnectResult>('/api/connectors/connect', 'POST', { connectorId: item.id, accountId: account.id, token, sessionId })).then(() => setToken('')); }}>
       <p className="connector-help">새 토큰 붙여넣기 → 바로 다시 연결{recipe.token && <> · <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a></>}</p>
       <TokenInput recipe={recipe} value={token} onChange={setToken} />
@@ -668,6 +676,15 @@ function AddAccount({ item, callbackUrl, busy, act, onDone }: { item: ConnectorI
   </form>;
 }
 
+function connectionSummary(item: ConnectorInfo, perBot: boolean) {
+  const active = item.enabled && (!perBot || item.sessionEnabled !== false);
+  const accounts = item.accounts.filter(account => account.enabled && (!perBot || account.sessionEnabled !== false));
+  const status = !active || !accounts.length ? 'off'
+    : accounts.find(account => account.status === 'error')?.status
+      ?? accounts.find(account => account.status !== 'connected')?.status ?? 'connected';
+  return { active, accounts, status } as const;
+}
+
 function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, busy, act, onReload }: { item: ConnectorInfo; connectors: ConnectorInfo[]; scope: 'global' | 'bot'; sessionId?: string; callbackUrl: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onReload(): Promise<void> }) {
   const [panel, setPanel] = useState<'none' | 'permissions' | 'add' | 'more'>('none');
   const [editing, setEditing] = useState(false);
@@ -676,41 +693,49 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
   const recipe = entry?.recipes.find(candidate => candidate.id === item.recipeId);
   const current = presetOf(item);
   const recommended = entry?.recommendedPreset;
-  const connected = item.accounts.filter(account => account.status === 'connected').length;
   const perBot = scope === 'bot' && Boolean(sessionId);
+  const { active, accounts, status } = connectionSummary(item, perBot);
+  const scopeLabel = perBot ? '현재 봇' : item.botOnly ? '선택한 봇만' : '전체 기본값';
   const show = (next: typeof panel) => setPanel(panel === next ? 'none' : next);
-  return <article className="connector-card connector-installed">
-    <div className="connector-installed-row">
+  return <details className="connector-card connector-installed">
+    <summary className="connector-installed-row">
       <ServiceTile entry={entry} name={item.name} />
-      <div className="connector-installed-text"><strong>{item.name}</strong><small>{item.tools.length ? `도구 ${item.tools.filter(tool => tool.enabled).length}/${item.tools.length}개 켜짐 · 권한: ${current ? toolPresetLabels[current] : '사용자 지정'}` : '연결하면 도구 표시'}{item.botOnly ? ' · 켠 봇에서만 사용' : ''}</small></div>
-      <StatusChip status={item.status} hasCredentials={item.hasCredentials || item.auth === 'none'} />
-    </div>
+      <span className="connector-installed-text"><strong>{item.name}</strong><small>{accounts.length === 1 ? accounts[0].identity || accounts[0].label : `사용 계정 ${accounts.length}개`} · {scopeLabel}{item.local && ' · 로컬 실행'}</small></span>
+      {status === 'off' ? <span className="gk-badge">사용 안 함</span> : status === 'error' ? <span className="gk-badge warn">확인 필요</span> : <StatusChip status={status} hasCredentials={accounts.every(account => account.hasCredentials) || item.auth === 'none'} />}
+      <span className="connector-manage">{status === 'error' ? '문제 해결' : '관리'}</span>
+    </summary>
+    <div className="connector-settings">
     {item.local && <div className="connector-local">
       <span className="gk-badge warn"><Icon name="laptop" size={12} />{item.transport === 'host' ? '이 Mac에서 실행' : '이 Mac의 로컬 서버'}</span>
       <code className="connector-address">{item.transport === 'host' ? formatCommandLine(item.executable, item.command) : item.url}</code>
       {item.transport === 'host' && (Object.keys(item.env).length > 0 || item.secretEnv.length > 0) && <small className="connector-help">환경 변수: {[...Object.keys(item.env), ...item.secretEnv.map(ref => `${ref.env} (비밀 "${ref.name ?? '삭제됨'}")`)].join(', ')}</small>}
       {item.transport === 'host' && <small className="connector-help">※ 샌드박스 없이 내 권한으로 실행</small>}
     </div>}
-    {!item.enabled && <p className="connector-help">꺼진 연결 → [더 보기]에서 켜기</p>}
-    {recommended && item.tools.length > 0 && current !== recommended && <div className="connector-recommend">
+    <div className="connector-scope-controls">
+      <strong>사용 범위 · {scopeLabel}</strong>
+      <label className="connector-check"><input type="checkbox" checked={active} disabled={busy || (perBot && !item.enabled)} onChange={event => void act(() => request(`/api/connectors/${item.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{perBot ? '현재 봇에서 사용' : '앱 사용 허용'}</label>
+      <small className="connector-help">{perBot ? item.enabled ? '이 봇의 접근만 바뀝니다. 로그인과 연결 해제는 모든 봇에 적용됩니다.' : '전체 설정에서 앱을 먼저 켜세요.' : '끄면 모든 봇의 접근을 차단합니다. 계정과 로그인 정보는 유지됩니다.'}</small>
+      {item.accounts.map(account => <label key={account.id} className="connector-check"><input type="checkbox" disabled={busy || !active || (perBot && !account.enabled)} checked={account.enabled && (!perBot || account.sessionEnabled !== false)} onChange={event => void act(() => request(`/api/connectors/${item.id}/accounts/${account.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{account.identity || account.label} 사용{perBot && !account.enabled && ' · 전체 설정에서 꺼짐'}</label>)}
+      {item.botOnly && !perBot && <p className="connector-help">허용한 봇만 사용할 수 있습니다. <button type="button" className="text-button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/scope`, 'PUT', { botOnly: false }))}>모든 봇에 허용</button></p>}
+    </div>
+    <ul className="connector-accounts">{item.accounts.map(account => <AccountStatusRow key={account.id} item={item} account={account} recipe={recipe} connectors={connectors} sessionId={sessionId} busy={busy} act={act} onReload={onReload} onConfigure={() => { setEditing(true); setVault(false); setPanel('none'); }} />)}</ul>
+    {editing && <ConfigEditor item={item} sessionId={sessionId} busy={busy} act={act} onDone={() => setEditing(false)} />}
+    {!perBot && recommended && item.tools.length > 0 && current !== recommended && <div className="connector-recommend">
       <Icon name="shield-check" size={16} />
       <span>권장 권한: <strong>{toolPresetLabels[recommended]}</strong>. {toolPresetDescriptions[recommended]}</span>
       <button type="button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/preset`, 'PUT', { preset: recommended }))}>권장 설정 적용</button>
     </div>}
-    <ul className="connector-accounts">{item.accounts.map(account => <AccountStatusRow key={account.id} item={item} account={account} recipe={recipe} connectors={connectors} sessionId={sessionId} busy={busy} act={act} onReload={onReload} />)}</ul>
     <div className="connector-actions">
       {item.auth !== 'none' && item.transport !== 'stdio' && <button type="button" aria-expanded={panel === 'add'} onClick={() => show('add')}><Icon name="person-add" size={14} />계정 추가</button>}
-      <button type="button" aria-expanded={panel === 'permissions'} onClick={() => show('permissions')}><Icon name="shield" size={14} />권한</button>
-      <button type="button" aria-expanded={panel === 'more'} onClick={() => show('more')}><Icon name="more" size={14} />더 보기</button>
+      <button type="button" aria-expanded={panel === 'permissions'} onClick={() => show('permissions')}><Icon name="shield" size={14} />{perBot ? '이 봇의 도구' : `권한 · ${current ? toolPresetLabels[current] : '사용자 지정'}`}</button>
+      <button type="button" aria-expanded={panel === 'more'} onClick={() => show('more')}><Icon name="more" size={14} />고급 설정</button>
     </div>
     {panel === 'permissions' && <PermissionPanel item={item} entry={entry} scope={scope} sessionId={sessionId} busy={busy} act={act} />}
     {panel === 'add' && (entry && recipe && item.catalogId
       ? <ConnectCard entry={entry} recipes={[recipe]} target={{ connectorId: item.id }} connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={onReload} onFinish={() => setPanel('none')} />
       : <AddAccount item={item} callbackUrl={callbackUrl} busy={busy} act={act} onDone={() => setPanel('none')} />)}
     {panel === 'more' && <div className="connector-more">
-      <label className="connector-check"><input type="checkbox" checked={perBot ? item.sessionEnabled !== false : item.enabled} disabled={busy} onChange={event => void act(() => request(`/api/connectors/${item.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{perBot ? '이 봇에서 사용' : '모든 봇에서 사용'}</label>
-      {item.accounts.map(account => <label key={account.id} className="connector-check"><input type="checkbox" disabled={busy} checked={perBot ? account.sessionEnabled !== false : account.enabled} onChange={event => void act(() => request(`/api/connectors/${item.id}/accounts/${account.id}`, 'PATCH', { enabled: event.target.checked, ...(perBot ? { sessionId } : {}) }))} />{account.identity || account.label} 계정 {perBot ? '이 봇에서 사용' : '사용'}</label>)}
-      {item.botOnly && <p className="connector-help">봇 전용 연결 (채팅에서 추가했거나 봇 전용 비밀 사용) <button type="button" className="text-button" disabled={busy} onClick={() => void act(() => request(`/api/connectors/${item.id}/scope`, 'PUT', { botOnly: false }))}>모든 봇에서 쓰기</button></p>}
+      <small className="connector-help">연결 자체를 변경합니다. 이 앱을 쓰는 모든 봇에 적용됩니다.</small>
       <details><summary>사용 지침{item.instructions ? ' (설정됨)' : ''}</summary><InstructionsEditor item={item} busy={busy} act={act} /></details>
       <details><summary>계정 관리</summary><ul className="connector-accounts">{item.accounts.map(account => <AccountAdvanced key={account.id} item={item} account={account} callbackUrl={callbackUrl} busy={busy} act={act} />)}</ul></details>
       <details><summary>연결 정보</summary><dl className="catalog-facts">
@@ -730,10 +755,9 @@ function InstalledConnector({ item, connectors, scope, sessionId, callbackUrl, b
         <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${item.name} 연결 + 모든 계정의 저장된 로그인 정보 삭제`)) void act(() => request(`/api/connectors/${item.id}`, 'DELETE')); }}>제거</button>
       </div>
       {vault && <ObsidianSetup connectors={connectors} target={item} sessionId={sessionId} busy={busy} act={act} onBack={() => setVault(false)} onDone={() => setVault(false)} />}
-      {editing && <ConfigEditor item={item} sessionId={sessionId} busy={busy} act={act} onDone={() => setEditing(false)} />}
     </div>}
-    {connected === 0 && item.accounts.length > 1 && <small className="connector-help">계정 {item.accounts.length}개 모두 연결 안 됨</small>}
-  </article>;
+    </div>
+  </details>;
 }
 
 function ImportExport({ busy, act, onImported }: { busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onImported(): void }) {
@@ -808,7 +832,7 @@ export function ConnectorChatCardView({ card, sessionId, onChange }: { card: Con
       {recipe?.token && <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a>}
       <small>※ 값은 {SECURE_STORE}에만 저장 · 봇·채팅에 전달 안 됨</small>
       <div className="connector-actions"><button type="submit" className="gk-primary" disabled={busy || !tokenReady(token)}>저장하고 연결</button></div>
-    </form> : <p className="connector-help">Client ID 필요 → 플러그인 &gt; 설치됨 &gt; 이 연결의 [더 보기] &gt; 계정 관리에서 입력</p>)}
+    </form> : <p className="connector-help">플러그인 &gt; 설치됨에서 해당 앱을 펼치고 고급 설정 &gt; 계정 관리에서 Client ID를 입력하세요.</p>)}
     {error && <p className="connector-error" role="alert">{error}</p>}
   </section>;
 }
@@ -838,8 +862,9 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
     try { await action(); await load(); return true; } catch (reason) { setError(reason instanceof Error ? reason.message : '작업에 실패했습니다.'); return false; }
     finally { setBusy(false); }
   }, [load]);
-  const connected = connectors.filter(item => item.status === 'connected').length;
-  const attention = connectors.filter(item => item.status !== 'connected').length;
+  const statuses = connectors.map(item => connectionSummary(item, scope === 'bot' && Boolean(sessionId)).status);
+  const connected = statuses.filter(status => status === 'connected').length;
+  const attention = statuses.filter(status => status !== 'connected' && status !== 'off' && status !== 'connecting').length;
   return <section className="connections-panel" aria-label="연결된 앱">
     {error && <p className="connector-error" role="alert">{error}</p>}
     {view === 'catalog' && <Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} />}
@@ -848,7 +873,8 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
       <section aria-label="가져오기·내보내기"><h3>가져오기·내보내기</h3><ImportExport busy={busy} act={act} onImported={() => onView('installed')} /></section>
     </>}
     {view === 'installed' && <>
-      <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" /><label className="connector-scope">적용 범위<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">모든 봇</option><option value="bot" disabled={!sessionId}>현재 봇만</option></select></label><button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act(load)}><Icon name="refresh" size={16} /></button></div>
+      <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" />{sessionId && <label className="connector-scope">사용 권한<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">전체 설정</option><option value="bot">현재 봇만</option></select></label>}<button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act(load)}><Icon name="refresh" size={16} /></button></div>
+      {connectors.length > 0 && <p className="connector-help">앱을 펼쳐 계정과 권한을 관리하세요. 사용 여부와 권한은 바꾸는 즉시 적용됩니다.{!sessionId && ' 봇별 권한은 대화에서 봇을 선택한 뒤 변경할 수 있습니다.'}</p>}
       {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결된 앱 없음</p><button type="button" onClick={() => onView('catalog')}>앱 목록 열기</button></div>}
       {connectors.map(item => <InstalledConnector key={item.id} item={item} connectors={connectors} scope={scope} sessionId={sessionId} callbackUrl={callbackUrl} busy={busy} act={act} onReload={load} />)}
     </>}

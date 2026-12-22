@@ -142,8 +142,11 @@ export interface ConnectorDeps {
   log?: (line: string) => void;
 }
 
+class LoginUnavailableError extends Error {}
+
 /** Maps a connection failure to a plain-language category; never exposes provider error text. */
 export function describeConnectorFailure(error: unknown): ConnectorErrorKind {
+  if (error instanceof LoginUnavailableError) return 'login-unavailable';
   const status = error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
   if (error instanceof UnauthorizedError || status === 401 || status === 403) return 'auth';
   if (status === 404 || status === 405 || status === 410) return 'not-found';
@@ -950,8 +953,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         const detail = failureText(connection, error);
         log(`[connectors] connect failed "${item.name}" account ${owner.id}: ${kind}: ${detail}`);
         connection.status = 'error'; connection.errorKind = kind;
-        connection.message = item.auth === 'oauth' && !connection.credentials.tokens ? '로그인되지 않았습니다. 이 서버는 로그인 방법을 알려 주지 않아 My-bot에서 로그인할 수 없고, 로그인 없이는 모든 호출을 거절합니다. 쓰지 않으면 이 연결을 지우세요.'
-          : kind === 'auth' && item.auth === 'oauth' ? '로그인이 만료되었거나 권한이 부족합니다. 다시 로그인하세요.'
+        connection.message = kind === 'auth' && item.auth === 'oauth' ? '로그인이 만료되었거나 권한이 부족합니다. 다시 로그인하세요.'
             : `${connectorErrorMessages[kind]}${kind === 'unknown' || kind === 'host' || kind === 'container' ? ` (${detail})` : ''}${stderrNote(connection)}`;
         await connection.transport?.close().catch(() => {});
         connection.released?.();
@@ -1018,7 +1020,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         connection.status = 'connected';
         // Some OAuth servers (Google's Gmail/Calendar/Drive MCP) answer initialize and tools/list without a login and refuse
         // every call with 401, without telling the client how to sign in: without tokens such an account offers no tools.
-        if (item.auth === 'oauth' && !connection.credentials.tokens) throw new FeatureError(401, '로그인되어 있지 않습니다.');
+        if (item.auth === 'oauth' && !connection.credentials.tokens) throw new LoginUnavailableError(connectorErrorMessages['login-unavailable']);
         await refresh(owner.id, connection);
         current(owner.id, connection);
         connection.message = undefined;
