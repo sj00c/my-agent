@@ -119,7 +119,7 @@ export interface FeatureContext {
   store: Store;
   tools: Map<string, LocalTool>;
   publish(sessionId: string, turnId: string, payload: EventPayload): SessionEvent;
-  promptTransforms: Set<(sessionId: string, text: string, turnId?: string) => string | Promise<string>>;
+  promptTransforms: Set<(sessionId: string, text: string, turnId?: string, original?: string) => string | Promise<string>>;
   onEvent(listener: (sessionId: string, event: SessionEvent) => void): () => void;
   changed(topic: string, sessionId?: string): void;
   submission(turnId: string): SubmitOptions | undefined;

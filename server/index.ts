@@ -50,6 +50,7 @@ import { installDooray } from './dooray.js';
 import { installImap } from './imap.js';
 import { installWatch } from './watch.js';
 import { installWebSearch } from './web-search.js';
+import { installRecommendationLinks } from './recommendation-links.js';
 import { installDeepSearch } from './deep-search.js';
 import { installChatImages } from './chat-images.js';
 import { installSourceCheck, verifySource } from './source-check.js';
@@ -470,7 +471,7 @@ const services: FeatureService[] = [
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
   events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installFolderTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource, resolver: documentPython }),
-  installOfficeForm(context, { resolver: documentPython }), cabinet, installAgentHistory(context), setup,
+  installOfficeForm(context, { resolver: documentPython }), installRecommendationLinks(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.
   installInitiative(context, { model: judgeWith('Initiative check-in', 150_000, 4_096) }),
 ];

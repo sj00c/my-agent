@@ -66,6 +66,7 @@ export const BUILTIN_SKILLS: readonly BuiltinSkill[] = [
       "1. goal_set으로 질문의 목표·수락 기준을 고정한다(메일 요청이면 원 공급자 ID(mailId, gmailMessageId 또는 imapMailKey)).",
       "2. goal_check(stage: plan)로 검색 질의를 점검한다.",
       "3. 정책·전략·최신 동향이면 deep_search({question, koreanQueries, englishQueries})부터 사용한다. 그 밖의 주제에는 web_search(authoritative: true)를 쓰고, deep_search를 사용할 수 없는 경우에도 web_search(authoritative: true)로 진행한다. 쓸 출처는 web_fetch로 원문을 읽어 인용 문장을 그대로 발췌한다.",
+      "소프트웨어·앱·도구 추천 표에는 비고 열을 넣는다. 프로젝트와 라이선스를 web_fetch로 확인하고 recommendation_links({candidates:[{name, repositoryUrl}, ...]})로 공개 저장소와 해당 /issues 페이지가 각각 HTTP 200인지 검사해 비고에 저장소·이슈 링크를 함께 적는다. Discussions 전용이면 그렇게 표시하고 확인한 토론 링크를 쓴다. 비공개 앱은 web_fetch로 HTTP 200을 확인한 공식 사이트를 쓴다. 확인하지 못한 링크는 만들지 말고 ‘확인 못 함’으로 표시한다.",
       "4. verify_sources({sources: [{url, title, quote}, ...]})로 모든 출처를 한 번에 1–20개씩 검증해 verified만 인용한다.",
       "5. 답변 초안을 goal_check(stage: final)로 점검하고 drift를 지운 뒤, 결론과 근거를 [n] 링크와 함께 답한다. 검증되지 않아 뺀 출처도 짧게 알린다.",
     ].join('\n'),

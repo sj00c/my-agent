@@ -35,6 +35,9 @@ test('nine builtin instructions preserve their procedures and name the real inpu
   const research = skills.get('research')!.instructions;
   assert.match(research, /deep_search\(\{question, koreanQueries, englishQueries\}\)/);
   assert.match(research, /메일 요청이면 원 공급자 ID\(mailId, gmailMessageId 또는 imapMailKey\)/);
+  assert.match(research, /recommendation_links\(\{candidates:\[\{name, repositoryUrl\}, \.\.\.\]\}\)/);
+  assert.match(research, /저장소와 해당 \/issues 페이지가 각각 HTTP 200/);
+  assert.match(research, /비고에 저장소·이슈 링크.*Discussions 전용.*비공개 앱.*공식 사이트.*확인 못 함/);
 
   const verify = skills.get('verify')!.instructions;
   assert.match(verify, /verify_sources\(\{sources: \[\.\.\.\]\}\)/);
