@@ -25,6 +25,36 @@ function scratch(t: test.TestContext) {
   return dir;
 }
 
+test('packaged dev uses the equivalent main release, never the fork point or an unseen newer release', async t => {
+  const { releaseBase } = await import(new URL('../desktop/windows-install.mjs', import.meta.url).href);
+  const cwd = scratch(t);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(cwd, 'test.gitconfig') },
+  }).trim();
+  git('init', '-q', '-b', 'main');
+  mkdirSync(path.join(cwd, '.github'));
+  writeFileSync(path.join(cwd, '.github', 'allowed_signers'), 'fixture');
+  const commit = (content: string, message = content) => {
+    writeFileSync(path.join(cwd, 'version'), content);
+    git('add', '.'); git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const fork = commit('old');
+  const released = commit('current', 'publish');
+  git('update-ref', 'refs/remotes/origin/main', released);
+  assert.equal(releaseBase(cwd), released);
+  git('switch', '-q', '-c', 'dev', fork);
+  assert.equal(releaseBase(cwd), fork);
+  const dev = commit('current', 'bump version');
+  assert.notEqual(dev, released);
+  commit('local work');
+  assert.equal(releaseBase(cwd), released);
+  git('switch', '-q', 'main');
+  git('update-ref', 'refs/remotes/origin/main', commit('future'));
+  git('switch', '-q', 'dev');
+  assert.equal(releaseBase(cwd), released);
+});
+
 test('Windows install scripts parse in PowerShell and remain readable by Windows PowerShell 5.1', { skip }, () => {
   run(`foreach ($file in Get-ChildItem scripts/*install*.ps1) {
     $errors = $null

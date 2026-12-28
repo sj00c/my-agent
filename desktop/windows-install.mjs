@@ -1,7 +1,26 @@
 // One-line Windows reinstall only. The in-app updater has its own .previous folder and restart protocol.
 import { cp, lstat, readFile, rename, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
+// release.ts publishes a new main commit with the dev tree, not a merge. Use the
+// newest published tree present in this build's history, never a newer unseen release.
+export function releaseBase(checkout) {
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8', windowsHide: true }).trim();
+  const head = git('rev-parse', 'HEAD');
+  const common = git('merge-base', head, 'origin/main');
+  let base = common;
+  if (head !== common) {
+    const trees = new Set(git('log', '--format=%T', `${common}..${head}`).split('\n'));
+    for (const line of git('log', '--first-parent', '--format=%H %T', `${common}..origin/main`).split('\n')) {
+      const [sha, tree] = line.split(' ');
+      if (trees.has(tree)) { base = sha; break; }
+    }
+  }
+  git('cat-file', '-e', `${base}:.github/allowed_signers`);
+  return base;
+}
 
 async function directory(folder) {
   try {

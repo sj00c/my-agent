@@ -70,22 +70,37 @@ function fakeRun(ci: Map<string, { status: string; conclusion?: string }[]>, cal
     if (command === 'gh') {
       calls.push(args.join(' '));
       const sha = /commits\/(\w+)\/check-runs/.exec(args[1] ?? '')?.[1] ?? '';
-      return JSON.stringify({ check_runs: (ci.get(sha) ?? []).map(item => ({ ...item, html_url: `https://github.com/sj00c/my-agent/actions/runs/${sha.slice(0, 7)}` })) });
+      return JSON.stringify({ check_runs: (ci.get(sha) ?? []).flatMap(item => ['check', 'check-windows'].map(name => ({ ...job(name), ...item, html_url: `https://github.com/sj00c/my-agent/actions/runs/${sha.slice(0, 7)}` }))) });
     }
     return run(command, args, cwd);
   };
 }
+
+const job = (name: string, conclusion = 'success', id = 1) => ({
+  name, status: 'completed', conclusion, app: { slug: 'github-actions' }, check_suite: { id },
+});
 
 test('github slug and CI state', () => {
   assert.equal(githubSlug('https://github.com/sj00c/my-agent.git'), 'sj00c/my-agent');
   assert.equal(githubSlug('git@github.com:sj00c/my-agent.git'), 'sj00c/my-agent');
   assert.equal(githubSlug('/tmp/origin.git'), null);
   assert.equal(ciState([]).ci, 'none');
-  assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }]).ci, 'success');
+  const pair = [job('check'), job('check-windows')];
+  assert.equal(ciState([...pair, job('review', 'skipped')]).ci, 'success');
+  for (const missing of ['check', 'check-windows']) {
+    const partial = pair.filter(item => item.name !== missing);
+    assert.equal(ciState(partial).ci, 'none');
+    for (const result of ['skipped', 'neutral', 'cancelled']) {
+      assert.equal(ciState([...partial, job(missing, result)]).ci, 'none');
+    }
+    assert.equal(ciState([...partial, { ...job(missing), app: { slug: 'other' } }]).ci, 'none');
+  }
+  assert.equal(ciState([job('check', 'success', 2), ...pair]).ci, 'none');
+  assert.equal(ciState([...pair, job('check-windows', 'cancelled', 2)]).ci, 'none');
   assert.equal(ciState([{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]).ci, 'pending');
   assert.equal(ciState([{ status: 'in_progress' }, { status: 'completed', conclusion: 'failure', html_url: 'u' }]).ci, 'failure');
   // A dev run cancelled by a newer push does not fail the same commit's passing main run.
-  assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }, { status: 'completed', conclusion: 'success' }]).ci, 'success');
+  assert.equal(ciState([job('check', 'cancelled', 1), job('check', 'success', 2), job('check-windows', 'success', 2)]).ci, 'success');
   assert.equal(ciState([{ status: 'completed', conclusion: 'cancelled' }]).ci, 'none');
 });
 
@@ -195,7 +210,7 @@ test('without the GitHub CLI the CI result comes from the REST API with git\'s o
   const requests: { url: string; authorization: string | null }[] = [];
   const http: typeof fetch = async (input, init) => {
     requests.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
-    return Response.json({ check_runs: [{ status: 'completed', conclusion: 'success', html_url: 'https://github.com/sj00c/my-agent/actions/runs/1' }] });
+    return Response.json({ check_runs: [job('check'), job('check-windows')] });
   };
   const channel = (await devChannel(app, { run: noCli, githubToken: async () => 'synthetic-git-credential', http }))!;
   assert.equal(channel.ci, 'success');

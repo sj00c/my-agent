@@ -126,11 +126,14 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   const pushed = await git(developer, 'rev-parse', 'HEAD');
   const head = await git(checkout, 'rev-parse', 'HEAD');
   let conclusion = 'failure';
+  let windows = true;
   let offline = false;
   const exec: Run = async (command, args, cwd) => {
     if (offline && args[0] === 'rev-list') throw new Error('inspection failed');
     if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/sj00c/my-agent.git';
-    if (command === 'gh') return JSON.stringify({ check_runs: [{ status: 'completed', conclusion }] });
+    if (command === 'gh') return JSON.stringify({ check_runs: (windows ? ['check', 'check-windows'] : ['check']).map(name => ({
+      name, status: 'completed', conclusion, app: { slug: 'github-actions' }, check_suite: { id: 1 },
+    })) });
     return run(command, args, cwd);
   };
   const apply = (url: string) => fetch(`${url}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
@@ -164,6 +167,11 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   assert.deepEqual(idle.topics, ['local-update']);
   offline = false;
   conclusion = 'success';
+  windows = false;
+  assert.equal((await recheck()).git.ci, 'none');
+  assert.equal((await apply(idle.base)).status, 409);
+  assert.equal(await git(checkout, 'rev-parse', 'HEAD'), head, 'missing Windows CI cannot advance the checkout');
+  windows = true;
   assert.equal((await recheck()).git.ci, 'success');
   assert.deepEqual(idle.topics, ['local-update'], 'CI passing is announced even though no timer tick saw it');
 
@@ -236,6 +244,37 @@ test('the staged update build gets scripts/ like npm run build in the checkout, 
   assert.equal(failed.state, 'failed');
   assert.match(failed.message, /^Local build failed \(1\)\.\n/);
   assert.match(failed.message, /server\/x\.ts\(1,1\): error TS2304: Cannot find name boom\.$/, 'the compiler error is shown without colors');
+});
+
+test('an installed dev package is current until the published release advances, regardless of its local source fingerprint', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'managed-release-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const dir of [...SOURCE_DIRECTORIES, 'dist']) await mkdir(path.join(root, dir));
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(root, file), '{"version":"1.0.0"}');
+  const base = 'a'.repeat(40);
+  let head = base;
+  await writeFile(path.join(root, 'source.json'), JSON.stringify({ base }));
+  await writeStamp(root, { source: 'different-dev-build', lock: 'lock', build: 'build' });
+  const exec: Run = async (_cmd, args) => {
+    if (args[0] === 'rev-parse') return head;
+    if (args[0] === 'symbolic-ref') return 'main';
+    if (args[0] === 'rev-list') return '0 0';
+    return '';
+  };
+  const old = process.env.MYBOT_RESOURCES_DIR;
+  const app = await (async () => {
+    try {
+      process.env.MYBOT_RESOURCES_DIR = root;
+      return await fixture(t, undefined, { root, installed: root, run: exec, repackage: true });
+    } finally {
+      if (old === undefined) delete process.env.MYBOT_RESOURCES_DIR;
+      else process.env.MYBOT_RESOURCES_DIR = old;
+    }
+  })();
+  const check = async () => (await fetch(`${app.base}/api/preferences/update/check`, { method: 'POST' })).json();
+  assert.equal((await check()).state, 'current');
+  head = 'b'.repeat(40);
+  assert.equal((await check()).state, 'available');
 });
 
 test('a changed package-lock.json installs fresh node_modules for the staged build, and a Windows folder app is repackaged from it', async t => {

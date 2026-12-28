@@ -1,4 +1,4 @@
-import { recoverWindowsInstall, replaceWindowsInstall } from './windows-install.mjs';
+import { recoverWindowsInstall, releaseBase, replaceWindowsInstall } from './windows-install.mjs';
 import { packager } from '@electron/packager';
 import { unzipSync } from 'fflate';
 import { builtinModules, createRequire } from 'node:module';
@@ -377,10 +377,7 @@ async function writeAppLayer(appDirectory, metadata, dependencies) {
   for (const required of ['dist/web/index.html', 'dist/web/task-complete.png', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
   // Pin the trusted release history, never a path on the builder's PC. A staged build has no .git of its own.
   await cp(path.join(root, 'dist/local-build.json'), path.join(appDirectory, 'dist/local-build.json'));
-  const checkout = option('source-checkout') ?? root;
-  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8', windowsHide: true }).trim();
-  const base = git('merge-base', 'HEAD', 'origin/main');
-  git('cat-file', '-e', `${base}:.github/allowed_signers`);
+  const base = releaseBase(option('source-checkout') ?? root);
   await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ base })}\n`);
   await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({ name: 'my-bot', productName: 'My-bot', version: metadata.version, private: true, type: 'module', main: 'dist/desktop/main.cjs', dependencies }, null, 2)}\n`);
   await writeDockerContexts(appDirectory);

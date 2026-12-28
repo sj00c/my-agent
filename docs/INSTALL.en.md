@@ -102,6 +102,7 @@ Only a `main` checkout follows `origin/main`, the release channel. A `dev` or ot
 When a new commit is signed with the release key and has passed CI, an update icon appears in the header. Press the **업데이트** (Update) button once to pull, build and restart (it waits while bots are busy). When a new commit exists but this PC cannot take it, the same spot shows **업데이트 보류** (update on hold); hover it for the reason.
 
 Windows packages track releases using the base commit in `source.json` and a separate checkout at `%LOCALAPPDATA%\My-bot\updates\main`, independent of the development branch.
+Packages built on `dev` use the latest `main` release whose file tree appears in the build history. Unreleased development changes alone do not prompt an update. Linux (`check`) and Windows (`check-windows`) must both succeed in the same GitHub Actions check suite. Missing, cancelled or skipped jobs do not count.
 
 **Repairing an early Windows installation**: Finish running tasks and rerun the [install command](../README.en.md#updates) in normal PowerShell as the original user. The installer refuses to discard tracked changes or local commits. Check `git status` and preserve your work. Do not delete the data folder or Cabinet.
 
