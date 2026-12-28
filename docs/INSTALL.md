@@ -90,6 +90,7 @@ npm run desktop:package:win:full
 
 | 증상 | 해결 |
 |---|---|
+| 다시 열 때 `ERR_CONNECTION_REFUSED (-102)` | 진행 중인 작업이 중단돼도 괜찮을 때 **앱 다시 시작**을 누릅니다. 버튼이 없는 버전은 트레이에서 **My-bot 종료** 후 다시 엽니다. |
 | `deb.debian.org`가 막힌 네트워크에서 이미지 빌드 실패 | `AGENT_DESK_APT_MIRROR=ftp.kr.debian.org`처럼 미러를 지정 |
 | Docker Desktop이 WSL 업데이트를 요구 | `wsl --update` 후 Docker Desktop 재시작 |
 | `.git`이 없는 폴더(복사본)라 업데이트 불가 | 새로 클론 |
