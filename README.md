@@ -96,8 +96,11 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scri
 
 | 이럴 때 | 할 일 |
 |---|---|
-| 버튼이 한 번도 뜬 적 없음 (예전 방식 설치) | 위의 설치 한 줄을 **한 번만** 다시 실행. Windows는 먼저 작업 표시줄 My-bot 아이콘 → **My-bot 종료** |
+| 버튼이 한 번도 뜬 적 없음 (예전 방식 설치) | 작업이 끝나면 위의 설치 한 줄을 일반 PowerShell에서 **한 번** 다시 실행. 같은 폴더의 이전 My-bot은 설치 중 종료됩니다. |
+| Windows: 포트 4318 오류 | 표시된 PID를 작업 관리자 → 세부 정보에서 확인하세요. 다른 앱이나 별도 서버라면 해당 프로그램에서 정상 종료한 뒤 다시 실행하세요. |
 | Windows: "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" | 업데이트 기능이 고장 난 예전 버전. 위와 같이 **한 번만** 다시 설치 |
 | macOS: "빌드 중"에서 10분 넘게 멈춤 | 예전 버전의 버그. My-bot을 끄고 터미널에서 `rm -rf ~/my-agent/.local-update/local-update-*` 실행 후 다시 열기 |
+
+Windows 명령 프롬프트(CMD)에서는 `powershell -NoProfile -Command "irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex"`를 실행하세요. `My-bot … is ready`와 버전이 표시되면 새 서버까지 확인된 것입니다. 다시 시작 안내가 뜨면 먼저 Windows를 재시작하세요.
 
 자세한 동작은 [설치·개발 문서의 업데이트](docs/INSTALL.md#업데이트)에 있습니다.

@@ -101,7 +101,15 @@ Only a `main` checkout follows `origin/main`, the release channel. A `dev` or ot
 
 When a new commit is signed with the release key and has passed CI, an update icon appears in the header. Press the **업데이트** (Update) button once to pull, build and restart (it waits while bots are busy). When a new commit exists but this PC cannot take it, the same spot shows **업데이트 보류** (update on hold); hover it for the reason.
 
-On Windows, only an app packaged on the same PC can update in the app, because it remembers where its checkout is (`source.json`).
+Windows packages track releases using the base commit in `source.json` and a separate checkout at `%LOCALAPPDATA%\My-bot\updates\main`, independent of the development branch.
+
+**Repairing an early Windows installation**: Finish running tasks and rerun the [install command](../README.en.md#updates) in normal PowerShell as the original user. The installer refuses to discard tracked changes or local commits. Check `git status` and preserve your work. Do not delete the data folder or Cabinet.
+
+- Only verified processes in the same Windows account and session are stopped. For a conflict, check `OwningProcess` from `Get-NetTCPConnection -LocalPort 4318 -State Listen` in Task Manager. Stop a relative `node dist/server.js` in its own terminal.
+- A staged package is checked before replacement. Close Explorer and terminal windows using the folder if a lock persists. If both the app and its `.install-backup` remain, inspect the backup and move it aside before retrying.
+- When no reboot is needed, the installer verifies the running app version and listener PID after the desktop authenticates the server and checks its data directory. If startup verification times out during data migration, let the move finish.
+
+**In-app updates**
 - Most updates replace only the app files (the built bundles, server assets and image build contexts in `resources\app`) and restart. Electron, the packages and Python stay.
 - An update that changes Electron, the packages (`package-lock.json`), the bundled Python, the packaging script, or the icon replaces the app folder as a whole. If that swap fails, the previous app starts again and shows the reason (log: `%APPDATA%\My-bot\data\desktop\update.log`).
 - A PowerShell helper does the whole-folder swap after the app exits. It runs as a command, not a script file, so a Group Policy execution policy does not block it. If it cannot start, the app and its server stay as they are, and the reason is shown in a dialog and written to `update.log`.

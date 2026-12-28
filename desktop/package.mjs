@@ -1,8 +1,9 @@
+import { recoverWindowsInstall, replaceWindowsInstall } from './windows-install.mjs';
 import { packager } from '@electron/packager';
 import { unzipSync } from 'fflate';
 import { builtinModules, createRequire } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -283,8 +284,14 @@ async function packageWindows(arch) {
     console.log(`My-bot for Windows (${arch}): app files only in ${layer} (Electron, packages and Python unchanged)`);
     return layer;
   }
-  stopRunning(outFolder);
-  const staging = await mkdtemp(path.join(tmpdir(), 'my-bot-win-'));
+  // The one-click installer opts into a same-volume, staged full replacement. Exclude --installed so in-app updates
+  // retain their existing layer/full-package behavior even if their parent process has the variable set.
+  const installRebuild = !installed && process.env.MYBOT_INSTALL_REBUILD === '1' && process.env.npm_lifecycle_event === 'desktop:package:win';
+  const stagingParent = installRebuild ? path.dirname(outFolder) : tmpdir();
+  if (installRebuild) await mkdir(stagingParent, { recursive: true });
+  if (installRebuild) await recoverWindowsInstall(outFolder);
+  else stopRunning(outFolder);
+  const staging = await mkdtemp(path.join(stagingParent, 'my-bot-win-'));
   try {
     const appDirectory = path.join(staging, 'app');
     await writeAppLayer(appDirectory, metadata, dependencies);
@@ -313,12 +320,14 @@ async function packageWindows(arch) {
     await bundleDockerImages(appDirectory, staging);
     await writeFile(path.join(appDirectory, FRAME_FILE), frame);
     const icon = await windowsIcon(staging);
-    // Removed here rather than by the packager's overwrite: antivirus scans and exiting helpers hold files for a moment
-    // (EPERM/EBUSY), and rm retries those. What still fails names the file before anything new is written.
-    stopRunning(outFolder);
-    await rm(outFolder, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(error => {
-      throw new Error(`The previous app folder could not be removed (${error.code ?? error.message}: ${error.path ?? outFolder}). Close every window or program using it (an Explorer window or terminal inside it counts), then build again.`);
-    });
+    const packageOutput = installRebuild ? path.join(staging, 'package') : path.join(root, 'dist/native');
+    if (!installRebuild) {
+      // Existing behavior for non-installer full builds; the installer mode never kills processes here.
+      stopRunning(outFolder);
+      await rm(outFolder, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(error => {
+        throw new Error(`The previous app folder could not be removed (${error.code ?? error.message}: ${error.path ?? outFolder}). Close every window or program using it (an Explorer window or terminal inside it counts), then build again.`);
+      });
+    }
     const [output] = await packager({
       dir: appDirectory,
       name: 'My-bot',
@@ -336,7 +345,7 @@ async function packageWindows(arch) {
       }],
       // Unpacked: the server spawns Python on bundled scripts and loads native modules by path.
       asar: false,
-      out: path.join(root, 'dist/native'),
+      out: packageOutput,
       overwrite: true,
       prune: false,
       // The packager's default ignores minus lock files: docker-contexts/runner needs package-lock.json for `npm ci`
@@ -344,6 +353,12 @@ async function packageWindows(arch) {
       ignore: file => /(^|\/)(\.git|node_modules\/\.bin|node_gyp_bins)($|\/)|\.o(bj)?$/.test(file),
       quiet: true,
     });
+    if (installRebuild) {
+      if (path.resolve(path.dirname(output)) !== path.resolve(packageOutput)) throw new Error(`Windows package was built outside its staging folder: ${output}`);
+      await replaceWindowsInstall(output, outFolder, { version: metadata.version, frame, python: pythonKey() });
+      console.log(`Installed My-bot ${metadata.version} for Windows (${arch}): ${outFolder}`);
+      return outFolder;
+    }
     console.log(`My-bot for Windows (${arch}): ${output}\nCopy this folder to the PC and run My-bot.exe. An installer (MSI/NSIS) is not produced.`);
     return output;
   } finally {

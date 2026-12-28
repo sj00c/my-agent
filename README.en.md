@@ -95,8 +95,11 @@ When a new version is out, an **업데이트** (Update) button appears at the to
 
 | When | Do |
 |---|---|
-| The button has never appeared (an install made the older way) | Run the install line above **once** more. On Windows, first quit My-bot from its taskbar icon (**Quit My-bot**) |
+| The button has never appeared (an older install) | Finish running tasks and run the install line above **once** more. On Windows, use normal PowerShell. The installer closes the previous app in the same folder. |
+| Windows: port 4318 in use | Look up the reported PID in Task Manager → Details. Quit the identified program or standalone server normally, then retry. |
 | Windows: "업데이트 도우미(PowerShell) 실행 실패 … (종료 코드 0)" (the update helper did not run) | An older version with a broken updater. Install **once** more as above |
 | macOS: stays at "빌드 중" (Building) for more than 10 minutes | A bug in older versions. Quit My-bot, run `rm -rf ~/my-agent/.local-update/local-update-*` in Terminal, and open it again |
+
+In Windows Command Prompt (CMD), use `powershell -NoProfile -Command "irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex"`. `My-bot … is ready` with the version confirms that the new server started. If prompted to restart Windows, do that first.
 
 Details: [Updates in the install and development guide](docs/INSTALL.en.md#updates).

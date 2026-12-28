@@ -12,7 +12,7 @@ const powershell = ['powershell', 'pwsh'].find(command => { try { execFileSync(c
 const compiler = process.platform !== 'win32' && (() => { try { execFileSync('cc', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 /** An installed folder app and a staged replacement; "My-bot.exe" records which one the helper started, and with what arguments. */
-async function swap(t: test.TestContext, stagedHasExe: boolean, running = false, holder = false) {
+async function swap(t: test.TestContext, stagedHasExe: boolean, running = false, holder = false, approved = true) {
   // Resolved: a process path is the real one (/private/var on macOS), as Windows reports the app's own folder.
   const base = await realpath(await mkdtemp(path.join(tmpdir(), 'my-bot-swap-')));
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -49,6 +49,7 @@ async function swap(t: test.TestContext, stagedHasExe: boolean, running = false,
   // By default a process that already exited: the helper's wait returns at once.
   const log = path.join(base, 'update.log');
   const ready = path.join(base, 'update-helper.ready');
+  if (approved) await writeFile(`${ready}.apply`, '');
   let exitCode = 0;
   const launch = windowsSwapLaunch({ waitPid: running ? process.pid : 2 ** 22 + 7, install, staged, staging, log, ready, script, ...(running ? { waitSeconds: 1 } : {}) });
   // -WindowStyle exists on Windows only.
@@ -58,7 +59,7 @@ async function swap(t: test.TestContext, stagedHasExe: boolean, running = false,
   await new Promise(resolve => setTimeout(resolve, 500));
   const exists = (file: string) => access(file).then(() => true, () => false);
   return {
-    exitCode, log: await readFile(log, 'utf8'),
+    exitCode, log: await readFile(log, 'utf8').catch((error: NodeJS.ErrnoException) => { if (!approved && error.code === 'ENOENT') return ''; throw error; }),
     lingering: lingering === undefined ? undefined : (() => { try { process.kill(lingering, 0); return true; } catch { return false; } })(),
     started: process.platform === 'win32' ? undefined : (await readFile(started, 'utf8').catch(() => '')).trim(),
     version: await readFile(path.join(install, 'resources', 'app', 'version.txt'), 'utf8').catch(() => 'old'),
@@ -66,6 +67,15 @@ async function swap(t: test.TestContext, stagedHasExe: boolean, running = false,
     staging: await exists(staging), backup: await exists(`${install}.previous`), ready: await exists(ready), modules: await exists(path.join(modules, 'kept.txt')),
   };
 }
+
+test('a late helper never replaces the installed app without restart approval', { skip: !powershell && 'PowerShell is not installed' }, async t => {
+  const result = await swap(t, true, false, false, false);
+  assert.equal(result.ready, true);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.version, 'old');
+  assert.equal(result.staging, true);
+  assert.equal(result.backup, false);
+});
 
 test('the Windows update helper swaps in the rebuilt folder app, keeps the loaded bot images and starts the new app', { skip: !powershell && 'PowerShell is not installed' }, async t => {
   const result = await swap(t, true);
@@ -122,11 +132,12 @@ test('the helper My-bot starts outlives it and swaps the folder after it quits',
   await writeFile(script, WINDOWS_SWAP_SCRIPT);
   // A stand-in My-bot: starts the helper as desktop/main.ts does, waits until it runs, then quits.
   const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const app = `import { existsSync } from 'node:fs';
+  const app = `import { existsSync, writeFileSync } from 'node:fs';
 import { startWindowsSwap } from ${JSON.stringify(new URL('../desktop/windows-update.ts', import.meta.url).href)};
 const relay = startWindowsSwap(${JSON.stringify(powershell)}, { waitPid: process.pid, install: ${JSON.stringify(install)}, staged: ${JSON.stringify(staged)}, staging: ${JSON.stringify(staging)}, log: ${JSON.stringify(log)}, ready: ${JSON.stringify(ready)}, script: ${JSON.stringify(script)} }, ${JSON.stringify(base)});
 relay.once('exit', code => { if (code !== 0) { console.log('relay exit ' + code); process.exit(1); } });
 for (let i = 0; i < 150 && !existsSync(${JSON.stringify(ready)}); i++) await new Promise(resolve => setTimeout(resolve, 200));
+if (existsSync(${JSON.stringify(ready)})) writeFileSync(${JSON.stringify(`${ready}.apply`)}, '');
 process.exit(existsSync(${JSON.stringify(ready)}) ? 0 : 2);
 `;
   await writeFile(path.join(base, 'app.mts'), app);

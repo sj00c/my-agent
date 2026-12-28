@@ -5,6 +5,61 @@
 name: windows-update-e2e
 on: workflow_dispatch
 jobs:
+  repair:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      AGENT_DESK_DATA_DIR: 'C:\e2e\repair-data'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: '초기 설치/my-agent'
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Rebuild over a running v0.11.0 and verify the new desktop and server
+        working-directory: '초기 설치/my-agent'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = (Get-Location).Path
+          $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
+          $env:MYBOT_BUILD_PYTHON = (python -c 'import sys; print(sys.executable)')
+          git checkout --detach v0.11.0
+          if ($LASTEXITCODE) { throw 'Cannot check out original release' }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Installing old dependencies failed' }
+          npm.cmd run desktop:package:win
+          if ($LASTEXITCODE) { throw 'Building original release failed' }
+          $old = Start-Process -FilePath $exe -WorkingDirectory $repo -PassThru
+          $db = Join-Path $env:AGENT_DESK_DATA_DIR 'sessions.sqlite'
+          for ($i = 0; $i -lt 120; $i++) {
+            if ($old.HasExited) { throw 'Original release exited' }
+            if ((Test-Path $db) -and (Get-NetTCPConnection -LocalPort 4318 -State Listen -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ($i -eq 120) { throw 'Original release did not start' }
+          $created = (Get-Item $db).CreationTimeUtc
+          git checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Cannot check out release candidate' }
+          . ./scripts/windows-install-processes.ps1
+          . ./scripts/windows-install-start.ps1
+          Stop-MyBotForInstall -Repo $repo
+          if (!$old.HasExited) { throw 'Old app still running' }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Installing new dependencies failed' }
+          $env:MYBOT_INSTALL_REBUILD = '1'
+          npm.cmd run desktop:package:win
+          if ($LASTEXITCODE) { throw 'Rebuild failed' }
+          Remove-Item Env:MYBOT_INSTALL_REBUILD
+          Start-InstalledMyBot -Exe $exe -Repo $repo
+          if ((Get-Item $db).CreationTimeUtc -ne $created) { throw 'Original database replaced' }
+          Stop-MyBotForInstall -Repo $repo
   update:
     runs-on: windows-latest
     timeout-minutes: 60
