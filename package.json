@@ -1,13 +1,14 @@
 {
   "name": "my-bot",
   "productName": "My-bot",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.11"
   },
   "scripts": {
+    "release": "tsx scripts/release.ts",
     "dev": "tsx server/index.ts",
     "build": "tsc --noEmit && npm run build:bundles",
     "build:bundles": "vite build && npm run build:node",

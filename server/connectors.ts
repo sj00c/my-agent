@@ -240,7 +240,14 @@ export function connectorSpec(body: Record<string, unknown>, consent: ConnectorC
     if (auth !== 'none') throw new FeatureError(400, '이 Mac에서 실행하는 연결은 원격 인증 없이(auth: none) 설정하고, 비밀 값은 secretEnv로 연결하세요.');
     if (!consent.host) throw new FeatureError(400, '이 Mac에서 명령을 실행하는 연결은 샌드박스 없이 사용자 권한으로 실행됩니다. 명시적으로 동의해야 추가할 수 있습니다.');
     const host = hostCommandInput(body);
-    return { name: name.trim(), transport, url: '', image: '', command: host.args, auth: 'none', instructions, catalogId, recipeId, executable: host.executable, env: host.env, secretEnv: host.secretEnv, cwd: host.cwd, workspaceFiles: body.workspaceFiles === true, templateId: hostConnectorTemplates.find(entry => entry.id === body.templateId)?.id ?? '' };
+    const template = hostConnectorTemplates.find(entry => entry.id === body.templateId);
+    if (template?.cwdHint) {
+      if (!host.cwd || !statSync(path.join(host.cwd, 'pyproject.toml'), { throwIfNoEntry: false })?.isFile()) throw new FeatureError(400, template.cwdHint);
+      if (host.executable !== template.command || JSON.stringify(host.args) !== JSON.stringify(template.args)) {
+        throw new FeatureError(400, `${template.name} 실행 명령은 ${formatCommandLine(template.command, template.args)}입니다. 다른 명령은 직접 등록하세요.`);
+      }
+    }
+    return { name: name.trim(), transport, url: '', image: '', command: host.args, auth: 'none', instructions, catalogId, recipeId, executable: host.executable, env: host.env, secretEnv: host.secretEnv, cwd: host.cwd, workspaceFiles: body.workspaceFiles === true, templateId: template?.id ?? '' };
   }
   const parsed = safeUrl(url);
   if (parsed.search) throw new FeatureError(400, '토큰은 주소의 쿼리 매개변수가 아니라 보안 헤더에 넣으세요. 쿼리가 없는 서비스 주소를 쓰세요.');
@@ -1391,7 +1398,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     const launch = item.transport === 'host' ? { command: before.executable, args: before.command, env: before.env, secretEnv: before.secretEnv, cwd: before.cwd, workspaceFiles: before.workspaceFiles } : { command: before.command };
     const body: Record<string, unknown> = { name: item.name, transport: item.transport, url: item.url, auth: item.auth, image: item.image, instructions: item.instructions, ...launch, ...req.body, catalogId: undefined };
     const sameContainer = body.transport === 'stdio' && item.transport === 'stdio' && body.image === item.image && JSON.stringify(body.command) === item.command;
-    const spec = connectorSpec(body, { container: req.body.containerConsent === true || sameContainer, host: true });
+    const spec = connectorSpec({ ...body, templateId: item.template_id }, { container: req.body.containerConsent === true || sameContainer, host: true });
     checkTemplateFolder(item.template_id, spec.command, item.id);
     const target = localTarget(spec);
     if (target && target !== localTarget(before) && req.body.hostConsent !== true) throw new FeatureError(400, '이 Mac에서 실행하거나 로컬 주소로 연결하도록 바꾸려면 명시적으로 동의해야 합니다.');
@@ -1660,7 +1667,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     } else if (input.template !== undefined && input.template !== '') {
       const template = hostConnectorTemplates.find(entry => entry.id === input.template);
       if (!template) throw new FeatureError(400, `알 수 없는 template입니다. ${hostConnectorTemplates.map(entry => entry.id).join(', ')} 중 하나를 쓰세요.`);
-      // A template fixes what runs (pinned version) and its file confinement; the approval card shows it like any host command.
+      // The approval card shows the template's command and working folder like any host command.
       let args = template.args;
       if (template.folderArg) {
         const folder = typeof input.folder === 'string' ? input.folder.trim() : '';
@@ -1674,6 +1681,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       }
       const folderName = template.folderArg ? path.basename(String(args.at(-1))) : '';
       body = { name: input.name || (folderName ? `${template.name} · ${folderName}` : template.name), transport: 'host', auth: 'none', command: template.command, args, workspaceFiles: template.workspaceFiles, templateId: template.id, instructions: template.instructions };
+      if (template.cwdHint) body.cwd = input.cwd;
       preset = template.preset;
     } else if (input.transport === 'host') {
       body = { name: input.name, transport: 'host', auth: 'none', command: input.command, args: input.args, env: input.env, secretEnv: input.secretEnv, cwd: input.cwd, workspaceFiles: input.workspaceFiles };
@@ -1782,6 +1790,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 200 }, category: { type: 'string', enum: Object.keys(connectorCategoryLabels) } }, additionalProperties: false },
     async execute(input, call) {
       const words = typeof input.query === 'string' ? input.query.toLowerCase().split(/\s+/).filter(Boolean) : [];
+      const localTemplates = process.platform === 'win32' || input.category !== undefined ? [] : hostConnectorTemplates
+        .filter(template => template.cwdHint && words.some(word => word.includes(template.id)))
+        .map(({ id, name, description, docsUrl, cwdHint }) => ({ template: id, name, description, docsUrl, cwdHint }));
       const builtInHits = input.category === undefined ? builtIn.filter(entry => !words.length || words.some(word => [entry.id, entry.name, ...entry.keywords].join(' ').toLowerCase().includes(word))).map(entry => builtInView(entry, call.sessionId)) : [];
       const entries = connectorCatalog.filter(entry => {
         if (input.category !== undefined && entry.category !== input.category) return false;
@@ -1794,7 +1805,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       }));
       return json({
         ...(builtInHits.length ? { builtIn: builtInHits } : {}), entries,
+        ...(localTemplates.length ? { localTemplates } : {}),
         note: builtInHits.length ? '이 서비스는 My-bot에 내장되어 있습니다. builtIn의 howToConnect대로 사용자가 연결하게 안내하고, 외부 MCP 서버를 찾거나 권하지 마세요.'
+          : localTemplates.length ? '준비된 프로젝트의 절대 경로를 확인한 뒤 connectors_add에 template과 cwd를 전달하세요.'
           : entries.length ? undefined : '카탈로그에 없으면 서비스가 문서로 제공하는 MCP URL이나 이 Mac에서 실행할 명령으로 connectors_add를 쓸 수 있습니다.',
       });
     },
@@ -1809,7 +1822,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       secretEnv: { type: 'object', additionalProperties: { type: 'string' }, description: 'ENV_NAME → secret ID from list_secret_references' },
       cwd: { type: 'string', description: 'Absolute working folder; default is a private folder' }, instructions: { type: 'string', maxLength: connectorInstructionLimit },
       workspaceFiles: { type: 'boolean', description: 'host: file-path arguments must be in the calling bot\'s workspace (/workspace/... or relative); files are staged per call and results copied back' },
-      template: { type: 'string', enum: hostConnectorTemplates.map(entry => entry.id), description: 'Ready-made server on this Mac with a pinned version and settings' },
+      template: { type: 'string', enum: hostConnectorTemplates.map(entry => entry.id), description: 'Ready-made server settings. For horizon, supply cwd: the absolute path of a trusted, configured Horizon project (uv run horizon-mcp).' },
       folder: { type: 'string', description: 'template obsidian: absolute path of the vault folder' },
       preset: { type: 'string', enum: toolPresets, description: 'Tool switches by risk: read, write (read + writes), full' },
       scope: { type: 'string', enum: ['bot', 'all'], default: 'bot' },
@@ -1818,6 +1831,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       const { spec, scope, local, preset } = addPlan(input, call);
       const launch = spec.transport === 'host'
         ? {
+          ...(spec.templateId && spec.cwd ? { template: spec.templateId } : {}),
           command: spec.executable, args: spec.command, commandLine: formatCommandLine(spec.executable, spec.command), env: spec.env, secretEnv: spec.secretEnv,
           secretReferences: Object.entries(spec.secretEnv).map(([env, id]) => `${env} ← 비밀 "${secretRow(id)?.name ?? id}"`),
           ...(spec.cwd ? { cwd: spec.cwd } : {}), workingFolder: spec.cwd || 'My-bot 데이터 폴더 안의 이 연결 전용 폴더',

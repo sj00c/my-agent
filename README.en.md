@@ -78,6 +78,12 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scri
 
 When the app opens, press **한 번에 준비** (Set up everything) on the setup card → sign in with a Claude or ChatGPT account. If it stops, fix what the screen says and run the same line again (finished steps are skipped).
 
+## Horizon research (optional)
+
+You can also ask “Use Horizon to research robotics trends in Korea.” When the built-in skill is enabled for the bot, the model is prompted to select it for these requests and to respect web-only requests.
+
+`/horizon robotics trends in Korea` uses a built-in skill. The Horizon server is not bundled. On macOS, prepare `uv` and a [configured Horizon project](https://github.com/Thysrael/Horizon/blob/main/src/mcp/integration.md), select **Plugins → App list → Horizon**, enter its project folder and approve the command. `uv run horizon-mcp` runs with your permissions and may download dependencies. Horizon stores the collected items; the current bot selects evidence for each question. `/research` works without Horizon.
+
 ## Results and your folders
 
 - **Results**: files the bots make collect in `Documents/My-bot/output/<date>/`. **Results folder** at the bottom left opens it.
