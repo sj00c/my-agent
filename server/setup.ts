@@ -279,9 +279,9 @@ export function pruneStaleImageArchives(deps: Pick<SetupDeps, 'platform' | 'env'
  * loaded: it would restore the old image every start. Builds pass AGENT_DESK_APT_MIRROR (a Debian mirror host for
  * networks that block deb.debian.org) when it is set.
  */
-export function imageSource(deps: Pick<SetupDeps, 'env' | 'exists' | 'resources' | 'images'>, kind: ImageKind): ImageSource | undefined {
+export function imageSource(deps: ImageDeps, kind: ImageKind): ImageSource | undefined {
   const archive = deps.resources('images', imageArchiveName(kind));
-  if (deps.exists(archive)) return { kind: 'load', archive };
+  if (deps.exists(archive) && !staleArchives.get(deps)?.has(archive)) return { kind: 'load', archive };
   const image = deps.images[kind];
   const mirror = deps.env.AGENT_DESK_APT_MIRROR?.trim();
   const build = ['build', ...(mirror ? ['--build-arg', `AGENT_DESK_APT_MIRROR=${mirror}`] : []), '-t', image];
@@ -313,8 +313,19 @@ async function dockerOutput(deps: SetupDeps, args: readonly string[]): Promise<s
   return result.stdout;
 }
 
-/** Bundled archives that still carried an outdated image after loading: not offered again in this process. */
-const staleArchives = new WeakMap<SetupDeps, Set<string>>();
+type ImageDeps = Pick<SetupDeps, 'env' | 'exists' | 'resources' | 'images'>;
+/** Skip a corrupt or incompatible archive for this run. A build still requires consent. */
+const staleArchives = new WeakMap<ImageDeps, Set<string>>();
+
+function imageFailureHint(output: string): string {
+  if (/no space left|disk full|not enough space|ENOSPC/i.test(output)) return '디스크 공간이 부족합니다. PC와 Docker Desktop의 저장 공간을 확보한 뒤 다시 시도하세요.';
+  if (/x509:|certificate verify failed|self.signed certificate/i.test(output)) return '인증서를 확인하지 못했습니다. 사내망이라면 관리자에게 Docker의 프록시와 인증서 설정을 확인해 달라고 요청하세요.';
+  if (/toomanyrequests|429 Too Many Requests|pull rate limit/i.test(output)) return '이미지 다운로드 한도에 도달했습니다. Docker Desktop에 로그인하거나 잠시 후 다시 시도하세요.';
+  if (/no matching manifest.*windows|cannot be used on this platform.*windows|linux.*cannot be used on this platform/i.test(output)) return 'Docker Desktop에서 Linux 컨테이너로 전환한 뒤 다시 시도하세요.';
+  if (/cannot connect to the docker daemon|dockerDesktopLinuxEngine|docker_engine|daemon is not running/i.test(output)) return 'Docker Desktop을 열고 엔진이 실행된 뒤 다시 시도하세요.';
+  if (/no such host|i\/o timeout|TLS handshake timeout|temporary failure resolving|proxyconnect|connection (reset|refused)|EAI_AGAIN|ENOTFOUND/i.test(output)) return '다운로드 서버에 연결하지 못했습니다. 인터넷 연결과 Docker Desktop의 프록시 설정을 확인하세요.';
+  return '준비 상태에서 [작업 기록]을 열어 마지막 오류를 확인하세요.';
+}
 
 /** Each image has its own checklist item: the runner image blocks every bot, the computer image only what opens Dooray mail and uses the computer. */
 const IMAGE_ITEMS = { runner: { id: 'images', label: '봇 실행 이미지' }, computer: { id: 'computer', label: '컴퓨터 사용 이미지' } } as const satisfies Record<ImageKind, { id: SetupId; label: string }>;
@@ -332,10 +343,7 @@ async function checkImage(deps: SetupDeps, docker: DockerProbe, kind: ImageKind)
   const state = kind === 'runner' || !outdated ? 'missing' : 'action';
   const names = outdated ? `${IMAGE_NAMES[kind]} 이미지가 이 버전의 My-bot과 맞지 않음\n다시 만들어야 ${kind === 'runner' ? '봇 실행' : '컴퓨터 사용'} 가능` : `${IMAGE_NAMES[kind]} 이미지 없음`;
   const source = imageSource(deps, kind);
-  if (source?.kind === 'load' && staleArchives.get(deps)?.has(source.archive)) {
-    return { item: make(state, `${names}\n앱에 포함된 이미지도 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
-  }
-  if (!source) return { item: make(state, `${names}\n앱에 이미지 원본이 없음\n※ 최신 My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
+  if (!source) return { item: make(state, `${names}\n사용할 수 있는 이미지 원본이 없음\n※ 최신 My-bot 다시 설치 필요`, { kind: 'manual', label: '앱 다시 설치' }) };
   const builds = source.kind === 'build';
   const verb = builds ? '만들기' : '불러오기';
   return {
@@ -346,15 +354,31 @@ async function checkImage(deps: SetupDeps, docker: DockerProbe, kind: ImageKind)
         const args = source.kind === 'load' ? ['load', '-i', source.archive] : source.args;
         const result = await deps.run('docker', args, { signal: fix.signal, onLine: fix.log, timeout: (builds ? 90 : 30) * 60_000 });
         fix.signal.throwIfAborted();
-        if (result.code !== 0) throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 ${verb} 실패 (코드 ${result.code ?? '중단'})\n디스크 공간·Docker Desktop 상태 확인`);
+        function rejectArchive(archive: string): never {
+          const skipped = staleArchives.get(deps) ?? new Set<string>();
+          skipped.add(archive);
+          staleArchives.set(deps, skipped);
+          throw new SetupFailure(`앱에 포함된 ${IMAGE_NAMES[kind]} 이미지를 사용할 수 없습니다.\n${imageSource(deps, kind) ? '준비 상태에서 [이미지 만들기]를 눌러 새로 만드세요.' : '최신 My-bot을 다시 설치하세요.'}`);
+        }
+        if (result.code !== 0) {
+          const output = `${result.stderr}\n${result.stdout}`;
+          if (source.kind === 'load' && /invalid tar header|gzip: invalid (header|checksum)|unexpected EOF/i.test(output)) rejectArchive(source.archive);
+          throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 ${verb} 실패 (코드 ${result.code ?? '중단'})\n${imageFailureHint(output)}`);
+        }
         if (source.kind === 'load' && image !== DEFAULT_IMAGES[kind]) {
           const tagged = await deps.run('docker', ['tag', DEFAULT_IMAGES[kind], image], { timeout: 30_000, signal: fix.signal });
           if (tagged.code !== 0) throw new SetupFailure(`불러온 이미지의 이름을 ${image}(으)로 바꾸지 못함`);
         }
-        if (outdated && await probeImage(kind, image, args => dockerOutput(deps, args)) !== 'ready') {
-          if (source.kind === 'load') (staleArchives.get(deps) ?? staleArchives.set(deps, new Set()).get(deps)!).add(source.archive);
-          throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지를 다시 ${builds ? '만들었지만' : '불러왔지만'} 여전히 이 버전과 맞지 않음\n※ 최신 My-bot 다시 설치 필요`);
+        const verify = () => probeImage(kind, image, args => dockerOutput(deps, args));
+        let checked = await verify();
+        for (let attempt = 0; attempt < RECHECKS && (checked === 'missing' || checked === 'engine-down'); attempt++) {
+          await deps.sleep(DOCKER_POLL_MS, fix.signal);
+          checked = await verify();
         }
+        if (checked === 'engine-down') throw new SetupFailure('Docker 엔진이 응답하지 않습니다. Docker Desktop을 다시 시작한 뒤 준비 상태를 확인하세요.');
+        if (checked === 'missing') throw new SetupFailure(`${image} 이미지를 Docker에서 찾지 못했습니다. Docker Desktop의 Images 목록과 실행 로그를 확인하세요.`);
+        if (checked === 'outdated' && source.kind === 'load') rejectArchive(source.archive);
+        if (checked === 'outdated') throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 버전이 맞지 않습니다. 최신 My-bot을 설치하세요.`);
         return `${IMAGE_NAMES[kind]} 이미지가 준비되었습니다.`;
       },
     },

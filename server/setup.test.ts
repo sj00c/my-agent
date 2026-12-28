@@ -202,9 +202,58 @@ test('outdated WSL offers wsl --update; missing WSL offers wsl --install --no-di
   assert.match(job?.message ?? '', /다시 시작/);
 });
 
+function dockerWithImages(...initial: string[]): Handler {
+  const images = new Set(initial);
+  return args => {
+    if (args[0] === 'version') return ok('27.0');
+    if (args[0] === 'image') return images.has(args[2]) ? dockerRunning(args) : fail();
+    if (args[0] === 'load') images.add(args[2] === RUNNER_ARCHIVE ? 'agent-desk-runner:local' : 'agent-desk-computer:local');
+    if (args[0] === 'build') images.add(args[args.indexOf('-t') + 1]);
+    if (args[0] === 'tag' && images.has(args[1])) images.add(args[2]);
+    return ok();
+  };
+}
+
+test('a broken archive offers a consent-based rebuild without reinstalling', async () => {
+  const docker = dockerWithImages();
+  const { setup, of } = fake('win32', {
+    docker: args => args[0] === 'load' ? fail(1, 'archive/tar: invalid tar header') : docker(args),
+    reg: () => fail(), ...allPython,
+  }, { files: [RUNNER_ARCHIVE, '/res/docker-contexts/runner/Dockerfile'] });
+  await setup.fix('images');
+  assert.match((await setup.settled('images'))!.message, /이미지 만들기/);
+  assert.equal(byId((await setup.status(true)).items, 'images').fix?.kind, 'consent');
+  assert.ok(!of('docker').some(args => args[0] === 'build'));
+  await setup.fix('images');
+  assert.equal((await setup.settled('images'))?.state, 'done');
+  assert.equal(byId((await setup.status(true)).items, 'images').state, 'ok');
+});
+
+test('Docker exit zero alone does not prove a missing runner is ready', async () => {
+  const { setup } = fake('win32', { docker: args => args[0] === 'image' ? fail() : ok('27.0'), ...allPython }, { files: [RUNNER_ARCHIVE] });
+  await setup.fix('images');
+  const result = await setup.settled('images');
+  assert.equal(result?.state, 'failed');
+  assert.match(result!.message, /찾지 못했습니다/);
+  assert.equal(byId((await setup.status(true)).items, 'images').fix?.kind, 'auto');
+});
+
+test('runner build errors give specific advice without echoing private Docker logs', async () => {
+  for (const [reason, hint] of [['no space left on device', '저장 공간'], ['x509: certificate signed by unknown authority', '인증서'], ['429 Too Many Requests', '다운로드 한도'], ['no such host', '인터넷 연결'], ['no matching manifest for windows/amd64', 'Linux 컨테이너']] as const) {
+    const { setup } = fake('win32', {
+      docker: args => args[0] === 'version' ? ok('27.0') : fail(1, `private-url ${reason}`), ...allPython,
+    }, { files: ['/res/docker-contexts/runner/Dockerfile'] });
+    await setup.fix('images');
+    const job = await setup.settled('images');
+    assert.equal(job?.state, 'failed');
+    assert.ok(job!.message.includes(hint));
+    assert.doesNotMatch(job!.message, /private-url/);
+  }
+});
+
 test('bot images load bundled archives first, then build from bundled contexts', async () => {
   const { setup, of } = fake('win32', {
-    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
+    docker: dockerWithImages(),
     reg: () => fail(), ...allPython,
   }, { files: [RUNNER_ARCHIVE, '/res/docker-contexts/computer/Dockerfile'] });
   const { items } = await setup.status(true);
@@ -226,7 +275,7 @@ test('bot images load bundled archives first, then build from bundled contexts',
 test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', async () => {
   const env = { PATH: 'C:\\Windows', AGENT_DESK_APT_MIRROR: ' ftp.kr.debian.org ' };
   const { setup, of } = fake('win32', {
-    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? fail() : ok(),
+    docker: dockerWithImages(),
     reg: () => fail(), ...allPython,
   }, { env, files: [RUNNER_ARCHIVE, '/res/docker-contexts/computer/Dockerfile'] });
   await setup.fix('images');
@@ -238,21 +287,21 @@ test('image builds pass AGENT_DESK_APT_MIRROR as a build arg; loads ignore it', 
     ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '/res/docker-contexts/computer'],
   ]);
 
-  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok(IMAGE_VERSION.runner)) : ok(), ...allPython },
+  const dev = fake('darwin', { docker: dockerWithImages('agent-desk-runner:local'), ...allPython },
     { env, files: ['/res/computer/Dockerfile', '/res/package.json'] });
   await dev.setup.fix('computer');
-  await dev.setup.settled('computer');
-  assert.deepEqual(dev.of('docker').at(-1), ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
+  assert.equal((await dev.setup.settled('computer'))?.state, 'done');
+  assert.deepEqual(dev.of('docker').find(args => args[0] === 'build'), ['build', '--build-arg', 'AGENT_DESK_APT_MIRROR=ftp.kr.debian.org', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
 });
 
 test('a loaded archive is retagged when the image name is overridden', async () => {
   const { setup, of } = fake('win32', {
-    docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2] === 'my/runner:1' ? fail() : ok(IMAGE_VERSION[args[2].includes('computer') ? 'computer' : 'runner'])) : ok(),
+    docker: dockerWithImages('agent-desk-computer:local'),
     reg: () => fail(), ...allPython,
   }, { files: [RUNNER_ARCHIVE], images: { runner: 'my/runner:1', computer: 'agent-desk-computer:local' } });
   await setup.fix('images');
-  await setup.settled('images');
-  assert.deepEqual(of('docker').at(-1), ['tag', 'agent-desk-runner:local', 'my/runner:1']);
+  assert.equal((await setup.settled('images'))?.state, 'done');
+  assert.deepEqual(of('docker').find(args => args[0] === 'tag'), ['tag', 'agent-desk-runner:local', 'my/runner:1']);
 });
 
 test('IMAGE_VERSION equals the my-bot.image-version LABEL of both Dockerfiles', () => {
@@ -377,15 +426,15 @@ test('the engine probe is `docker version`, never `docker info` (it runs every C
 });
 
 test('macOS development: repository Dockerfiles, Docker download page, Windows-only items not listed', async () => {
-  const dev = fake('darwin', { docker: args => args[0] === 'version' ? ok('27.0') : args[0] === 'image' ? (args[2].includes('computer') ? fail() : ok(IMAGE_VERSION.runner)) : ok(), ...allPython },
+  const dev = fake('darwin', { docker: dockerWithImages('agent-desk-runner:local'), ...allPython },
     { files: ['/res/computer/Dockerfile', '/res/package.json'] });
   const { items } = await dev.setup.status(true);
   assert.deepEqual(items.map(entry => entry.id), ['docker', 'images', 'computer', 'python', 'accounts']);
   assert.equal(byId(items, 'images').state, 'ok');
   assert.equal(byId(items, 'computer').state, 'missing', 'only the computer image is missing');
   await dev.setup.fix('computer');
-  await dev.setup.settled('computer');
-  assert.deepEqual(dev.of('docker').at(-1), ['build', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
+  assert.equal((await dev.setup.settled('computer'))?.state, 'done');
+  assert.deepEqual(dev.of('docker').find(args => args[0] === 'build'), ['build', '-t', 'agent-desk-computer:local', '-f', '/res/computer/Dockerfile', '/res']);
 
   const bare = fake('darwin', { ...allPython });
   const docker = byId((await bare.setup.status(true)).items, 'docker');
