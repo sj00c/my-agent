@@ -24,7 +24,22 @@ jobs:
     env:
       # Tests and the web/server build do not need the Electron binary.
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CHROME_PATH: /opt/google/chrome/chrome
     steps:
+      # Keep Chromium's sandbox on. Only the runner's system Chrome needs user namespaces.
+      - name: Allow sandboxed Chrome for panel tests
+        run: |
+          test -x "$CHROME_PATH"
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -f $restriction && $(<"$restriction") == 1 ]]; then
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile chrome /opt/google/chrome/chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
