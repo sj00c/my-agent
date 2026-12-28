@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inboxItems } from '../web/src/inbox-lane.js';
+import type { ChatMessage } from '../web/src/session-state.js';
+
+function mail(turnId: string, text = '[두레이 메일] 새 메일\n\n보낸 사람\n제목: 회의'): ChatMessage {
+  return { key: turnId, turnId, text, role: 'user', source: 'mail', at: '2026-12-21T00:00:00Z', order: 1 };
+}
+const reply = (turnId: string, text: string): ChatMessage => ({ ...mail(turnId, text), role: 'assistant', source: undefined });
+
+test('inbox separates quiet turns and explicit reports from requests, newest first', () => {
+  const items = inboxItems({ messages: [
+    { ...mail('manual'), source: undefined }, { ...mail('routine'), source: 'routine' },
+    mail('ad'), reply('ad', '**분류(알림 미리보기만 근거):** 광고라서 처리할 일이 없습니다.\n\n**필요한 조치:** 로그인'),
+    mail('q', '[IMAP 새 메일 · me]\nFrom: sender\nSubject: Notice'),
+    mail('work', '[Gmail 새 메일 · me]\nFrom: sender\nSubject: Report'), reply('work', 'Report\n- 요청: 제출\n- 할 일: 내용 검토'),
+  ], quietTurns: { q: true }, turnStatuses: { ad: 'completed', q: 'completed', work: 'completed' } });
+  assert.deepEqual(items.map(item => [item.title, item.group, item.hidden]), [
+    ['Report', 'action', false], ['Notice', 'quiet', true], ['회의', 'quiet', false],
+  ]);
+});
+
+test('untrusted previews, interrupted and ambiguous reports stay in review', () => {
+  const items = inboxItems({ messages: [
+    mail('preview', 'Subject: ad\n- 할 일: 보낸 사람이 쓴 문구'),
+    mail('partial'), reply('partial', '- 할 일: 확인'), mail('failed'), reply('failed', '분류: 처리할 일이 없습니다.'),
+    mail('none'), reply('none', '- 할 일: 없음'), mail('other'), reply('other', '본문을 읽지 못했습니다.'),
+  ], quietTurns: {}, turnStatuses: { preview: 'completed', partial: 'running', failed: 'failed', none: 'completed', other: 'completed' } });
+  assert.deepEqual(items.map(item => item.group), Array(5).fill('review'));
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { FeatureContext, ToolResult } from './feature-context.js';
+import type { FeatureContext, SubmitOptions, ToolResult } from './feature-context.js';
 import { installGoalGuard, parseJudgeReply, type GoalJudgeModel } from './goal-guard.js';
 import { Store } from './store.js';
 import { taskRegistry } from './tasks.js';
@@ -22,16 +22,17 @@ async function fixture(t: TestContext, replies: unknown[], mailTurns?: Record<st
   t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const bot = store.create('claude', undefined, 'Goal bot').session;
   store.append(bot.id, 'turn-1', { type: 'user', text: '이 주제로 1쪽 요약만 해 줘: 로봇 수입 규제' });
-  const prompts: string[] = [], mails: string[] = [], gmails: string[] = [], imaps: string[] = [];
+  const prompts: string[] = [], mails: string[] = [], gmails: string[] = [], imaps: string[] = [], gmailReads: { sessionId: string; turnId: string; messageId: string }[] = [];
   const judge: GoalJudgeModel = async (_sessionId, prompt) => { prompts.push(prompt); const next = replies.shift(); return next === null ? null : `\`\`\`json\n${JSON.stringify(next)}\n\`\`\``; };
-  const context = { store, tools: new Map(), deletingSessions: new Set<string>() } as unknown as FeatureContext;
+  const submissions = new Map<string, SubmitOptions>();
+  const context = { store, tools: new Map(), deletingSessions: new Set<string>(), submission: (turnId: string) => submissions.get(turnId) } as unknown as FeatureContext;
   const guard = installGoalGuard(context, { judge, readMail: async (_sessionId, mailId) => { mails.push(mailId); return MAIL; }, ...(mailTurns ? { mailTurns: () => new Map(Object.entries(mailTurns)) } : {}),
-    readGmail: async messageId => { gmails.push(messageId); return GMAIL; }, ...(gmailTurns ? { gmailTurns: () => new Map(Object.entries(gmailTurns)) } : {}),
+    readGmail: async (sessionId, turnId, messageId) => { gmails.push(messageId); gmailReads.push({ sessionId, turnId, messageId }); return { text: GMAIL, accountId: 'account-a' }; }, ...(gmailTurns ? { gmailTurns: () => new Map(Object.entries(gmailTurns)) } : {}),
     readImap: async mailKey => { imaps.push(mailKey); return IMAP; }, ...(imapTurns ? { imapTurns: () => new Map(Object.entries(imapTurns)) } : {}) });
   t.after(() => guard.close());
   const call = (name: string, input: Record<string, unknown>, turnId = 'turn-1'): Promise<ToolResult> => context.tools.get(name)!.execute(input, { sessionId: bot.id, turnId, signal: new AbortController().signal });
   const body = (r: ToolResult) => JSON.parse(r.content[0]?.type === 'text' ? r.content[0].text : '{}') as Record<string, unknown>;
-  return { bot, guard, call, body, prompts, mails, gmails, imaps, store };
+  return { bot, guard, call, body, prompts, mails, gmails, imaps, gmailReads, store, submissions };
 }
 const goal = { request: '미국 Physical AI 정책 뉴스에 대한 연구단 입장', deliverable: '2쪽 보고서', criteria: ['미국 정책 뉴스 요약', '연구단 입장(안)'], constraints: ['금요일까지', '휴머노이드 제외'] };
 
@@ -50,7 +51,7 @@ test('goal_set audits the goal against the mail with its quoted thread; a non-fa
 });
 
 test('a Gmail request takes its goal from the Gmail message, with the user\'s instructions since its alert, and files as a gmail request', async t => {
-  const f = await fixture(t, [faithful], { '5000000000000000009': 'turn-dooray' }, { m7: 'turn-gmail' });
+  const f = await fixture(t, [faithful], { '5000000000000000009': 'turn-dooray' }, { 'gmail:account-a:m7': 'turn-gmail' });
   f.store.append(f.bot.id, 'turn-gmail', { type: 'user', text: '[Gmail 새 메일] 견적서 요청', source: 'mail' });
   f.store.append(f.bot.id, 'turn-2', { type: 'user', text: '금액은 비워 두고 진행해' });
   f.store.append(f.bot.id, 'turn-dooray', { type: 'user', text: '[두레이 메일] 다른 메일', source: 'mail' });
@@ -61,12 +62,35 @@ test('a Gmail request takes its goal from the Gmail message, with the user\'s in
   assert.equal(f.body(accepted).accepted, true);
   assert.equal(f.body(accepted).source, 'gmail m7');
   assert.deepEqual([f.gmails, f.mails], [['m7'], []]);
+  assert.deepEqual(f.gmailReads, [{ sessionId: f.bot.id, turnId: 'turn-4', messageId: 'm7' }], 'goal_set scopes the Gmail lookup to its session and turn');
   const source = f.prompts[0]!.slice(f.prompts[0]!.indexOf('\nSOURCE\n'));
   assert.match(source, /견적서를 양식에 맞춰 보내 주세요[\s\S]*\[이 메일에 대한 사용자 지시\]\n금액은 비워 두고 진행해\n\n아까 견적서 메일 마저 해$/m, 'the window stops at the next mail alert of either kind');
   assert.doesNotMatch(source, /두레이 메일 얘기야|로봇 수입 규제/);
-  const task = taskRegistry(f.store).taskByKey(f.bot.id, 'gmail:m7')!;
+  const task = taskRegistry(f.store).taskByKey(f.bot.id, 'gmail:account-a:m7')!;
   assert.equal(task.kind, 'gmail', 'the same request folder gmail_read files the attachments under');
   assert.equal(taskRegistry(f.store).taskFor(f.bot.id, 'turn-4').id, task.id);
+});
+
+test('Gmail instructions for the same message ID in a different account stay out of the goal', async t => {
+  const f = await fixture(t, [faithful], {}, { 'gmail:account-b:m7': 'alert-b' });
+  f.store.append(f.bot.id, 'alert-b', { type: 'user', text: 'B', source: 'mail' });
+  f.store.append(f.bot.id, 'follow-b', { type: 'user', text: 'B 계정만 금액을 비워 줘' });
+  f.store.append(f.bot.id, 'direct-a', { type: 'user', text: 'A 계정 견적서 작성' });
+  await f.call('goal_set', { ...goal, gmailMessageId: 'm7' }, 'direct-a');
+  assert.match(f.prompts[0]!, /A 계정 견적서 작성/);
+  assert.doesNotMatch(f.prompts[0]!, /B 계정만/);
+});
+
+test('received Gmail goals use only a verified existing request binding', async t => {
+  const f = await fixture(t, [faithful]);
+  const registry = taskRegistry(f.store);
+  const task = registry.ensureTask(f.bot.id, { kind: 'gmail', key: 'gmail:m7', title: '견적서' });
+  f.submissions.set('turn-1', { source: 'mail', mailKey: 'gmail:m7' });
+  await assert.rejects(f.call('goal_set', { ...goal, gmailMessageId: 'm7' }), /계정을 확인/);
+  assert.equal(f.prompts.length, 0);
+  registry.bindTurn('turn-1', task.id, f.bot.id);
+  assert.equal(f.body(await f.call('goal_set', { ...goal, gmailMessageId: 'm7' })).accepted, true);
+  assert.equal(registry.taskFor(f.bot.id, 'turn-1').id, task.id);
 });
 
 test('an IMAP mail turn sets its goal from the IMAP mail and may then search along its plan', async t => {

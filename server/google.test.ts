@@ -63,6 +63,7 @@ class FakeGoogle {
   historyPageSize = 0;
   history: { id: number; message: FakeMessage }[] = [];
   messages = new Map<string, FakeMessage>();
+  messageReaders: string[] = [];
   sent: { query: Record<string, unknown>; metadata: { threadId?: string }; raw: string }[] = [];
   labelsFailure: 'disabled' | 'scope' | null = null;
   /** Gmail answers 401 even to a freshly refreshed token (the login itself is still valid). */
@@ -159,6 +160,7 @@ class FakeGoogle {
       res.json({ historyId: String(this.historyId), history: slice.map(item => ({ id: String(item.id), messagesAdded: [{ message: { id: item.message.id, threadId: item.message.threadId, labelIds: item.message.labelIds } }] })), ...(offset + size < all.length ? { nextPageToken: String(offset + size) } : {}) });
     });
     app.get(`${gmail}/messages/:id`, (req, res) => {
+      this.messageReaders.push(res.locals.user as string);
       const message = this.messages.get(req.params.id);
       if (!message) { res.status(404).json({ error: { code: 404, message: 'Requested entity was not found.' } }); return; }
       if (req.query.format === 'metadata') this.metadataReads.set(message.id, (this.metadataReads.get(message.id) ?? 0) + 1);
@@ -196,6 +198,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   let app = fresh();
   await google.listen();
   const submissions: { sessionId: string; text: string; options?: SubmitOptions }[] = [];
+  const turnOptions = new Map<string, SubmitOptions | undefined>();
   const changes: string[] = [];
   let decision: (input: Record<string, unknown>) => ReviewResult = value => ({ status: 'allowed', input: value });
   /** Set: submits fail like a full queue or a busy bot (429/409). */
@@ -207,9 +210,9 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   const observers = new Set<(sessionId: string, event: SessionEvent) => void>();
   const context: FeatureContext = {
     app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
-    publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: () => undefined,
+    publish: (id, turn, payload) => store.append(id, turn, payload), changed(topic) { changes.push(topic); }, submission: turnId => turnOptions.get(turnId),
     onEvent: listener => { observers.add(listener); return () => { observers.delete(listener); }; }, isReady: () => true, isBusy: () => false,
-    async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options }); return { turnId: `turn-${submissions.length}`, queued: false }; },
+    async submit(sessionId, text, options) { if (submitFailure) throw new FeatureError(429, submitFailure); submissions.push({ sessionId, text, options }); const turnId = `turn-${submissions.length}`; turnOptions.set(turnId, options); return { turnId, queued: false }; },
     async approve() { return false; }, async review(input) { return decision(input.input); },
   };
   const bot = store.create('claude', undefined, 'Synthetic Google bot').session;
@@ -277,6 +280,7 @@ async function fixture(t: TestContext, extra: Partial<GoogleOptions> = {}) {
   };
   return {
     store, bot, context, google, vault, submissions, automation, owners, judgeReplies, changes, request, configure, startLogin, loginState, login, status, call, listTools, storedToken,
+    setSubmission: (turnId: string, options: SubmitOptions) => turnOptions.set(turnId, options),
     get service() { return service; },
     /** Simulates an app restart: a fresh service over the same database and Keychain. */
     async restart() {
@@ -542,6 +546,9 @@ test('a Gmail message whose turn failed is handed over again with its record kep
   assert.equal(await f.service.poll(accountId), 2);
   f.turn('turn-1', 'failed'); f.turn('turn-2', 'completed');
   const turnOf = (message: string) => (f.store.db.prepare('SELECT turn_id FROM google_routed WHERE message_id = ?').get(message) as { turn_id: string }).turn_id;
+  const registry = taskRegistry(f.store);
+  const task = registry.ensureTask(f.bot.id, { kind: 'gmail', key: 'gmail:m1', title: 'Please redo' });
+  registry.bindTurn('turn-1', task.id, f.bot.id);
 
   reason = 'Docker 이미지 없음';
   assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 0, held: `봇 대기: ${reason}` });
@@ -556,6 +563,9 @@ test('a Gmail message whose turn failed is handed over again with its record kep
   assert.deepEqual(JSON.parse((await f.request('/api/google/reprocess', 'POST')).text), { requeued: 1, held: null });
   assert.deepEqual(f.submissions.map(item => item.text.match(/^Subject: (.*)$/m)?.[1]), ['Please redo', 'Finished', 'Please redo']);
   assert.equal(turnOf('m1'), 'turn-3');
+  f.emit('turn-3', { type: 'queue', action: 'queued' });
+  assert.equal(registry.boundTask(f.bot.id, 'turn-3')?.id, task.id);
+  assert.equal(f.submissions[2]?.options?.receivedMail?.account, accountId);
   assert.equal(turnOf('m2'), 'turn-2', 'finished work is not repeated');
   assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM google_routed').get()?.n, 2);
   assert.ok(f.changes.includes('google'));
@@ -725,9 +735,48 @@ test('an account without a bot of its own delivers to the request bot; a picked 
 
   assert.deepEqual([...f.service.mailTurns(f.bot.id)], [], 'only a turn this bot actually has counts');
   f.store.append(f.bot.id, 'turn-2', { type: 'user', text: '[Gmail 새 메일]', source: 'mail' });
-  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [['m3', 'turn-2']]);
-  assert.match(await f.service.readMail('m2', new AbortController().signal), /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
-  await assert.rejects(f.service.readMail('m999', new AbortController().signal), /Gmail 메일 없음/);
+  assert.deepEqual([...f.service.mailTurns(f.bot.id)], [[`gmail:${accountId}:m3`, 'turn-2']]);
+  assert.match((await f.service.readMail(inbox.id, 'turn-1', 'm2', new AbortController().signal)).text, /^제목: First request\n보낸 사람: .*carol@example\.com[\s\S]*\n\nBody of First request$/);
+  await assert.rejects(f.service.readMail(inbox.id, 'turn-1', 'm999', new AbortController().signal), /goal_set의 Gmail message ID가 이 턴의 수신 메일과 다릅니다/);
+});
+
+test('a goal reads only the Gmail mailbox selected in this turn, even after revocation', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const message = f.google.addMessage('Unrouted');
+  const read = (turn = 'google-turn') => f.service.readMail(f.bot.id, turn, message.id, new AbortController().signal);
+  await assert.rejects(read(), /Gmail/);
+  const { accountId } = await f.login();
+  await f.login({ user: 'bob' });
+  await assert.rejects(read(), /계정/);
+  assert.deepEqual(f.google.messageReaders, []);
+  await f.call('gmail_read', { account: 'alice@example.com', messageId: message.id });
+  const source = await read();
+  assert.match(source.text, /Unrouted/);
+  assert.equal(source.accountId, accountId, 'the selected connection is returned with the source text');
+  await assert.rejects(read('different-turn'), /계정/);
+  assert.deepEqual(f.google.messageReaders, ['alice', 'alice']);
+  f.store.db.prepare("UPDATE google_accounts SET status='reauth_required' WHERE id=?").run(accountId);
+  await assert.rejects(read(), /로그인/);
+  assert.equal((await f.request(`/api/google/accounts/${accountId}`, 'DELETE')).status, 200);
+  await assert.rejects(read(), /연결/);
+  assert.deepEqual(f.google.messageReaders, ['alice', 'alice'], 'Bob has the same message ID but must never be queried');
+});
+
+test('a received Gmail turn without a mail-owner row resolves only its recorded routing account', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.login({ user: 'bob' });
+  const message = f.google.addMessage('Routed without routine ownership');
+  f.store.db.prepare('INSERT INTO google_routed(account_id, message_id, turn_id, route_error, routed_at) VALUES (?, ?, ?, NULL, ?)')
+    .run(accountId, message.id, 'routed-turn', new Date().toISOString());
+  f.setSubmission('routed-turn', { source: 'mail', mailKey: `gmail:${message.id}` });
+
+  const source = await f.service.readMail(f.bot.id, 'routed-turn', message.id, new AbortController().signal);
+  assert.equal(source.accountId, accountId);
+  assert.match(source.text, /Routed without routine ownership/);
+  assert.deepEqual(f.google.messageReaders, ['alice'], 'the turn owner is authoritative; the other account is not probed');
 });
 
 test('removing an account revokes the grant and clears its vault entry', async t => {
@@ -750,7 +799,7 @@ test('removing an account revokes the grant and clears its vault entry', async t
 test('gmail_read saveAttachments files the mail under its own request folder with a read-only in/ copy', async t => {
   const f = await fixture(t);
   await f.configure();
-  await f.login();
+  const { accountId } = await f.login();
   const message = f.google.addMessage('견적서 요청');
   message.raw = [
     'From: Carol <carol@example.com>', 'To: alice@example.com', 'Subject: 견적서 요청', 'Date: Wed, 28 Oct 2026 09:00:00 +0900', 'MIME-Version: 1.0',
@@ -758,7 +807,7 @@ test('gmail_read saveAttachments files the mail under its own request folder wit
     '--b', 'Content-Type: application/octet-stream; name="양식.hwp"', 'Content-Disposition: attachment; filename="양식.hwp"', '', 'HWP-BYTES', '--b--', '',
   ].join('\r\n');
   const read = JSON.parse(await f.call('gmail_read', { messageId: message.id, saveAttachments: true })) as { message: { attachments: { name: string; path?: string }[]; task: { key: string; folder: string } } };
-  const registry = taskRegistry(f.store), task = registry.taskByKey(f.bot.id, `gmail:${message.id}`)!;
+  const registry = taskRegistry(f.store), task = registry.taskByKey(f.bot.id, `gmail:${accountId}:${message.id}`)!;
   assert.equal(read.message.task.folder, task.folder);
   assert.equal(read.message.attachments[0]!.path, `in/${path.basename(task.folder)}/양식.hwp`);
   assert.equal(await readFile(path.join(f.store.workspace(f.bot.id), read.message.attachments[0]!.path!), 'utf8'), 'HWP-BYTES');
@@ -767,6 +816,60 @@ test('gmail_read saveAttachments files the mail under its own request folder wit
   assert.equal(await readFile(registry.absolute(filed!.path!), 'utf8'), 'HWP-BYTES', 'the cabinet keeps the original');
   assert.equal(registry.lookup(f.bot.id, sha256(Buffer.from('HWP-BYTES')))?.id, filed!.id, 'a saved attachment is a received original');
   assert.equal(registry.taskFor(f.bot.id, 'google-turn').id, task.id, 'the turn is bound to the mail request');
+});
+
+test('the same Gmail message ID in two accounts gets separate attachment folders and goal sources', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const a = await f.login();
+  const b = await f.login({ user: 'bob' });
+  const message = f.google.addMessage('동일 ID 계정별 요청');
+  message.raw = [
+    'From: Carol <carol@example.com>', 'To: alice@example.com', 'Subject: 동일 ID 계정별 요청', 'Date: Wed, 28 Oct 2026 09:00:00 +0900', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"', '', '--b', 'Content-Type: text/plain; charset=UTF-8', '', '원문 본문',
+    '--b', 'Content-Type: application/octet-stream; name="account.txt"', 'Content-Disposition: attachment; filename="account.txt"', '', '같은 ID 첨부', '--b--', '',
+  ].join('\r\n');
+  const gmailRead = f.context.tools.get('gmail_read')!;
+  const read = (turnId: string, account: string) => gmailRead.execute({ account, messageId: message.id, saveAttachments: true }, { sessionId: f.bot.id, turnId, signal: new AbortController().signal });
+  await read('turn-a', 'alice@example.com');
+  await read('turn-b', 'bob@example.com');
+
+  const sourceA = await f.service.readMail(f.bot.id, 'turn-a', message.id, new AbortController().signal);
+  const sourceB = await f.service.readMail(f.bot.id, 'turn-b', message.id, new AbortController().signal);
+  assert.deepEqual([sourceA.accountId, sourceB.accountId], [a.accountId, b.accountId]);
+  const registry = taskRegistry(f.store);
+  const taskA = registry.taskByKey(f.bot.id, `gmail:${a.accountId}:${message.id}`)!;
+  const taskB = registry.taskByKey(f.bot.id, `gmail:${b.accountId}:${message.id}`)!;
+  assert.notEqual(taskA.id, taskB.id);
+  assert.equal(registry.taskFor(f.bot.id, 'turn-a').id, taskA.id);
+  assert.equal(registry.taskFor(f.bot.id, 'turn-b').id, taskB.id);
+  assert.deepEqual([registry.detail(taskA.id)?.files.length, registry.detail(taskB.id)?.files.length], [1, 1]);
+});
+
+test('a routed Gmail turn continues using its mail-owner task key for attachments and goal source', async t => {
+  const f = await fixture(t);
+  await f.configure();
+  const { accountId } = await f.login();
+  assert.equal((await f.request(`/api/google/accounts/${accountId}/routing`, 'PUT', { sessionId: f.bot.id })).status, 200);
+  const message = f.google.addMessage('Received request with attachment');
+  message.raw = [
+    'From: Carol <carol@example.com>', 'To: alice@example.com', 'Subject: Received request with attachment', 'Date: Wed, 28 Oct 2026 09:00:00 +0900', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"', '', '--b', 'Content-Type: text/plain; charset=UTF-8', '', '수신 메일 원문',
+    '--b', 'Content-Type: application/octet-stream; name="received.txt"', 'Content-Disposition: attachment; filename="received.txt"', '', '수신 첨부', '--b--', '',
+  ].join('\r\n');
+  assert.equal(await f.service.poll(accountId), 1);
+  const turnId = 'turn-1';
+  const gmailRead = f.context.tools.get('gmail_read')!;
+  await gmailRead.execute({ account: 'alice@example.com', messageId: message.id, saveAttachments: true }, { sessionId: f.bot.id, turnId, signal: new AbortController().signal });
+
+  const registry = taskRegistry(f.store);
+  const task = registry.taskByKey(f.bot.id, `gmail:${message.id}`)!;
+  assert.equal(registry.taskByKey(f.bot.id, `gmail:${accountId}:${message.id}`), undefined);
+  assert.equal(registry.taskFor(f.bot.id, turnId).id, task.id);
+  const source = await f.service.readMail(f.bot.id, turnId, message.id, new AbortController().signal);
+  assert.equal(source.accountId, accountId);
+  assert.match(source.text, /수신 메일 원문/);
+  assert.equal(registry.detail(task.id)?.files.length, 1);
 });
 
 test('a held mail shows as the account error without being stored as its status, so repeated polls neither flicker nor broadcast', async t => {

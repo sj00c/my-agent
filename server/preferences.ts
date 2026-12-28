@@ -6,6 +6,7 @@ import { FeatureError, requireSession, route, type FeatureContext, type FeatureS
 import { isPackagedApp, resourceRoot, sourceCheckout } from './resources.js';
 import { SOURCE_ENTRIES, STAMP, fingerprint as hashTree, lockHash, writeStamp, type BuildStamp } from './build-fingerprint.js';
 import { devChannel, pullChannel, run as runCommand, type Run } from './dev-updates.js';
+import { checkChannel } from './update-check.js';
 import { taskRegistry } from './tasks.js';
 import type { CabinetTaskKind } from '../shared/cabinet.js';
 import { cleanTitle } from './cabinet.js';
@@ -68,7 +69,7 @@ export function assertWithinLocalBudget(context: FeatureContext): void {
   if (!row) return;
   const { budget } = JSON.parse(row.value) as Preferences;
   const usage = context.store.db.prepare('SELECT COALESCE(SUM(input_tokens + output_tokens),0) tokens, COALESCE(SUM(cost),0) cost FROM preferences_usage WHERE month=?').get(new Date().toISOString().slice(0, 7)) as { tokens: number; cost: number };
-  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, '이번 달 사용 한도에 도달함. 사용량·업데이트 페이지에서 한도 조정 (AI 구독 한도와 무관)');
+  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, '이번 달 사용 한도에 도달했습니다. 앱에 설정된 월간 한도이며 AI 구독 한도와는 무관합니다.');
 }
 
 function withDefaults(value: Partial<Preferences> | null | undefined, base: Preferences = defaultPreferences): Preferences {
@@ -202,6 +203,10 @@ export function installPreferences(context: FeatureContext, options: Preferences
     catch { /* Build already exited. */ }
   }
   let checking: Promise<LocalUpdateStatus> | undefined;
+  const shutdown = new AbortController();
+  const inspectChannel = (directory: string, fetch: boolean) => options.run
+    ? devChannel(directory, { fetch, run: options.run })
+    : checkChannel(directory, fetch, AbortSignal.any([shutdown.signal, AbortSignal.timeout(120_000)]));
   /** What the header button and the settings page show; `error` alone (a flaky fetch) does not change it. */
   const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
   /**
@@ -218,7 +223,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   async function checkNow(fetch: boolean): Promise<LocalUpdateStatus> {
     if (updating.has(context)) return status;
     if (!root) throw new FeatureError(409, packagedMessage);
-    const git = await devChannel(root, { fetch, ...(options.run ? { run: options.run } : {}) }) ?? undefined;
+    const git = await inspectChannel(root, fetch) ?? undefined;
     if (updating.has(context)) return status;
     const incoming = git?.following ? git.behind : 0;
     const version = await localVersion();
@@ -266,7 +271,8 @@ export function installPreferences(context: FeatureContext, options: Preferences
     let git: DevChannel | null = null;
     let builtHead: string | undefined;
     try {
-      git = await devChannel(root, options.run ? { run: options.run } : {});
+      if (checking) await checking;
+      git = await inspectChannel(root, true);
       if (git?.blocked) throw new FeatureError(409, git.blocked);
       // The commit the running build was made from, when it is a clean build of HEAD: its web bundle may be reused.
       if (git?.head && !git.dirty && (await running)?.source === await fingerprint(false)) builtHead = git.head;
@@ -274,7 +280,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
         if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}${git.error ? `: ${git.error}` : ''}). 통과한 커밋만 받습니다.`);
         try { await pullChannel(root, git.remote, options.run); }
         catch (error) { throw new FeatureError(409, `원격 ${git.branch}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
-        git = await devChannel(root, { fetch: false, ...(options.run ? { run: options.run } : {}) });
+        git = await inspectChannel(root, false);
       }
     } catch (error) { updating.delete(context); throw error; }
     status = { ...status, state: 'building', message: '빌드 중 (실행 중인 앱은 변경되지 않음)', restartRequired: false, ...(git ? { git } : {}) };
@@ -344,10 +350,10 @@ export function installPreferences(context: FeatureContext, options: Preferences
   const interval = options.updateIntervalMs ?? 0;
   const tick = () => {
     if (updating.has(context) || !root) return;
-    void check().catch(() => undefined);
+    void check().catch(error => { if (!shutdown.signal.aborted) console.warn('[update-check]', (error as Error).message); });
   };
   const first = interval ? setTimeout(tick, 5_000) : undefined;
   const timer = interval ? setInterval(tick, interval) : undefined;
   first?.unref?.(); timer?.unref?.();
-  return { close() { unsubscribe(); clearTimeout(restartTimer); clearTimeout(first); clearInterval(timer); stopBuild(); updating.delete(context); } };
+  return { close() { shutdown.abort(); unsubscribe(); clearTimeout(restartTimer); clearTimeout(first); clearInterval(timer); stopBuild(); updating.delete(context); } };
 }

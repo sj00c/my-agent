@@ -8,7 +8,7 @@ import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { FeatureError, requireSession, type FeatureContext, type FeatureService, type LocalTool, type ToolResult } from './feature-context.js';
 import { scratchDir } from './files.js';
-import { DEFAULT_PYTHONS, pythonEnv, pythonResolver, reportFilename } from './hwp-report.js';
+import { DEFAULT_PYTHONS, pythonEnv, pythonResolver, reportFilename, type PythonResolver } from './hwp-report.js';
 import { DELIVERABLE_REF } from '../shared/cabinet.js';
 import { resourcePath } from './resources.js';
 import { taskRegistry } from './tasks.js';
@@ -26,6 +26,7 @@ const MAX_PREVIEWS = 6;
 const MAX_OUTPUT_CHARS = 40_000; // under the Claude Agent SDK's MCP result limit, which moves larger results out of reach
 
 export interface OfficeFormOptions {
+  resolver?: PythonResolver;
   python?: string;
   /** Test seam: skip app renders (Hancom/PowerPoint/Excel). */
   preview?: boolean;
@@ -227,7 +228,7 @@ async function previewImages(dir: string): Promise<ToolResult['content']> {
 }
 
 export function installOfficeForm(context: FeatureContext, options: OfficeFormOptions = {}): FeatureService {
-  const python = pythonResolver(options.python ? [options.python] : DEFAULT_PYTHONS);
+  const python = options.resolver ?? pythonResolver(options.python ? [options.python] : DEFAULT_PYTHONS, undefined, undefined, () => context.changed('skills'));
   const interpreter = async () => {
     const found = await python.resolve();
     if (!found) throw new FeatureError(503, `양식 채우기에는 python-hwpx가 설치된 Python이 필요합니다 (확인한 경로: ${(options.python ? [options.python] : DEFAULT_PYTHONS).join(', ')}).`);
@@ -250,10 +251,12 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     name: 'office_inspect',
     title: '양식 구조 보기',
     risk: 'read', opensFiles: true,
+    available: () => python.current() !== undefined,
+    probing: () => python.current() === null,
     description: 'Read a form someone sent (hwp, hwpx, pptx or xlsx: a workspace path such as a received attachment under in/…, or a `deliverable:<id>` ref) before filling it with office_fill. '
       + 'Returns every fillable slot with a stable id (body paragraphs pN, table cells tK.rR.cC and their paragraphs, 누름틀 fields f:name, check boxes x:name, pptx shapes s2.sp5…, xlsx cells Sheet!B4), its current text, the label next to it, the cell size, the font, and whether it looks like a placeholder (○○, 기관명, (예시) …); '
       + 'an outline in reading order — [hdr] header cells and [deco] decorative/spacer cells are not answer cells, (caption) is a table title (tK.caption), [box] marks text-box paragraphs (bN.pK), {pic×n}/{rect×n} mark objects, and the parenthesised label is the row label / column header path; and fontCompat: whether each font of the form exists on Windows (system / Microsoft Office / Hancom) and on a Mac (with the whole form or its first page, not repeated for a part or a later page). '
-      + 'Read the guidance text in the form (※ 작성 요령, (예시) …) — it is part of the request — and the /form skill (skills_use "form") for how forms are built and filled. preview:true also renders the first page(s) with the real app (Hancom / PowerPoint / Excel) so you can see the layout.',
+      + 'Read the guidance text in the form (※ 작성 요령, (예시) …); it is part of the request and governs how to fill the form. preview:true also renders the first page(s) with the real app (Hancom / PowerPoint / Excel) so you can see the layout.',
     inputSchema: {
       type: 'object', required: ['path'], additionalProperties: false, properties: {
         path: { type: 'string', description: 'Workspace-relative path of the form, or a `deliverable:<id>` ref.' },
@@ -285,13 +288,15 @@ export function installOfficeForm(context: FeatureContext, options: OfficeFormOp
     name: 'office_fill',
     title: '양식 채우기',
     risk: 'read', opensFiles: true, writesDeliverable: true,
+    available: () => python.current() !== undefined,
+    probing: () => python.current() === null,
     description: 'Fill a received form IN PLACE and file the result in the user\'s 서류함 output/<date>/ folder, linked to this request (the original is never changed; a same-named earlier result moves to its previous versions). Call office_inspect first and use its ids. '
       + 'Edits (ids refer to the original inspect): {op:"set", id, text} replaces a paragraph/cell/field/shape text keeping its style ("\\n" = more paragraphs of the same style); '
       + '{op:"insert_after", id, text, like?} adds paragraph(s) styled like `like` (use the form\'s own example lines to keep its □/○/- levels; to append at the end of the body use the paragraph marked sectionEnd, listed even when empty or after the last table); {op:"delete", id} removes a guide/example line; '
       + '{op:"replace", find, replace} for placeholders such as 기관명/○○○ everywhere — also the right op when only part of a line changes (e.g. a heading "□ Agent명" whose glyph and label have different styles: replace "Agent명", keep the rest); find may span character styles (the replacement takes the first one\'s), and a find that matches nothing fails the call; {op:"check", id:"x:…", value} ticks a check-box control; {op:"tick", id, option} turns the □ before an option into ■; '
       + 'HWPX forms: {op:"image", id, file, widthMm?, heightMm?} inserts a picture (a workspace path such as a received photo under in/…, or a `deliverable:<id>` ref; PNG, JPEG, GIF, BMP, and WebP/TIFF/HEIC converted, phone photos turned upright) like a character at the end of paragraph id, or in a new paragraph at the end of cell id; it is as wide as the cell allows (never enlarged) — give heightMm to keep a row from growing, inserting into a paragraph id keeps that paragraph, so to replace a placeholder line ("(영수증 등 삽입)") insert with the cell id and delete the placeholder line. '
       + 'Presentations (pptx): {op:"add_slide", like:"s2", after?:"s2"|"end", set?:{"sp3":"제목","sp4":"첫 항목\\n\\t하위 항목"}} clones a slide of the form (same layout and design; shape ids are those of `like`; a leading tab = one bullet level deeper), {op:"delete_slide", id} removes one; inspect lists each slide\'s layout and placeholders. Spreadsheets (xlsx): never put words into number/amount/date cells — leave them empty and list them, or formulas break. '
-      + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (plain:"auto"; plain:false keeps it). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
+      + 'Guide text in blue/red/italic is replaced by the document\'s own black style of the same font (omit plain for automatic styling; plain:false keeps the guide style). One call writes one file; for several copies of a form (e.g. one per item), call once per copy with its own filename. '
       + 'Only text (and pictures you insert) changes: fonts, sizes, cell sizes, merges, borders and page setup stay exactly as in the form, which keeps Mac/Windows compatibility identical to the original. Do not add references, notes or sections the form does not have; remove (예시)/작성 요령 lines the form says to delete. '
       + 'HWP marks (outside the body): check:true writes the text in red, for your own judgment the user must confirm; note:"근거: …" attaches a Hancom memo beside it with the source it rests on (and "확인: …" for red text). Never write [확인 필요] or source notes into the body itself. '
       + 'The result is verified with an independent reader (nothing is written if any edit fails). It reports fit: text that needs more lines than its cell holds (the row would grow and push the layout) — shorten it and fill again; fontCompat, only when a font of the text you wrote is missing on Windows or on this computer; for HWP/HWPX hasScripts (the form stores a document script beyond the default Hancom declarations, which Hancom may ask to run); and a preview image rendered by Hancom / PowerPoint / Excel — look at it before you report. '

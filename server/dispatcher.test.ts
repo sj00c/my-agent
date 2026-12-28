@@ -1,13 +1,20 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
 import { TurnDispatcher, type QueuedJob } from './dispatcher.js';
-import type { EventPayload } from '../shared/types.js';
+import type { EventPayload, SessionEvent } from '../shared/types.js';
 import { Store } from './store.js';
 import type { RunningTurn } from './runtime.js';
+import type { FeatureContext, LocalTool } from './feature-context.js';
+import { installAutomation } from './automation.js';
+import { installMessageRoute } from './messages.js';
+import type { Skill } from '../shared/automation.js';
 
 type Outcome = Awaited<RunningTurn['completion']>;
 interface Execution { job: QueuedJob; prompt: string; signal: AbortSignal; emit(event: EventPayload): void; finish(result: Outcome): void }
@@ -20,7 +27,7 @@ async function fixture(t: TestContext, blocked: () => boolean = () => false) {
     store,
     publish: store.append.bind(store),
     changed() {},
-    transforms: new Set<(id: string, prompt: string) => string>(),
+    transforms: new Set<(id: string, prompt: string, turnId?: string) => string | Promise<string>>(),
     blocked,
     unavailable: () => false,
     toolTitle: (name: string) => name === 'mcp__mybot__mcp_0123_abcd' ? 'GitHub · list_issues' : undefined,
@@ -41,6 +48,81 @@ async function fixture(t: TestContext, blocked: () => boolean = () => false) {
     create: () => store.create('claude').session.id,
     next: () => started.length ? Promise.resolve(started.shift()!) : new Promise<Execution>(resolve => { assert.equal(waiting, undefined); waiting = resolve; }),
     restart() { dispatcher = new TurnDispatcher(options); dispatcher.start(); },
+  };
+}
+
+async function automationDispatcherFixture(t: TestContext) {
+  const root = await mkdtemp(path.join(tmpdir(), 'my-bot-dispatcher-skills-'));
+  const store = new Store(root), app = express();
+  app.use(express.json());
+  const listeners = new Set<(sessionId: string, event: SessionEvent) => void>();
+  let dispatcher: TurnDispatcher | undefined;
+  const context: FeatureContext = {
+    app, store, tools: new Map(), promptTransforms: new Set(), beforeDeleteSession: new Set(), deletingSessions: new Set(),
+    publish: (sessionId, turnId, event) => store.append(sessionId, turnId, event), changed() {},
+    submission: turnId => dispatcher?.submission(turnId),
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    isReady: () => true,
+    isBusy: sessionId => dispatcher?.isBusy(sessionId) ?? false,
+    async submit(sessionId, text, options) {
+      assert.ok(dispatcher);
+      return dispatcher.submit(sessionId, text, options);
+    },
+    async approve() { return true; },
+    async review(request) { return { status: 'allowed', input: request.input }; },
+  };
+  const automation = installAutomation(context);
+  installMessageRoute(context);
+  for (const name of ['office_inspect', 'office_fill']) {
+    const tool: LocalTool = {
+      name, description: `Synthetic ${name}`, risk: 'read', inputSchema: { type: 'object' }, available: () => true,
+      async execute() { return { content: [{ type: 'text', text: 'synthetic' }] }; },
+    };
+    context.tools.set(name, tool);
+  }
+  app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
+
+  const started: Execution[] = [];
+  let waiting: ((execution: Execution) => void) | undefined;
+  let blocked = false;
+  let totalStarted = 0;
+  const options = {
+    store, publish: store.append.bind(store), changed() {}, transforms: context.promptTransforms,
+    blocked: () => blocked, unavailable: () => false,
+    async execute(job: QueuedJob, prompt: string, emit: (event: EventPayload) => void, signal: AbortSignal): Promise<RunningTurn> {
+      totalStarted++;
+      const result = Promise.withResolvers<Outcome>();
+      const execution = { job, prompt, signal, emit, finish: result.resolve };
+      if (waiting) { const receive = waiting; waiting = undefined; receive(execution); }
+      else started.push(execution);
+      return { completion: result.promise, async stop() { result.resolve({ success: false, cancelled: true }); } };
+    },
+  };
+  dispatcher = new TurnDispatcher(options);
+  dispatcher.start();
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => {
+    await dispatcher!.close('test teardown'); automation.close();
+    const { promise, resolve } = Promise.withResolvers<void>(); server.close(() => resolve()); await promise;
+    store.close(); await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, url: string, body?: unknown) => {
+    const response = await fetch(base + url, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const until = async (check: () => boolean, label: string) => {
+    const end = Date.now() + 3000;
+    while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
+  };
+  return {
+    store, context, automation, dispatcher: dispatcher!,
+    create: () => store.create('claude').session.id,
+    call,
+    next: () => started.length ? Promise.resolve(started.shift()!) : new Promise<Execution>(resolve => { assert.equal(waiting, undefined); waiting = resolve; }),
+    startedCount: () => totalStarted,
+    setBlocked(value: boolean) { blocked = value; },
+    until,
   };
 }
 
@@ -209,4 +291,118 @@ test('a final prompt over the runner limit fails with a Korean error before any 
   assert.match(error?.type === 'error' ? error.message : '', /한도\(128,000자\)를 넘었습니다/);
   assert.equal(f.store.get(id)?.status, 'failed');
   assert.ok(!(await Promise.race([f.next(), nextTick().then(() => 'none')]) as unknown as { job?: unknown }).job, 'execute was never called');
+});
+
+test('turn-aware prompt transforms run in registration order before model instructions, with a strict final 128,000-character limit', { timeout: 5000 }, async t => {
+  const f = await fixture(t); const id = f.create();
+  const selected = { id: 'selected-skill', updatedAt: '2026-12-28T00:00:00.000Z' };
+  const order: string[] = [];
+  let padding = 127_995;
+  const transformTurns: string[] = [];
+  f.options.transforms.add((_sessionId, prompt, turnId) => {
+    assert.ok(turnId);
+    transformTurns.push(turnId);
+    assert.deepEqual(f.dispatcher.submission(turnId)?.skill, selected);
+    order.push(`first:${prompt}`);
+    return `${prompt}A`;
+  });
+  f.options.transforms.add((_sessionId, prompt, turnId) => {
+    assert.ok(turnId);
+    transformTurns.push(turnId);
+    order.push(`second:${prompt}`);
+    return `${prompt}${'B'.repeat(padding)}`;
+  });
+
+  const accepted = await f.dispatcher.submit(id, 'x', { modelInstructions: 'm', skill: selected });
+  const exact = await f.next();
+  assert.equal(exact.job.turnId, accepted.turnId);
+  assert.deepEqual(order.slice(0, 2), ['first:x', 'second:xA']);
+  assert.deepEqual(transformTurns.slice(0, 2), [accepted.turnId, accepted.turnId]);
+  assert.equal(f.dispatcher.submission(accepted.turnId)?.skill?.id, selected.id);
+  assert.equal(exact.prompt.length, 128_000, 'the limit is checked after both transforms and model instructions');
+  assert.ok(exact.prompt.startsWith('m\n\nxA'), 'model instructions are prepended after transforms finish');
+  exact.finish({ success: true, cancelled: false });
+  for (let attempt = 0; attempt < 50 && f.store.get(id)?.status !== 'completed'; attempt++) await nextTick();
+
+  padding++;
+  const tooLong = await f.dispatcher.submit(id, 'x', { modelInstructions: 'm', skill: selected });
+  for (let attempt = 0; attempt < 50 && f.store.get(id)?.status !== 'failed'; attempt++) await nextTick();
+  const events = f.store.events(id).filter(event => event.turnId === tooLong.turnId);
+  const error = events.find(event => event.type === 'error');
+  assert.match(error?.type === 'error' ? error.message : '', /128,001자.*128,000자/);
+  assert.equal(f.store.get(id)?.status, 'failed');
+  assert.deepEqual(order.slice(2), ['first:x', 'second:xA']);
+  assert.deepEqual(transformTurns.slice(2), [tooLong.turnId, tooLong.turnId]);
+  assert.ok(!(await Promise.race([f.next(), nextTick().then(() => 'none')]) as unknown as { job?: unknown }).job, 'a 128,001-character final prompt never reaches the runner');
+});
+
+test('a selected 24,000-character form expands once; edits, deletion and scope changes while queued prevent dispatch', { timeout: 10000 }, async t => {
+  const f = await automationDispatcherFixture(t); const sessionId = f.create();
+  const form = f.automation.api.getSkillByName('form');
+  assert.ok(form);
+  const largeInput = '가'.repeat(24_000);
+  f.context.promptTransforms.add((_id, prompt) => `${prompt}\n${'기억'.repeat(4100)}`);
+  const submitted = await f.call('POST', `/api/skills/${form.id}/run`, { sessionId, input: largeInput });
+  assert.equal(submitted.status, 202);
+  const execution = await f.next();
+  assert.equal(execution.job.turnId, submitted.body.turnId);
+  assert.equal(execution.job.text, `/form ${largeInput}`);
+  assert.deepEqual(execution.job.options.skill, { id: form.id, updatedAt: form.updatedAt });
+  assert.match(execution.prompt, /^Reusable skill: \/form/);
+  assert.ok(execution.prompt.length > 32_000 && execution.prompt.length < 128_000, 'the 24,000-character input plus form expansion is accepted beyond the raw-input limit');
+  assert.equal(execution.prompt.split(form.instructions).length, 2);
+  assert.ok(execution.prompt.endsWith(`${largeInput}\n${'기억'.repeat(4100)}`), 'the full input and subsequent context survive expansion');
+  execution.finish({ success: true, cancelled: false });
+  await f.until(() => f.store.get(sessionId)?.status === 'completed', 'long form completed');
+
+  const otherSession = f.create();
+  const cases = [
+    { name: 'stale-after-edit', change: async (skill: Skill) => {
+      const response = await f.call('PATCH', `/api/skills/${skill.id}`, { instructions: 'Edited while the request waited.' });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.notEqual((response.body.skill as Skill).updatedAt, skill.updatedAt);
+    } },
+    { name: 'deleted-while-waiting', change: async (skill: Skill) => {
+      const response = await f.call('DELETE', `/api/skills/${skill.id}`);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+    } },
+    { name: 'replaced-while-waiting', change: async (skill: Skill) => {
+      assert.equal((await f.call('DELETE', `/api/skills/${skill.id}`)).status, 200);
+      assert.equal((await f.call('POST', '/api/skills', { name: skill.name, instructions: 'Replacement' })).status, 201);
+    } },
+    { name: 'moved-out-of-scope', change: async (skill: Skill) => {
+      const response = await f.call('PATCH', `/api/skills/${skill.id}`, { sessionIds: [otherSession] });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+    } },
+  ];
+  const startsBefore = 1;
+  for (const item of cases) {
+    const created = await f.call('POST', '/api/skills', { name: item.name, instructions: 'Do not execute stale instructions.', sessionIds: [sessionId] });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const skill = created.body.skill as Skill;
+    f.setBlocked(true);
+    const response = await f.call('POST', `/api/sessions/${sessionId}/messages`, { text: `/${skill.name} input` });
+    assert.equal(response.status, 202);
+    const queued = response.body;
+    assert.equal(f.dispatcher.pending(sessionId).find(job => job.turnId === queued.turnId)?.status, 'queued');
+    await item.change(skill);
+    f.setBlocked(false);
+    f.dispatcher.wake();
+    await f.until(() => f.store.events(sessionId).some(event => event.turnId === queued.turnId && event.type === 'status' && event.status === 'failed'), item.name);
+    const error = f.store.events(sessionId).find(event => event.turnId === queued.turnId && event.type === 'error');
+    assert.match(error?.type === 'error' ? error.message : '', /스킬이 변경되었거나 삭제됐습니다/);
+    assert.equal(f.startedCount(), startsBefore, 'stale selection fails before the runner is called');
+  }
+  assert.equal(f.startedCount(), startsBefore, 'only the earlier valid form turn reached the runner');
+  f.setBlocked(true);
+  const url = `/api/sessions/${sessionId}/messages`;
+  assert.equal((await f.call('POST', url, { text: '/later input', skill: null })).status, 400);
+  assert.equal((await f.call('POST', url, { text: '/later input' })).status, 202);
+  assert.equal((await f.call('POST', '/api/skills', { name: 'later', instructions: 'Installed after submission' })).status, 201);
+  f.setBlocked(false);
+  f.dispatcher.wake();
+  const literal = await f.next();
+  assert.match(literal.prompt, /\/later input/);
+  assert.doesNotMatch(literal.prompt, /Reusable skill: \/later/);
+  literal.finish({ success: true, cancelled: false });
 });

@@ -185,8 +185,7 @@ test('the update check compares the checkout with the build this process started
   for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']) await writeFile(path.join(checkout, file), file === 'package.json' ? '{"version":"1.0.0"}' : '{}');
   await writeFile(path.join(checkout, 'server', 'app.ts'), 'v1');
   await writeStamp(checkout, { source: await fingerprint(checkout, false), build: 'running-build', lock: 'lock' });
-  const notGit: Run = async () => { throw new Error('not a git checkout'); };
-  const app = await fixture(t, undefined, { root: checkout, run: notGit });
+  const app = await fixture(t, undefined, { root: checkout });
   const check = async () => (await fetch(`${app.base}/api/preferences/update/check`, { method: 'POST' })).json() as Promise<{ state: string }>;
   assert.equal((await check()).state, 'current');
   await writeFile(path.join(checkout, 'server', 'app.test.ts'), 'a new test');

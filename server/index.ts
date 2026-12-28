@@ -35,8 +35,8 @@ import { installPreferences, isLocalUpdateBusy, assertWithinLocalBudget } from '
 import { installHostTools, isHostBusy } from './host-tools.js';
 import { installFolderTools } from './folder-tools.js';
 import { installArtifacts } from './artifacts.js';
-import { installPages, pagesApi } from './pages.js';
-import { withPageComments } from '../shared/pages.js';
+import { installPages } from './pages.js';
+import { installMessageRoute } from './messages.js';
 import { installThreads } from './threads.js';
 import { installIssueReports } from './issue-reports.js';
 import { installAgentHistory } from './agent-history.js';
@@ -50,10 +50,11 @@ import { installDooray } from './dooray.js';
 import { installImap } from './imap.js';
 import { installWatch } from './watch.js';
 import { installWebSearch } from './web-search.js';
+import { installRecommendationLinks } from './recommendation-links.js';
 import { installDeepSearch } from './deep-search.js';
 import { installChatImages } from './chat-images.js';
 import { installSourceCheck, verifySource } from './source-check.js';
-import { installHwpReport } from './hwp-report.js';
+import { DEFAULT_PYTHONS, installHwpReport, pythonResolver } from './hwp-report.js';
 import { installOfficeForm } from './office-form.js';
 import { installGoalGuard } from './goal-guard.js';
 import { resourcePath } from './resources.js';
@@ -183,10 +184,19 @@ function publish(id: string, turnId: string, payload: EventPayload): SessionEven
   return event;
 }
 
+const documentPython = pythonResolver(DEFAULT_PYTHONS, undefined, undefined, () => changed('skills'));
+let setupProbe: NodeJS.Timeout | undefined;
 function changed(topic: string, sessionId?: string): void {
   const frame = `event: feature\ndata: ${JSON.stringify({ topic, sessionId })}\n\n`;
   for (const response of activityListeners) sseWrite(response, frame);
   if (topic === 'host' || topic === 'local-update') dispatcher.wake();
+  // A setup job emits progress as well as completion. Recheck once the burst settles,
+  // even when both document tools are hidden and nothing else calls current().
+  if (topic === 'setup' || topic === 'setup-run') {
+    clearTimeout(setupProbe);
+    setupProbe = setTimeout(() => { if (!closing) void documentPython.resolve(); }, 500);
+    setupProbe.unref();
+  }
 }
 
 /** Why a bot cannot run a turn right now (runner image, its provider's sign-in, the local budget), or null. Shared by turns and the mail pollers. */
@@ -360,20 +370,7 @@ app.get('/api/sessions/:id/events', (req, res) => {
   });
 });
 
-app.post('/api/sessions/:id/messages', asyncRoute(async (req, res) => {
-  const body = req.body as Record<string, unknown> | undefined;
-  if (!body || typeof body.text !== 'string' || Object.keys(body).some(key => !['text', 'replyTo', 'mode', 'pageComments'].includes(key))) throw new FeatureError(400, '올바른 메시지 요청이 필요합니다.');
-  if (body.replyTo !== undefined && !Number.isSafeInteger(body.replyTo)) throw new FeatureError(400, '올바른 답글 대상을 선택하세요.');
-  if (body.mode !== undefined && body.mode !== 'queue' && body.mode !== 'interrupt') throw new FeatureError(400, '올바른 실행 방식을 선택하세요.');
-  // Comments on a page quote the page's own content, which a bot wrote from outside data: the turn is untrusted input.
-  const comments = body.pageComments === undefined ? undefined : pagesApi(context).commentBlocks(req.params.id, body.pageComments);
-  const prompt = comments ? withPageComments(body.text, comments) : body.text;
-  if (comments && prompt.length > 32000) throw new FeatureError(400, '화면 의견을 붙이면 메시지가 32,000자를 넘습니다. 글이나 의견을 줄이세요.');
-  const submitted = await context.submit(req.params.id, prompt, { source: 'user', replyTo: body.replyTo as number | undefined, mode: body.mode as 'queue' | 'interrupt' | undefined, ...(comments ? { untrustedInput: true } : {}) });
-  // Uploads made before this message belong to this request, so a later goal_set files them into its folder.
-  taskRegistry(store).claimUnboundUploads(req.params.id, submitted.turnId);
-  res.status(202).json(submitted);
-}));
+installMessageRoute(context);
 app.get('/api/sessions/:id/queue', (req, res) => { res.json({ jobs: dispatcher.pending(req.params.id) }); });
 app.delete('/api/sessions/:id/queue/:turnId', (req, res) => {
   if (!dispatcher.cancelQueued(req.params.id, req.params.turnId)) { res.status(409).json({ error: '대기 중인 작업만 취소할 수 있습니다.' }); return; }
@@ -432,7 +429,6 @@ app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => 
 const approvals = installApprovals(context, { review: createActionReviewer(context, auth) });
 // A received-message turn that set a goal saves its reply only after the final goal check (goals is installed below).
 const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
-const connectors = installConnectors(context);
 /**
  * Goal checks and routine conditions run as independent, tool-less calls on the bot's own provider. Judgements are short
  * JSON verdicts; Sonnet answers them several times faster than Opus at the same rigour, while the bot's own (high-tier)
@@ -445,6 +441,8 @@ const judgeWith = (title: string, deadlineMs: number, maxChars: number) => async
 };
 // Routines, their event queue and mail ownership come before the mailboxes, which register as their sources.
 const automation = installAutomation(context);
+// Resolve slash commands against the raw request before connector and memory instructions are added.
+const connectors = installConnectors(context);
 const events = installEvents(context, { judge: judgeWith('Routine condition', 60_000, 4_000) });
 const mailOwners = installMailOwners(context, { judge: judgeWith('Mail routine condition', 60_000, 4_000) });
 const dooray = installDooray(context, { inboxProvider, readiness: mailReadiness });
@@ -456,7 +454,7 @@ const goals = installGoalGuard(context, {
   judge: judgeWith('Goal check', 150_000, 16_000),
   readMail: (sessionId, mailId, signal) => dooray.readMail(sessionId, mailId, signal),
   mailTurns: sessionId => dooray.mailTurns(sessionId),
-  readGmail: (messageId, signal) => google.readMail(messageId, signal),
+  readGmail: (sessionId, turnId, messageId, signal) => google.readMail(sessionId, turnId, messageId, signal),
   gmailTurns: sessionId => google.mailTurns(sessionId),
   readImap: (mailKey, signal) => imap.readMail(mailKey, signal),
   imapTurns: sessionId => imap.mailTurns(sessionId),
@@ -472,8 +470,8 @@ const services: FeatureService[] = [
   approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
   events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installFolderTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
-  installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource }),
-  installOfficeForm(context), cabinet, installAgentHistory(context), setup,
+  installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource, resolver: documentPython }),
+  installOfficeForm(context, { resolver: documentPython }), installRecommendationLinks(context), cabinet, installAgentHistory(context), setup,
   // Health cards: the sources above register their probes as they install.
   installInitiative(context, { model: judgeWith('Initiative check-in', 150_000, 4_096) }),
 ];

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { FeatureContext, LocalTool } from './feature-context.js';
+import { isMailTurn, mailTurnBlocks } from './mail-turn.js';
 import { toolGroupIds, type ToolGroupId } from '../shared/product.js';
 
 /**
@@ -19,6 +21,7 @@ export const toolGroupDefinitions: Record<ToolGroupId, { label: string; descript
 };
 
 const exact: Record<string, ToolGroupId> = {
+  recommendation_links: 'core',
   workspace_read: 'core', workspace_write: 'core', deliver: 'core', workspace_shell: 'core', web_search: 'core', deep_search: 'core', web_fetch: 'core', verify_sources: 'core',
   remember: 'core', forget_memory: 'core', list_memories: 'core', list_bots: 'core', send_to_bot: 'core',
   request_secret: 'core', list_secret_references: 'core', event_sources_list: 'core', requests_search: 'core', page_save: 'core', pages_list: 'core',
@@ -26,6 +29,7 @@ const exact: Record<string, ToolGroupId> = {
   list_saved_logins: 'logins', login_fill: 'logins',
 };
 const prefixes: [string, ToolGroupId][] = [
+  ['contribution_', 'core'],
   ['routines_', 'core'], ['skills_', 'core'], ['reference_', 'core'], ['connectors_', 'core'], ['hwp_', 'documents'], ['goal_', 'core'], ['office_', 'documents'],
   ['browser_', 'browser'],
   ['gmail_', 'google'], ['imap_', 'imap'],
@@ -50,6 +54,12 @@ export function toolGroupSettings(db: DatabaseSync) {
   const disabled = (sessionId: string): Set<ToolGroupId> => new Set(select.all(sessionId).map(row => String(row.group_id)).filter(isToolGroupId));
   return {
     disabled,
+    visibility(context: FeatureContext, sessionId: string, turnId?: string) {
+      const off = disabled(sessionId);
+      const mail = turnId !== undefined && isMailTurn(context, turnId);
+      return (tool: LocalTool) => this.allows(sessionId, tool.name, off)
+        && !(mail && mailTurnBlocks(tool)) && tool.available?.(sessionId) !== false;
+    },
     /** Connector tools (and unmapped built-ins) count as core here; connector tools keep their own per-bot switches. */
     allows(sessionId: string, name: string, off?: Set<ToolGroupId>): boolean {
       const group = classifyTool(name) ?? 'core';

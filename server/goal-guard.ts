@@ -11,6 +11,7 @@ import { FeatureError, requireSession, type FeatureContext, type FeatureService,
 import type { CabinetTask } from '../shared/cabinet.js';
 import { taskRegistry } from './tasks.js';
 import { imapMailKey, parseImapMailKey } from './imap-key.js';
+import { gmailTaskKey } from './google-tools.js';
 
 /** One tool-less, conversation-free model call for this bot's provider; null when unavailable. */
 export type GoalJudgeModel = (sessionId: string, prompt: string, signal: AbortSignal) => Promise<string | null>;
@@ -20,8 +21,8 @@ export interface GoalGuardOptions {
   readMail?: (sessionId: string, mailId: string, signal: AbortSignal) => Promise<string>;
   /** mailId → the turn that delivered its Dooray mail alert to this bot, for alerts whose record and turn are kept. */
   mailTurns?: (sessionId: string) => Map<string, string>;
-  /** The same two for Gmail, by Gmail message ID; absent when Google is not available. */
-  readGmail?: (messageId: string, signal: AbortSignal) => Promise<string>;
+  /** The same two for Gmail, by Gmail message ID and this goal_set turn; absent when Google is not available. */
+  readGmail?: (sessionId: string, turnId: string, messageId: string, signal: AbortSignal) => Promise<{ text: string; accountId: string }>;
   gmailTurns?: (sessionId: string) => Map<string, string>;
   /** The same two for IMAP, by mail key (`imap:<account>:<uidValidity>:<uid>`); absent when IMAP is not available. */
   readImap?: (mailKey: string, signal: AbortSignal) => Promise<string>;
@@ -287,7 +288,7 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
       if ([mailId, gmailId, imapKey].filter(Boolean).length > 1) throw new FeatureError(400, 'mailId(두레이)·gmailMessageId(Gmail)·imapMailKey(IMAP) 중 요청이 온 쪽 하나만 넣으세요.');
       const chosen = taskRegistry(context.store).ownedTask(call.sessionId, input.task);
       const goal: Goal = {
-        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : gmailId ? `gmail:${gmailId}` : imapKey || `turn:${call.turnId}`,
+        id: randomUUID(), sessionId: call.sessionId, turnId: call.turnId, createdAt: Date.now(), key: mailId ? `mail:${mailId}` : imapKey || `turn:${call.turnId}`,
         source: { kind: 'message', text: '' },
         request: text(input.request, 'request', 2000), deliverable: text(input.deliverable, 'deliverable', 1000),
         criteria: texts(input.criteria, 'criteria', 10, 1), outOfScope: texts(input.outOfScope, 'outOfScope', 10), constraints: texts(input.constraints, 'constraints', 10),
@@ -298,8 +299,24 @@ export function installGoalGuard(context: FeatureContext, options: GoalGuardOpti
         if (mailId && !options.readMail) throw new FeatureError(409, '두레이가 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
         if (gmailId && !options.readGmail) throw new FeatureError(409, 'Gmail이 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
         if (imapKey && !options.readImap) throw new FeatureError(409, 'IMAP 메일함이 연결되어 있지 않아 메일 원문을 읽을 수 없습니다.');
-        const mail = (mailId ? await options.readMail!(call.sessionId, mailId, call.signal) : gmailId ? await options.readGmail!(gmailId, call.signal) : await options.readImap!(imapKey, call.signal)).slice(0, SOURCE_MAX);
-        const said = instructions(call.sessionId, call.turnId, kind, id);
+        let mail: string, instructionKey = id;
+        if (mailId) mail = await options.readMail!(call.sessionId, mailId, call.signal);
+        else if (gmailId) {
+          const gmail = await options.readGmail!(call.sessionId, call.turnId, gmailId, call.signal);
+          mail = gmail.text;
+          const submission = context.submission(call.turnId);
+          const receivedMail = submission?.receivedMail?.source === 'gmail' && submission.receivedMail.mailKey === `gmail:${gmailId}`
+            || submission?.source === 'mail' && submission.mailKey === `gmail:${gmailId}`;
+          if (receivedMail) {
+            const registry = taskRegistry(context.store), mailKey = `gmail:${gmailId}`;
+            const existing = registry.taskByKey(call.sessionId, mailKey), bound = registry.boundTask(call.sessionId, call.turnId);
+            if (existing && bound?.id !== existing.id) throw new FeatureError(409, '이 Gmail message ID의 기존 요청은 계정을 확인할 수 없어 목표를 연결하지 않았습니다. 기존 요청을 열어 확인하세요.');
+          }
+          goal.key = gmailTaskKey(gmail.accountId, gmailId, receivedMail);
+          instructionKey = gmailTaskKey(gmail.accountId, gmailId);
+        } else mail = await options.readImap!(imapKey, call.signal);
+        mail = mail.slice(0, SOURCE_MAX);
+        const said = instructions(call.sessionId, call.turnId, kind, instructionKey);
         goal.source = { kind, mailId: id, text: said.trim() ? `${mail}\n\n${INSTRUCTIONS_LABEL}\n${said}` : mail };
       } else {
         // The request itself: this turn's message (not a mail alert), whole.

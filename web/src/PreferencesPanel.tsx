@@ -1,7 +1,6 @@
-import { openActivity } from './activity';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from './Icon';
-import { defaultPreferences, resolveTimezone, type Preferences, type LocalUsage, type LocalUpdateStatus } from '../../shared/preferences';
+import { defaultPreferences, type Preferences } from '../../shared/preferences';
 import type { DesktopNativeStatus, NotificationPermission, ScreenPermission } from '../../shared/desktop';
 import { isWindows } from './platform';
 import { InitiativeSettings } from './InitiativeCards';
@@ -17,19 +16,13 @@ const screenPermissionLabels: Record<ScreenPermission, [string, string]> = {
   granted: ['Allowed', '허용됨'], denied: ['Denied (change in System Settings)', '거부됨 (시스템 설정에서 변경)'], 'not-determined': ['Asked on first capture', '처음 캡처할 때 요청'],
   restricted: ['Restricted by system policy', '시스템 정책으로 제한됨'], unsupported: ['Not supported on this OS', '이 OS 미지원'], unknown: ['Unknown', '확인 불가'],
 };
-const updateStateLabels: Record<LocalUpdateStatus['state'], [string, string]> = {
-  unchecked: ['Not checked', '확인 전'], current: ['Up to date', '최신'], available: ['New build available', '새 빌드 있음'],
-  building: ['Building', '빌드 중'], ready: ['Ready to restart', '재시작 대기'], failed: ['Failed', '실패'],
-};
 
-export type PreferencesSection = 'general' | 'notifications' | 'usage';
+export type PreferencesSection = 'general' | 'notifications';
 /** One Settings page worth of preferences; every page saves the whole preference document. */
 export function PreferencesPanel({ section }: { section: PreferencesSection }) {
   const [preferences, setPreferences] = useState<Preferences>(structuredClone(defaultPreferences));
   const [loaded, setLoaded] = useState(false);
-  const [usage, setUsage] = useState<LocalUsage | null>(null);
   const [native, setNative] = useState<DesktopNativeStatus | null>(null);
-  const [update, setUpdate] = useState<LocalUpdateStatus | null>(null);
   const [error, setError] = useState('');
   const [saveState, setSaveState] = useState<'initial' | 'changed' | 'saved'>('initial');
   const [busy, setBusy] = useState(false);
@@ -38,26 +31,17 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
     setError('');
     try { const status = await action(); if (status) setNative(status); } catch (cause) { setError(errorMessage(cause)); }
   };
-  const loadUsage = useCallback(() => api<LocalUsage>('/api/preferences/usage').then(setUsage), []);
   useEffect(() => {
     let live = true;
-    void Promise.all([
-      api<Preferences>('/api/preferences'), api<LocalUsage>('/api/preferences/usage'), api<LocalUpdateStatus>('/api/preferences/update/status'),
-      window.agentDeskDesktop?.nativeStatus(),
-    ]).then(([p, u, status, desktop]) => { if (live) { setPreferences(p); setUsage(u); setUpdate(status); setNative(desktop || null); setLoaded(true); } }).catch(cause => { if (live) setError(errorMessage(cause)); });
-    const stream = openActivity();
-    const feature = (event: MessageEvent) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.topic === 'usage') void loadUsage().catch(() => undefined);
-        if (data.topic === 'local-update') void api<LocalUpdateStatus>('/api/preferences/update/status').then(value => { if (live) setUpdate(value); }).catch(() => undefined);
-      } catch { /* Ignore unrelated event data. */ }
-    };
-    stream.addEventListener('feature', feature);
-    // The build's end and a changed upstream arrive as 'local-update'; a reconnect may have missed one.
-    stream.onopen = () => { void loadUsage().catch(() => undefined); void api<LocalUpdateStatus>('/api/preferences/update/status').then(value => { if (live) setUpdate(value); }).catch(() => undefined); };
-    return () => { live = false; stream.close(); };
-  }, [loadUsage]);
+    void Promise.all([api<Preferences>('/api/preferences'), window.agentDeskDesktop?.nativeStatus()])
+      .then(([p, desktop]) => {
+        if (!live) return;
+        setPreferences(p);
+        setNative(desktop ?? null);
+        setLoaded(true);
+      }).catch(cause => { if (live) setError(errorMessage(cause)); });
+    return () => { live = false; };
+  }, []);
   const change = (next: Preferences) => { setPreferences(next); setSaveState('changed'); };
   const save = async () => {
     setBusy(true); setError('');
@@ -67,15 +51,6 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
       window.dispatchEvent(new CustomEvent('my-bot:preferences', { detail: result }));
       if (window.agentDeskDesktop) setNative(await window.agentDeskDesktop.refreshPreferences());
       setSaveState('saved');
-    } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
-  };
-  const updateAction = async (action: 'check' | 'apply' | 'restart') => {
-    if (action === 'apply' && !window.confirm(label('Build the current source? Running tasks must finish first.', '현재 소스를 빌드합니다. 실행 중인 작업이 먼저 끝나야 합니다.'))) return;
-    if (action === 'restart' && !window.confirm(label('Install the build and restart My-bot? Conversations and settings are kept.', '빌드를 설치하고 My-bot을 재시작합니다. 대화·설정은 유지됩니다.'))) return;
-    setBusy(true); setError('');
-    try {
-      if (action === 'restart') { if (!window.agentDeskDesktop) throw new Error(label('Open the My-bot desktop app to restart.', '데스크탑 앱에서 재시작하세요.')); await window.agentDeskDesktop.restartForUpdate(); }
-      else setUpdate(await api<LocalUpdateStatus>(`/api/preferences/update/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: action === 'apply' }) }));
     } catch (cause) { setError(errorMessage(cause)); } finally { setBusy(false); }
   };
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -133,24 +108,10 @@ export function PreferencesPanel({ section }: { section: PreferencesSection }) {
       </fieldset>
       <InitiativeSettings preferences={preferences} change={change} disabled={busy} label={label} />
       </>}
-      {section === 'usage' && <>
-      <fieldset disabled={busy}><legend>{label('Monthly limits', '월간 한도')}</legend>
-        <label>{label('Cost limit in USD (blank = unlimited)', '비용 한도, USD (비우면 무제한)')}<input type="number" min="0" step="0.01" value={preferences.budget.monthlyUsd ?? ''} onChange={event => change({ ...preferences, budget: { ...preferences.budget, monthlyUsd: event.target.value === '' ? null : Number(event.target.value) } })} /></label>
-        <label>{label('Token limit (blank = unlimited)', '토큰 한도 (비우면 무제한)')}<input type="number" min="0" step="1" value={preferences.budget.monthlyTokens ?? ''} onChange={event => change({ ...preferences, budget: { ...preferences.budget, monthlyTokens: event.target.value === '' ? null : Number(event.target.value) } })} /></label>
-        <small>{label('At the limit, new requests stop · a running request may exceed it', '한도 도달 시 새 요청 중지 · 진행 중인 요청은 넘을 수 있음')}</small>
-        <small>{label('Cost counts only what the AI service reports · not a subscription quota', '비용은 AI 서비스가 보고한 값만 집계 · 구독 한도 아님')}</small>
-        {usage && <dl><dt>{usage.month} · {label('Input / output tokens', '입력 / 출력 토큰')}</dt><dd>{usage.inputTokens.toLocaleString()} / {usage.outputTokens.toLocaleString()}</dd><dt>{label('Reported cost', '보고된 비용')}</dt><dd>${usage.reportedCostUsd.toFixed(4)} · {usage.costReportedEvents}/{usage.events} {label('events include cost', '건에 비용 포함')}</dd><dt>{label('Counting since', '집계 시작')}</dt><dd>{new Date(usage.since).toLocaleString(preferences.locale, { timeZone: resolveTimezone(preferences) })}</dd></dl>}
-      </fieldset>
-      </>}
       <div className="native-actions settings-save" data-state={saveState}>
         <span role="status">{saveState === 'changed' ? label('Unsaved changes', '저장하지 않은 변경사항') : saveState === 'saved' ? label('Saved', '저장됨') : label('Save to apply changes', '저장하면 적용됩니다')}</span>
         <button type="submit" className="gk-primary" disabled={busy || saveState !== 'changed'}>{label('Save changes', '변경사항 저장')}</button>
       </div>
     </form>}
-    {section === 'usage' && <fieldset><legend>{label('Update', '업데이트')}</legend>
-      {update && <><p>{label('Version', '버전')}: {update.version} · {label(...updateStateLabels[update.state])}</p><p role="status">{update.message}</p></>}
-      <div className="native-actions"><button type="button" disabled={busy || update?.state === 'building'} onClick={() => void updateAction('check')}><Icon name="refresh" size={15} />{label('Check', '확인')}</button><button type="button" disabled={busy || update?.state === 'building'} onClick={() => void updateAction('apply')}>{label('Build', '빌드')}</button>{window.agentDeskDesktop && <button type="button" disabled={busy || update?.state !== 'ready' || !native?.canRestart} onClick={() => void updateAction('restart')}>{label('Install & restart', '설치 후 재시작')}</button>}</div>
-      {(!window.agentDeskDesktop || (native && !native.canRestart)) && <small>{label('Restart needs the My-bot desktop app to have started the server', '재시작은 데스크탑 앱이 서버를 시작한 경우에만 가능')}</small>}
-    </fieldset>}
   </section>;
 }

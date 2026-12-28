@@ -29,6 +29,7 @@ import { settingsPages, type BotDetailTab, type PanelTarget, type PluginsPage, t
 import { usePluginCount } from './plugin-count';
 import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
+import { InboxLane } from './InboxLane';
 import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorChatCards';
 import { InitiativeCards } from './InitiativeCards';
@@ -977,6 +978,8 @@ export default function App() {
         {selectedId && <SecretRequestCards key={selectedId} sessionId={selectedId} t={t} />}
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
       </div>
+      <div className="conversation-area"><div className="conversation-columns">
+      <div className="conversation-stream">
       <ChatScroll key={selectedId} className="chat-scroll" t={t}>
         {loading && selectedId ? <div className="chat-loading" role="status"><Icon name="loading" size={20} /><p>{t('대화 불러오는 중', 'Loading conversation.')}</p></div> : sessionError && selectedId ? <div className="chat-load-error" role="alert"><Icon name="error" size={24} /><h2>{t('대화를 불러오지 못함', 'Could not load conversation')}</h2><p>{sessionError}</p><button className="sand-button" onClick={reload}>{t('다시 불러오기', 'Reload')}</button></div> : <>
           {transcript.length === 0 && <section className="empty-stage" aria-labelledby="welcome-title">
@@ -1001,6 +1004,9 @@ export default function App() {
           </div>
         </>}
       </ChatScroll>
+      </div>
+      {summary?.profile.inbox && !loading && session?.id === selectedId && <InboxLane key={selectedId} state={state} t={t} onJump={setJumpEvent} />}
+      </div></div>
       <div className="composer-section">
         <div className="composer-inner">
           {(preferencesError || conversationFeatures.error) && <p role="alert" className="feature-error">{preferencesError || conversationFeatures.error}</p>}

@@ -782,6 +782,7 @@ test('an older mail is handed to the mail bot as if it had just arrived, once', 
   assert.equal(handed.status, 202, handed.text);
   assert.equal(JSON.parse(handed.text).sessionId, requests.id);
   const turn = f.submissions.at(-1)!;
+  assert.equal(turn.options?.doorayMemberId, ME, 'manual handover retains the source connection even without an ownership record');
   assert.equal(turn.sessionId, requests.id);
   assert.equal(turn.options?.source, 'mail');
   assert.equal(turn.options?.quietable, true, 'a mail that needs nothing finishes quietly');

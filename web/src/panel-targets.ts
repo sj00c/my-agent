@@ -16,7 +16,7 @@ export const pluginsPages: { id: PluginsPage; ko: string; en: string; icon: Icon
 ];
 
 
-export type SettingsPage = 'general' | 'setup' | 'credentials' | 'notifications' | 'host' | 'history' | 'usage';
+export type SettingsPage = 'general' | 'setup' | 'credentials' | 'notifications' | 'host' | 'history';
 /** Settings pages in nav order; host commands run /bin/sh on macOS only. */
 export const settingsPages: { id: SettingsPage; ko: string; en: string; icon: IconName }[] = ([
   { id: 'general', ko: '일반', en: 'General', icon: 'settings-gear' },
@@ -25,7 +25,6 @@ export const settingsPages: { id: SettingsPage; ko: string; en: string; icon: Ic
   { id: 'notifications', ko: '알림', en: 'Notifications', icon: 'bell' },
   { id: 'host', ko: '로컬 파일과 명령', en: 'Local files & commands', icon: 'terminal-rectangle' },
   { id: 'history', ko: '지난 대화 기록', en: 'Past agent sessions', icon: 'history' },
-  { id: 'usage', ko: '사용량·업데이트', en: 'Usage & updates', icon: 'chart-bars' },
 ] as const).filter(page => page.id !== 'host' || !isWindows);
 
 export type BotDetailTab = 'overview' | 'computer' | 'routines' | 'skills' | 'memory' | 'references' | 'files' | 'settings' | 'group' | 'approvals';

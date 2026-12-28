@@ -20,6 +20,7 @@ export interface LocalTool {
   inputSchema: Record<string, unknown>;
   risk: 'read' | 'write' | 'external' | 'host';
   available?(sessionId: string): boolean;
+  probing?(): boolean;
   /** Fields the human may edit on the approval card before execution (email/calendar-like inputs). */
   draft?: ToolDraft;
   /**
@@ -72,6 +73,8 @@ export interface ReviewResult {
   input: Record<string, unknown>;
 }
 export interface SubmitOptions {
+  /** null keeps an unknown slash command literal even if installed while queued. */
+  skill?: { id: string; updatedAt: string } | null;
   /** 'mail' is an untrusted external message: treated like an autonomous source, never as the user. */
   source?: 'user' | 'routine' | 'handoff' | 'group' | 'mail';
   replyTo?: number;
@@ -86,10 +89,12 @@ export interface SubmitOptions {
   quietable?: boolean;
   /** The prompt carries data from outside (a routine's event or webhook payload): its text is no trusted URL source, and outbound calls always need a human decision. */
   untrustedInput?: boolean;
-  /** A routine run working on a received mail it owns (server/mail-owners.ts): a mail turn like `source: 'mail'`, bound to that request. */
+  /** A routine or redelivery bound to an existing mail request when queued (server/mail-owners.ts). */
   receivedMail?: ReceivedMail;
   /** A received mail handed to the 받은 요청 bot (`source: 'mail'`): its mail key, so a crash between submitting and recording the turn can find the turn again (`recoverPendingMailTurns`). */
   mailKey?: string;
+  /** Manual Dooray handovers may precede a mail ownership record. */
+  doorayMemberId?: string;
   mode?: 'queue' | 'interrupt';
   handoffDepth?: number;
 }
@@ -114,7 +119,7 @@ export interface FeatureContext {
   store: Store;
   tools: Map<string, LocalTool>;
   publish(sessionId: string, turnId: string, payload: EventPayload): SessionEvent;
-  promptTransforms: Set<(sessionId: string, text: string) => string | Promise<string>>;
+  promptTransforms: Set<(sessionId: string, text: string, turnId?: string, original?: string) => string | Promise<string>>;
   onEvent(listener: (sessionId: string, event: SessionEvent) => void): () => void;
   changed(topic: string, sessionId?: string): void;
   submission(turnId: string): SubmitOptions | undefined;

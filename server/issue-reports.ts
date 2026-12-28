@@ -12,6 +12,7 @@ import { githubApi, githubSlug, run, type GithubOptions } from './dev-updates.js
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { resourceRoot, sourceCheckout } from './resources.js';
 import { redactTokenPatterns } from './secrets.js';
+import { installContributionTools } from './contributions.js';
 
 const MESSAGE_CHARS = 6000;
 const LAST_STEPS = 5;
@@ -126,6 +127,7 @@ export function installIssueReports(context: FeatureContext, options: IssueRepor
   const { app, store } = context;
   const { db } = store;
   const root = options.root === undefined ? sourceCheckout() : options.root;
+  installContributionTools(context, root ?? resourceRoot(), options.github);
   const exec = options.github?.run ?? run;
   // The report goes with its error message: deleting the conversation or its events removes it.
   db.exec(`CREATE TABLE IF NOT EXISTS issue_reports(

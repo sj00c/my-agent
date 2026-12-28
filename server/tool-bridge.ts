@@ -313,9 +313,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
           seen.add(request.id);
           if (request.method === 'cancel') { if (request.targetId) activeCalls.get(request.targetId)?.abort(); return { cancelled: true }; }
           if (request.method === 'list') {
-            const off = groups.disabled(sessionId);
-            const mailTurn = isMailTurn(context, turnId);
-            return { tools: [...context.tools.values()].filter(tool => tool.available?.(sessionId) !== false && groups.allows(sessionId, tool.name, off) && !(mailTurn && mailTurnBlocks(tool))).map(listedTool) };
+            return { tools: [...context.tools.values()].filter(groups.visibility(context, sessionId, turnId)).map(listedTool) };
           }
           if (request.method !== 'call' || typeof request.tool !== 'string') throw new FeatureError(400, 'Invalid broker method.');
           const tool = context.tools.get(request.tool);

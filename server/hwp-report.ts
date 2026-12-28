@@ -16,6 +16,7 @@ import type { SourceCheck, SourceTier } from './source-check.js';
 export type ReferenceVerifier = (input: { url: string; title?: string }, options?: { signal?: AbortSignal }) => Promise<SourceCheck>;
 export interface HwpReportOptions {
   verify: ReferenceVerifier;
+  resolver?: PythonResolver;
   /** Python with python-hwpx; otherwise the first of DEFAULT_PYTHONS that can `import hwpx`. */
   python?: string;
   /** KIST form (HWPX) supplying page setup, the title band and the table frame; DEFAULT_TEMPLATE otherwise. */
@@ -304,16 +305,26 @@ export interface PythonResolver {
   current(): string | undefined | null;
 }
 /** A feature's python-hwpx interpreter, probed from creation on; a found interpreter is kept. */
-export function pythonResolver(candidates: readonly string[], find: (candidates: readonly string[]) => Promise<string | undefined> = findHwpPython, now: () => number = Date.now): PythonResolver {
+export function pythonResolver(candidates: readonly string[], find: (candidates: readonly string[]) => Promise<string | undefined> = findHwpPython, now: () => number = Date.now, onStatusChange?: () => void): PythonResolver {
   let found: string | undefined;
   let probing: Promise<string | undefined> | undefined;
   let failedAt = -Infinity;
-  const probe = () => probing ??= find(candidates).catch(() => undefined).then(result => {
-    found = result;
-    probing = undefined;
-    if (!result) failedAt = now();
-    return result;
-  });
+  let hasFinishedProbe = false;
+  const probe = () => {
+    if (probing) return probing;
+    const retry = hasFinishedProbe;
+    probing = find(candidates).catch(() => undefined).then(result => {
+      found = result;
+      probing = undefined;
+      if (!result) failedAt = now();
+      hasFinishedProbe = true;
+      onStatusChange?.();
+      return result;
+    });
+    if (retry) onStatusChange?.();
+    else queueMicrotask(() => onStatusChange?.());
+    return probing;
+  };
   void probe();
   return {
     resolve: async () => found ?? probe(),
@@ -375,12 +386,13 @@ export function buildHwpDocuments(python: string, template: string, style: strin
 const json = (value: unknown, isError = false): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }], ...(isError ? { isError } : {}) });
 
 export function installHwpReport(context: FeatureContext, options: HwpReportOptions): FeatureService {
-  const python = pythonResolver(options.python ? [options.python] : DEFAULT_PYTHONS);
+  const python = options.resolver ?? pythonResolver(options.python ? [options.python] : DEFAULT_PYTHONS, findHwpPython, Date.now, () => context.changed('skills'));
   const tool: LocalTool = {
     name: 'hwp_report',
     title: '한글(HWP) 보고서 작성',
     risk: 'read', writesDeliverable: true,
     available: () => python.current() !== undefined,
+    probing: () => python.current() === null,
     description: 'Write a Korean report document (한글 HWPX and HWP files) into the user\'s 서류함 — use it when the user wants a report/검토 보고서/동향 보고 as a 한글 file. '
       + 'Research first (deep_search for policy/strategy and latest news, web_search for the rest; then read the actual pages), and cite ONLY pages you actually opened: every reference URL is fetched and checked before writing; references that do not exist, cannot be reached or whose title does not match the page make the call fail with the list to fix or drop (allowUnverified:true writes them tagged [미확인] instead — avoid). '
       + 'Prefer authoritative sources (government/official, research institutes, papers, major news) and give each reference the real page title. Pass every source you relied on in references: they are verified even when not printed. '

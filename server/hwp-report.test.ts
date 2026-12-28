@@ -64,6 +64,16 @@ test('refuses references that do not exist and writes nothing', async t => {
   assert.deepEqual(await readdir(f.cabinet).catch(() => []), [], 'nothing is filed in the cabinet');
 });
 
+test('hwp_report is exposed while Python is probing, resolves on execution, and is hidden when Python is missing', async t => {
+  const f = await fixture(t, fakeVerify(), '/nonexistent/python3');
+  assert.equal(f.tool.available?.(f.bot.id), true);
+  assert.equal(f.tool.probing?.(), true);
+  await assert.rejects(f.call(report([])), /python-hwpx가 설치된 Python/);
+  assert.equal(f.tool.available?.(f.bot.id), false);
+  assert.equal(f.tool.probing?.(), false);
+  assert.ok(f.changed.includes('skills'), 'Python status changes invalidate the listed tools');
+});
+
 test('when references are printed, dangling [n] citations are rejected before any verification', async t => {
   const calls: string[] = [];
   const f = await fixture(t, fakeVerify(calls), '/nonexistent/python3');
@@ -151,7 +161,7 @@ test('builds HWPX and HWP that round-trip the title, 개조식 bullets, table ce
   }
   assert.deepEqual(await readdir(f.store.workspace(f.bot.id)), [], 'nothing is written into the bot workspace');
   assert.deepEqual(parsed.references.map(ref => [ref.verdict, ref.tag]), [['verified', undefined], ['blocked', BLOCKED_TAG]]);
-  assert.deepEqual(f.changed, ['artifacts']);
+  assert.deepEqual(f.changed, ['skills', 'skills', 'artifacts'], 'probe started, probe settled, documents registered');
   for (const file of parsed.deliverables) assert.equal((await stat(filed(file.fileId))).size, file.size);
 
   const hwpxPath = filed(parsed.deliverables[0]!.fileId);
