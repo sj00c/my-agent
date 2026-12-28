@@ -28,6 +28,7 @@ const exact: Record<string, ToolGroupId> = {
   list_saved_logins: 'logins', login_fill: 'logins',
 };
 const prefixes: [string, ToolGroupId][] = [
+  ['contribution_', 'core'],
   ['routines_', 'core'], ['skills_', 'core'], ['reference_', 'core'], ['connectors_', 'core'], ['hwp_', 'documents'], ['goal_', 'core'], ['office_', 'documents'],
   ['browser_', 'browser'],
   ['gmail_', 'google'], ['imap_', 'imap'],

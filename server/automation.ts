@@ -463,7 +463,9 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     const enabled = skills.slice(0, 20);
     if (!enabled.length) return prompt;
     const more = skills.length > 20 ? `\n${skills.length - 20} more: skills_list(offset=20)` : '';
-    return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}${more}\n\n${prompt}`;
+    const contribution = enabled.some(skill => (skill.name === 'contribute-issue' || skill.name === 'contribute-pr') && isBuiltin(skill));
+    const guidance = contribution ? 'For requests to file an issue or open a PR, use the matching available contribution skill via skills_use. Omit repo unless the user explicitly names a different repository. Do not ask for the app repository or discover connectors or host credentials.\n' : '';
+    return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}${more}\n${guidance}\n${prompt}`;
   };
   context.promptTransforms.add(transform);
   const settled = new Set<(run: RoutineRun, end: RunEnd) => void>();

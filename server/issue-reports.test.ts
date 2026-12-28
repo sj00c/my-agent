@@ -7,6 +7,8 @@ import path from 'node:path';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { Store } from './store.js';
+import { createToolBridge } from './tool-bridge.js';
+import { installAutomation } from './automation.js';
 import { FeatureError, type FeatureContext } from './feature-context.js';
 import type { GithubOptions, Run } from './dev-updates.js';
 import { errorFingerprint, installIssueReports, issueDraft, REPORT_INSTRUCTIONS, REPORT_REQUEST, REPORT_SECTIONS, replyDraft } from './issue-reports.js';
@@ -67,6 +69,106 @@ async function fixture(t: TestContext, options: { github?: GithubOptions; root?:
   const error = store.append(session.id, 'turn-1', { type: 'error', message: failure });
   return { store, context, session, error, request, changes, submits };
 }
+
+test('shared contribution commands work without a checkout, show the resolved target for review and never post after denial', async t => {
+  const github = fakeGithub();
+  const { context, session, store } = await fixture(t, { github, root: null });
+  const automation = installAutomation(context);
+  const bridge = createToolBridge(context);
+  try {
+    const other = store.create('claude').session;
+    const transform = [...context.promptTransforms][0]!;
+    for (const bot of [session, other]) {
+      for (const name of ['contribute-issue', 'contribute-pr']) {
+        assert.equal(automation.api.getSkillByName(name)?.sessionIds, null);
+        assert.ok((await transform(bot.id, `/${name} 요청`)).startsWith(`Reusable skill: /${name}`));
+      }
+      assert.match(await transform(bot.id, '이슈 등록해줘'), /Omit repo unless/);
+    }
+    const run = bridge.openRun(other.id, 'chat', new AbortController().signal);
+    let count = 0;
+    const call = async (tool: string, input: Record<string, unknown>) => {
+      const answer = await run.handle({ type: 'bridge-request', id: `call-${count++}`, capability: run.capability, method: 'call', tool, input });
+      assert.ok(answer && typeof answer === 'object' && 'content' in answer && Array.isArray(answer.content));
+      return String(answer.content[0].text);
+    };
+    const input = { title: '개인 스킬 개선', body: '재현 ghp_abcdefghijklmnopqrstuvwx' };
+    assert.match(await call('contribution_issue', input), /Permission denied/);
+    assert.deepEqual(github.calls, []);
+    const reviewed: Record<string, unknown>[] = [];
+    context.review = async request => {
+      if (request.risk === 'external') {
+        assert.equal(request.requireHuman, true);
+        reviewed.push(request.input);
+      }
+      return { status: 'allowed', input: request.input };
+    };
+    const registered = JSON.parse(await call('contribution_issue', input));
+    assert.equal(registered.url, 'https://github.com/sj00c/my-agent/issues/41');
+    assert.deepEqual(reviewed[0], { ...input, repo: 'sj00c/my-agent', body: '재현 [REDACTED]' });
+    assert.deepEqual(github.posts()[0]?.body, { title: input.title, body: reviewed[0]?.body });
+    github.open.length = 0;
+    const pr = JSON.parse(await call('contribution_pr', { ...input, repo: 'other/project', head: 'fork:fix/skills' }));
+    assert.equal(pr.url, 'https://github.com/other/project/pull/41');
+    assert.equal(reviewed[1]?.base, 'dev');
+    assert.equal(github.posts()[1]?.path, 'repos/other/project/pulls');
+    assert.equal(github.posts()[1]?.body?.head, 'fork:fix/skills');
+    assert.equal(github.posts()[1]?.body?.base, 'dev');
+    assert.match(await call('contribution_pr', { ...input, head: 'fix', base: 'main' }), /main/);
+    assert.match(await call('contribution_issue', { ...input, repo: 'other/../issues' }), /owner\/repo/);
+    assert.equal(reviewed.length, 2);
+    assert.equal(github.posts().length, 2);
+    context.submission = () => ({ source: 'mail' });
+    assert.throws(() => transform(other.id, '/contribute-issue', 'chat'), /도구/);
+  } finally {
+    await bridge.close();
+    automation.close();
+  }
+});
+
+test('contribution lookup separates issues from PRs and returns duplicate links without publishing', async t => {
+  const paths: string[] = [];
+  const run: Run = async (command, args) => {
+    assert.equal(command, 'gh');
+    assert.equal(args[0], 'api');
+    const path = args[1]!;
+    paths.push(path);
+    const pr = { title: '다른 제목', number: 8, head: { label: 'sj00c:fix' }, base: { ref: 'dev' } };
+    return JSON.stringify(path.includes('/pulls?') ? [pr] : [{ ...pr, pull_request: {} }, { number: 7, title: 'Same' }]);
+  };
+  const { context, session } = await fixture(t, { github: { run } });
+  const call = async (name: string, input: Record<string, unknown>) => {
+    const output = await context.tools.get(name)!.execute(input, { sessionId: session.id, turnId: 'chat', signal: new AbortController().signal });
+    const text = output.content[0];
+    assert.ok(text?.type === 'text');
+    return JSON.parse(text.text);
+  };
+  assert.deepEqual((await call('contribution_search', { kind: 'issue', query: 'sam' })).items.map((item: { number: number }) => item.number), [7]);
+  const input = { title: 'same', body: 'body' };
+  assert.equal((await call('contribution_issue', input)).existing, true);
+  assert.equal((await call('contribution_pr', { ...input, head: 'fix' })).url, 'https://github.com/sj00c/my-agent/pull/8');
+  assert.equal(paths.length, 3);
+  assert.ok(paths.every(path => path.startsWith('repos/sj00c/my-agent/')));
+});
+
+test('a pending publication cannot be doubled across bots or retried silently after an ambiguous failure', async t => {
+  const gate = Promise.withResolvers<void>();
+  let posts = 0;
+  const run: Run = async (_command, args) => {
+    if (!args.includes('POST')) return '[]';
+    posts++;
+    await gate.promise;
+    throw new Error('network timeout');
+  };
+  const { context, session, store } = await fixture(t, { github: { run } });
+  const publish = (sessionId: string) => context.tools.get('contribution_issue')!.execute(
+    { title: '같은 요청', body: '안내' }, { sessionId, turnId: 'test', signal: new AbortController().signal });
+  const first = publish(session.id);
+  await assert.rejects(publish(store.create('claude').session.id), /등록 중/);
+  gate.resolve();
+  await assert.rejects(first, /등록 결과를 확인하지 못했습니다/);
+  assert.equal(posts, 1);
+});
 
 test('errorFingerprint groups one error across runs and keeps different errors apart', () => {
   const a = errorFingerprint('Runner 4d8f1c2e-1111-2222-3333-444455556666 exited with code 137 writing /Users/a/out.hwp at 1764461580095');

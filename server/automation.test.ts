@@ -83,6 +83,7 @@ const fakeToolNames = [
   'goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report',
   'office_inspect', 'office_fill', 'dooray_search',
   'gmail_read', 'gmail_draft', 'imap_read', 'imap_draft', 'dooray_mail_read', 'dooray_mail_draft',
+  'contribution_search', 'contribution_issue', 'contribution_pr',
 ] as const;
 
 function addFakeTools(f: Awaited<ReturnType<typeof fixture>>, available: Set<string>, probing = new Set<string>(), reauth = new Set<string>()) {
@@ -426,7 +427,7 @@ test('a recurring routine that is busy at its time is skipped and moves on to th
   assert.ok(Date.parse(next) > Date.now());
 });
 
-test('the seven built-in candidates follow live tool, group, Python-probe and three-provider availability', async t => {
+test('the nine built-in candidates follow live tool, group, Python-probe and three-provider availability', async t => {
   const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
   const available = new Set<string>(fakeToolNames), probing = new Set<string>();
   const reauth = new Set<string>();
@@ -448,7 +449,25 @@ test('the seven built-in candidates follow live tool, group, Python-probe and th
   assert.deepEqual(result.skills.map(skill => skill.name), BUILTIN_SKILLS.map(skill => skill.name).sort());
   assert.deepEqual(result.unavailable, {});
 
-  const shared = ['goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report', 'office_inspect', 'office_fill', 'dooray_search'];
+  available.delete('contribution_search');
+  result = await readCandidates();
+  for (const name of ['contribute-issue', 'contribute-pr']) {
+    assert.ok(!result.skills.some(skill => skill.name === name), `/${name} requires contribution_search`);
+  }
+  assert.ok(result.skills.some(skill => skill.name === 'report'), 'missing contribution tools do not affect other built-ins');
+  available.add('contribution_search');
+  available.delete('contribution_issue');
+  result = await readCandidates();
+  assert.ok(!result.skills.some(skill => skill.name === 'contribute-issue'));
+  assert.ok(result.skills.some(skill => skill.name === 'contribute-pr'));
+  available.add('contribution_issue');
+  available.delete('contribution_pr');
+  result = await readCandidates();
+  assert.ok(result.skills.some(skill => skill.name === 'contribute-issue'));
+  assert.ok(!result.skills.some(skill => skill.name === 'contribute-pr'));
+  available.add('contribution_pr');
+
+  const shared = fakeToolNames.filter(name => !name.endsWith('_read') && !name.endsWith('_draft'));
   const mailPairs = [
     ['gmail_read', 'gmail_draft'],
     ['imap_read', 'imap_draft'],
@@ -516,7 +535,7 @@ test('a manual Dooray handover needs its original connection, not an ownership r
   }
 });
 
-test('skills_list exposes only summaries and pages 21 eligible skills exactly once', async t => {
+test('skills_list exposes only summaries and pages 23 eligible skills exactly once', async t => {
   const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
   const available = new Set<string>(fakeToolNames);
   addFakeTools(f, available);
@@ -534,14 +553,14 @@ test('skills_list exposes only summaries and pages 21 eligible skills exactly on
   const candidates = await f.call('GET', `/api/skills/candidates?sessionId=${encodeURIComponent(f.bot.id)}`);
   assert.equal(candidates.status, 200);
   const candidateBody = candidates.body as unknown as { skills: Skill[]; unavailable: Record<string, string> };
-  assert.equal(candidateBody.skills.length, 21);
+  assert.equal(candidateBody.skills.length, 23);
   const disabledId = (disabled.body.skill as Skill).id;
   assert.match(candidateBody.unavailable[disabledId]!, /꺼져 있습니다/);
   assert.ok(!candidateBody.skills.some(skill => skill.name === 'disabled-custom' || skill.name === 'other-only'));
 
   const transform = [...f.context.promptTransforms][0]!;
   const ordinaryPrompt = await transform(f.bot.id, 'Summarize the current task.');
-  assert.match(ordinaryPrompt, /1 more: skills_list\(offset=20\)/);
+  assert.match(ordinaryPrompt, /3 more: skills_list\(offset=20\)/);
   assert.equal(ordinaryPrompt.split('\n').filter(line => line.startsWith('- ')).length, 20);
   assert.doesNotMatch(ordinaryPrompt, /disabled-custom|other-only/);
 
@@ -556,11 +575,11 @@ test('skills_list exposes only summaries and pages 21 eligible skills exactly on
   };
   const first = await list(0, 20), last = await list(20, 20);
   const builtins = BUILTIN_SKILLS.map(skill => skill.name).sort();
-  assert.equal(first.total, 21);
+  assert.equal(first.total, 23);
   assert.equal(first.skills.length, 20);
   assert.equal(first.nextOffset, 20);
-  assert.equal(last.total, 21);
-  assert.equal(last.skills.length, 1);
+  assert.equal(last.total, 23);
+  assert.equal(last.skills.length, 3);
   assert.equal(last.nextOffset, null);
   assert.deepEqual([...first.skills, ...last.skills].map(skill => skill.name), [...builtins, ...names]);
   for (const skill of [...first.skills, ...last.skills]) {
@@ -572,7 +591,7 @@ test('skills_list exposes only summaries and pages 21 eligible skills exactly on
   await assert.rejects(() => list(0, 0), /limit/);
   await assert.rejects(() => list(0, 21), /limit/);
   await assert.rejects(() => list(0, 1.5), /limit/);
-  await assert.rejects(() => list(22), /offset|범위/);
+  await assert.rejects(() => list(24), /offset|범위/);
 });
 
 test('skill preview is side-effect free and disabled skills cannot submit', async t => {

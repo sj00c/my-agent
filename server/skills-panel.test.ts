@@ -25,6 +25,7 @@ const toolNames = [
   'goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report',
   'office_inspect', 'office_fill', 'dooray_search', 'dooray_mail_read', 'dooray_mail_draft',
   'gmail_read', 'gmail_draft', 'imap_read', 'imap_draft',
+  'contribution_search', 'contribution_issue', 'contribution_pr',
 ];
 
 async function fixture(t: TestContext) {
@@ -241,6 +242,9 @@ test('skill candidate generations stay bot-scoped and SkillsPanel preserves an u
     await page.goto(`${f.url}/?panel`);
     await page.waitForSelector('#skill-tab-personal');
     await page.waitForFunction(() => document.querySelector('.automation-list')?.textContent?.includes('/dooray'));
+    const builtins = await page.$eval('.automation-list', node => node.textContent ?? '');
+    assert.match(builtins, /\/contribute-issue/);
+    assert.match(builtins, /\/contribute-pr/);
     await page.click('#skill-tab-personal');
     await page.waitForSelector('form input[pattern]');
     await page.type('form input[pattern]', 'draft-command');
@@ -281,6 +285,8 @@ test('skill candidate generations stay bot-scoped and SkillsPanel preserves an u
   await t.test('ComposerPickers distinguishes an unknown command from an unavailable skill and clears its SSE hint after recovery', async () => {
     await page.goto(`${f.url}/?composer`);
     await page.waitForFunction(() => document.querySelector('#composer-skills')?.textContent?.includes('dooray'));
+    const commands = await page.$eval('#composer-skills', node => node.textContent?.split(',') ?? []);
+    assert.ok(commands.includes('contribute-issue') && commands.includes('contribute-pr'));
     await page.click('#composer');
     await page.type('#composer', '/nope ');
     await page.waitForFunction(() => document.querySelector('.skill-command-hint')?.textContent?.includes('미등록 명령'));

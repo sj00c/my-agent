@@ -7,6 +7,8 @@ import { mailOwnersApi } from './mail-owners.js';
 const goals = ['goal_set', 'goal_check'];
 const research = [...goals, 'web_search', 'web_fetch', 'verify_sources'];
 const required = new Map<string, string[]>([
+  ['contribute-issue', ['contribution_search', 'contribution_issue']],
+  ['contribute-pr', ['contribution_search', 'contribution_pr']],
   ['hwp', [...goals, 'hwp_report']], ['form', ['office_inspect', 'office_fill']],
   ['research', research], ['report', [...research, 'hwp_report']],
   ['verify', ['verify_sources']], ['dooray', ['dooray_search']], ['mail', goals],
