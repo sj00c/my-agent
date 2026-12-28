@@ -34,7 +34,7 @@ export default function ModelPicker({ provider, model, effort, disabled = false,
   const effortsOf = (id: string | undefined) => currentCatalog?.models.find(option => option.id === (id ?? 'default'))?.efforts ?? [];
   const efforts = effortsOf(model);
   const defaultEffort = currentCatalog?.models.find(option => option.id === (model ?? 'default'))?.defaultEffort;
-  const label = `${model ? selected?.name ?? model : '자동 · SDK 기본값'}${effort ? ` · 사고 ${EFFORT_LABELS[effort]}` : ''}`;
+  const label = `${model ? selected?.name ?? model : '자동'}${effort ? ` · 사고 ${EFFORT_LABELS[effort]}` : ''}`;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,7 +99,7 @@ export default function ModelPicker({ provider, model, effort, disabled = false,
     }}>
       <button ref={trigger} type="button" className={`model-picker-trigger ${open ? 'is-open' : ''}`} disabled={disabled}
         aria-label={`${providerName} 모델 선택: ${label}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={`${id}-panel`}
-        title={`${providerName} · ${model ?? 'SDK 자동 선택'}${effort ? ` · 사고 수준 ${EFFORT_LABELS[effort]}` : ''} · 모델 변경`}
+        title={`${providerName} · ${model ?? '자동'}${effort ? ` · 사고 수준 ${EFFORT_LABELS[effort]}` : ''} · 모델 변경`}
         onClick={() => setOpen(value => !value)} onKeyDown={event => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
         }}>
@@ -112,7 +112,7 @@ export default function ModelPicker({ provider, model, effort, disabled = false,
         </div>
         <div className="model-picker-options" role="menu" aria-label={`${providerName} 모델`} onKeyDown={moveOption}>
           <button type="button" role="menuitemradio" aria-checked={!model} className="model-picker-option" onClick={() => choose(undefined)}>
-            <span><strong>자동 <em>SDK 기본값</em></strong><small>모델을 지정하지 않습니다. SDK의 기본값 또는 이어진 대화 설정을 사용합니다.</small></span>{!model && <Check size={16} />}
+            <span><strong>자동</strong><small>기본 모델을 사용합니다. 이어진 대화는 기존 설정을 따릅니다.</small></span>{!model && <Check size={16} />}
           </button>
           {currentCatalog?.models.filter(option => option.id !== 'default').map(option => <button type="button" role="menuitemradio" aria-checked={model === option.id} className="model-picker-option" key={option.id} title={option.description} onClick={() => choose(option.id)}>
             <span><strong>{option.name}</strong><code>{option.id}</code></span>{model === option.id && <Check size={16} />}

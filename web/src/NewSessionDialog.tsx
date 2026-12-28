@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowRight, Check, CircleAlert, LoaderCircle, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, CircleAlert, LoaderCircle, X } from 'lucide-react';
+import { isWindows } from './platform';
 import type { Health, Provider, SessionDetail } from '../../shared/types';
 import type { Effort } from '../../shared/models';
 import { api, errorMessage } from './use-session';
@@ -14,12 +15,14 @@ import { ConnectedFoldersField } from './ConnectedFoldersField';
 
 interface Props {
   health: Health | null;
+  setupBlocker?: string;
+  onSetup: () => void;
   onClose: () => void;
   t: Translate;
   onCreated: (detail: SessionDetail) => void;
 }
 
-export default function NewSessionDialog({ health, onClose, onCreated, t }: Props) {
+export default function NewSessionDialog({ health, setupBlocker, onSetup, onClose, onCreated, t }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -33,12 +36,17 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   const [error, setError] = useState('');
   const [hostMode, setHostMode] = useState<HostCommandMode>(defaultHostCommandMode);
   const [folders, setFolders] = useState('');
-  // Set when the bot exists but saving its host-command setting failed: the next submit only continues to it.
+  const folderCount = folders.split('\n').filter(line => line.trim()).length;
+  const modeLabel = hostMode === 'ask' ? t('매번 묻기', 'Ask every time')
+    : hostMode === 'full' ? t('전부 자동', 'Fully automatic')
+    : isWindows ? t('폴더 쓰기 자동', 'Automatic writes') : t('샌드박스 자동', 'Automatic sandbox');
+  // Retrying the policy must not create another conversation.
   const [created, setCreated] = useState<SessionDetail | null>(null);
+  const locked = busy || Boolean(created);
   const readiness = health?.providers.find(item => item.id === provider);
   useEscapeLayer(true, () => { if (!busy) onClose(); }, 'dialog');
   // Health may arrive after the dialog opened: until the user picks one, the default follows the account that is signed in.
-  useEffect(() => { if (!chosen && signedIn) { setProvider(signedIn); setModel(undefined); setEffort(undefined); } }, [chosen, signedIn]);
+  useEffect(() => { if (!locked && !chosen && signedIn) { setProvider(signedIn); setModel(undefined); setEffort(undefined); } }, [locked, chosen, signedIn]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -54,25 +62,24 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
   async function createSession(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current) return;
-    if (created) { onCreated(created); return; }
     inFlight.current = true;
     setBusy(true);
     setError('');
     const request = new AbortController();
     controller.current = request;
     try {
-      const detail = await api<SessionDetail>('/api/sessions', {
+      const detail = created ?? await api<SessionDetail>('/api/sessions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
         body: JSON.stringify({ provider, ...(model && { model }), ...(effort && { effort }), title: title.trim() || (provider === 'claude' ? 'Claude' : 'Codex') }),
       });
       if (request.signal.aborted) return;
-      if ((hostMode !== defaultHostCommandMode || folders.trim())) {
+      if (created || hostMode !== defaultHostCommandMode || folderCount) {
         try {
           await api<unknown>(`/api/host/${encodeURIComponent(detail.session.id)}/policy`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, signal: request.signal, body: JSON.stringify({ mode: hostMode, folders: folders.split('\n') }) });
         } catch (cause) {
           if (request.signal.aborted) return;
           setCreated(detail);
-          setError(t(`대화는 만들었지만 실행 설정(방식·연결된 폴더)을 저장하지 못했습니다. 기본값(연결된 폴더 없이 샌드박스 자동)으로 시작하니 승인 패널의 실행 방식과 봇 설정 › 연결된 폴더에서 다시 정하세요. ${errorMessage(cause)}`, `The conversation was created, but its run setting (mode and connected folders) was not saved. It starts with the default (sandboxed, no connected folder); set the mode in the approval panel and the folders in Bot settings › Connected folders. ${errorMessage(cause)}`));
+          setError(t('대화는 만들었지만 폴더와 권한을 저장하지 못했습니다. 설정을 확인하고 다시 저장하세요.', 'Conversation created. Check your folders and permissions and try saving again.') + ` ${errorMessage(cause)}`);
           return;
         }
       }
@@ -91,30 +98,42 @@ export default function NewSessionDialog({ health, onClose, onCreated, t }: Prop
         <div><h2 id="new-bot-title">{t('새 대화', 'New conversation')}</h2></div>
         <button className="icon-button" type="button" aria-label={t('새 대화 창 닫기', 'Close new conversation')} onClick={onClose} disabled={busy}><X size={19} /></button>
       </div>
-      <p className="modal-description">{t('함께 작업할 에이전트와 모델을 선택하세요.', 'Choose the agent and model to work with.')}</p>
       <form onSubmit={createSession}>
-        <fieldset className="provider-options" disabled={busy}>
-          <legend>{t('에이전트', 'Agent')}</legend>
+        <fieldset className="provider-options" disabled={locked}>
+          <legend className="sr-only">{t('에이전트', 'Agent')}</legend>
           {(['claude', 'codex'] as const).map(id => (
             <label className={`provider-option ${provider === id ? 'selected' : ''}`} key={id}>
               <input type="radio" name="provider" value={id} checked={provider === id} onChange={() => { setChosen(true); setProvider(id); setModel(undefined); setEffort(undefined); }} autoFocus={id === provider} />
-              <ProviderIcon provider={id} size={38} />
-              <span><strong>{id === 'claude' ? 'Claude Agent' : 'Codex'}</strong><small>{id === 'claude' ? 'Anthropic Agent SDK' : 'OpenAI Codex SDK'}</small></span>
+              <ProviderIcon provider={id} size={30} />
+              <span><strong>{id === 'claude' ? 'Claude' : 'Codex'}</strong>{health && <small>{health.providers.find(item => item.id === id)?.configured ? t('연결됨', 'Connected') : t('로그인 필요', 'Sign in required')}</small>}</span>
               {provider === id && <Check size={17} className="provider-check" />}
             </label>
           ))}
         </fieldset>
         <label className="field-label" htmlFor="bot-title">{t('대화 이름', 'Conversation name')} <span>{t('선택', 'Optional')}</span></label>
-        <input id="bot-title" className="text-input" placeholder={t('이름', 'Name')} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} disabled={busy} />
-        <div className="field-label">{t('모델', 'Model')} <span>{t('다음 메시지에 사용할 엔진', 'Engine for the next message')}</span></div>
-        <ModelPicker key={provider} provider={provider} model={model} effort={effort} disabled={busy} onChange={(next, level) => { setModel(next); setEffort(level); }} />
-        <p className="field-hint">{t('대화와 파일은 이 작업 공간에 저장됩니다. 모델은 실행이 끝난 뒤에도 변경할 수 있습니다.', 'Conversations and files remain in this workspace. You can change the model between turns.')}</p>
-        <p className="field-hint">{t('명령·파일 도구는 Docker 컨테이너에서 실행됩니다. 추가 로컬 기능은 승인 정책에 따릅니다.', 'Command and file tools execute in Docker. Additional local capabilities follow the approval policy.')}</p>
-        <ConnectedFoldersField folders={folders} disabled={busy || Boolean(created)} onChange={setFolders} t={t} />
-        <HostCommandModeField name="new-bot-host-mode" mode={hostMode} sandboxAvailable={navigator.userAgent.includes('Mac')} disabled={busy || Boolean(created)} onChange={setHostMode} t={t} />
+        <input id="bot-title" className="text-input" placeholder={provider === 'claude' ? 'Claude' : 'Codex'} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} disabled={locked} />
+        <div className="field-label">{t('모델', 'Model')} <span>{t('나중에 변경 가능', 'Can be changed later')}</span></div>
+        <ModelPicker key={provider} provider={provider} model={model} effort={effort} disabled={locked} onChange={(next, level) => { setChosen(true); setModel(next); setEffort(level); }} />
+        <details className="new-bot-access">
+          <summary>
+            <strong>{t('폴더 및 실행 권한', 'Folders and permissions')}</strong>
+            <span>{folderCount ? t(`폴더 ${folderCount}개`, `${folderCount} folder(s)`) : t('연결 없음', 'No folders')} · {modeLabel}</span>
+            <ChevronDown size={16} aria-hidden />
+          </summary>
+          <ConnectedFoldersField folders={folders} disabled={busy} onChange={setFolders} t={t} />
+          <HostCommandModeField name="new-bot-host-mode" mode={hostMode} sandboxAvailable={navigator.userAgent.includes('Mac')} disabled={busy} onChange={setHostMode} t={t} />
+        </details>
+        {setupBlocker && <div className="notice warning"><CircleAlert size={16} /><p>
+          <strong>{t(`준비 필요: ${setupBlocker}`, `Setup required: ${setupBlocker}`)}</strong><br />
+          {t('대화는 만들 수 있지만 메시지를 보내려면 준비를 마쳐야 합니다.', 'Finish setup before sending messages.')}
+          <button type="button" className="text-button" disabled={busy} onClick={onSetup}>{t('준비 상태 열기', 'Open setup')}</button>
+        </p></div>}
         {readiness && !readiness.configured && <div className="notice warning"><CircleAlert size={16} /><p>{readiness.detail}<br />{t('실행 전 계정 인증이 필요합니다.', 'Authenticate your account before running.')}</p></div>}
         {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}
-        <div className="modal-actions"><button className="button secondary" type="button" onClick={onClose} disabled={busy}>{t('취소', 'Cancel')}</button><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}{busy ? t('만드는 중', 'Creating') : created ? t('만든 대화로 계속', 'Continue to the conversation') : t('대화 시작', 'Start conversation')}</button></div>
+        <div className="modal-actions">
+          <button className="button secondary" type="button" onClick={onClose} disabled={busy}>{created ? t('닫기', 'Close') : t('취소', 'Cancel')}</button>
+          <button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}{busy ? t('저장 중', 'Saving') : created ? t('설정 다시 저장', 'Retry saving') : t('대화 시작', 'Start conversation')}</button>
+        </div>
       </form>
     </dialog>
   );

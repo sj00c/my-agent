@@ -347,6 +347,18 @@ button.chat-title:hover { background: var(--sand-hover); }
 .modal { width: min(500px, calc(100% - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 24px; overflow: auto; border: 0; border-radius: var(--sand-radius-2xl); background: var(--sand-bg-elevated); color: var(--sand-text-primary); box-shadow: var(--sand-shadow-modal); }
 .modal::backdrop { background: color-mix(in srgb, var(--sand-scrim) 60%, transparent); }
 .setup-modal { width: min(580px, calc(100% - 32px)); }
+.new-bot-modal .provider-options { margin-top: 18px; min-width: 0; }
+.new-bot-access { margin-top: 18px; border-block: 1px solid var(--sand-border-tertiary); }
+.new-bot-access summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 14px 0; cursor: pointer; font-size: 13px; }
+.new-bot-access summary span { margin-left: auto; color: var(--sand-text-secondary); font-size: 12px; }
+.new-bot-access[open] summary svg { transform: rotate(180deg); }
+.new-bot-modal .notice .text-button { display: block; margin-top: 6px; text-decoration: underline; color: inherit; }
+.new-bot-access fieldset { margin: 4px 0 18px; font-size: 13px; }
+.new-bot-access .connected-folders textarea { padding: 10px; border-radius: var(--sand-radius-lg); border: 1px solid var(--sand-border-tertiary); color: inherit; background: var(--sand-fill-secondary); }
+.new-bot-modal .modal-actions { position: sticky; bottom: -24px; background: var(--sand-bg-elevated); padding-block: 12px 24px; margin: 6px 0 -24px; }
+@media (max-width: 640px) {
+  .new-bot-modal .modal-actions { bottom: -18px; padding-bottom: 18px; margin-bottom: -18px; }
+}
 .modal-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .modal-heading h2 { font-size: 17px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); letter-spacing: -0.008em; }
 .modal-heading .icon-button { margin-right: -6px; }
