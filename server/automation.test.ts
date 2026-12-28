@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -78,6 +78,116 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
   };
   return { store, call, bot, routine, runs, emit, submissions, approvals, reviewed, review, until, automation, context };
 }
+
+test('chat saves local skills, protects unreviewed disk changes and applies an exact reviewed revision', async t => {
+  const f = await fixture(t, {});
+  const other = f.store.create('claude').session;
+  const tool = (name: string, input: Record<string, unknown>, sessionId = f.bot.id) => f.context.tools.get(name)!.execute(input, { sessionId, turnId: 'chat', signal: new AbortController().signal });
+  const text = { name: 'job-watch', instructions: 'Read notices.', steps: [{ action: 'click', detail: 'Open result' }] };
+  await tool('skills_save', text);
+  const skill = f.automation.api.getSkillByName(text.name)!;
+  const directory = String((await f.call('GET', '/api/skill-files')).body.directory);
+  const file = path.join(directory, text.name, 'SKILL.md');
+  const original = await readFile(file, 'utf8');
+  assert.match(original, /name: job-watch/);
+  assert.ok(original.includes(f.bot.id) && original.includes('Open result'));
+  await assert.rejects(tool('skills_use', { name: text.name }, other.id));
+  const scan = async () => {
+    const response = await f.call('POST', '/api/skill-files/scan', {});
+    assert.equal(response.status, 200);
+    return (response.body.items as Record<string, unknown>[])[0]!;
+  };
+  const changed = original + 'Review deadlines.\n';
+  await writeFile(file, changed);
+  const candidate = await scan();
+  assert.match(String(candidate.instructions), /Review deadlines/);
+  await assert.rejects(tool('skills_use', { name: text.name }), /파일이 변경/);
+  assert.equal((await f.call('PATCH', `/api/skills/${skill.id}`, { instructions: 'overwrite' })).status, 409);
+  assert.equal((await f.call('POST', '/api/skill-files/export', {})).status, 409);
+  assert.equal((await f.call('DELETE', `/api/skills/${skill.id}`)).status, 409);
+  assert.equal(await readFile(file, 'utf8'), changed);
+  const request = { directory, ...candidate };
+  assert.equal((await f.call('POST', '/api/skill-files/import', request)).status, 400);
+  await writeFile(file, changed + 'New revision.');
+  assert.equal((await f.call('POST', '/api/skill-files/import', { ...request, confirmed: true })).status, 409);
+  const latest = { directory, ...await scan(), confirmed: true };
+  assert.equal((await f.call('POST', '/api/skill-files/import', latest)).status, 200);
+  assert.equal((await f.call('POST', '/api/skill-files/import', latest)).status, 409);
+  assert.match(JSON.stringify(await tool('skills_use', { name: text.name })), /New revision/);
+  const manage = (action: string, sessionId = f.bot.id) => tool('skills_manage', { action, id: skill.id, updatedAt: f.automation.api.getSkillByName(text.name)!.updatedAt }, sessionId);
+  await assert.rejects(manage('global', other.id));
+  await manage('global');
+  await tool('skills_save', { ...text, id: skill.id, instructions: 'Updated.' });
+  assert.match(await readFile(file, 'utf8'), /scope: global/);
+  assert.match(JSON.stringify(await tool('skills_use', { name: text.name }, other.id)), /Updated/);
+  await manage('disable');
+  await assert.rejects(tool('skills_use', { name: text.name }));
+  assert.match(JSON.stringify(await tool('skills_personal_list', {})), /job-watch/);
+  await manage('enable');
+  await manage('this-bot');
+  await assert.rejects(tool('skills_use', { name: text.name }, other.id));
+  await manage('delete');
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  assert.equal(f.automation.api.getSkillByName(text.name), undefined);
+});
+
+test('personal folder import, export, scope, restart and secret protection', async t => {
+  const f = await fixture(t, {}, BUILTIN_SKILLS);
+  const create = (instructions: string) => f.call('POST', '/api/skills', { name: 'local', instructions });
+  for (const value of ['password=hunter2', 'ghp_abcdefghijklmnopqrstuvwx', '비밀번호: private']) {
+    assert.equal((await create(value)).status, 400);
+    assert.equal(f.automation.api.getSkillByName('local'), undefined);
+  }
+  assert.equal((await create('Use list_secret_references to find GMAIL_APP_PASSWORD')).status, 201);
+  const directory = path.join(f.store.root, 'custom');
+  assert.equal((await f.call('PUT', '/api/skill-files', { directory: '../relative' })).status, 400);
+  assert.equal((await f.call('PUT', '/api/skill-files', { directory })).status, 200);
+  assert.deepEqual((await f.call('POST', '/api/skill-files/export', {})).body, { exported: 1 });
+  assert.match(await readFile(path.join(directory, 'local', 'SKILL.md'), 'utf8'), /GMAIL_APP_PASSWORD/);
+  const source = path.join(f.store.root, 'external');
+  for (const name of ['new-skill', 'report', 'private']) {
+    await mkdir(path.join(source, name), { recursive: true });
+    await writeFile(path.join(source, name, 'SKILL.md'), `---\nname: ${name}\nscope: global\n---\n${name === 'private' ? 'password=hunter2' : 'Check notices.'}`);
+  }
+  await symlink(path.join(source, 'new-skill'), path.join(source, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const scan = await f.call('POST', '/api/skill-files/scan', { directory: source });
+  const items = scan.body.items as Record<string, unknown>[];
+  assert.equal(items.length, 2);
+  assert.equal((scan.body.errors as string[]).length, 2);
+  assert.doesNotMatch(JSON.stringify(scan.body), /hunter2/);
+  assert.equal(f.automation.api.getSkillByName('new-skill'), undefined);
+  const importFile = (name: string) => f.call('POST', '/api/skill-files/import', { ...items.find(item => item.name === name), directory: source, sessionIds: [f.bot.id], confirmed: true });
+  assert.equal((await importFile('report')).status, 403);
+  assert.equal((await importFile('new-skill')).status, 200);
+  const copy = path.join(directory, 'new-skill', 'SKILL.md');
+  assert.ok((await readFile(copy, 'utf8')).includes(f.bot.id));
+  f.automation.close();
+  const restarted = installAutomation(f.context);
+  try {
+    assert.deepEqual(restarted.api.getSkillByName('new-skill')?.sessionIds, [f.bot.id]);
+    await writeFile(copy, 'changed');
+    assert.throws(() => [...f.context.promptTransforms][0]!(f.bot.id, '/new-skill'), /파일이 변경/);
+  } finally { restarted.close(); }
+});
+
+test('personal file changes roll back with a failed template and stay scoped when a bot is removed', async t => {
+  const f = await fixture(t, {});
+  const folder = path.join(f.store.root, 'skills');
+  const file = path.join(folder, 'first', 'SKILL.md');
+  const first = { name: 'first', instructions: 'Local instructions' };
+  assert.throws(() => f.automation.api.installForBot(f.bot.id, {
+    skills: [first, { name: 'second', instructions: 'password=raw' }], routines: [],
+  }), /자격증명/);
+  assert.equal(f.automation.api.getSkillByName('first'), undefined);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  const { skills } = f.automation.api.installForBot(f.bot.id, { skills: [first], routines: [] });
+  assert.ok((await readFile(file, 'utf8')).includes(f.bot.id));
+  const renamed = await f.call('PATCH', `/api/skills/${skills[0]!.id}`, { name: 'renamed' });
+  assert.equal(renamed.status, 200);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  for (const cleanup of f.context.beforeDeleteSession) await cleanup(f.bot.id);
+  assert.match(await readFile(path.join(folder, 'renamed', 'SKILL.md'), 'utf8'), /scope: \[\]/);
+});
 
 const fakeToolNames = [
   'goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report',

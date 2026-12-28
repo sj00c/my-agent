@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -279,6 +279,41 @@ test('skill candidate generations stay bot-scoped and SkillsPanel preserves an u
     assert.equal(await page.$eval('form input[pattern]', node => (node as HTMLInputElement).value), 'draft-command');
     assert.equal(await page.$eval('form textarea', node => (node as HTMLTextAreaElement).value), 'Unsaved private draft instructions.');
     assert.equal(f.submissions.length, 0, 'live availability changes only refresh candidates, not submit an unsaved personal draft');
+    assert.deepEqual(pageErrors, []);
+  });
+
+  await t.test('reviewed folder imports require confirmation, preserve unsaved edits and copy only the chosen scope', async () => {
+    const source = path.join(f.store.root, 'external');
+    await mkdir(path.join(source, 'daily'), { recursive: true });
+    await writeFile(path.join(source, 'daily', 'SKILL.md'), '---\nname: daily\nscope: global\n---\n매일 새 공고를 확인한다.\n');
+    await page.setViewport({ width: 1280, height: 850 });
+    await page.click('.skill-files-management summary');
+    await page.type('.skill-files-controls input[placeholder]', source);
+    await page.click('.skill-files-controls .automation-actions:last-of-type button');
+    await page.waitForSelector('.skill-files-list button');
+    await page.click('.skill-files-list button');
+    await page.waitForSelector('.skill-file-detail select');
+    await page.select('.skill-file-detail select', 'current');
+    assert.match(await page.$eval('.skill-file-detail pre', node => node.textContent ?? ''), /매일 새 공고/);
+    for (const width of [1280, 390]) {
+      await page.setViewport({ width, height: 850 });
+      await page.$eval('.skill-file-detail', node => node.scrollIntoView({ block: 'center' }));
+      assert.ok(await page.$eval('.skill-files-management', node => node.scrollWidth <= node.clientWidth + 1));
+      if (process.env.SKILL_EVIDENCE_DIR) {
+        await mkdir(process.env.SKILL_EVIDENCE_DIR, { recursive: true });
+        await writeFile(path.join(process.env.SKILL_EVIDENCE_DIR, `skill-folder-${width}.png`), await page.screenshot());
+      }
+    }
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.click('.skill-file-detail button');
+    assert.equal(f.automation.api.getSkillByName('daily'), undefined);
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('.skill-file-detail button');
+    await page.waitForFunction(() => document.querySelector('.automation-list')?.textContent?.includes('/daily'));
+    assert.deepEqual(f.automation.api.getSkillByName('daily')?.sessionIds, [f.bot.id]);
+    assert.ok((await readFile(path.join(f.store.root, 'skills', 'daily', 'SKILL.md'), 'utf8')).includes(f.bot.id));
+    assert.equal(await page.$eval('form input[pattern]', node => (node as HTMLInputElement).value), 'draft-command');
+    assert.equal(f.submissions.length, 0);
     assert.deepEqual(pageErrors, []);
   });
 

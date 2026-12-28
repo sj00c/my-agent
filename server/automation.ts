@@ -9,6 +9,7 @@ import { routineMailInstructions } from './mail-turn.js';
 import { BUILTIN_SKILL_EARLIER, BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
 import { builtinHash, installBuiltinSkills, skillSchema } from './skill-origin.js';
 import { skillReadiness } from './skill-readiness.js';
+import { installSkillFiles } from './skill-files.js';
 import { QUIET_REPLY } from '../shared/types.js';
 import { isOfflineError, providerReachable } from './network.js';
 import { z } from 'zod';
@@ -349,8 +350,10 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (migrateLegacy) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN skill_id TEXT');
     return installBuiltinSkills(db, options.builtinSkills ?? BUILTIN_SKILLS, earlier, saveSkill, migrateLegacy);
   });
-  const saveUserSkill = (input: Record<string, unknown>, old?: Skill) => transaction(() => {
+  const files = installSkillFiles(context, { list: listSkills, isBuiltin, save: (input, old, reviewed) => saveUserSkill(input, old, reviewed) });
+  const saveUserSkill = (input: Record<string, unknown>, old?: Skill, reviewed?: string): Skill => files.transaction(() => {
     const saved = saveSkill(input, old);
+    files.sync(saved, old, reviewed);
     // A previously edited installation can be restored to this release without restarting.
     if (old && isBuiltin(saved)) {
       db.prepare('UPDATE automation_builtin_skills SET hash=? WHERE skill_id=? AND name=?').run(builtinHash(saved), saved.id, saved.name);
@@ -364,7 +367,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return source.describe().some(item => source.validate(item.connectionId, 'mail', '') === null);
   });
   const assertReady = (skill: Skill, sessionId: string, turnId?: string) => {
-    const reason = readiness(sessionId, turnId)(skill);
+    const reason = readiness(sessionId, turnId)(skill) ?? files.unavailable(skill);
     if (reason) throw new FeatureError(409, reason);
   };
   const candidates = (sessionId: string, turnId?: string) => {
@@ -373,7 +376,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     const builtin: Skill[] = [], personal: Skill[] = [];
     const probingIds: string[] = [];
     for (const skill of listSkills(sessionId)) {
-      const error = reason(skill);
+      const error = reason(skill) ?? files.unavailable(skill);
       if (error) unavailable[skill.id] = `/${skill.name}: ${error}`;
       else if (isBuiltin(skill)) {
         builtin.push(skill);
@@ -600,7 +603,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     requireSession(context, sessionId);
     res.json(candidates(sessionId));
   }));
-  app.post('/api/skills', route((req, res) => res.status(201).json({ skill: saveSkill(object(req.body)) })));
+  app.post('/api/skills', route((req, res) => res.status(201).json({ skill: saveUserSkill(object(req.body)) })));
   app.post('/api/skills/learn', route(async (req, res) => {
     const body = object(req.body); const sessionId = text(body.sessionId, '봇 ID', 200); requireSession(context, sessionId);
     if (body.confirmed !== true) throw new FeatureError(400, '이 시연을 봇에 보내려면 명시적인 확인이 필요합니다.');
@@ -633,11 +636,16 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (Object.keys(changes).some(key => key !== 'enabled' && key !== 'sessionIds')) requirePersonal(skill);
     res.json({ skill: saveUserSkill(changes, skill) });
   }));
-  app.delete('/api/skills/:id', route((req, res) => {
-    const skill = getSkill(String(req.params.id));
+  const deleteSkill = (skill: Skill) => {
     requirePersonal(skill);
-    db.prepare('DELETE FROM automation_skills WHERE id=?').run(skill.id);
+    files.transaction(() => {
+      files.remove(skill);
+      db.prepare('DELETE FROM automation_skills WHERE id=?').run(skill.id);
+    });
     context.changed('skills');
+  };
+  app.delete('/api/skills/:id', route((req, res) => {
+    deleteSkill(getSkill(String(req.params.id)));
     res.json({ deleted: true });
   }));
   app.post('/api/skills/:id/run', route(async (req, res) => {
@@ -693,7 +701,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     db.prepare('UPDATE automation_routines SET token_hash=NULL WHERE id=?').run(routine.id); res.json({ disabled: true });
   }));
 
-  const toolNames = ['skills_list', 'skills_save', 'skills_use', 'routines_list', 'routines_create', 'routines_update', 'routines_pause', 'routines_resume', 'routines_run', 'routines_history', 'event_sources_list'];
+  const toolNames = ['skills_list', 'skills_personal_list', 'skills_manage', 'skills_save', 'skills_use', 'routines_list', 'routines_create', 'routines_update', 'routines_pause', 'routines_resume', 'routines_run', 'routines_history', 'event_sources_list'];
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
   context.tools.set('skills_list', {
     name: 'skills_list', description: 'List available skill summaries. Pass nextOffset as offset for the next page; use skills_use for one full skill.', risk: 'read',
@@ -708,11 +716,43 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
         total: skills.length, nextOffset: offset + limit < skills.length ? offset + limit : null });
     },
   });
-  context.tools.set('skills_save', { name: 'skills_save', description: 'Save or update a reusable skill. Default scope is this bot; global scope must be explicitly requested. Saving does not execute its instructions.', risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, instructions: { type: 'string' }, requirements: { type: 'string' }, approvalBoundaries: { type: 'string' }, global: { type: 'boolean' }, steps: { type: 'array', maxItems: 500, items: { type: 'object', properties: { action: { type: 'string' }, detail: { type: 'string' } }, required: ['action', 'detail'] } } }, required: ['name', 'instructions'] }, execute: async (input, toolContext) => {
+  context.tools.set('skills_personal_list', {
+    name: 'skills_personal_list', description: 'Find personal skill IDs for editing or management, including disabled skills. Only skills in this bot’s scope.',
+    risk: 'read', inputSchema: { type: 'object', properties: {} },
+    execute: async (_, call) => result({ skills: listSkills(call.sessionId).filter(skill => !isBuiltin(skill) && !skill.owner)
+      .map(({ id, name, enabled, sessionIds, updatedAt }) => ({ id, name, enabled, global: sessionIds === null, updatedAt })) }),
+  });
+  const management = z.strictObject({ id: z.string(), updatedAt: z.string(), action: z.enum(['enable', 'disable', 'global', 'this-bot', 'delete']) });
+  function managed(input: Record<string, unknown>, sessionId: string) {
+    const parsed = management.safeParse(input);
+    if (!parsed.success) throw new FeatureError(400, '개인 스킬 목록에서 ID와 수정 시각을 확인하세요.');
+    const skill = getSkill(parsed.data.id);
+    requirePersonal(skill);
+    if (skill.owner || (skill.sessionIds && !skill.sessionIds.includes(sessionId))) throw new FeatureError(403, '이 봇에서 관리할 수 없는 스킬입니다.');
+    if (skill.updatedAt !== parsed.data.updatedAt) throw new FeatureError(409, '스킬이 변경됐습니다. 다시 확인하세요.');
+    return { skill, action: parsed.data.action };
+  }
+  context.tools.set('skills_manage', {
+    name: 'skills_manage', description: 'Enable, disable, change scope or delete a personal skill and its SKILL.md on explicit request. Get id and updatedAt from skills_personal_list.',
+    risk: 'write', inputSchema: z.toJSONSchema(management),
+    prepare(input, call) {
+      const { skill } = managed(input, call.sessionId);
+      return { input: { ...input, name: skill.name, scope: skill.sessionIds ?? 'global' }, requireHuman: true };
+    },
+    async execute({ name, scope, ...input }, call) {
+      const { skill, action } = managed(input, call.sessionId);
+      if (action === 'delete') { deleteSkill(skill); return result({ deleted: skill.name }); }
+      const changes = action === 'enable' || action === 'disable' ? { enabled: action === 'enable' }
+        : { sessionIds: action === 'global' ? null : [call.sessionId] };
+      return result({ skill: saveUserSkill(changes, skill) });
+    },
+  });
+  context.tools.set('skills_save', { name: 'skills_save', description: 'Save a personal skill to local SKILL.md or update by id from skills_personal_list. New skills default to this bot; edits keep scope unless global is explicitly set. Store secret references only. Saving does not execute.', risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, instructions: { type: 'string' }, requirements: { type: 'string' }, approvalBoundaries: { type: 'string' }, global: { type: 'boolean' }, steps: { type: 'array', maxItems: 500, items: { type: 'object', properties: { action: { type: 'string' }, detail: { type: 'string' } }, required: ['action', 'detail'] } } }, required: ['name', 'instructions'] }, execute: async (input, toolContext) => {
     const old = typeof input.id === 'string' ? getSkill(input.id) : undefined;
-    if (old && !available(old, toolContext.sessionId)) throw new FeatureError(403, '이 봇에서는 이 스킬을 쓸 수 없습니다.');
+    if (old && (old.owner || !available(old, toolContext.sessionId))) throw new FeatureError(403, '이 봇에서는 이 스킬을 쓸 수 없습니다.');
     if (old) requirePersonal(old);
-    return result({ skill: saveUserSkill({ ...input, sessionIds: input.global === true ? null : [toolContext.sessionId] }, old) });
+    const sessionIds = old && input.global === undefined ? old.sessionIds : boolean(input.global, false) ? null : [toolContext.sessionId];
+    return result({ skill: saveUserSkill({ ...input, sessionIds }, old) });
   } });
   context.tools.set('skills_use', { name: 'skills_use', description: 'Expand a saved skill into instructions for the current turn. Does not itself execute actions; every resulting action retains its normal approval requirements.', risk: 'read', inputSchema: { type: 'object', properties: { name: { type: 'string' }, input: { type: 'string' } }, required: ['name'] }, execute: async (input, toolContext) => {
     const skill = listSkills(toolContext.sessionId).find(item => item.name === input.name);
@@ -787,10 +827,13 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     db.prepare('DELETE FROM automation_runs WHERE session_id=?').run(sessionId);
     db.prepare('DELETE FROM automation_event_deliveries WHERE routine_id IN (SELECT id FROM automation_routines WHERE session_id=?)').run(sessionId);
     db.prepare('DELETE FROM automation_routines WHERE session_id=?').run(sessionId);
-    for (const skill of listSkills()) if (skill.sessionIds?.includes(sessionId)) {
-      skill.sessionIds = skill.sessionIds.filter(id => id !== sessionId); skill.updatedAt = now();
-      db.prepare('UPDATE automation_skills SET data=? WHERE id=?').run(JSON.stringify(skill), skill.id);
-    }
+    files.transaction(() => {
+      for (const skill of listSkills()) if (skill.sessionIds?.includes(sessionId)) {
+        skill.sessionIds = skill.sessionIds.filter(id => id !== sessionId); skill.updatedAt = now();
+        db.prepare('UPDATE automation_skills SET data=? WHERE id=?').run(JSON.stringify(skill), skill.id);
+        if (!files.unavailable(skill)) files.sync(skill);
+      }
+    });
     context.changed('skills'); context.changed('routines', sessionId);
   };
   context.beforeDeleteSession.add(beforeDelete);
@@ -840,8 +883,13 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     installForBot(sessionId, input, owner) {
       requireSession(context, sessionId);
       const tag = owner === undefined ? null : ownerTag(owner);
-      return transaction(() => ({
-        skills: input.skills.map(raw => { const fields = skillFields(object(raw)); return saveSkill({ ...fields, name: api.resolveSkillName(fields.name), sessionIds: [sessionId], enabled: true }, undefined, tag); }),
+      return files.transaction(() => ({
+        skills: input.skills.map(raw => {
+          const fields = skillFields(object(raw));
+          const saved = saveSkill({ ...fields, name: api.resolveSkillName(fields.name), sessionIds: [sessionId], enabled: true }, undefined, tag);
+          files.sync(saved);
+          return saved;
+        }),
         routines: input.routines.map(raw => saveRoutine({ ...object(raw), sessionId, enabled: false }, undefined, tag)),
       }));
     },
