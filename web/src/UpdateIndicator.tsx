@@ -7,7 +7,7 @@ import { api, errorMessage } from './use-session';
 /** Whether the header shows the button: a checked new upstream commit, one this PC cannot take yet (the button says why), or an update that is being installed or failed and can be retried. */
 export function updateShown(status: LocalUpdateStatus | null): boolean {
   if (!status) return false;
-  if (status.state === 'ready' || status.state === 'building' || status.state === 'failed') return true;
+  if (status.state === 'ready' || status.state === 'building' || status.state === 'failed' || status.state === 'check-failed') return true;
   return upstreamUpdate(status) || updateHeldBack(status) !== undefined;
 }
 
@@ -20,6 +20,7 @@ export function UpdateIndicator() {
   const [error, setError] = useState('');
   const [updating, setUpdating] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const load = useCallback(() => api<LocalUpdateStatus>('/api/preferences/update/status').then(setStatus), []);
   useEffect(() => {
     void load().catch(() => undefined);
@@ -70,6 +71,19 @@ export function UpdateIndicator() {
   }, [updating, status?.state, attempt, load]);
 
   if (!updateShown(status)) return null;
+  if (status?.state === 'check-failed') {
+    return <button type="button" className="update-button failed" disabled={checking}
+      title={`${status.message} 클릭하면 다시 확인합니다.`}
+      onClick={async () => {
+        setChecking(true);
+        setError('');
+        try { setStatus(await api<LocalUpdateStatus>('/api/preferences/update/check', { method: 'POST' })); }
+        catch { await load().catch(() => undefined); }
+        finally { setChecking(false); }
+      }}>
+      <Icon name={checking ? 'loading' : 'warning'} size={12} />{checking ? '확인 중…' : '업데이트 재확인'}
+    </button>;
+  }
   const working = updating || status!.state === 'building';
   // Pressing a held-back update checks again: it installs once the reason is gone, and shows the reason otherwise.
   const held = working ? undefined : updateHeldBack(status);

@@ -1,6 +1,4 @@
-// Where the source checkout stands against its own release branch on origin: a checkout on `main` (the release
-// channel other PCs clone) follows origin/main, a development checkout on `dev` follows origin/dev, any other branch
-// follows nothing. Reports incoming commits, local commits, uncommitted edits, and the GitHub Actions result of the
+// Reports incoming commits, local commits, uncommitted edits, and the GitHub Actions result of the
 // commit an update would build. Updates are fast-forward only and never install a commit whose CI failed or is running.
 import { execFile, spawn } from 'node:child_process';
 import { verifyCommitSignature } from './commit-signature.js';

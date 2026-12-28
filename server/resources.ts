@@ -21,7 +21,7 @@ export function isPackagedApp(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /**
  * The git checkout updates are built from: the repository itself when running from it, or for a packaged app the
- * checkout it was built in (MYBOT_SOURCE_DIR, set by the desktop from resources/app/source.json). null when a packaged
+ * managed release checkout (MYBOT_SOURCE_DIR, set by the desktop). null when a packaged
  * copy has no checkout to rebuild from.
  */
 export function sourceCheckout(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string | null {

@@ -360,12 +360,13 @@ async function writeAppLayer(appDirectory, metadata, dependencies) {
     await cp(path.join(root, entry), path.join(appDirectory, entry), { recursive: true, filter: source => !/(^|[\\/])__pycache__$|\.(ts|swift)$/.test(source) });
   }
   for (const required of ['dist/web/index.html', 'dist/web/task-complete.png', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx', 'server/hwp-report/kist-style.json']) await access(path.join(appDirectory, required));
-  // The build stamp tells the app which source it runs; source.json names the checkout the in-app update pulls and
-  // rebuilds (this PC's clone when packaged here, or --source-checkout=<path>). A package cross-built on another
-  // computer has none and cannot update itself.
+  // Pin the trusted release history, never a path on the builder's PC. A staged build has no .git of its own.
   await cp(path.join(root, 'dist/local-build.json'), path.join(appDirectory, 'dist/local-build.json'));
-  const checkout = option('source-checkout') ?? (process.platform === 'win32' ? root : undefined);
-  if (checkout) await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ checkout: path.resolve(checkout) }, null, 2)}\n`);
+  const checkout = option('source-checkout') ?? root;
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8', windowsHide: true }).trim();
+  const base = git('merge-base', 'HEAD', 'origin/main');
+  git('cat-file', '-e', `${base}:.github/allowed_signers`);
+  await writeFile(path.join(appDirectory, 'source.json'), `${JSON.stringify({ base })}\n`);
   await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({ name: 'my-bot', productName: 'My-bot', version: metadata.version, private: true, type: 'module', main: 'dist/desktop/main.cjs', dependencies }, null, 2)}\n`);
   await writeDockerContexts(appDirectory);
 }

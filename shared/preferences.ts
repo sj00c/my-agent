@@ -76,7 +76,7 @@ export interface DevChannel {
   error?: string;
 }
 export interface LocalUpdateStatus {
-  state: 'unchecked' | 'current' | 'available' | 'building' | 'ready' | 'failed';
+  state: 'unchecked' | 'check-failed' | 'current' | 'available' | 'building' | 'ready' | 'failed';
   version: string; sourceFingerprint?: string; buildFingerprint?: string;
   checkedAt?: string; message: string; restartRequired: boolean;
   git?: DevChannel;

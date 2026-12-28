@@ -35,9 +35,10 @@ const standalone = app.isPackaged && path.relative(process.resourcesPath, root) 
 const dataRoot = path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('appData'), 'My-bot', 'data'));
 const legacyDataRoot = standalone ? undefined : path.join(root, '.agent-desk');
 const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
-// The git checkout a Windows folder app was packaged from (resources/app/source.json): its in-app update pulls and
-// rebuilds there. The repository itself otherwise; none for a package built on another computer.
-const sourceDirectory = standalone ? readSourceCheckout() : root;
+// Outside both the replaceable app and the developer's checkout, including after a full folder swap.
+const sourceDirectory = standalone
+  ? path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'My-bot', 'updates', 'main')
+  : root;
 const origin = 'http://127.0.0.1:4318';
 /**
  * The quick panel loads the same origin in its own session partition: Chromium keeps page zoom per host and session, so
@@ -457,13 +458,6 @@ async function consumeActivity(): Promise<void> {
   }
 }
 
-function readSourceCheckout(): string | undefined {
-  try {
-    const { checkout } = JSON.parse(readFileSync(path.join(root, 'source.json'), 'utf8')) as { checkout?: unknown };
-    return typeof checkout === 'string' && path.isAbsolute(checkout) ? checkout : undefined;
-  } catch { return undefined; }
-}
-
 /** Moves a staged update's freshly installed node_modules (package-lock.json changed) into the checkout. */
 async function installStagedModules(staging: string, checkout: string, moved: { from: string; to: string }[]): Promise<void> {
   const staged = path.join(staging, 'node_modules');
@@ -480,7 +474,6 @@ async function installStagedModules(staging: string, checkout: string, moved: { 
 
 async function restartForUpdate(): Promise<void> {
   if (!ownedServer || ownedServer.exitCode !== null || updateRestarting) throw new Error('Restart is only available when this desktop owns its server. Stop an independently launched server yourself, then launch My-bot.');
-  if (!sourceDirectory) throw new Error('This app has no source checkout to update from.');
   updateRestarting = true;
   const moved: { from: string; to: string }[] = [];
   let staging: string | undefined;
@@ -1001,7 +994,7 @@ async function ensureServer(): Promise<void> {
     // No Node.js install is needed (agent SDKs run inside Docker). The cwd is the writable data folder; read-only assets
     // resolve through MYBOT_RESOURCES_DIR.
     environment.MYBOT_RESOURCES_DIR = root;
-    if (sourceDirectory) environment.MYBOT_SOURCE_DIR = sourceDirectory;
+    environment.MYBOT_SOURCE_DIR = sourceDirectory;
     await mkdir(dataRoot, { recursive: true });
     cwd = dataRoot;
   }

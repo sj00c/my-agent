@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import type { DevChannel } from '../shared/preferences.js';
 
 const source = import.meta.url.endsWith('.ts');
@@ -6,10 +7,11 @@ const entry = new URL(source ? './update-check-child.ts' : './desktop/update-che
 
 // A blocked native Git launch cannot run its own execFile timeout. Keep that launch off
 // the HTTP event loop and enforce the whole check's deadline from the parent.
-export function checkChannel(root: string, fetch: boolean, signal: AbortSignal, script = entry): Promise<DevChannel | null> {
+export function checkChannel(root: string, fetch: boolean, signal: AbortSignal, { script = entry, base }: { script?: URL; base?: string } = {}): Promise<DevChannel | null> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = fork(script, [root, fetch ? 'fetch' : 'local'], {
+    // Electron's fork wrapper only recognizes string module paths, not URL objects.
+    const child = fork(fileURLToPath(script), [root, fetch ? 'fetch' : 'local', ...(base ? [base] : [])], {
       // server/index.ts clears this for external apps. Our own executable must run Node, not another desktop.
       env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
       execArgv: script.pathname.endsWith('.ts') ? ['--import', 'tsx'] : [],
