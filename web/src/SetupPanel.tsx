@@ -176,7 +176,7 @@ export function FixAll({ status, running, onChanged, onAccounts, compact = false
       {installs && <li>{consents.length > 1
         ? t('① WSL 설치 → PC 재시작 ② [한 번에 준비] 다시 클릭 → Docker Desktop 설치 → 재시작 ③ My-bot 실행 → 나머지 자동 진행', '① Install WSL → restart ② Click Set up everything again → install Docker Desktop → restart ③ Open My-bot → the rest continues')
         : t('설치 후 PC 재시작 1회 → My-bot 실행 시 나머지 자동 진행', 'Restart once after install → open My-bot and the rest continues')}</li>}
-      {images && <li>{t('봇 이미지: 디스크 약 4GB, 최대 30분 소요', 'Bot images: about 4 GB of disk, up to 30 minutes')}</li>}
+      {images && <li>{t('봇 이미지: 디스크 약 4GB · 새로 만들 때 보통 10~30분 소요', 'Bot images: about 4 GB of disk · building usually takes 10–30 minutes')}</li>}
     </ul>}
     {!compact && status && !running && !steps.length && <small>{t('자동 준비 항목 없음 · 남은 항목은 항목별 안내 참고', 'Nothing left to set up automatically · see each item for the rest')}</small>}
     {run && <div className="setup-run" data-state={run.state} role={run.state === 'failed' ? 'alert' : 'status'}>

@@ -66,6 +66,7 @@ Git·Node.js·Python을 설치하고 앱을 빌드한 뒤 Docker Desktop(약 600
 | WSL needs updating / WSL 2 installation is incomplete | 관리자 PowerShell에서 `wsl --update --web-download` |
 | not in the docker-users group | 관리자 PowerShell에서 `net localgroup docker-users "$env:USERDOMAIN\$env:USERNAME" /add` 후 로그아웃·로그인 |
 | Docker 엔진이 안 켜짐 | `wsl --shutdown` 후 Docker Desktop 다시 열기 |
+| 봇 실행 이미지 준비 실패 | **설정 → 준비 상태 → 봇 실행 이미지**에서 오류 안내와 **작업 기록**을 확인합니다. 포함된 이미지가 손상됐고 **이미지 만들기**가 표시되면 앱을 재설치하지 않고 새로 만들 수 있습니다. |
 | 설치 스크립트가 중간에 멈춤 | 고친 뒤 3단계 한 줄을 다시 실행. 끝난 단계는 건너뜁니다 |
 
 ## 설치 — macOS
