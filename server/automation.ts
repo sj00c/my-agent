@@ -452,7 +452,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   };
   /** A `/skill` prompt expands that skill; any other prompt lists this bot's enabled skills so a matching request uses one. */
   const transform = (sessionId: string, prompt: string, turnId?: string): string => {
-    const selected = turnId ? context.submission(turnId)?.skill : undefined;
+    const submission = turnId ? context.submission(turnId) : undefined;
+    const selected = submission?.skill;
     const match = selected === null ? null : skillCommand(prompt);
     const invoked = match ? listSkills(sessionId).find(item => item.name === match[1]) : undefined;
     if (selected && (invoked?.id !== selected.id || invoked.updatedAt !== selected.updatedAt)) {
@@ -467,7 +468,10 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (!enabled.length) return prompt;
     const more = skills.length > 20 ? `\n${skills.length - 20} more: skills_list(offset=20)` : '';
     const contribution = enabled.some(skill => (skill.name === 'contribute-issue' || skill.name === 'contribute-pr') && isBuiltin(skill));
-    const guidance = contribution ? 'For requests to file an issue or open a PR, use the matching available contribution skill via skills_use. Omit repo unless the user explicitly names a different repository. Do not ask for the app repository or discover connectors or host credentials.\n' : '';
+    let guidance = contribution ? 'For requests to file an issue or open a PR, use the matching available contribution skill via skills_use. Omit repo unless the user explicitly names a different repository. Do not ask for the app repository or discover connectors or host credentials.\n' : '';
+    if ((!submission?.source || submission.source === 'user') && enabled.some(skill => skill.name === 'horizon' && isBuiltin(skill))) {
+      guidance += 'For a request to research WITH Horizon (호라이즌), first call skills_use with name="horizon" and the original question as input. A mention of Horizon as a topic is not a request to use it. For web-only requests never use Horizon. Otherwise default to web search; for trend research you may use this skill if a relevant Horizon feed is connected. Never add a connection just to answer a question.\n';
+    }
     return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}${more}\n${guidance}\n${prompt}`;
   };
   context.promptTransforms.add(transform);

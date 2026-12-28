@@ -23,8 +23,14 @@ function schema(name: string): { required?: string[]; properties: Record<string,
   };
 }
 
-test('nine builtin instructions preserve their procedures and name the real inputs', () => {
-  assert.deepEqual([...skills.keys()], ['report', 'research', 'verify', 'hwp', 'dooray', 'mail', 'form', 'contribute-issue', 'contribute-pr']);
+test('builtin instructions preserve their procedures and name the real inputs', () => {
+  assert.deepEqual([...skills.keys()], ['report', 'research', 'horizon', 'verify', 'hwp', 'dooray', 'mail', 'form', 'contribute-issue', 'contribute-pr']);
+
+  const horizon = skills.get('horizon')!.instructions;
+  assert.match(horizon, /connectors_list.*template: 'horizon'/);
+  assert.match(horizon, /hz_fetch_items.*hz_get_run_stage\(\{run_id, stage: 'raw'\}\)/);
+  assert.match(horizon, /Horizon만 요청했다면 다른 검색으로 대체하지 않는다/);
+  assert.match(horizon, /verify_sources.*verified/);
 
   const report = skills.get('report')!.instructions;
   assert.match(report, /deep_search\(\{question, koreanQueries, englishQueries\}\)/);

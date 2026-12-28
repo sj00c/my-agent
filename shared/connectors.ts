@@ -138,7 +138,7 @@ export interface ConnectorInfo {
   instructions: string;
   catalogId: string | null;
   recipeId: string | null;
-  /** Ready-made host connector it was added from (`kordoc`, `obsidian`), else null. */
+  /** Ready-made host connector it was added from, else null. */
   templateId: string | null;
   /** Permission preset last applied to the tool switches; null when tools were set individually or never preset. */
   preset: ToolPreset | null;
@@ -325,7 +325,7 @@ export function catalogRecipe(catalogId: string, recipeId: string): { entry: Con
   return entry && recipe ? { entry, recipe } : undefined;
 }
 
-/** Ready-made MCP server that runs on this Mac, pinned to a checked version. Adding one still needs the user's consent. */
+/** Ready-made host launch settings. Adding a connection still needs the user's consent. */
 export interface HostConnectorTemplate {
   id: string;
   name: string;
@@ -338,6 +338,8 @@ export interface HostConnectorTemplate {
   instructions: string;
   /** The server takes one folder on this computer as its last argument (e.g. an Obsidian vault). */
   folderArg?: { label: string; hint: string };
+  /** A project directory required as the process cwd, not a command argument. */
+  cwdHint?: string;
   /** Tiers for tools the name rules misjudge (e.g. a read-only link lookup, or a rename that should stay off under `write`). */
   toolAccess?: Record<string, ToolAccess>;
 }
@@ -346,6 +348,13 @@ export const hostConnectorTemplates: HostConnectorTemplate[] = [{
   description: 'HWP·HWPX·PDF·Office 문서 읽기·양식 채우기·새 HWPX 쓰기 (봇 작업 폴더의 파일만)',
   command: 'npx', args: ['-y', 'kordoc@4.24.56', 'mcp'], workspaceFiles: true, preset: 'write',
   instructions: '한글(HWP·HWPX)·PDF·Office 문서 읽기·양식 채우기·작성·렌더·검수·비교에 씁니다. 파일 경로는 /workspace/... 로 주세요. 양식 채우기: parse_document(keep_layout_tables: true)로 읽고, 맨 위 "[포맷: …]" 줄을 뺀 뒤 표 칸·문구를 고쳐 patch_document로 저장합니다(끝 빈 칸은 keep_trailing_empty_cols: true). 결과는 out/ 같은 폴더에 저장하세요: 받은 원본이나 서류함 결과물(deliverable:<id>)에서 patch_document로 만든 .hwp/.hwpx는 자동으로 서류함 결과물이 되고 돌려주는 deliverable:<id> 참조로 보냅니다. HWP에 문단을 더하거나 지우면 kordoc은 .rewrite.hwpx 대체본을 내는데, 한글에서 표가 늘어나 쪽 수가 몇 배가 되므로 결과물로 쓰지 마세요: .hwp에 문단을 더할 때는 office_fill을 쓰세요. 채운 뒤에는 render_document로 쪽 수가 원본과 같은지 확인하세요(좁은 칸에 긴 값을 넣으면 줄이 늘어 쪽이 넘어갈 수 있습니다).',
+}, {
+  id: 'horizon', name: 'Horizon', docsUrl: 'https://github.com/Thysrael/Horizon/blob/main/src/mcp/integration.md',
+  description: '분야별 동향 조사 · 준비된 Horizon 프로젝트에서 MCP 서버 실행',
+  command: 'uv', args: ['run', 'horizon-mcp'], workspaceFiles: false, preset: 'write',
+  cwdHint: 'uv와 설정을 마친 Horizon 프로젝트가 필요합니다. pyproject.toml이 있는 신뢰하는 프로젝트 폴더를 선택하세요. 첫 실행 시 uv가 의존성을 내려받을 수 있습니다.',
+  toolAccess: { hz_fetch_items: 'write', hz_get_run_stage: 'read' },
+  instructions: 'Horizon은 hz_fetch_items로 설정된 출처를 수집하고 같은 run_id의 hz_get_run_stage(stage: raw)로 조회합니다. 수집 결과는 로컬에 저장됩니다. 웹 검색만 요청하면 사용하지 않습니다. 현재 모델이 질문에 맞게 평가하며 별도 채점이나 발송은 하지 않습니다.',
 }, {
   id: 'obsidian', name: 'Obsidian', docsUrl: 'https://github.com/bitbonsai/mcpvault',
   description: '볼트의 노트 검색·읽기·쓰기',
