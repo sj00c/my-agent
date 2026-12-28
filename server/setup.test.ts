@@ -408,7 +408,7 @@ test('health: imageReady is false for an outdated or unlabeled runner image, tru
     const outdated = await health(old);
     assert.equal(outdated.available, true);
     assert.equal(outdated.imageReady, false);
-    assert.match(outdated.detail, /맞지 않습니다.*설정 → 준비 상태/);
+    assert.match(outdated.detail, /맞지 않습니다.*설정 → 시스템 → 시스템 상태/);
   }
   assert.match((await health(undefined)).detail, /이미지가 없습니다/);
 });

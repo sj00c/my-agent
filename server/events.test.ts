@@ -362,7 +362,7 @@ test('a condition is refused on a timed routine and kept on an event routine', a
   assert.equal((await call('POST', '/api/routines', { name: 'Bad', prompt: 'x', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { senders: ['*@'] } })).status, 400);
 });
 
-test('a Plugins → GitHub login is an event connection without a token, follows sign-out and sign-in, and cannot be edited here', async t => {
+test('a Connections → GitHub login is an event connection without a token, follows sign-out and sign-in, and cannot be edited here', async t => {
   const { context, app, vault, store } = await fixture(t);
   const bot = store.create('claude', undefined, 'Synthetic plugin bot').session;
   let accounts = [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }];
@@ -395,7 +395,7 @@ test('a Plugins → GitHub login is an event connection without a token, follows
 
   const routine = await call('POST', '/api/routines', { name: 'Issue triage', prompt: 'Triage the issue.', sessionId: bot.id, schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: linked!.id, event: 'issues', source: 'synthetic/repo' } });
   assert.equal(routine.status, 201, 'routines can use the linked login right away');
-  assert.equal((await call('DELETE', `/api/listeners/${linked!.id}`)).status, 409, 'removed from Plugins → GitHub, not here');
+  assert.equal((await call('DELETE', `/api/listeners/${linked!.id}`)).status, 409, 'removed from Connections → GitHub, not here');
   assert.equal((await call('PATCH', `/api/listeners/${linked!.id}`, { token: 'ghp_synthetic_replacement' })).status, 409);
 
   accounts = [];
@@ -423,7 +423,7 @@ test('a GitHub account already added with its own token is not linked a second t
     if (url.pathname === '/user/repos') return Response.json([]);
     return new Response('{}', { status: 404 });
   };
-  // Plugins → GitHub does not always know the login name (identity ''); the account is matched by its GitHub login.
+  // Connections → GitHub does not always know the login name (identity ''); the account is matched by its GitHub login.
   const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => [{ accountId: 'plugin-account', identity: '', token: 'synthetic-plugin-token' }] });
   t.after(() => listeners.close());
   const call = await serve(t, app);

@@ -38,17 +38,17 @@ export function TemplatePreviewView({ preview, connectors }: { preview: Template
     {!preview.connectors.length ? <p className="product-hint">필요한 연결 없음</p> : <ul className="product-list">{preview.connectors.map(connector => {
       const state = connectors?.find(item => item.catalogId === connector.id);
       return <li key={connector.id}><strong>{connector.name ?? connector.id}</strong>{connector.reason && <small>{connector.reason}</small>}
-        <small>{!connector.name ? '앱 목록에 없음 → 플러그인 > 고급에서 직접 추가' : connectors === null ? '연결 상태 확인 불가' : state?.connected ? '연결됨' : state?.installed ? '설치됨 · 연결 필요' : '연결 필요 → 플러그인 > 앱에서 연결'}</small></li>;
+        <small>{!connector.name ? '앱 목록에 없음 → 연결 → 직접 연결에서 추가' : connectors === null ? '연결 상태 확인 불가' : state?.connected ? '연결됨' : state?.installed ? '설치됨 · 연결 필요' : '연결 필요 → 연결 → 앱 탐색'}</small></li>;
     })}</ul>}
     <p className="product-hint">※ 템플릿에 로그인 정보 없음 → 봇을 만든 뒤 직접 연결</p>
-    <h4>메모리 {preview.memories.length}개</h4>
+    <h4>기억 {preview.memories.length}개</h4>
     <p className="product-hint">공통 {preview.memoryCapacity.globalEntries}개 + 템플릿 {preview.memories.length}개 / 최대 {preview.memoryCapacity.limit}개{preview.memoryCapacity.fits ? '' : ' → 한도 초과로 만들 수 없음'}</p>
-    {preview.memories.length > 0 && <details><summary>메모리 보기</summary><ul className="product-list">{preview.memories.map((memory, index) => <li key={index}><p>{memory.text}</p><small>{memory.kind === 'instruction' ? '지침' : '사실'} · {memory.tier === 'log' ? '로그' : '프로필'} · 이 봇 전용</small></li>)}</ul></details>}
+    {preview.memories.length > 0 && <details><summary>기억 보기</summary><ul className="product-list">{preview.memories.map((memory, index) => <li key={index}><p>{memory.text}</p><small>{memory.kind === 'instruction' ? '지침' : '사실'} · {memory.tier === 'log' ? '로그' : '프로필'} · 이 봇 전용</small></li>)}</ul></details>}
     <h4>스킬 {preview.skills.length}개 · 이 봇 전용</h4>
     {preview.skills.length > 0 && <ul className="product-list">{preview.skills.map(skill => <li key={skill.installName}><strong>/{skill.installName}{skill.installName !== skill.name ? ` (원래 /${skill.name})` : ''}</strong><details><summary>지침{skill.steps ? ` · 단계 ${skill.steps}개` : ''}</summary><pre>{skill.instructions}</pre>{skill.requirements && <small>필요 조건: {skill.requirements}</small>}{skill.approvalBoundaries && <small>승인 경계: {skill.approvalBoundaries}</small>}</details></li>)}</ul>}
     <h4>루틴 {preview.routines.length}개 · 일시정지 상태로 설치</h4>
     {preview.routines.length > 0 && <ul className="product-list">{preview.routines.map((routine, index) => <li key={index}><strong>{routine.name}</strong><small>{routine.schedule} · 일시정지</small>{routine.needsSetup && <small>설정 필요: {routine.needsSetup}</small>}<details><summary>프롬프트</summary><pre>{routine.prompt}</pre></details></li>)}</ul>}
-    <p className="product-hint">※ 루틴은 자동 실행 안 됨 → 루틴 패널에서 직접 켜기</p>
+    <p className="product-hint">※ 루틴은 자동 실행 안 됨 → 자동화에서 직접 켜기</p>
     <h4>참고 자료 {preview.references.length}개</h4>
     {preview.references.length > 0 && <ul className="product-list">{preview.references.map(file => <li key={file.name}><span>{file.name}</span><small>{formatBytes(file.size)}</small></li>)}</ul>}
     {preview.gettingStarted && <><h4>시작 프롬프트</h4><pre className="template-prompt">{preview.gettingStarted.prompt}</pre></>}
@@ -120,7 +120,7 @@ export function TemplateGallery({ onCreated }: { onCreated?: (botId: string) => 
       <button type="button" className={item.id === selectedId ? 'selected' : ''} onClick={() => { setSelectedId(item.id); setRevision(item.currentRevision); setNotice(''); setError(''); }}>
         <BotAvatar profile={item.profile} title={item.title} size={36} />
         <span><strong>{item.title}</strong><small>{categoryLabels[item.category]} · {originLabels[item.origin]} · r{item.currentRevision}</small><small className="template-description">{item.description || '설명 없음'}</small>
-          <small>메모리 {item.counts.memories} · 스킬 {item.counts.skills} · 루틴 {item.counts.routines} · 연결 {item.counts.connectors} · 참고 자료 {item.counts.references}</small></span>
+          <small>기억 {item.counts.memories} · 스킬 {item.counts.skills} · 루틴 {item.counts.routines} · 연결 {item.counts.connectors} · 참고 자료 {item.counts.references}</small></span>
       </button></li>)}</ul>}
     {selected && <article className="template-details" aria-label={`${selected.title} 상세`}>
       <header><BotAvatar profile={selected.profile} title={selected.title} size={36} /><div><h3>{selected.title}</h3><small>{originLabels[selected.origin]} · 현재 리비전 r{selected.currentRevision}{selected.sourceSessionId ? ` · 원본 봇 ${selected.sourceSessionId}` : ''}</small></div>
@@ -170,7 +170,7 @@ export function TemplateImportConfirm({ onCreated }: { onCreated?: (botId: strin
         <header className="template-details-header"><BotAvatar profile={current.preview.profile} title={current.preview.title} size={36} /><div><h3>{current.preview.title}</h3><p>{current.preview.description}</p></div></header>
         <TemplatePreviewView preview={current.preview} connectors={connectors} />
         <div className="product-actions">
-          <button type="button" disabled={busy} onClick={() => void act(async () => { await accept(); setNotice('갤러리에 추가됨 → 플러그인 > 템플릿에서 확인'); })}>갤러리에 추가</button>
+          <button type="button" disabled={busy} onClick={() => void act(async () => { await accept(); setNotice('갤러리에 추가됨 → 새 봇 → 템플릿에서 만들기'); })}>갤러리에 추가</button>
           <button type="button" disabled={busy || !current.preview.memoryCapacity.fits} onClick={() => void act(async () => {
             const template = await accept();
             const result = await api<CreateResult>(`/api/product/templates/${encodeURIComponent(template.id)}/revisions/${template.currentRevision}/create`, 'POST', { expected: { skills: current.preview.skills.map(skill => skill.installName) } });

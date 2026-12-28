@@ -49,9 +49,9 @@ export function doorayMailTurnInstructions(mailId: string): string {
 
 /** Held items are re-read from the cursor, but Dooray's notice room and chat logs only return their newest entries. */
 const limitNote = (stream: Stream) => ` 오래 기다리면 두레이가 최근 ${stream === 'mail' ? MAIL_LOGS : LOGS_PER_CHANNEL}건만 돌려주므로 그 밖의 메일·메신저 알림은 놓칠 수 있습니다.`;
-const TOKEN_REJECTED = '두레이가 인증 토큰을 거부했습니다. 두레이 웹 설정 → API → 인증 토큰에서 새 토큰을 만들어 플러그인 → 두레이에 다시 등록하세요.';
+const TOKEN_REJECTED = '두레이가 인증 토큰을 거부했습니다. 두레이 웹 설정 → API → 인증 토큰에서 새 토큰을 만들어 연결 → 두레이에 다시 등록하세요.';
 const NETWORK = '두레이 서버에 연결할 수 없습니다. 인터넷 연결과 API 주소를 확인하세요.';
-const NOT_CONNECTED = '연결된 두레이 계정이 없습니다. 플러그인 → 두레이에서 인증 토큰을 등록하세요.';
+const NOT_CONNECTED = '연결된 두레이 계정이 없습니다. 연결 → 두레이에서 인증 토큰을 등록하세요.';
 
 /*
  * JSON parsing that keeps 19-digit Dooray IDs exact: integer literals that would lose precision as a Number are
@@ -304,8 +304,8 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const account = status().account;
     if (!account) return [];
     return [
-      ...account.status === 'auth_failed' ? [{ fingerprint: `${account.memberId}:token`, title: '두레이 다시 연결 필요', reason: account.error ?? '두레이 API 토큰이 거절됐습니다. 플러그인 → 두레이에서 새 토큰을 넣으세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
-      ...account.deliverMail && account.webLogin === 'missing' ? [{ fingerprint: `${account.memberId}:web`, title: '두레이 웹 로그인 필요', reason: '봇 브라우저의 두레이 로그인이 풀려 메일 본문을 읽지 못합니다. 플러그인 → 두레이에서 다시 로그인하세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
+      ...account.status === 'auth_failed' ? [{ fingerprint: `${account.memberId}:token`, title: '두레이 다시 연결 필요', reason: account.error ?? '두레이 API 토큰이 거절됐습니다. 연결 → 두레이에서 새 토큰을 넣으세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
+      ...account.deliverMail && account.webLogin === 'missing' ? [{ fingerprint: `${account.memberId}:web`, title: '두레이 웹 로그인 필요', reason: '봇 브라우저의 두레이 로그인이 풀려 메일 본문을 읽지 못합니다. 연결 → 두레이에서 다시 로그인하세요.', target: { surface: 'plugins' as const, page: 'dooray' as const } }] : [],
     ];
   } });
   const setStatus = (state: AccountRow['status'], error: string | null) => {
@@ -686,7 +686,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
    */
   async function webRequest<T>(sessionId: string, path: string, signal: AbortSignal, init: DoorayWebInit = {}): Promise<T> {
     const origin = accountRow()?.web_url;
-    if (!origin) throw new FeatureError(409, '회사 두레이 주소가 없습니다. 플러그인 → 두레이에서 회사 두레이 주소(예: https://kist.gov-dooray.com)를 넣으세요.');
+    if (!origin) throw new FeatureError(409, '회사 두레이 주소가 없습니다. 연결 → 두레이에서 회사 두레이 주소(예: https://kist.gov-dooray.com)를 넣으세요.');
     const lightPage = `${origin}/favicon.ico`;
     return withComputerPage(context, sessionId, signal, async page => {
       const file = init.file ? { name: init.file.name, data: Buffer.from(init.file.bytes).toString('base64') } : null;
@@ -716,7 +716,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       if (loginOrigin !== origin) {
         webSignedOut(loginOrigin);
         const filled = await fillSavedLogin(context, sessionId, page, loginOrigin);
-        if (!filled) throw new FeatureError(409, `두레이 웹 로그인이 필요합니다. 설정 › 계정·비밀값 › 웹 로그인에 ${loginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요.`);
+        if (!filled) throw new FeatureError(409, `두레이 웹 로그인이 필요합니다. 설정 › 계정 › 웹 로그인에 ${loginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요.`);
         await page.waitForFunction((expected: string) => location.origin === expected, { timeout: 45_000 }, origin)
           .catch(() => { throw new FeatureError(423, '로그인 뒤 추가 인증(OTP·보안문자 등)이 필요한 것 같습니다. 컴퓨터 화면에서 직접 마친 뒤 다시 시도하세요.'); });
       }
@@ -1022,7 +1022,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   const alertsTool: LocalTool = {
     name: 'dooray_alerts', title: '두레이 알림 켜기/끄기', risk: 'write',
     available: () => !closed && !!accountRow(),
-    description: 'Turn Dooray alerts on or off per kind: tasks (new assigned/CC tasks, comments, mentions), messenger (new messages; optional messengerScope "mentions" | "mentions_dm" | "all") and mail (new-mail notices). Alerts only control what is pushed automatically to the bot chosen in Plugins → 두레이 (mail can have its own bot); reading tools keep working. Omitted kinds stay unchanged. Turning a kind back on starts from now (nothing missed is replayed). Use it when the user asks to stop, pause or resume Dooray notifications.',
+    description: 'Turn Dooray alerts on or off per kind: tasks (new assigned/CC tasks, comments, mentions), messenger (new messages; optional messengerScope "mentions" | "mentions_dm" | "all") and mail (new-mail notices). Alerts only control what is pushed automatically to the bot chosen in Connections → 두레이 (mail can have its own bot); reading tools keep working. Omitted kinds stay unchanged. Turning a kind back on starts from now (nothing missed is replayed). Use it when the user asks to stop, pause or resume Dooray notifications.',
     inputSchema: { type: 'object', additionalProperties: false, properties: { tasks: { type: 'boolean' }, messenger: { type: 'boolean' }, mail: { type: 'boolean' }, messengerScope: { type: 'string', enum: [...DOORAY_MESSENGER_SCOPES] } } },
     async execute(input) {
       const row = accountRow();
@@ -1051,7 +1051,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     const row = accountRow();
     if (!row) throw new FeatureError(409, NOT_CONNECTED);
     const sessionId = targetOf(row, 'mail');
-    if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
+    if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 연결 → 두레이에서 메일 알림을 켜세요.');
     const key = `mail:${mailId}`;
     // A routine's mail (or one handed back and not delivered yet) reaches the 받은 요청 bot through its ownership, on its own record.
     const owned = mailOwnersApi(context).owner(key);
@@ -1059,7 +1059,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
       const busy = `루틴 '${automation.routine(owned.routineId ?? '')?.name ?? '지워진'}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`;
       if (owned.running) throw new FeatureError(409, busy);
       // Checked before ownership moves: with 메일 알림 off the 받은 요청 bot would not get it, and the routine would have lost it.
-      if (!row.deliver_mail) throw new FeatureError(409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
+      if (!row.deliver_mail) throw new FeatureError(409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 연결 → 두레이에서 메일 알림을 켜세요.');
       const handed = await mailOwnersApi(context).handOver(key, '직접 받은 요청으로 넘김');
       if (handed === 'running') throw new FeatureError(409, busy);
       if (!handed.inboxTurnId) throw new FeatureError(409, handed.state === 'orphaned' ? '두레이 계정이 바뀌어 받은 요청 봇에 넘기지 못했습니다.' : '받은 요청 봇이 지금은 받을 수 없습니다. 준비되면 자동으로 넘깁니다.');
@@ -1099,7 +1099,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
   async function reprocessMails(signal: AbortSignal): Promise<MailReprocessResult> {
     const row = accountRow();
     const sessionId = row && targetOf(row, 'mail');
-    if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.');
+    if (!sessionId || !store.get(sessionId)) throw new FeatureError(409, '메일을 받을 봇이 없습니다. 연결 → 두레이에서 메일 알림을 켜세요.');
     const held = await options.readiness?.(sessionId, true) ?? null;
     if (held) return { requeued: 0, held };
     const failed = (db.prepare("SELECT item, turn_id FROM dooray_delivered WHERE item LIKE 'mail:%' AND turn_id IS NOT NULL AND delivered_at >= ? ORDER BY delivered_at").all(iso(now() - RESULTS_WINDOW_MS)) as { item: string; turn_id: string }[]).filter(entry => isRetryable(db, entry.turn_id));
@@ -1162,7 +1162,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     provider: 'dooray',
     validate: connectionId => {
       const row = accountRow();
-      if (!row || row.member_id !== connectionId) return '두레이 계정 연결 없음. 플러그인 → 두레이에서 다시 연결합니다.';
+      if (!row || row.member_id !== connectionId) return '두레이 계정 연결 없음. 연결 → 두레이에서 다시 연결합니다.';
       return row.status === 'auth_failed' ? TOKEN_REJECTED : null;
     },
     describe: () => { const row = accountRow(); return row ? [{ connectionId: row.member_id, label: row.email ? `${row.name} (${row.email})` : row.name, account: row.email ?? row.name, workspace: null, state: row.status, error: row.error, grants: [], inboxDelivery: !!row.deliver_mail }] : []; },

@@ -354,7 +354,7 @@ function Capabilities() {
   </section>;
 }
 
-/** Plugins → Google: one Google sign-in connects Gmail for every bot. */
+/** Connections → Google: one Google sign-in connects Gmail for every bot. */
 export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [bots, setBots] = useState<ProductBot[]>([]);

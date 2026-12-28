@@ -154,14 +154,7 @@
 .gk .plugins-sections > button[aria-current=page] { background: var(--sand-fill-secondary); color: var(--sand-text-primary); }
 
 /* Settings modal */
-.settings-dialog { display: grid; }
-.settings-dialog[open] { display: grid; grid-template-columns: 228px minmax(0, 1fr); }
-.settings-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; padding: 20px 12px; background: var(--sand-bg-sidebar); border-right: 1px solid var(--sand-border-quaternary); }
-.settings-nav h1 { margin: 2px 10px 14px; font-size: 17px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); }
-.gk .settings-nav button { justify-content: flex-start; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-text-secondary); font-size: 14px; font-weight: var(--sand-font-weight-regular); }
-.gk .settings-nav button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
-.gk .settings-nav button[aria-current=page] { background: var(--sand-fill-selected); color: var(--sand-text-primary); font-weight: var(--sand-font-weight-medium); }
-.settings-nav .gk-badge { margin-left: auto; }
+
 .settings-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .settings-main-head { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 16px 64px 12px 36px; }
 .settings-main-head h2 { margin: 0; font-size: 22px; line-height: 28px; letter-spacing: -0.012em; font-weight: var(--sand-font-weight-medium); }
@@ -180,10 +173,6 @@
 @media (max-width: 760px) {
   .gk-modal { width: 100vw; height: 100dvh; border-radius: 0; }
   .plugins-dialog-scroll { padding: 24px 18px 28px; }
-  .settings-dialog[open] { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .settings-nav { flex-direction: row; overflow-x: auto; padding: 12px; border-right: 0; border-bottom: 1px solid var(--sand-border-quaternary); }
-  .settings-nav h1 { display: none; }
-  .gk .settings-nav button { width: auto; flex: none; }
   .settings-main-head, .settings-main-body { padding-left: 18px; padding-right: 18px; }
 }
 
@@ -196,21 +185,6 @@
 .bot-pane-head .gk-row:last-child { justify-content: flex-end; }
 .bot-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 24px; }
 .bot-pane-body > section + section { margin-top: 18px; }
-.gk .bot-screen { display: grid; place-items: center; gap: 8px; width: 100%; aspect-ratio: 16 / 10; min-height: 0; padding: 0; border-radius: var(--sand-radius-lg); background: var(--sand-fill-tertiary); color: var(--sand-icon-tertiary); font-weight: var(--sand-font-weight-regular); }
-.gk .bot-screen:hover:not(:disabled) { background: var(--sand-fill-secondary); }
-.bot-screen-caption { margin: 8px 0 0; text-align: center; color: var(--sand-text-tertiary); font-size: 12px; }
-.bot-screen-caption .gk-badge { margin-left: 6px; }
-.bot-pane-section-head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; padding: 0 2px; }
-.bot-pane-section-head h3 { margin: 0; font-size: 13px; font-weight: var(--sand-font-weight-medium); color: var(--sand-text-secondary); }
-.bot-pane-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.bot-pane-list li { margin: 0; }
-.gk .bot-pane-item { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 8px; border-radius: var(--sand-radius-lg); background: transparent; text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
-.gk .bot-pane-item:hover:not(:disabled) { background: var(--sand-hover); }
-.bot-pane-item > .bot-pane-item-icon { color: var(--sand-icon-secondary); }
-.bot-pane-item > span:nth-child(2) { display: grid; gap: 1px; min-width: 0; }
-.bot-pane-item strong { font-size: 13px; line-height: 18px; font-weight: var(--sand-font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-pane-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-pane-item > .bot-pane-item-end { display: flex; align-items: center; gap: 6px; color: var(--sand-icon-tertiary); }
 .routine-dot.on { color: var(--sand-success-text); }
 .routine-dot.off { color: var(--sand-icon-quaternary); }
 .bot-pane-usage { margin-top: 18px; }
@@ -218,12 +192,12 @@
 .bot-pane-muted { margin: 4px 2px; color: var(--sand-text-tertiary); font-size: 12px; }
 
 /* Hosted panels: the modal page title / pane header already names the surface, so panel-level titles step aside. */
-.gk .settings-main-body h2, .gk .plugins-dialog-scroll h2, .gk .bot-pane-body h2 { display: none; }
+.gk .settings-main-body h2, .gk .plugins-dialog-scroll h2, .gk .bot-pane-body > section > h2, .gk .bot-pane-body > section > header > h2 { display: none; }
 .settings-main-body .approval-heading > :is(.ci, .ci-svg),
 .settings-main-body .approval-heading > div > :is(.ci, .ci-svg),
 .bot-pane-body :is(.approval-heading, .computer-heading) > :is(.ci, .ci-svg),
 .bot-pane-body .approval-heading > div > :is(.ci, .ci-svg) { display: none; }
-/* 계정·비밀값: every saved credential is one row in a card; forms open in place under their row. */
+/* 계정 및 인증: every saved credential is one row in a card; forms open in place under their row. */
 .settings-credentials > h3 { margin: 20px 0 8px; }
 .settings-credentials > h3:first-child { margin-top: 0; }
 .settings-facts { margin: 0 0 10px; padding-left: 1.2em; display: grid; gap: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }

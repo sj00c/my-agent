@@ -131,7 +131,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
   const { context } = host;
   const pick = (value: unknown): GoogleAccountRef => {
     const list = host.accounts();
-    if (!list.length) throw new FeatureError(409, 'Gmail 권한이 있는 Google 계정이 없습니다. 플러그인 → Google에서 로그인하세요.');
+    if (!list.length) throw new FeatureError(409, 'Gmail 권한이 있는 Google 계정이 없습니다. 연결 → Google에서 로그인하세요.');
     if (value === undefined || value === null || value === '') {
       if (list.length === 1) return list[0]!;
       throw new FeatureError(400, `Google 계정이 여러 개 연결되어 있습니다. account에 사용할 이메일 주소를 지정하세요: ${list.map(item => item.email).join(', ')}`);

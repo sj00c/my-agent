@@ -14,12 +14,12 @@ export const listenerStateLabel: Record<ListenerState, string> = {
   listening: '수신 중', idle: '대기 (연결된 루틴 없음)', error: '오류', disconnected: '연결 끊김',
 };
 const when = (value: string | null) => value ? new Date(value).toLocaleString() : '없음';
-/** The Plugins → GitHub login recipe: signing in here is the same login, so bots' GitHub tools connect with it. */
+/** The Connections → GitHub login recipe: signing in here is the same login, so bots' GitHub tools connect with it. */
 const githubLogin = { catalogId: 'github', recipeId: 'login' } as const;
-const credentialLabel: Record<ListenerConnection['credentialSource'], string> = { plugin: '플러그인 GitHub 로그인', token: '개인 액세스 토큰', 'gh-cli': 'gh CLI 토큰' };
+const credentialLabel: Record<ListenerConnection['credentialSource'], string> = { plugin: '내 앱의 GitHub 로그인', token: '개인 액세스 토큰', 'gh-cli': 'gh CLI 토큰' };
 
 /**
- * GitHub account connections used by provider-triggered routines. The default is the Plugins → GitHub login (one code
+ * GitHub account connections used by provider-triggered routines. The default is the Connections → GitHub login (one code
  * login, linked automatically); a personal access token or the gh CLI token is an optional alternative.
  */
 export function EventSourcesPanel({ connections, onChanged }: { connections: ListenerConnection[]; onChanged: () => Promise<void> }) {
@@ -48,7 +48,7 @@ export function EventSourcesPanel({ connections, onChanged }: { connections: Lis
   };
   return <section className="automation-use event-sources" aria-label="이벤트 소스 연결">
     <h3><Icon name="cable" size={16} />이벤트 소스 연결</h3>
-    <p>공개 URL 없이 이 컴퓨터에서 동작 · GitHub 변경분은 약 1분마다 확인<br />플러그인 → GitHub에 로그인한 계정은 자동 연결<br />로그인 정보는 {SECURE_STORE}에만 저장 (봇에 전달되지 않음)<br />※ My-bot이 켜져 있어야 함</p>
+    <p>공개 URL 없이 이 컴퓨터에서 동작 · GitHub 변경분은 약 1분마다 확인<br />연결 → 내 앱 → GitHub에 로그인한 계정은 자동 연결<br />로그인 정보는 {SECURE_STORE}에만 저장 (봇에 전달되지 않음)<br />※ My-bot이 켜져 있어야 함</p>
     {error && <p className="automation-message" role="alert">{error}</p>}{notice && <p className="automation-message" role="status">{notice}</p>}
     <ul className="event-source-list">
       {connections.map(connection => <li key={connection.id}>
@@ -63,7 +63,7 @@ export function EventSourcesPanel({ connections, onChanged }: { connections: Lis
           {connection.credentialSource !== 'plugin' && <button type="button" disabled={busy} onClick={() => { setReplacing(replacing === connection.id ? null : connection.id); setReplacement(''); }}>토큰 교체</button>}
           {connection.credentialSource !== 'plugin' && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`이 연결을 삭제합니까?\n${SECURE_STORE}의 토큰 삭제\n이 연결을 쓰는 루틴은 일시정지`)) void act(async () => { const data = await request<{ pausedRoutines: number }>(`/api/listeners/${connection.id}`, 'DELETE'); setNotice(`연결 삭제됨 · 일시정지된 루틴 ${data.pausedRoutines}개`); }); }}><Icon name="trash" size={14} />삭제</button>}
         </div>
-        {connection.credentialSource === 'plugin' && <small>로그아웃·다른 계정 로그인: 플러그인 → GitHub</small>}
+        {connection.credentialSource === 'plugin' && <small>로그아웃·다른 계정 로그인: 연결 → 내 앱 → GitHub</small>}
         {replacing === connection.id && <form className="automation-row" onSubmit={event => { event.preventDefault(); void act(async () => { await request(`/api/listeners/${connection.id}`, 'PATCH', { token: replacement }); setReplacing(null); setReplacement(''); setNotice('토큰 교체됨'); }); }}>
           <label>새 토큰<input type="password" autoComplete="off" spellCheck={false} required value={replacement} onChange={event => setReplacement(event.target.value)} /></label>
           <button type="submit" disabled={busy}>저장</button>
@@ -73,7 +73,7 @@ export function EventSourcesPanel({ connections, onChanged }: { connections: Lis
     </ul>
     {!hasLogin && <div className="event-source-add">
       <DeviceLogin name="GitHub" target={githubLogin} disabled={busy} onApproved={signedIn} />
-      <small>화면의 코드를 GitHub 페이지에 입력 → 승인<br />플러그인 → GitHub과 같은 로그인 (봇의 GitHub 도구도 함께 연결)</small>
+      <small>화면의 코드를 GitHub 페이지에 입력 → 승인<br />연결 → 내 앱 → GitHub과 같은 로그인 (봇의 GitHub 도구도 함께 연결)</small>
     </div>}
     <details className="event-source-alternative"><summary>다른 방법: 개인 액세스 토큰 또는 gh CLI (선택)</summary>
     <form className="event-source-add" onSubmit={event => { event.preventDefault(); connect(false); }}>

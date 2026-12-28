@@ -17,12 +17,13 @@ interface Props {
   health: Health | null;
   setupBlocker?: string;
   onSetup: () => void;
+  onTemplates: () => void;
   onClose: () => void;
   t: Translate;
   onCreated: (detail: SessionDetail) => void;
 }
 
-export default function NewSessionDialog({ health, setupBlocker, onSetup, onClose, onCreated, t }: Props) {
+export default function NewSessionDialog({ health, setupBlocker, onSetup, onTemplates, onClose, onCreated, t }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -95,8 +96,9 @@ export default function NewSessionDialog({ health, setupBlocker, onSetup, onClos
   return (
     <dialog ref={dialog} className="modal new-bot-modal" aria-labelledby="new-bot-title" onCancel={event => event.preventDefault()}>
       <div className="modal-heading">
-        <div><h2 id="new-bot-title">{t('새 대화', 'New conversation')}</h2></div>
-        <button className="icon-button" type="button" aria-label={t('새 대화 창 닫기', 'Close new conversation')} onClick={onClose} disabled={busy}><X size={19} /></button>
+        <h2 id="new-bot-title">{t('새 봇', 'New bot')}</h2>
+        <button type="button" className="text-button" onClick={onTemplates} disabled={locked}>{t('템플릿에서 만들기', 'Use a template')}</button>
+        <button className="icon-button" type="button" aria-label={t('새 봇 창 닫기', 'Close new bot')} onClick={onClose} disabled={busy}><X size={19} /></button>
       </div>
       <form onSubmit={createSession}>
         <fieldset className="provider-options" disabled={locked}>
@@ -110,7 +112,7 @@ export default function NewSessionDialog({ health, setupBlocker, onSetup, onClos
             </label>
           ))}
         </fieldset>
-        <label className="field-label" htmlFor="bot-title">{t('대화 이름', 'Conversation name')} <span>{t('선택', 'Optional')}</span></label>
+        <label className="field-label" htmlFor="bot-title">{t('봇 이름', 'Bot name')} <span>{t('선택', 'Optional')}</span></label>
         <input id="bot-title" className="text-input" placeholder={provider === 'claude' ? 'Claude' : 'Codex'} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} disabled={locked} />
         <div className="field-label">{t('모델', 'Model')} <span>{t('나중에 변경 가능', 'Can be changed later')}</span></div>
         <ModelPicker key={provider} provider={provider} model={model} effort={effort} disabled={locked} onChange={(next, level) => { setChosen(true); setModel(next); setEffort(level); }} />
@@ -126,7 +128,7 @@ export default function NewSessionDialog({ health, setupBlocker, onSetup, onClos
         {setupBlocker && <div className="notice warning"><CircleAlert size={16} /><p>
           <strong>{t(`준비 필요: ${setupBlocker}`, `Setup required: ${setupBlocker}`)}</strong><br />
           {t('대화는 만들 수 있지만 메시지를 보내려면 준비를 마쳐야 합니다.', 'Finish setup before sending messages.')}
-          <button type="button" className="text-button" disabled={busy} onClick={onSetup}>{t('준비 상태 열기', 'Open setup')}</button>
+          <button type="button" className="text-button" disabled={busy} onClick={onSetup}>{t('시스템 상태 열기', 'Open system status')}</button>
         </p></div>}
         {readiness && !readiness.configured && <div className="notice warning"><CircleAlert size={16} /><p>{readiness.detail}<br />{t('실행 전 계정 인증이 필요합니다.', 'Authenticate your account before running.')}</p></div>}
         {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}

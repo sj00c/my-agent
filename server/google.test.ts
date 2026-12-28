@@ -392,12 +392,12 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login (
   assert.match(expired, /Google 로그인 만료/);
   for (const secret of f.google.secrets()) assert.ok(!expired.includes(secret));
   const account = (await f.status()).accounts[0]!;
-  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
+  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 연결 → Google에서 다시 로그인합니다.']);
   assert.match(await f.call('gmail_labels', {}), /만료/);
   assert.equal(f.google.refreshCalls, 2, 'no further refresh attempts until the user signs in again');
   initiative.probe(); initiative.probe();
   assert.deepEqual(cards(), ['pending'], 'one card for one expired login, however often it is probed');
-  assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
+  assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 연결 → Google에서 다시 로그인합니다.']);
 
   const again = await f.login();
   assert.equal(again.accountId, accountId, 'signing in with the same account replaces tokens and keeps the id');

@@ -1,0 +1,66 @@
+.plugins-dialog .plugins-dialog-scroll > h1 {
+  margin: 0 0 22px;
+  color: var(--sand-text-primary);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.plugins-dialog .plugins-dialog-scroll.is-standalone > h1 { margin-bottom: 24px; }
+.plugins-dialog .plugins-sections.connections-sections {
+  gap: 6px;
+  margin: 0 0 24px -8px;
+}
+.gk.plugins-dialog .plugins-sections.connections-sections > button {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--sand-radius-lg);
+  color: var(--sand-text-secondary);
+  font-size: 14px;
+  font-weight: var(--sand-font-weight-medium);
+}
+.gk.plugins-dialog .plugins-sections.connections-sections > button:hover:not(:disabled) {
+  background: var(--sand-hover);
+  color: var(--sand-text-primary);
+}
+.gk.plugins-dialog .plugins-sections.connections-sections > button[aria-current='page'] {
+  background: var(--sand-fill-secondary);
+  color: var(--sand-text-primary);
+}
+.connection-status-section { display: grid; gap: 10px; min-width: 0; margin-bottom: 28px; }
+.gk .plugins-dialog-scroll .connection-status-section > h2 { display: block; margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
+.connection-status-list { display: grid; min-width: 0; border-top: 1px solid var(--sand-border-tertiary); }
+.gk .connection-status-row {
+  display: grid;
+  background: transparent;
+  grid-template-columns: 40px minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 66px;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--sand-border-tertiary);
+  border-radius: 0;
+  color: var(--sand-text-primary);
+  text-align: left;
+}
+.connection-status-row:hover:not(:disabled) { background: var(--sand-hover); }
+.connection-status-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-icon-secondary); }
+.connection-status-copy { display: grid; gap: 3px; min-width: 0; }
+.connection-status-copy strong { overflow: hidden; color: var(--sand-text-primary); font-size: 15px; line-height: 20px; font-weight: var(--sand-font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.connection-status-copy small { overflow: hidden; color: var(--sand-text-tertiary); font-size: 13px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.connection-status-badge { justify-self: end; padding: 3px 8px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.connection-status-badge.ok { background: var(--sand-success-soft); color: var(--sand-success-text); }
+.connection-status-badge.warn { background: var(--sand-warning-soft); color: var(--sand-warning-text); }
+.connection-status-badge.danger { background: var(--sand-danger-soft); color: var(--sand-danger-text); }
+.connection-status-row > .ci-svg { color: var(--sand-icon-tertiary); }
+.connections-panel > section > h3 { margin: 0 0 8px; color: var(--sand-text-primary); font-size: 18px; line-height: 26px; font-weight: var(--sand-font-weight-semibold); }
+.connections-panel > section + section { margin-top: 24px; }
+.connections-panel > section > h3:not(:first-child) { font-size: 15px; }
+.gk .plugins-dialog-scroll .connection-panel-title { display: block; margin: 0 0 14px; color: var(--sand-text-primary); font-size: 18px; line-height: 26px; font-weight: var(--sand-font-weight-semibold); }
+@media (max-width: 600px) {
+  .gk .connection-status-row { grid-template-columns: 36px minmax(0, 1fr) auto 14px; gap: 8px; padding-right: 4px; padding-left: 4px; }
+  .connection-status-icon { width: 36px; height: 36px; }
+  .connection-status-copy small { white-space: normal; }
+}

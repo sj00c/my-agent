@@ -210,7 +210,7 @@ function ConnectionSteps({ account, bots }: { account: DoorayAccountInfo | null;
   const mailNotes = !account ? ['토큰 연결 후 설정'] : [
     account.deliverMail ? null : '메일 알림 꺼짐',
     mailBot ? `받을 봇: ${botName(mailBot)}` : account.inboxPending ? '받은 요청 봇은 Claude 또는 Codex 로그인 후 만들어짐' : account.deliverMail ? '아래에서 봇 선택' : null,
-    account.webLogin === 'ready' ? '웹 로그인 사용 가능' : account.webLogin === 'missing' ? `${account.webLoginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요 → 설정 › 계정·비밀값 › 웹 로그인` : '웹 로그인은 첫 메일 읽기 때 확인 (읽기 · 초안 · 보내기에 필요)',
+    account.webLogin === 'ready' ? '웹 로그인 사용 가능' : account.webLogin === 'missing' ? `${account.webLoginOrigin} 로그인을 저장하고 이 봇이 쓸 수 있게 하세요 → 설정 › 계정 › 웹 로그인` : '웹 로그인은 첫 메일 읽기 때 확인 (읽기 · 초안 · 보내기에 필요)',
   ].filter((note): note is string => !!note);
   const steps = [
     { title: 'API 토큰', state: connected ? 'ok' : 'warn', notes: [!account ? '아래에서 인증 토큰 입력' : connected ? '업무 · 메신저 · 캘린더 · 위키 사용 가능' : '토큰 다시 등록 필요'] },
@@ -226,7 +226,7 @@ function ConnectionSteps({ account, bots }: { account: DoorayAccountInfo | null;
   </ol>;
 }
 
-/** Plugins → 두레이: personal API token, routing of new work to a bot, and delivery status. */
+/** Connections → 두레이: personal API token, routing of new work to a bot, and delivery status. */
 export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
   const [status, setStatus] = useState<DoorayStatus | null>(null);
   const [bots, setBots] = useState<ProductBot[]>([]);

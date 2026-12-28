@@ -374,8 +374,8 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
   const entry = connectorCatalog.find(item => item.id === selected);
   if (entry) return <ConnectCard key={entry.id} entry={entry} recipes={entry.recipes} connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={onReload} onBack={() => setSelected(null)} onFinish={onInstalled} />;
   return <div className="connector-catalog">
-    {connectors.length > 0 && <button type="button" className="plugins-installed" onClick={onInstalled}><span className="plugins-installed-stack" aria-hidden>{connectors.slice(0, 4).map(item => <ServiceTile key={item.id} entry={catalogEntryFor(item)} name={item.name} />)}</span>{connectors.length}개 설치됨<Icon name="chevron-right" size={14} /></button>}
-    <p className="connector-help">① 앱 선택 ② 로그인 ③ 대화에서 사용<br />※ 목록에 없는 서비스: 고급에서 직접 추가</p>
+    {connectors.length > 0 && <button type="button" className="plugins-installed" onClick={onInstalled}><span className="plugins-installed-stack" aria-hidden>{connectors.slice(0, 4).map(item => <ServiceTile key={item.id} entry={catalogEntryFor(item)} name={item.name} />)}</span>내 앱 {connectors.length}개<Icon name="chevron-right" size={14} /></button>}
+    <p className="connector-help">① 앱 선택 ② 로그인 ③ 대화에서 사용<br />※ 목록에 없는 서비스: 직접 연결에서 추가</p>
     <ul className="gk-provider-grid">
       {connectorCatalog.map(item => {
         const installed = status[item.id]?.installed ?? 0, connected = status[item.id]?.connected ?? 0;
@@ -561,7 +561,7 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
       : { name, url, transport, auth: transport === 'stdio' ? 'none' : auth, image, command: parsed, containerConsent: consent, hostConsent: localConsent, ...credentials, sessionId });
     setName(''); setUrl(''); setCredentials({}); setHost(emptyHostDraft); setExtras(undefined); setLocalConsent(false); setFormKey(value => value + 1);
   }).then(ok => { if (ok) onSaved(); }); }}>
-    <p className="connector-help">① 서비스의 MCP 주소 또는 실행 명령 입력<br />② [연결 저장]<br />③ 설치됨에서 로그인<br />※ 채팅에서 봇에게 추가를 요청해도 됨</p>
+    <p className="connector-help">① 서비스의 MCP 주소 또는 실행 명령 입력<br />② [연결 저장]<br />③ 내 앱에서 로그인<br />※ 채팅에서 봇에게 추가를 요청해도 됨</p>
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="내 업무 계정" /></label>
     <label>연결 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
     {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.filter(template => !template.folderArg && !template.cwdHint).map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
@@ -865,12 +865,12 @@ export function ConnectorChatCardView({ card, sessionId, onChange }: { card: Con
       {recipe?.token && <a href={recipe.token.url} target="_blank" rel="noopener noreferrer">토큰 만들기</a>}
       <small>※ 값은 {SECURE_STORE}에만 저장 · 봇·채팅에 전달 안 됨</small>
       <div className="connector-actions"><button type="submit" className="gk-primary" disabled={busy || !tokenReady(token)}>저장하고 연결</button></div>
-    </form> : <p className="connector-help">플러그인 &gt; 설치됨에서 해당 앱을 펼치고 고급 설정 &gt; 계정 관리에서 Client ID를 입력하세요.</p>)}
+    </form> : <p className="connector-help">연결 &gt; 내 앱에서 해당 앱을 펼치고 고급 설정 &gt; 계정 관리에서 Client ID를 입력하세요.</p>)}
     {error && <p className="connector-error" role="alert">{error}</p>}
   </section>;
 }
 export type ConnectorView = 'catalog' | 'installed' | 'advanced';
-/** Connector surfaces hosted by the Plugins modal; the modal owns navigation between views. */
+/** App discovery, installed app management, and direct connection forms hosted by the connection sheet. */
 export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: string; view: ConnectorView; onView(view: ConnectorView): void }) {
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [callbackUrl, setCallbackUrl] = useState('');
@@ -898,17 +898,19 @@ export function ConnectorsPanel({ sessionId, view, onView }: { sessionId?: strin
   const installed = view === 'installed' ? connectors.map(item => ({ item, summary: connectionSummary(item, scope === 'bot' && Boolean(sessionId)) })) : [];
   const connected = installed.filter(({ summary }) => summary.status === 'connected').length;
   const attention = installed.filter(({ summary: { status } }) => status !== 'connected' && status !== 'off' && status !== 'connecting').length;
-  return <section className="connections-panel" aria-label="연결된 앱">
+  return <section className="connections-panel" aria-label={view === 'catalog' ? '앱 탐색' : view === 'advanced' ? '직접 연결' : '내 앱'}>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {view === 'catalog' && <Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} />}
+    {view === 'catalog' && <><h2 className="connection-panel-title">앱 탐색</h2><Catalog connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={load} onInstalled={() => onView('installed')} /></>}
     {view === 'advanced' && <>
+      <h2 className="connection-panel-title">직접 연결</h2>
       <section aria-label="직접 추가"><h3>직접 추가</h3><CustomConnectorForm callbackUrl={callbackUrl} busy={busy} sessionId={sessionId} act={act} onSaved={() => onView('installed')} /></section>
       <section aria-label="가져오기·내보내기"><h3>가져오기·내보내기</h3><ImportExport busy={busy} act={act} onImported={() => onView('installed')} /></section>
     </>}
     {view === 'installed' && <>
+      <h2 className="connection-panel-title">내 앱</h2>
       <div className="connector-installed-head"><strong>연결됨 {connected}개{attention ? ` · 확인 필요 ${attention}개` : ''}</strong><span className="gk-spacer" />{sessionId && <label className="connector-scope">사용 권한<select value={scope} onChange={event => setScope(event.target.value as 'global' | 'bot')}><option value="global">전체 설정</option><option value="bot">현재 봇만</option></select></label>}<button type="button" className="gk-icon-button" disabled={busy} aria-label="상태 새로고침" title="상태 새로고침" onClick={() => void act()}><Icon name="refresh" size={16} /></button></div>
       {connectors.length > 0 && <p className="connector-help">앱을 펼쳐 계정과 권한을 관리하세요. 사용 여부와 권한은 바꾸는 즉시 적용됩니다.{!sessionId && ' 봇별 권한은 대화에서 봇을 선택한 뒤 변경할 수 있습니다.'}</p>}
-      {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결된 앱 없음</p><button type="button" onClick={() => onView('catalog')}>앱 목록 열기</button></div>}
+      {!connectors.length && <div className="gk-empty"><Icon name="plug" size={24} /><p>연결한 앱이 없습니다</p><button type="button" onClick={() => onView('catalog')}>앱 탐색 열기</button></div>}
       {installed.map(({ item, summary }) => <InstalledConnector key={item.id} item={item} summary={summary} connectors={connectors} scope={scope} sessionId={sessionId} callbackUrl={callbackUrl} busy={busy} act={act} onReload={load} />)}
     </>}
   </section>;

@@ -138,7 +138,7 @@ function AddForm({ onAdded, onCancel, t }: { onAdded(): void; onCancel?(): void;
   </form>;
 }
 
-/** Plugins → IMAP mail: any mailbox that speaks IMAP over TLS, read-only plus drafts. */
+/** Connections → IMAP mail: any mailbox that speaks IMAP over TLS, read-only plus drafts. */
 export function ImapPanel({ sessionId, t = korean }: { sessionId?: string | null; t?: Translate }) {
   const [status, setStatus] = useState<ImapStatus | null>(null);
   const [bots, setBots] = useState<ProductBot[]>([]);

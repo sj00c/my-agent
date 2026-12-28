@@ -4,9 +4,12 @@ import { Icon } from './Icon';
 import { connectorCatalog, type ConnectorInfo } from '../../shared/connectors';
 import { templateCategories, type BotSection, type MemoryFact, type MemoryImport, type ProductBot, type ReferenceLibrary, type TemplateCategory, type TemplateDraft, type TemplateInstall, type TemplateSummary, type ToolGroupInfo } from '../../shared/product';
 import { BotAvatarEditor } from './BotAvatarEditor';
+import { BotAvatar } from './BotAvatar';
 import { BotConnectedFolders } from './ConnectedFoldersField';
 import { categoryLabels } from './TemplateGallery';
+import type { BotDetailTab } from './panel-targets';
 import './product-panels.css';
+import './bot-management.css';
 
 async function request<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
@@ -124,6 +127,13 @@ function BotFeaturesSection({ base, sessionId, onError, onNotice }: { base: stri
   </section>;
 }
 export type BotDetailsView = 'settings' | 'memory' | 'references';
+export type BotManagementCategory = 'basic' | 'knowledge' | 'features' | 'management';
+const managementCategories: { id: BotManagementCategory; label: string; icon: 'settings-gear' | 'brain' | 'skills' | 'wrench' }[] = [
+  { id: 'basic', label: '기본', icon: 'settings-gear' },
+  { id: 'knowledge', label: '지식', icon: 'brain' },
+  { id: 'features', label: '기능', icon: 'skills' },
+  { id: 'management', label: '관리', icon: 'wrench' },
+];
 const INBOX_KEPT = '받은 요청 봇은 들어오는 메일을 받아 처리하는 기본 봇이라 지울 수 없습니다.';
 const profileToggles = [
   { key: 'notifications', name: '알림', hint: '작업을 마치거나 승인이 필요할 때 알려 줍니다' },
@@ -131,7 +141,9 @@ const profileToggles = [
   { key: 'hidden', name: '목록에서 숨기기', hint: '숨긴 봇은 검색으로 찾을 수 있습니다' },
 ] as const;
 /** Bot profile, memory and reference library; each view is one tab of the bot detail pane. */
-export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: string; view: BotDetailsView; onChange?: () => void }) {
+export function BotDetailsPanel({ sessionId, view, initialCategory = 'basic', onChange, onNavigate }: { sessionId: string; view: BotDetailsView; initialCategory?: BotManagementCategory; onChange?: () => void; onNavigate: (tab: BotDetailTab) => void }) {
+  const [category, setCategory] = useState<BotManagementCategory>('basic');
+  const [knowledgePage, setKnowledgePage] = useState<'memory' | 'references'>('memory');
   const [bot, setBot] = useState<ProductBot | null>(null);
   const [sections, setSections] = useState<BotSection[]>([]);
   const [memories, setMemories] = useState<MemoryFact[]>([]);
@@ -148,6 +160,10 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
   const base = `/api/product/bots/${encodeURIComponent(sessionId)}`;
   const currentBase = useRef(base);
   currentBase.current = base;
+  useEffect(() => {
+    setCategory(view === 'settings' ? initialCategory : 'knowledge');
+    setKnowledgePage(view === 'references' ? 'references' : 'memory');
+  }, [initialCategory, view]);
   const load = useCallback(async () => {
     const [identity, organization, memory, lineage, imported] = await Promise.all([
       request<{ bot: ProductBot }>(base), request<{ sections: BotSection[] }>('/api/product/sections'),
@@ -175,22 +191,46 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
     try { await work(); if (message) setNotice(message); onChange?.(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Request failed'); } finally { setBusy(false); }
   }
   const editProfile = (patch: Partial<ProductBot['profile']>) => setBot(current => current && ({ ...current, profile: { ...current.profile, ...patch } }));
-  return <section className={`product-panel bot-details-${view}`} aria-label={view === 'memory' ? '메모리와 지식' : view === 'references' ? '참고 자료' : '봇 설정'}>
+  return <section className={`product-panel bot-management-settings bot-details-${view}`} aria-label="봇 관리">
     {error && <p className="notice danger" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {!bot ? <p>{deleted ? '삭제됨 → 다른 봇 선택' : error ? '봇 정보를 불러오지 못했습니다.' : '봇 정보를 불러오는 중…'}</p> : <>
-      {view === 'settings' && <>
-      <BotConnectedFolders sessionId={sessionId} />
+      <nav className="bot-management-tabs" role="tablist" aria-label="봇 관리 분류">
+        {managementCategories.map((item, index) => <button key={item.id} type="button" role="tab" id={`bot-management-tab-${item.id}`} aria-selected={category === item.id} aria-controls="bot-management-panel" tabIndex={category === item.id ? 0 : -1} onClick={() => setCategory(item.id)} onKeyDown={event => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+          event.preventDefault();
+          const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? managementCategories.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + managementCategories.length) % managementCategories.length;
+          const next = managementCategories[nextIndex];
+          setCategory(next.id);
+          document.getElementById(`bot-management-tab-${next.id}`)?.focus();
+        }}>
+          <Icon name={item.icon} size={16} />{item.label}
+        </button>)}
+      </nav>
+      <div className="bot-management-content" role="tabpanel" id="bot-management-panel" aria-labelledby={`bot-management-tab-${category}`}>
+      {category === 'basic' && <>
       <form className="bot-profile-form" onSubmit={event => { event.preventDefault(); void act(async () => { await request(base, 'PATCH', { title: bot.title, ...bot.profile }); await load(); }, '설정을 저장했습니다.'); }}>
-        <BotAvatarEditor profile={bot.profile} title={bot.title} disabled={busy} onChange={editProfile} onError={setError} />
+        <details className="bot-avatar-options">
+          <summary><BotAvatar profile={bot.profile} title={bot.title} size={40} decorative />아바타 변경</summary>
+          <BotAvatarEditor profile={bot.profile} title={bot.title} disabled={busy} onChange={editProfile} onError={setError} />
+        </details>
         <label>이름<input maxLength={120} value={bot.title} onChange={event => setBot({ ...bot, title: event.target.value })} required /></label>
-        <label>표시 라벨<input maxLength={120} value={bot.profile.label} onChange={event => editProfile({ label: event.target.value })} /></label>
+        <label>목록 표시 이름<input maxLength={120} value={bot.profile.label} onChange={event => editProfile({ label: event.target.value })} /></label>
         <label>섹션<select value={bot.profile.sectionId ?? ''} onChange={event => editProfile({ sectionId: event.target.value || null })}><option value="">없음</option>{sections.map(section => <option key={section.id} value={section.id}>{section.name}</option>)}</select></label>
         <div className="gk-card product-toggles">{profileToggles.map(({ key, name, hint }) => <label key={key}><span><strong>{name}</strong><small>{hint}</small></span><input type="checkbox" checked={bot.profile[key]} disabled={key === 'hidden' && bot.profile.inbox} onChange={event => editProfile({ [key]: event.target.checked })} /></label>)}</div>
         <button disabled={busy} type="submit"><Icon name="save" size={14} />설정 저장</button>
       </form>
+      </>}
+      {category === 'features' && <>
       <BotFeaturesSection base={base} sessionId={sessionId} onError={setError} onNotice={setNotice} />
-      <section><h3>모델 기억 새로 시작</h3><p className="product-hint">다음 메시지부터 이전 대화를 잊고 새로 시작<br />유지: 대화 기록·메모리·루틴·스킬·파일<br />쓸 때: 대화가 길어져 느려지거나 엉뚱한 맥락이 섞일 때</p>
-        <button disabled={busy} onClick={() => { if (window.confirm('지금까지의 대화를 잊고 새로 시작합니까?\n유지: 화면의 대화 기록·메모리·루틴·파일')) void act(async () => { await request(`/api/sessions/${encodeURIComponent(sessionId)}/reset-context`, 'POST', {}); }, '다음 메시지부터 새 맥락으로 시작합니다.'); }}><Icon name="refresh" size={14} />모델 기억 새로 시작</button>
+      <section className="bot-management-routes" aria-label="자동화와 스킬">
+        <h3>자동화와 스킬</h3>
+        <button type="button" className="bot-management-link" onClick={() => onNavigate('routines')}><span><strong>자동화</strong><small>일정과 이벤트로 실행되는 봇 작업</small></span><Icon name="chevron-right" size={15} /></button>
+        <button type="button" className="bot-management-link" onClick={() => onNavigate('skills')}><span><strong>스킬</strong><small>/명령으로 사용하는 재사용 지침</small></span><Icon name="chevron-right" size={15} /></button>
+      </section>
+      </>}
+      {category === 'management' && <>
+      <section><h3>대화 맥락 초기화</h3><p className="product-hint">다음 메시지부터 이전 대화를 잊고 새로 시작<br />유지: 대화 기록·메모리·루틴·스킬·파일<br />쓸 때: 대화가 길어져 느려지거나 엉뚱한 맥락이 섞일 때</p>
+        <button disabled={busy} onClick={() => { if (window.confirm('지금까지의 대화를 잊고 새로 시작합니까?\n유지: 화면의 대화 기록·메모리·루틴·파일')) void act(async () => { await request(`/api/sessions/${encodeURIComponent(sessionId)}/reset-context`, 'POST', {}); }, '다음 메시지부터 새 맥락으로 시작합니다.'); }}><Icon name="refresh" size={14} />대화 맥락 초기화</button>
       </section>
       <details className="product-share"><summary><Icon name="share" size={15} />템플릿으로 공유</summary><SaveTemplateSection base={base} sessionId={sessionId} onError={setError} onNotice={setNotice} /></details>
       <section><h3>목록과 읽음</h3><div className="product-actions"><button disabled={busy} onClick={() => void act(async () => { await request(`${base}/read`, 'POST', {}); await load(); }, '읽음으로 표시했습니다.')}>읽음 표시</button><button disabled={busy} onClick={() => void act(async () => { await request(`${base}/read`, 'POST', { unread: true }); await load(); }, '안 읽음으로 표시했습니다.')}>안 읽음 표시</button></div>
@@ -198,11 +238,17 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         {sections.map(section => <div key={section.id} className="product-section-row"><input aria-label="섹션 이름" value={section.name} maxLength={80} onChange={event => setSections(sections.map(item => item.id === section.id ? { ...item, name: event.target.value } : item))} /><button disabled={busy} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'PATCH', { name: section.name }); await load(); })}>저장</button><button disabled={busy} aria-label={`${section.name} 섹션 삭제`} onClick={() => void act(async () => { await request(`/api/product/sections/${section.id}`, 'DELETE'); await load(); })}><Icon name="trash" size={14} /></button></div>)}
       </section>
       <section><h3>봇 간 전달 기록</h3>{!handoffs.length ? <p className="product-hint">전달 기록이 없습니다.</p> : <ul className="product-list">{handoffs.map(item => <li key={item.turnId}><small>{item.sourceSessionId} → {item.sessionId}</small><p>{item.state} · 깊이 {item.depth}</p><code>{item.turnId}</code></li>)}</ul>}</section>
-      <section className="product-delete"><h3>봇 삭제</h3><p>삭제 전 실행·대기 작업 중지<br />영구 삭제: 대화·설정·봇 메모리</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 폴더의 작업 파일·참고 자료·모델 세션 상태도 삭제</label><p className="product-hint">미선택 시 작업 파일·참고 자료 보존<br />서류함 폴더는 항상 보존</p><label>확인: 아래 봇 ID 입력<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || bot.profile.inbox || confirmation !== sessionId} title={bot.profile.inbox ? INBOX_KEPT : undefined} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setBot(null); setDeleted(true); setNotice(result.warning || '봇을 삭제했습니다.'); })}><Icon name="trash" size={14} />영구 삭제</button>{bot.profile.inbox && <p className="product-hint">{INBOX_KEPT}</p>}</section>
+      <section className="product-delete"><h3>봇 삭제</h3><p>삭제 전 실행·대기 작업 중지<br />영구 삭제: 대화·설정·봇 메모리</p><label><input type="checkbox" checked={deleteFiles} onChange={event => setDeleteFiles(event.target.checked)} />이 봇 폴더의 작업 파일·참고 자료·모델 세션 상태도 삭제</label><p className="product-hint">미선택 시 작업 파일·참고 자료 보존<br />서류함 폴더는 항상 보존</p><label>확인: 아래 봇 ID 입력<code>{sessionId}</code><input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" /></label><button className="gk-danger" disabled={busy || bot.profile.inbox || confirmation !== sessionId} title={bot.profile.inbox ? INBOX_KEPT : undefined} onClick={() => void act(async () => { const result = await request<{ warning?: string }>(base, 'DELETE', { confirm: confirmation, deleteFiles }); setDeleted(true); setNotice(result.warning ?? '봇을 삭제했습니다.'); }, '봇을 삭제했습니다.')}><Icon name="trash" size={14} />봇 삭제</button></section>
       </>}
-      {view === 'memory' && <>
-      <section><h3>명시적 메모리</h3><p className="product-hint">직접 등록한 항목만 기억 (대화 자동 기억 아님)<br />프로필: 지속되는 선호·사실 / 로그: 날짜·상황별 기록<br />새 요청에는 프로필 우선, 최근 로그 순으로 약 60,000자까지 전달 (나머지는 봇이 검색해 조회)<br />사용자 공통: 이 컴퓨터의 모든 봇에 적용 (팀 공유 아님)</p>
-        <form onSubmit={event => { event.preventDefault(); void act(async () => { await request(`${base}/memories${editing ? `/${editing}` : ''}`, editing ? 'PATCH' : 'POST', { text: memoryText, kind, tier, scope }); setEditing(null); setMemoryText(''); await load(); }, '메모리를 저장했습니다.'); }}>
+      {category === 'knowledge' && <>
+      <nav className="bot-management-subtabs" aria-label="지식">
+        <button type="button" aria-current={knowledgePage === 'memory' ? 'page' : undefined} onClick={() => setKnowledgePage('memory')}><Icon name="brain" size={15} />기억</button>
+        <button type="button" aria-current={knowledgePage === 'references' ? 'page' : undefined} onClick={() => setKnowledgePage('references')}><Icon name="library" size={15} />참고 자료</button>
+      </nav>
+      {knowledgePage === 'references' && <BotConnectedFolders sessionId={sessionId} />}
+      {knowledgePage === 'memory' && <>
+      <section><h3>저장한 기억</h3><p className="product-hint">직접 등록한 항목만 기억 (대화 자동 기억 아님)<br />프로필: 지속되는 선호·사실 / 로그: 날짜·상황별 기록<br />새 요청에는 프로필 우선, 최근 로그 순으로 약 60,000자까지 전달 (나머지는 봇이 검색해 조회)<br />사용자 공통: 이 컴퓨터의 모든 봇에 적용 (팀 공유 아님)</p>
+        <form onSubmit={event => { event.preventDefault(); void act(async () => { await request(`${base}/memories${editing ? `/${editing}` : ''}`, editing ? 'PATCH' : 'POST', { text: memoryText, kind, tier, scope }); setEditing(null); setMemoryText(''); await load(); }, '기억을 저장했습니다.'); }}>
           <label>내용<textarea value={memoryText} onChange={event => setMemoryText(event.target.value)} maxLength={4000} required /></label>
           <div className="product-actions"><select aria-label="메모리 종류" value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="fact">사실</option><option value="instruction">지침 / 역할</option></select><select aria-label="메모리 계층" value={tier} onChange={event => setTier(event.target.value as typeof tier)}><option value="profile">프로필 · 지속 정보</option><option value="log">로그 · 상황 기록</option></select><select aria-label="메모리 범위" value={scope} onChange={event => setScope(event.target.value as typeof scope)}><option value="bot">이 봇만</option><option value="global">사용자 공통 · 모든 봇</option></select><button disabled={busy}>{editing ? '수정 저장' : '기억하기'}</button>{editing && <button type="button" onClick={() => { setEditing(null); setMemoryText(''); }}>취소</button>}</div>
         </form>
@@ -221,7 +267,9 @@ export function BotDetailsPanel({ sessionId, view, onChange }: { sessionId: stri
         <ul className="product-list">{imports.map(item => <li key={item.id}><strong>{item.sourceLabel}</strong><small>{item.scope === 'global' ? '사용자 공통' : '이 봇'} · {item.tier === 'auto' ? '프로필/로그 분류' : item.tier} · {item.state} · 현재 저장 항목 {item.savedCount}개</small><small>{new Date(item.createdAt).toLocaleString('ko-KR')}</small>{item.turnId && <code>대화 작업: {item.turnId}</code>}</li>)}</ul>
       </section>
       </>}
-      {view === 'references' && <ReferenceSection base={base} onError={setError} />}
+      {knowledgePage === 'references' && <ReferenceSection base={base} onError={setError} />}
+      </>}
+      </div>
     </>}
   </section>;
 }

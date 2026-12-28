@@ -77,7 +77,7 @@ export function CredentialsPanel({ health, sessionId, onAccounts, onOpen, t }: {
     <button type="button" onClick={row.run}>{row.action}</button>
   </div>);
 
-  return <section className="settings-credentials" aria-label={t('계정·비밀값', 'Accounts & secrets')}>
+  return <section className="settings-credentials" aria-label={t('계정 및 인증', 'Accounts & authentication')}>
     <h3>{t('AI 계정', 'AI accounts')}</h3>
     <div className="gk-card">{!health ? <p role="status">{t('상태 확인 중', 'Checking status')}</p> : list(aiRows)}</div>
     <h3>{t('업무 서비스', 'Work services')}</h3>

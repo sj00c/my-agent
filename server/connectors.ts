@@ -531,7 +531,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     let owner = '';
     for (const [name, id] of Object.entries(secretEnv)) {
       const secret = secretRow(id);
-      if (!secret || (secret.session_id && !owners.includes(secret.session_id))) throw new FeatureError(400, `secretEnv ${name}: 설정 › 계정·비밀값에서 찾을 수 없는 비밀입니다. 먼저 비밀을 저장하고 그 ID를 쓰세요.`);
+      if (!secret || (secret.session_id && !owners.includes(secret.session_id))) throw new FeatureError(400, `secretEnv ${name}: 설정 › 계정에서 찾을 수 없는 비밀입니다. 먼저 비밀을 저장하고 그 ID를 쓰세요.`);
       if (secret.session_id && owner && owner !== secret.session_id) throw new FeatureError(400, '서로 다른 봇의 전용 비밀을 한 연결에 함께 쓸 수 없습니다.');
       if (secret.session_id) owner = secret.session_id;
     }
@@ -725,7 +725,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
               if (!refused && !replaced) throw new FeatureError(502, `연결 도구 호출 실패: ${redactSecrets(error instanceof Error ? error.message : String(error), credentialsValues(connection.credentials, connection.secretValues)).slice(0, 500)}`);
               if (!refused && setting.access !== 'read') throw new FeatureError(502, '연결이 바뀌는 동안 호출이 끊겨 결과를 알 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.');
               const renewed = await renew(accountId, connection, toolContext.signal);
-              if (!renewed || renewed.status !== 'connected') throw new FeatureError(502, `연결이 끊겨 다시 연결했지만 실패했습니다: ${renewed?.message ?? '연결 없음'} 플러그인에서 이 연결을 확인하세요.`);
+              if (!renewed || renewed.status !== 'connected') throw new FeatureError(502, `연결이 끊겨 다시 연결했지만 실패했습니다: ${renewed?.message ?? '연결 없음'} 연결 화면에서 이 연결을 확인하세요.`);
               try { result = await call(renewed); } catch (retry) {
                 throw new FeatureError(502, `연결 도구 호출 실패(다시 연결한 뒤): ${redactSecrets(retry instanceof Error ? retry.message : String(retry), credentialsValues(renewed.credentials, renewed.secretValues)).slice(0, 500)}`);
               }
@@ -786,7 +786,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     }
     try { return await until(pending, AbortSignal.any([cancel, AbortSignal.timeout(120000)])); } catch (error) {
       if (cancel.aborted) throw new FeatureError(409, '연결 도구 호출이 취소되었습니다.');
-      if (error instanceof Error && error.name === 'TimeoutError') throw new FeatureError(502, '연결을 다시 만드는 데 너무 오래 걸렸습니다. 플러그인에서 이 연결을 확인하세요.');
+      if (error instanceof Error && error.name === 'TimeoutError') throw new FeatureError(502, '연결을 다시 만드는 데 너무 오래 걸렸습니다. 연결 화면에서 이 연결을 확인하세요.');
       throw error;
     }
   }
@@ -1637,7 +1637,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   async function establish(item: ConnectorRow, call: ToolContext, reconnect: boolean): Promise<Record<string, unknown>> {
     const owners = accountsOf(item.id).filter(entry => entry.enabled);
     const first = owners[0];
-    if (!first) return { status: 'error', message: '사용 중인 계정이 없습니다. 앱의 플러그인 > 설치됨에서 계정을 켜 주세요.' };
+    if (!first) return { status: 'error', message: '사용 중인 계정이 없습니다. 앱의 연결 > 내 앱에서 계정을 켜 주세요.' };
     const live = owners.find(entry => connections.get(entry.id)?.status === 'connected');
     if (live && !reconnect) return report(item, live.id, call.sessionId);
     const recipe = item.catalog_id ? catalogRecipe(item.catalog_id, item.recipe_id)?.recipe : undefined;
@@ -1747,13 +1747,13 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const builtIn: { id: ToolGroupId; name: string; prefix: string; keywords: string[]; tools: string; connect: string }[] = [
     { id: 'dooray', name: '두레이 (My-bot 내장)', prefix: 'dooray_', keywords: ['dooray', '두레이', 'mail', '메일', 'task', '업무', 'calendar', '캘린더', 'messenger', '메신저', 'wiki', '위키', 'drive', '드라이브'],
       tools: '메일 읽기·초안·보내기, 업무, 캘린더, 메신저, 위키, 드라이브, 통합 검색',
-      connect: '플러그인 → 두레이에서 회사 두레이 주소와 인증 토큰을 넣고 [확인 후 연결]을 누릅니다. 토큰은 두레이 웹 → 설정 → API → 인증 토큰에서 만듭니다. 토큰은 채팅에 붙여 넣지 않고 그 화면에만 넣습니다. 메일 알림을 켜면 들어온 메일이 받은 요청 봇에 전달됩니다.' },
+      connect: '연결 → 두레이에서 회사 두레이 주소와 인증 토큰을 넣고 [확인 후 연결]을 누릅니다. 토큰은 두레이 웹 → 설정 → API → 인증 토큰에서 만듭니다. 토큰은 채팅에 붙여 넣지 않고 그 화면에만 넣습니다. 메일 알림을 켜면 들어온 메일이 받은 요청 봇에 전달됩니다.' },
     { id: 'google', name: 'Google · Gmail (My-bot 내장)', prefix: 'gmail_', keywords: ['google', 'gmail', '구글', '지메일', 'mail', '메일'],
       tools: 'Gmail 검색·읽기·초안·보내기',
-      connect: '플러그인 → Google에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
+      connect: '연결 → Google에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
     { id: 'imap', name: 'IMAP 메일 (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', 'outlook'],
       tools: '메일 읽기, 임시보관함에 초안 저장(보내지 않음)',
-      connect: '플러그인 → IMAP 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
+      connect: '연결 → IMAP 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
   ];
   const toolGroups = toolGroupSettings(store.db);
   // `connected`: the account is linked (its tools are listed); `enabledForThisBot`: the user left the feature on for this bot.
@@ -1966,7 +1966,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const unregisterHealth = registerHealthSource(context, { id: 'connectors', probe: () => (store.db.prepare('SELECT * FROM feature_connectors WHERE enabled = 1 AND bot_only = 0 ORDER BY name').all() as unknown as ConnectorRow[]).flatMap(item => {
     const view = info(item);
     if (view.status !== 'authorization-required' && view.status !== 'error') return [];
-    return [{ fingerprint: `${item.id}:${view.status}`, title: view.status === 'authorization-required' ? `${item.name} 다시 로그인 필요` : `${item.name} 연결 오류`, reason: view.message ?? (view.status === 'authorization-required' ? '로그인이 만료됐습니다. 플러그인 → 설치됨에서 다시 로그인하세요.' : '연결에 실패했습니다. 플러그인 → 설치됨에서 확인하세요.'), target: { surface: 'plugins' as const, page: 'installed' as const } }];
+    return [{ fingerprint: `${item.id}:${view.status}`, title: view.status === 'authorization-required' ? `${item.name} 다시 로그인 필요` : `${item.name} 연결 오류`, reason: view.message ?? (view.status === 'authorization-required' ? '로그인이 만료됐습니다. 연결 → 설치됨에서 다시 로그인하세요.' : '연결에 실패했습니다. 연결 → 설치됨에서 확인하세요.'), target: { surface: 'plugins' as const, page: 'installed' as const } }];
   }) });
   return {
     async restore(port) {

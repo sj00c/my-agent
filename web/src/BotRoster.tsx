@@ -106,7 +106,7 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
       </button>
     </li>;
     return <li key={bot.id} className={`roster-item${bot.profile.inbox ? ' inbox' : ''}${selected ? ' selected' : ''}${unread ? ' unread' : ''}${bot.id === dragId ? ' dragging' : ''}${marker(group, index)}`} {...dragProps(group, bot, index)}>
-      <button className="roster-bot" onClick={() => onSelect(bot.id)} aria-current={selected ? 'page' : undefined} aria-label={`${name}${unread ? ` · ${t('읽지 않음', 'Unread')} ${bot.profile.unreadCount}` : ''}${bot.profile.inbox ? ` · ${t('메일 요청', 'Mail requests')}` : bot.profile.pinned ? ` · ${t('고정됨', 'Pinned')}` : ''}`}>
+      <button className="roster-bot" onClick={() => onSelect(bot.id)} aria-current={selected ? 'page' : undefined} aria-label={`${name}${unread ? ` · ${t('읽지 않음', 'Unread')} ${bot.profile.unreadCount}` : ''}${bot.profile.inbox ? ` · ${t('받은 요청', 'Inbox')}` : bot.profile.pinned ? ` · ${t('고정됨', 'Pinned')}` : ''}`}>
         {bot.profile.inbox ? <InboxTile size={40} status={status} /> : <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={40} status={status} decorative />}
         <span className="roster-copy">
           <span className="roster-line"><span className="roster-name">{name}</span><time className="roster-time" dateTime={bot.preview?.at ?? bot.updatedAt}>{rosterTime(bot.preview?.at ?? bot.updatedAt, locale, t)}</time></span>
@@ -117,7 +117,7 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
     </li>;
   };
 
-  const groupLabel = (group: Group) => group.name ?? (group.id === 'inbox' ? t('메일 요청', 'Mail requests') : group.id === 'pinned' ? t('고정됨', 'Pinned') : t('봇', 'Bots'));
+  const groupLabel = (group: Group) => group.name ?? (group.id === 'inbox' ? t('받은 요청', 'Inbox') : group.id === 'pinned' ? t('고정됨', 'Pinned') : t('내 봇', 'My bots'));
   const fold = hidden.length > 0 && (compact
     ? <button className="rail-fold sand-icon-button" aria-pressed={showHidden} onClick={() => setShowHidden(value => !value)} title={showHidden ? t('숨긴 봇 접기', 'Collapse hidden bots') : `${t('숨긴 봇', 'Hidden bots')} ${hidden.length}`} aria-label={`${t('숨긴 봇', 'Hidden bots')} ${hidden.length}`}><Icon name={showHidden ? 'eye' : 'eye-closed'} size={16} /></button>
     : <button className="roster-fold" aria-expanded={showHidden} onClick={() => setShowHidden(value => !value)}><span>{t('숨긴 봇', 'Hidden bots')}</span><span className="roster-fold-count">{hidden.length}</span><Icon name={showHidden ? 'chevron-up' : 'chevron-down'} size={12} /></button>);
@@ -128,7 +128,7 @@ export function BotRoster({ bots, sections, selectedId, compact, onSelect, onDet
   </>;
   return <>
     {groups.map(group => <section className={`roster-section${group.id === 'inbox' ? ' roster-inbox' : ''}${drop?.group === group.id && !group.bots.length ? ' drop-empty' : ''}`} key={group.id} aria-label={groupLabel(group)} {...groupDrop(group)}>
-      {(group.name || dragId && group.id === 'pinned') && <h3>{group.name ?? t('고정됨', 'Pinned')}</h3>}
+      {group.id !== 'inbox' && <h3>{groupLabel(group)}</h3>}
       <ul>{group.bots.map(row(group))}</ul>
       {dragId && !group.bots.length && <p className="roster-drop-hint">{t('여기에 놓기', 'Drop here')}</p>}
     </section>)}
