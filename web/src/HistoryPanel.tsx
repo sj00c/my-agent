@@ -50,7 +50,7 @@ export function HistoryPanel({ t }: { t: Translate }) {
       `Indexes every past ${source.label} session.\nWhile on, bots can read it read-only (switchable per bot)\nThe index outlives deleted originals and is erased when turned off`,
     ))) return;
     if (on && source.home && !window.confirm(t(
-      `${source.label}의 지난 세션 전체를 색인합니다 (모든 프로젝트 포함).\n켜 둔 동안 봇이 이 기록과 ${source.home} 폴더를 읽기 전용으로 열람 (봇별로 끌 수 있음)\n폴더 범위: 지침·규칙·스킬·메모리·설정·프롬프트 기록 (인증 정보·캐시 제외)\n원본을 지워도 색인은 유지, 끄면 색인 삭제`,
+      `${source.label}의 지난 세션 전체를 색인합니다 (모든 프로젝트 포함).\n켜 둔 동안 봇이 이 기록과 ${source.home} 폴더를 읽기 전용으로 열람 (봇별로 끌 수 있음)\n폴더 범위: 지침·규칙·스킬·기억·설정·프롬프트 기록 (인증 정보·캐시 제외)\n원본을 지워도 색인은 유지, 끄면 색인 삭제`,
       `Indexes every past ${source.label} session (all projects).\nWhile on, bots can read it and the ${source.home} folder read-only (switchable per bot)\nFolder scope: instructions, rules, skills, memories, settings, prompt history (no credentials or caches)\nThe index outlives deleted originals and is erased when turned off`,
     ))) return;
     setBusy(source.id); setError('');
@@ -99,7 +99,7 @@ export function HistoryPanel({ t }: { t: Translate }) {
   }
 
   const help = t(
-    '이 컴퓨터의 지난 세션 모음 (Claude Code·Claude 데스크톱·Codex·GJC·OMP, 읽기 전용)\n보관: 대화·작업 단계·진행 요약 (도구 출력·추론 내용 제외)\n켠 출처: 봇이 홈 폴더의 지침·규칙·스킬·메모리·설정도 읽기 전용으로 열람 (인증 정보·캐시·브라우저 상태 제외)\n최초 1회 전체 읽기, 이후 추가분만 읽음\nClaude 채팅(claude.ai·Claude 데스크톱 채팅): 서버에만 있어서 [claude.ai 로그인] 한 번이면 30분마다 자동으로 가져옴 (또는 데이터 내보내기 파일 업로드)\n※ Claude Code는 30일 지난 세션 파일을 지우지만 색인본은 유지',
+    '이 컴퓨터의 지난 세션 모음 (Claude Code·Claude 데스크톱·Codex·GJC·OMP, 읽기 전용)\n보관: 대화·작업 단계·진행 요약 (도구 출력·추론 내용 제외)\n켠 출처: 봇이 홈 폴더의 지침·규칙·스킬·기억·설정도 읽기 전용으로 열람 (인증 정보·캐시·브라우저 상태 제외)\n최초 1회 전체 읽기, 이후 추가분만 읽음\nClaude 채팅(claude.ai·Claude 데스크톱 채팅): 서버에만 있어서 [claude.ai 로그인] 한 번이면 30분마다 자동으로 가져옴 (또는 데이터 내보내기 파일 업로드)\n※ Claude Code는 30일 지난 세션 파일을 지우지만 색인본은 유지',
     'Past sessions on this computer (Claude Code, Claude Desktop, Codex, GJC, OMP; read-only)\nKept: conversation, tool steps, progress summaries (no tool output or reasoning)\nTurned-on sources: bots can also read the home folder (instructions, rules, skills, memories, settings; no credentials, caches or browser state)\nRead in full once, then only new parts\nClaude chats (claude.ai and Claude desktop chats): they live only on the server, so sign in once with [claude.ai login] and they import every 30 minutes (or upload the data export file)\n※ Claude Code deletes session files after 30 days; the index keeps them',
   ).split('\n');
   return <section className="native-panel history-panel" aria-label={t('지난 대화 기록', 'Past sessions')}>

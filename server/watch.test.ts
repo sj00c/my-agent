@@ -182,13 +182,13 @@ test('at most 5 watch routines can be on across all bots; paused ones and edits 
   for (let index = 0; index < 5; index++) ids.push(idOf(await f.create(f.bot(`Bot ${index}`))));
   const sixth = await f.create(f.bot('Sixth'));
   assert.equal(sixth.status, 409);
-  assert.equal(sixth.body.error, '웹페이지 감시는 모든 루틴을 합쳐 5개까지입니다.');
+  assert.equal(sixth.body.error, '웹페이지 감시는 모든 자동화 작업을 합쳐 5개까지입니다.');
   const readsBefore = f.page.reads;
   const paused = await f.create(f.bot('Paused'), {}, false);
   assert.equal(paused.status, 201);
   const resume = await f.call('PATCH', `/api/routines/${idOf(paused)}`, { enabled: true });
   assert.equal(resume.status, 409);
-  assert.equal(resume.body.error, '웹페이지 감시는 모든 루틴을 합쳐 5개까지입니다.');
+  assert.equal(resume.body.error, '웹페이지 감시는 모든 자동화 작업을 합쳐 5개까지입니다.');
   assert.equal(f.page.reads, readsBefore);
   const edited = await f.call('PATCH', `/api/routines/${ids[0]}`, { schedule: f.schedule({ minutes: 30 }) });
   assert.equal(edited.status, 200);
@@ -362,6 +362,6 @@ test('a routine changed while its enable check runs stays as the edit left it an
   second.resolve();
   const outcome = await enabling;
   assert.equal(outcome.status, 409);
-  assert.equal(outcome.body.error, '확인하는 동안 루틴이 바뀌었습니다. 다시 시도하세요.');
+  assert.equal(outcome.body.error, '확인하는 동안 자동화 작업이 바뀌었습니다. 다시 시도하세요.');
   assert.equal(((await g.call('GET', `/api/routines/${other}`)).body.routine as Routine).enabled, false);
 });

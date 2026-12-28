@@ -943,6 +943,7 @@ export default function App() {
       </nav>
       <footer className="sidebar-footer">
         {sidebarAction('plug', t('연결', 'Connections'), () => setPlugins({}))}
+        {sidebarAction('extensions', t('확장', 'Extensions'), () => setPlugins({ page: 'catalog' }))}
         {sidebarAction('settings-gear', t('설정', 'Settings'), () => setSettings({}))}
       </footer>
       {!mobile && !sidebarOpen && <div className="sidebar-resize" role="separator" aria-orientation="vertical" aria-label={t('사이드바 너비 조절', 'Resize sidebar')} onPointerDown={resizeSidebar} onDoubleClick={() => { setCollapsed(false); setSidebarWidth(sidebar.default); }} />}
@@ -952,7 +953,7 @@ export default function App() {
       {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? running ? t('실행 중에는 파일을 첨부할 수 없습니다', 'Files cannot be attached while a run is in progress.') : t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')}</p></div>}
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
-        {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 관리', 'Manage bot')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span><Icon name="chevron-down" size={14} /></button> : <span className="chat-title"><MyBotIcon size={22} /><span>My-bot</span></span>}
+        {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 설정', 'Bot settings')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span><Icon name="chevron-down" size={14} /></button> : <span className="chat-title"><MyBotIcon size={22} /><span>My-bot</span></span>}
         {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
           <SetupNotice setup={setup} serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
@@ -1036,14 +1037,14 @@ export default function App() {
       </div>
     </main>
 
-    {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 관리', 'Manage bot')} style={{ width: detailWidth }}>
+    {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 설정', 'Bot settings')} style={{ width: detailWidth }}>
       {!detailOverlay && <div className="detail-resize" role="separator" aria-orientation="vertical" aria-label={t('정보 패널 너비 조절', 'Resize details')} onPointerDown={resizeDetail} onDoubleClick={() => setDetailWidth(detail.default)} />}
-      <Suspense fallback={null}><BotDetailPane sessionId={selectedId} tab={detailTab} onTab={setDetailTab} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} /></Suspense>
+      <Suspense fallback={null}><BotDetailPane key={selectedId} onGitHub={() => setPlugins({ page: 'github' })} sessionId={selectedId} tab={detailTab} onTab={tab => tab === 'skills' ? setPlugins({ page: 'skills' }) : setDetailTab(tab)} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} /></Suspense>
     </aside>}
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
     {(plugins || settings) && <Suspense fallback={null}>
-      {plugins && <PluginsDialog initialPage={plugins.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />}
-      {settings && <SettingsDialog initialPage={settings.page} sessionId={selectedId} bots={sessions} health={health} setup={setup} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />}
+      {plugins && <PluginsDialog botName={botName} initialPage={plugins.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />}
+      {settings && <SettingsDialog initialPage={settings.page} sessionId={selectedId} bots={sessions} health={health} setup={setup} onAccounts={() => openAccounts()} onClose={() => setSettings(null)} t={t} />}
     </Suspense>}
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><Suspense fallback={null}><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></Suspense></div>}

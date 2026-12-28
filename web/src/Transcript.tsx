@@ -26,7 +26,7 @@ function dayLabel(at: number, locale: Locale, t: Translate): string {
 
 /** Who started a turn the user didn't type (external deliveries arrive with source 'mail', incl. Dooray). */
 function sourceLabel(source: string, t: Translate): string {
-  const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], routine: ['루틴 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
+  const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], routine: ['자동화 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
   const label = labels[source];
   return label ? t(...label) : t('자동 실행', 'Automatic');
 }
@@ -91,7 +91,7 @@ export const Transcript = memo(function Transcript({ entries, routineSteps, turn
               // A routine run shows as its name; the instructions it sent the bot stay folded.
               if (entry.kind === 'message' && entry.value.role === 'user' && entry.value.source === 'routine') {
                 const routineItem = <details id={`message-${entry.value.order}`} key={`message:${entry.value.key}`} className="routine-run">
-                  <summary><Icon name={activeTurnId === entry.value.turnId ? 'loading' : 'clock'} size={12} /><span>{entry.value.label ? `${t('루틴', 'Routine')} · ${entry.value.label}` : t('루틴 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
+                  <summary><Icon name={activeTurnId === entry.value.turnId ? 'loading' : 'clock'} size={12} /><span>{entry.value.label ? `${t('자동화', 'Routine')} · ${entry.value.label}` : t('자동화 실행', 'Routine run')}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></summary>
                   <div className="message-text">{entry.value.text}</div>
                   {(() => {
                     const steps = routineSteps.get(entry.value.turnId);

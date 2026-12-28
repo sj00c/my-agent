@@ -67,7 +67,7 @@ export function HostPanel({ sessionId }: { sessionId: string }) {
       <p>{label('One regular file, up to 100 MiB · the parent folder must exist · no folder mounts', '일반 파일 1개, 최대 100 MiB · 상위 폴더가 있어야 함 · 폴더 마운트 불가')}</p>
       <button type="submit">{label('Request approval', '승인 요청')}</button>
     </fieldset></form>
-    {busy && <div role="status"><p>{label('Waiting for approval or execution · decide in the bot’s Approvals tab', '승인 또는 실행 대기 중 · 봇 정보의 승인 탭에서 결정')}</p><button onClick={() => controller.current?.abort()}>{label('Cancel request', '요청 취소')}</button></div>}
+    {busy && <div role="status"><p>{label('Waiting for approval or execution · decide in the bot’s Approvals tab', '승인 또는 실행 대기 중 · 봇 설정 → 승인 요청에서 결정')}</p><button onClick={() => controller.current?.abort()}>{label('Cancel request', '요청 취소')}</button></div>}
     {result && <pre className="native-output" aria-label={label('Output with secrets removed', '비밀값이 제거된 출력')}>{result}</pre>}
   </section>;
 }

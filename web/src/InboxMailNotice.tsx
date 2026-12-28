@@ -46,7 +46,7 @@ export function InboxMailNotice({ t, onOpen }: { t: Translate; onOpen(page: 'doo
   let googleSide = !!google?.inboxPending || !!google?.accounts.some(account => account.deliver && account.status !== 'connected' && account.error) || !!google && google.results.failed + google.results.cancelled + google.results.expired > 0;
   let imapSide = false;
   for (const account of imap?.accounts ?? []) if (account.deliver && account.status !== 'connected' && account.error) { lines.push(`${account.user}: ${account.error}`); imapSide = true; }
-  if (imap?.inboxPending) { lines.push(t('Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 IMAP 메일은 그때 전달됩니다.', 'Sign in to Claude or Codex to create the request bot; IMAP mail that arrives meanwhile is delivered then.')); imapSide = true; }
+  if (imap?.inboxPending) { lines.push(t('Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 기타 메일은 그때 전달됩니다.', 'Sign in to Claude or Codex to create the request bot; other mail that arrives meanwhile is delivered then.')); imapSide = true; }
   if (imap && imap.results.failed + imap.results.cancelled + imap.results.expired > 0) imapSide = true;
   const results = [dooray?.results, google?.results, imap?.results].filter((item): item is MailResults => !!item);
   const failed = results.reduce((sum, item) => sum + item.failed + item.cancelled, 0), expired = results.reduce((sum, item) => sum + item.expired, 0);

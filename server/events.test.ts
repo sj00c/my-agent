@@ -331,7 +331,7 @@ test('caps: the 21st event run in an hour and the 51st waiting event are not run
   await until(() => !f.store.db.prepare('SELECT 1 FROM automation_event_queue').get(), 'all ran');
   assert.equal(f.events.api.enqueue(busy, mention('e21')), 'limit');
   assert.equal(f.events.api.enqueue(busy, mention('e22')), 'limit');
-  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건 건너뜀\n이유: 이 루틴은 1시간에 20번까지만 이벤트로 실행합니다'], 'one notice an hour per routine');
+  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건 건너뜀\n이유: 이 자동화 작업은 1시간에 20번까지만 이벤트로 실행합니다'], 'one notice an hour per routine');
   assert.equal(f.events.api.log(busy.id)[0]!.outcome, 'limit');
 
   const flood = eventRoutine(f, bot.id, 'Flood');
@@ -349,7 +349,7 @@ test('a condition is refused on a timed routine and kept on an event routine', a
   const call = await serve(t, f.app);
   const timed = await call('POST', '/api/routines', { name: 'Daily', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Seoul' }, eventFilter: { description: '버그만' } });
   assert.equal(timed.status, 400);
-  assert.match(String(timed.body.error), /이벤트·웹훅 루틴에만/);
+  assert.match(String(timed.body.error), /이벤트·웹훅 자동화 작업에만/);
   const long = await call('POST', '/api/routines', { name: 'Hook', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { description: 'x'.repeat(501) } });
   assert.equal(long.status, 400);
   const hook = await call('POST', '/api/routines', { name: 'Hook', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { description: '버그만', senders: ['*@example.com'], keywords: ['오류'], automated: 'exclude' } });

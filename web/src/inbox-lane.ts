@@ -28,7 +28,7 @@ function preview(text: string) {
   const from = dooray ? lines[1]?.split(' · ')[0] : /^From:[ \t]*(.+)$/m.exec(text)?.[1];
   const sender = from?.replace(/\s+<[^>]+>$/, '').trim();
   const channel = dooray ? '두레이 메일' : /^\[(Gmail|IMAP) 새 메일/.exec(header)?.[1];
-  return { subject, origin: [sender, channel].filter(Boolean).join(' · ') };
+  return { subject, origin: [sender, channel === 'IMAP' ? '기타 메일' : channel].filter(Boolean).join(' · ') };
 }
 
 function field(reply: string, label: string) {

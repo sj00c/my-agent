@@ -469,7 +469,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     ...(spec.prepare ? { prepare: async (input: Record<string, unknown>, tool: ToolContext) => ({ input: await spec.prepare!(input, connected(tool), tool) }) } : {}),
     async execute(input, tool) {
       const account = connected(tool);
-      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 연결 → 두레이에서 켜 수 있습니다.');
+      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 연결 → 두레이에서 켤 수 있습니다.');
       return spec.run(input, account, tool);
     },
   });

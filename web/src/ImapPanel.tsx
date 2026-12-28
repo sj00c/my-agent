@@ -73,7 +73,7 @@ function AccountRow({ account, bots, sessionId, busy, act, t }: { account: ImapA
   const checked = moment(account.lastPolledAt);
   const remove = () => {
     if (!window.confirm(t(
-      `${account.label} (${account.user}) 삭제\n- 계정과 저장된 비밀번호 삭제\n- 받은 요청·파일은 그대로\n- 이 메일함의 메일 루틴 일시정지`,
+      `${account.label} (${account.user}) 삭제\n- 계정과 저장된 비밀번호 삭제\n- 받은 요청·파일은 그대로\n- 이 메일함의 메일 자동화 일시정지`,
       `Remove ${account.label} (${account.user})\n- Deletes the account and its saved password\n- Received requests and files stay\n- Mail routines for this mailbox are paused`))) return;
     void act(() => api(`/api/imap/accounts/${encodeURIComponent(account.id)}`, json('DELETE')));
   };
@@ -171,10 +171,10 @@ export function ImapPanel({ sessionId, t = korean }: { sessionId?: string | null
   const accounts = status?.accounts ?? [];
   const inbox = bots.find(bot => bot.profile.inbox);
   const showForm = !!status && (!accounts.length || adding);
-  return <section className="connections-panel google-panel" aria-label="IMAP">
+  return <section className="connections-panel google-panel" aria-label={t('기타 메일', 'Other mail')}>
     <div className="connector-detail-head">
       <span className="gk-tile connector-logo google-mark" aria-hidden><Icon name="mail" size={20} /></span>
-      <div><h3>{t('IMAP 메일', 'IMAP mail')}</h3><p className="connector-help">{t(`메일함 연결 · 비밀번호: ${THIS_COMPUTER}의 ${SECURE_STORE}에만 저장`, `Mailbox connection · password stored only in ${SECURE_STORE} on ${THIS_COMPUTER}`)}</p></div>
+      <div><p className="connector-help">{t(`IMAP 메일함 연결 · 비밀번호: ${THIS_COMPUTER}의 ${SECURE_STORE}에만 저장`, `IMAP mailbox connection · password stored only in ${SECURE_STORE} on ${THIS_COMPUTER}`)}</p></div>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {status?.inboxPending && <p className="connector-note"><Icon name="info" size={14} /><span>{t('Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 메일은 그때 전달됩니다.', 'Sign in to Claude or Codex to create the request bot; mail that arrives meanwhile is passed on then.')}</span></p>}

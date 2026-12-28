@@ -66,7 +66,7 @@ export const connectorErrorMessages: Record<ConnectorErrorKind, string> = {
   server: '서비스에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요.',
   container: '컨테이너를 시작하지 못했습니다. Docker가 실행 중인지, 이미지가 MCP stdio를 지원하는지 확인하세요.',
   host: '이 Mac에서 MCP 서버를 시작하지 못했습니다. 명령·인자·작업 폴더가 맞는지, 서버가 MCP stdio를 지원하는지 확인하세요.',
-  secret: '연결에 필요한 비밀 값이 없습니다. 설정 › 계정·비밀값에 다시 입력한 뒤 연결하세요.',
+  secret: '연결에 필요한 비밀 값이 없습니다. 설정 › 계정에 다시 입력한 뒤 연결하세요.',
   duplicate: '이미 연결된 계정입니다.',
   unknown: '연결하지 못했습니다. 잠시 후 다시 시도하세요.',
 };
@@ -319,6 +319,16 @@ export const connectorCatalog: ConnectorCatalogEntry[] = [
   },
 
 ];
+export function catalogEntryFor(item: Pick<ConnectorInfo, 'catalogId' | 'url'>): ConnectorCatalogEntry | undefined {
+  return connectorCatalog.find(entry => entry.id === item.catalogId)
+    ?? connectorCatalog.find(entry => entry.recipes.some(recipe => recipe.url === item.url));
+}
+
+export function connectorPage(item: Pick<ConnectorInfo, 'catalogId' | 'url'>) {
+  const id = catalogEntryFor(item)?.id;
+  return id === 'github' || id === 'notion' ? id : 'installed';
+}
+
 export function catalogRecipe(catalogId: string, recipeId: string): { entry: ConnectorCatalogEntry; recipe: ConnectorRecipe } | undefined {
   const entry = connectorCatalog.find(item => item.id === catalogId);
   const recipe = entry?.recipes.find(item => item.id === recipeId);

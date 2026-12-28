@@ -101,7 +101,7 @@ test('paths outside the connected folders, escapes, the app folders and secret f
   assert.equal(await readFile(path.join(f.project, '.env'), 'utf8'), 'KEY=1');
   await assert.rejects(() => f.tool('folder_list').execute({ path: f.outside }, f.scope), /연결된 폴더/);
   // The message names the connected folders and where to change them.
-  await assert.rejects(() => f.tool('folder_read').execute({ path: path.join(f.outside, 'o.txt') }, f.scope), new RegExp(`${f.project.replaceAll('\\', '\\\\')}[\\s\\S]*봇 설정 › 연결된 폴더`));
+  await assert.rejects(() => f.tool('folder_read').execute({ path: path.join(f.outside, 'o.txt') }, f.scope), new RegExp(`${f.project.replaceAll('\\', '\\\\')}[\\s\\S]*봇 설정 › 지식 › 참고 자료 › 연결된 폴더`));
 });
 
 test('app folders are refused even when a connected folder contains them', async t => {
@@ -197,7 +197,7 @@ test('a connected folder that was moved away is skipped, and ~ expands with eith
   await assert.rejects(() => f.tool('folder_read').execute({ path: path.join(gone, 'x.txt') }, f.scope), /연결된 폴더/);
   assert.match(await f.text('folder_write', { path: path.join(f.project, 'ok.txt'), content: 'x' }), /^Created /);
   f.connect([gone]);
-  await assert.rejects(() => f.tool('folder_write').execute({ path: path.join(gone, 'x.txt'), content: 'x' }, f.scope), /봇 설정 › 연결된 폴더/);
+  await assert.rejects(() => f.tool('folder_write').execute({ path: path.join(gone, 'x.txt'), content: 'x' }, f.scope), /봇 설정 › 지식 › 참고 자료 › 연결된 폴더/);
   await assert.rejects(() => normalizeWorkFolders(['~\\no-such-folder-xyz'], []), /폴더를 찾을 수 없습니다: ~\\no-such-folder-xyz/);
   await assert.rejects(() => normalizeWorkFolders(['~/no-such-folder-xyz'], []), /폴더를 찾을 수 없습니다/);
   assert.deepEqual(hostSettings(f.store.db, f.sessionId).folders, [gone]);

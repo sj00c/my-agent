@@ -40,8 +40,8 @@ const now = () => new Date().toISOString();
 const clip = (value: unknown, max: number): string | null => typeof value !== 'string' ? null : value.length > max ? `${value.slice(0, max)}…[truncated]` : value;
 const isoOrNull = (value: unknown): string | null => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const repoPattern = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-const PLUGIN_SIGNED_OUT = '연결 → 내 앱 → GitHub의 로그인이 끊겼습니다. 연결 → 내 앱 → GitHub에서 다시 로그인하세요.';
-const PLUGIN_MANAGED = '연결 → 내 앱 → GitHub 로그인으로 연결된 계정입니다. 연결 → 내 앱 → GitHub에서 로그아웃하거나 다시 로그인하세요.';
+const PLUGIN_SIGNED_OUT = '연결 → GitHub의 로그인이 끊겼습니다. 연결 → GitHub에서 다시 로그인하세요.';
+const PLUGIN_MANAGED = '연결 → GitHub 로그인으로 연결된 계정입니다. 연결 → GitHub에서 로그아웃하거나 다시 로그인하세요.';
 
 interface GithubUser { login?: string }
 interface GithubIssue {
@@ -332,7 +332,7 @@ export function installListeners(context: FeatureContext, deps: ListenerDeps = {
   }
 
   // A GitHub event connection GitHub no longer accepts (or whose Plugins login is gone) is a 다시 연결 card until it works.
-  const unregisterHealth = registerHealthSource(context, { id: 'listeners', probe: () => list().filter(connection => connection.authFailed).map(connection => ({ fingerprint: connection.id, title: `GitHub 이벤트 연결 끊김: ${connection.label}`, reason: connection.error ?? 'GitHub가 이 연결을 거절했습니다. 루틴 → 이벤트 소스에서 다시 연결하세요.', target: { surface: 'bot' as const, page: 'routines' as const } })) });
+  const unregisterHealth = registerHealthSource(context, { id: 'listeners', probe: () => list().filter(connection => connection.authFailed).map(connection => ({ fingerprint: connection.id, title: `GitHub 이벤트 연결 끊김: ${connection.label}`, reason: connection.error ?? 'GitHub가 이 연결을 거절했습니다. 봇 설정 → 자동화 → 이벤트 소스 연결에서 다시 연결하세요.', target: { surface: 'bot' as const, page: 'routines' as const } })) });
   const unregister = automationApi(context).registerEventSource({
     provider: 'github',
     validate(connectionId, _event, source) {

@@ -3,18 +3,24 @@ import type { IconName } from './Icon';
 import { isWindows } from './platform';
 
 /** Plugins pages, Settings pages and bot detail tabs as plain data: the shell, the command palette and the lazily loaded panels share it without importing each other. */
-export type PluginsPage = ConnectorView | 'google' | 'imap' | 'dooray' | 'templates' | 'cabinet';
-export const pluginsPages: { id: PluginsPage; ko: string; en: string; icon: IconName }[] = [
-  { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
-  { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
-  { id: 'google', ko: 'Google', en: 'Google', icon: 'globe' },
-  { id: 'imap', ko: 'IMAP 메일', en: 'IMAP mail', icon: 'mail' },
-  { id: 'catalog', ko: '앱 탐색', en: 'Browse apps', icon: 'extensions' },
-  { id: 'installed', ko: '내 앱', en: 'My apps', icon: 'plug' },
-  { id: 'templates', ko: '템플릿', en: 'Templates', icon: 'robot' },
-  { id: 'advanced', ko: '직접 연결', en: 'Custom connection', icon: 'wrench' },
-];
+export const extensionPages = [
+  { id: 'catalog', ko: '플러그인', en: 'Plugins', icon: 'extensions' },
+  { id: 'advanced', ko: 'MCP 서버', en: 'MCP servers', icon: 'wrench' },
+  { id: 'skills', ko: '스킬', en: 'Skills', icon: 'skills' },
+  { id: 'installed', ko: '내 확장', en: 'My extensions', icon: 'plug' },
+] as const satisfies readonly { id: ConnectorView | 'skills'; ko: string; en: string; icon: IconName }[];
 
+export const pluginsPages = [
+  { id: 'dooray', ko: '두레이', en: 'Dooray', icon: 'inbox' },
+  { id: 'github', ko: 'GitHub', en: 'GitHub', icon: 'plug' },
+  { id: 'notion', ko: 'Notion', en: 'Notion', icon: 'library' },
+  { id: 'google', ko: 'Gmail', en: 'Gmail', icon: 'mail' },
+  { id: 'imap', ko: '기타 메일', en: 'Other mail', icon: 'mail' },
+  { id: 'cabinet', ko: '서류함', en: 'Cabinet', icon: 'folder' },
+  { id: 'templates', ko: '저장한 봇 설정', en: 'Saved bot settings', icon: 'robot' },
+  ...extensionPages,
+] as const;
+export type PluginsPage = typeof pluginsPages[number]['id'];
 
 export type SettingsPage = 'general' | 'setup' | 'credentials' | 'notifications' | 'host' | 'history';
 /** Settings pages in nav order; host commands run /bin/sh on macOS only. */
@@ -27,14 +33,13 @@ export const settingsPages: { id: SettingsPage; ko: string; en: string; icon: Ic
   { id: 'history', ko: '지난 대화 기록', en: 'Past agent sessions', icon: 'history' },
 ] as const).filter(page => page.id !== 'host' || !isWindows);
 
-export type BotDetailTab = 'overview' | 'computer' | 'routines' | 'skills' | 'memory' | 'references' | 'files' | 'settings' | 'group' | 'approvals';
+export type BotDetailTab = 'overview' | 'computer' | 'routines' | 'memory' | 'references' | 'files' | 'settings' | 'group' | 'approvals';
 export type PanelTarget = { surface: 'plugins'; page: PluginsPage } | { surface: 'settings'; page: SettingsPage } | { surface: 'bot'; page: BotDetailTab };
 
 export const botTabs: { id: BotDetailTab; ko: string; en: string; icon: IconName }[] = [
-  { id: 'overview', ko: '봇 관리', en: 'Manage bot', icon: 'robot' },
+  { id: 'overview', ko: '봇 설정', en: 'Bot settings', icon: 'robot' },
   { id: 'computer', ko: '작업 화면', en: 'Workspace', icon: 'display' },
   { id: 'routines', ko: '자동화', en: 'Automation', icon: 'calendar-clock' },
-  { id: 'skills', ko: '스킬', en: 'Skills', icon: 'skills' },
   { id: 'memory', ko: '기억', en: 'Memory', icon: 'brain' },
   { id: 'references', ko: '참고 자료', en: 'Reference files', icon: 'library' },
   { id: 'files', ko: '파일', en: 'Files', icon: 'folder' },

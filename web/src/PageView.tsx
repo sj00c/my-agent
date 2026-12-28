@@ -90,7 +90,7 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
     setPressing(null);
     try {
       await api(`/api/pages/${encodeURIComponent(pageId)}/actions/${encodeURIComponent(action.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }) });
-      setError(''); setNotice(t(`루틴 "${action.routineName}"을 시작했습니다. 승인 요청이 오면 확인하세요.`, `Started routine "${action.routineName}". Check for its approval request.`));
+      setError(''); setNotice(t(`자동화 "${action.routineName}"을 시작했습니다. 승인 요청이 오면 확인하세요.`, `Started routine "${action.routineName}". Check for its approval request.`));
     } catch (reason) { setNotice(''); setError(errorMessage(reason)); }
   }
   const sendTheme = useCallback(() => {
@@ -109,7 +109,7 @@ export function PageView({ pageId, t, locale, onClose }: { pageId: string; t: Tr
     } catch (reason) { setError(errorMessage(reason)); }
   }
 
-  const by = page?.updatedBy.startsWith('routine:') ? t('루틴', 'routine') : page?.ownerTitle;
+  const by = page?.updatedBy.startsWith('routine:') ? t('자동화', 'routine') : page?.ownerTitle;
   // Portalled to <body>: opened from the 서류함 it would otherwise sit inside the plugins dialog and pick up its styles.
   return createPortal(<dialog ref={dialog} className="modal page-modal" aria-label={page?.title ?? t('맞춤 화면', 'Page')} onCancel={event => event.preventDefault()}>
     <div className="modal-heading page-heading">
@@ -163,7 +163,7 @@ function PartComment({ page, sessionId, picked, t, onDone }: { page: Page; sessi
   </form>;
 }
 
-/** `루틴 "<이름>"을 지금 실행할까요?` — [실행] only takes a click after 500 ms, so a press the page timed under the pointer cannot confirm itself. */
+/** `자동화 "<이름>"을 지금 실행할까요?` — [실행] only takes a click after 500 ms, so a press the page timed under the pointer cannot confirm itself. */
 function PressConfirm({ action, t, onRun, onCancel }: { action: PageButton; t: Translate; onRun: () => void; onCancel: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [armed, setArmed] = useState(false);
@@ -174,7 +174,7 @@ function PressConfirm({ action, t, onRun, onCancel }: { action: PageButton; t: T
   }, []);
   useEscapeLayer(true, onCancel, 'dialog');
   return <dialog ref={dialog} className="modal page-confirm" aria-label={t('버튼 실행 확인', 'Confirm button')} onCancel={event => event.preventDefault()}>
-    <p>{t(`루틴 "${action.routineName}"을 지금 실행할까요?`, `Run routine "${action.routineName}" now?`)}</p>
+    <p>{t(`자동화 "${action.routineName}"을 지금 실행할까요?`, `Run routine "${action.routineName}" now?`)}</p>
     <div className="modal-actions">
       <button className="button secondary" type="button" onClick={onCancel}>{t('취소', 'Cancel')}</button>
       <button className="button primary" type="button" disabled={!armed} onClick={onRun}>{t('실행', 'Run')}</button>

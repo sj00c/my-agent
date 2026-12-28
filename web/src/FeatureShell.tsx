@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProductBot, SearchResult } from '../../shared/product';
 import { BotAvatar } from './BotAvatar';
-import { panelTargets, type PanelTarget } from './panel-targets';
+import { extensionPages, panelTargets, type PanelTarget } from './panel-targets';
 import { Icon, type IconName } from './Icon';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
@@ -41,12 +41,13 @@ export function CommandPalette({ bots, onSelect, onOpen, onNew, onAccounts, onTo
   ];
   const commands = allCommands.filter(command => matches(command.label));
   const surfaceLabel = (target: PanelTarget) => {
-    if (target.surface === 'bot') return target.page === 'overview' ? '' : t('봇 관리', 'Manage bot');
+    if (target.surface === 'bot') return target.page === 'overview' ? '' : t('봇 설정', 'Bot settings');
     if (target.surface === 'settings') return t('설정', 'Settings');
+    if (extensionPages.some(item => item.id === target.page)) return t('확장', 'Extensions');
     if (target.page === 'templates') return t('새 봇', 'New bot');
     return target.page === 'cabinet' ? '' : t('연결', 'Connections');
   };
-  const pages = panelTargets.filter(page => matches(`${page.ko} ${page.en} ${surfaceLabel(page.target)}`));
+  const pages = panelTargets.filter(page => matches(`${page.ko} ${page.en} ${page.target.page === 'imap' ? 'IMAP' : page.target.page === 'google' ? 'Google' : ''} ${surfaceLabel(page.target)}`));
   const botMatches = bots.filter(bot => matches(`${bot.title} ${bot.profile.label}`));
   return <dialog className="command-palette" ref={dialog} aria-label={t('검색 및 명령', 'Search and commands')} onCancel={event => event.preventDefault()} onClick={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;

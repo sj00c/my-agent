@@ -28,7 +28,7 @@ const MISSING_PASSWORD = '저장된 비밀번호를 찾지 못했습니다. 메�
 const CANCELLED = 'IMAP 작업이 취소되었습니다.';
 const NO_MAILBOX_INFO = '메일 서버가 메일함 정보를 보내지 않았습니다.';
 const UNEXPECTED = '예기치 않은 오류가 났습니다. 다시 시도합니다.';
-const REAUTH_REASON = '메일 서버가 로그인을 받아주지 않습니다. 연결 → IMAP 메일에서 앱 비밀번호를 새로 입력해 주세요.';
+const REAUTH_REASON = '메일 서버가 로그인을 받아주지 않습니다. 연결 → 기타 메일에서 앱 비밀번호를 새로 입력해 주세요.';
 const SHUTDOWN_WAIT_MS = 5000;
 const DEFAULT_PORT = 993;
 const DEFAULT_POLL_SECONDS = 120;
@@ -230,7 +230,7 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     return [
       // Keyed on the reset's own log row: it does not change when delivery is turned off, so a dismissed card stays dismissed.
       ...(notice ? [{ fingerprint: `${row.id}:rebaseline:${notice.id}`, title: `IMAP 메일함 초기화: ${row.label}`, reason: notice.message, target: { surface: 'plugins' as const, page: 'imap' as const }, action: 'open' as const }] : []),
-      ...(loginFailed(row) ? [{ fingerprint: `${row.id}:auth`, title: `IMAP 다시 로그인 필요: ${row.label}`, reason: REAUTH_REASON, target: { surface: 'plugins' as const, page: 'imap' as const } }] : []),
+      ...(loginFailed(row) ? [{ fingerprint: `${row.id}:auth`, title: `기타 메일 다시 로그인 필요: ${row.label}`, reason: REAUTH_REASON, target: { surface: 'plugins' as const, page: 'imap' as const } }] : []),
     ];
   }) });
 
@@ -675,8 +675,8 @@ export function installImap(context: FeatureContext, options: ImapOptions = {}):
     provider: 'imap',
     validate: connectionId => {
       const row = accountRow(connectionId);
-      if (!row || removing.has(connectionId)) return 'IMAP 메일함 연결 없음. 연결 → IMAP 메일에서 연결합니다.';
-      return loginFailed(row) ? `${LOGIN_FAILED}. 연결 → IMAP 메일에서 앱 비밀번호를 다시 넣으세요.` : null;
+      if (!row || removing.has(connectionId)) return '연결된 메일함 없음. 연결 → 기타 메일에서 연결합니다.';
+      return loginFailed(row) ? `${LOGIN_FAILED}. 연결 → 기타 메일에서 앱 비밀번호를 다시 넣으세요.` : null;
     },
     // Checked now instead of at the next interval: a mailbox with no position (delivery was off) takes its starting point then, so mail from
     // before the routine was turned on is never replayed. schedule() keeps its rules (refused login, not ready yet, being removed).

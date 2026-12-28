@@ -1056,7 +1056,7 @@ export function installDooray(context: FeatureContext, options: DoorayOptions = 
     // A routine's mail (or one handed back and not delivered yet) reaches the 받은 요청 bot through its ownership, on its own record.
     const owned = mailOwnersApi(context).owner(key);
     if (owned && (owned.owner !== 'inbox' || owned.state === 'transferred')) {
-      const busy = `루틴 '${automation.routine(owned.routineId ?? '')?.name ?? '지워진'}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`;
+      const busy = `자동화 작업 '${automation.routine(owned.routineId ?? '')?.name ?? '지워진'}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`;
       if (owned.running) throw new FeatureError(409, busy);
       // Checked before ownership moves: with 메일 알림 off the 받은 요청 bot would not get it, and the routine would have lost it.
       if (!row.deliver_mail) throw new FeatureError(409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 연결 → 두레이에서 메일 알림을 켜세요.');

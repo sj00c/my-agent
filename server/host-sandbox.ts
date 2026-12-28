@@ -66,7 +66,7 @@ export function sandboxFailureNote(level: SandboxLevel, writable: string[]): str
   const where = level === 'read-protect'
     ? 'This command ran with credential files, .env files and private keys unreadable'
     : `This command ran in the sandbox: writes are allowed only in ${writable.length ? writable.join(', ') : '(no work folder is set for this bot)'} and temp folders (not in .git/hooks or .git/config), the internet is blocked (localhost works), and credential files, .env files and private keys are unreadable`;
-  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; that run has no sandbox (the user is asked only in ask mode or for a deleting command).${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
+  return `[sandbox] ${where}. If it failed with "Operation not permitted" or a network error, run it again with outsideSandbox: true and a one-line justification; that run has no sandbox (the user is asked only in ask mode or for a deleting command).${level === 'workspace-write' && !writable.length ? ' Or ask the user to set a work folder for this bot (봇 설정 › 지식 › 참고 자료 › 연결된 폴더).' : ''} Do not work around the sandbox another way.`;
 }
 
 const segment = '[^;&|\\n]*';

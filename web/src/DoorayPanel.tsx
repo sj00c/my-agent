@@ -259,7 +259,7 @@ export function DoorayPanel({ sessionId }: { sessionId?: string | null }) {
   return <section className="connections-panel google-panel dooray-panel" aria-label="두레이">
     <div className="connector-detail-head">
       <span className="gk-tile connector-logo dooray-mark" aria-hidden>D</span>
-      <div><h3>두레이</h3><p className="connector-help">업무 · 메신저 · 캘린더를 봇에 연결<br />새 업무·메시지를 고른 봇에 전달 (앱 실행 중에만 확인)</p></div>
+      <div><p className="connector-help">업무 · 메신저 · 캘린더를 봇에 연결<br />새 업무·메시지를 고른 봇에 전달 (앱 실행 중에만 확인)</p></div>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {status && <ConnectionSteps account={status.account} bots={bots} />}

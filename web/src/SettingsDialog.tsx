@@ -6,7 +6,7 @@ import { HistoryPanel } from './HistoryPanel';
 import { HostPanel } from './HostPanel';
 import { Icon, type IconName } from './Icon';
 import { PreferencesPanel } from './PreferencesPanel';
-import { settingsPages, type PanelTarget, type SettingsPage } from './panel-targets';
+import { settingsPages, type SettingsPage } from './panel-targets';
 import { SetupPanel, type SetupHook } from './SetupPanel';
 import type { Translate } from './shell-locale';
 import { useEscapeLayer } from './escapeStack';
@@ -30,14 +30,14 @@ const pageHints: Record<SettingsPage, [string, string]> = {
   history: ['이 컴퓨터에 저장된 이전 에이전트 대화를 확인합니다.', 'Review past agent conversations stored on this computer.'],
 };
 
-interface Props { onClose: () => void; initialPage?: SettingsPage; sessionId?: string | null; bots: ProductBot[]; health: Health | null; setup: SetupHook; onAccounts: () => void; onOpen: (target: PanelTarget) => void; t: Translate }
+interface Props { onClose: () => void; initialPage?: SettingsPage; sessionId?: string | null; bots: ProductBot[]; health: Health | null; setup: SetupHook; onAccounts: () => void; t: Translate }
 
 /** Global application settings in a left-nav sheet. Per-bot surfaces live in the bot detail pane. */
-export default function SettingsDialog({ onClose, initialPage = 'general', sessionId, bots, health, setup, onAccounts, onOpen, t }: Props) {
-  return <SettingsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} bots={bots} health={health} setup={setup} onAccounts={onAccounts} onOpen={onOpen} t={t} />;
+export default function SettingsDialog({ onClose, initialPage = 'general', sessionId, bots, health, setup, onAccounts, t }: Props) {
+  return <SettingsSheet key={initialPage} onClose={onClose} initialPage={initialPage} sessionId={sessionId ?? null} bots={bots} health={health} setup={setup} onAccounts={onAccounts} t={t} />;
 }
 
-function SettingsSheet({ onClose, initialPage, sessionId, bots, health, setup, onAccounts, onOpen, t }: { onClose: () => void; initialPage: SettingsPage; sessionId: string | null; bots: ProductBot[]; health: Health | null; setup: SetupHook; onAccounts: () => void; onOpen: (target: PanelTarget) => void; t: Translate }) {
+function SettingsSheet({ onClose, initialPage, sessionId, bots, health, setup, onAccounts, t }: { onClose: () => void; initialPage: SettingsPage; sessionId: string | null; bots: ProductBot[]; health: Health | null; setup: SetupHook; onAccounts: () => void; t: Translate }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<SettingsPage>(settingsPages.some(item => item.id === initialPage) ? initialPage : 'general');
   const [pickedBot, setPickedBot] = useState(sessionId ?? '');
@@ -85,7 +85,7 @@ function SettingsSheet({ onClose, initialPage, sessionId, bots, health, setup, o
           <label>{t('적용할 봇', 'Bot')}<select value={botId} onChange={event => setPickedBot(event.target.value)} disabled={!bots.length}>{!bots.length && <option value="">{t('봇 없음', 'No bots')}</option>}{bots.map(bot => <option key={bot.id} value={bot.id}>{bot.profile.label || bot.title}</option>)}</select></label>
         </div>}
         {(page === 'general' || page === 'notifications') && <PreferencesPanel key={page} section={page} />}
-        {page === 'credentials' && <CredentialsPanel health={health} sessionId={sessionId ?? undefined} onAccounts={onAccounts} onOpen={onOpen} t={t} />}
+        {page === 'credentials' && <CredentialsPanel health={health} sessionId={sessionId ?? undefined} onAccounts={onAccounts} t={t} />}
         {page === 'setup' && <SetupPanel setup={setup} t={t} onAccounts={onAccounts} />}
         {page === 'history' && <HistoryPanel t={t} />}
         {page === 'host' && (botId ? <HostPanel key={botId} sessionId={botId} /> : <p className="gk-empty">{t('봇을 만들면 사용할 수 있음', 'Create a bot to use this page')}</p>)}

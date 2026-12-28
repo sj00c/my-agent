@@ -201,7 +201,7 @@ export function taskRegistry(store: Store): TaskRegistry {
   const actorName = (actor: CabinetActor, task: CabinetTask) => {
     if (actor === 'user') return '나';
     if (actor === 'auto') return '자동 정리';
-    if (actor.startsWith('routine:')) return '루틴';
+    if (actor.startsWith('routine:')) return '자동화';
     const id = actor.slice('bot:'.length);
     return id === task.owner && task.ownerTitle ? task.ownerTitle : botName(id);
   };

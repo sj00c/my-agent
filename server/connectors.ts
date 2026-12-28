@@ -29,7 +29,7 @@ import type { ToolGroupId } from '../shared/product.js';
 import { toolGroupSettings } from './tool-groups.js';
 import { appCacheDir, readWorkspaceFile } from './files.js';
 import {
-  catalogRecipe, classifyConnectorTool, readPresetNotice, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
+  catalogRecipe, connectorPage, classifyConnectorTool, readPresetNotice, connectMethod, connectorAccountLimit, connectorCatalog, connectorCategoryLabels, connectorErrorMessages, connectorInstructionLimit,
   formatCommandLine, hostConnectorTemplates, templateToolAccess, isLoopbackUrl, presetAllows, toolPresets,
   type ConnectorAccount, type ConnectorCatalogStatus, type ConnectorChatCard, type ConnectorConnectResult, type ConnectorErrorKind, type ConnectorImportItem, type ConnectorInfo,
   CONNECTOR_SCHEMA_BUDGET, type ConnectorUsage,
@@ -1586,7 +1586,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const json = (value: unknown, isError = false): ToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError ? { isError } : {}) });
   /** Only a message the user typed in this chat counts; routines, mail, other bots, and voice are automated. */
   function requireInteractive(turnId: string, action: string): void {
-    if (context.submission(turnId)?.source !== 'user') throw new FeatureError(403, `자동 실행 턴(루틴·메일·다른 봇·음성)에서는 ${action}. 사용자가 이 채팅에서 직접 요청해야 합니다.`);
+    if (context.submission(turnId)?.source !== 'user') throw new FeatureError(403, `자동 실행 턴(자동화·메일·다른 봇·음성)에서는 ${action}. 사용자가 이 채팅에서 직접 요청해야 합니다.`);
   }
   const runsOn = (spec: ConnectorSpec): string => spec.transport === 'host' ? '이 Mac (샌드박스 없음 · 사용자 권한으로 실행)' : localTarget(spec) ? '이 Mac의 로컬 서버 (loopback)' : spec.transport === 'stdio' ? 'Docker 격리 컨테이너' : '원격 서비스';
   const address = (spec: ConnectorSpec): string => spec.transport === 'host' ? formatCommandLine(spec.executable, spec.command) : spec.transport === 'stdio' ? formatCommandLine(spec.image, spec.command) : spec.url;
@@ -1637,7 +1637,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   async function establish(item: ConnectorRow, call: ToolContext, reconnect: boolean): Promise<Record<string, unknown>> {
     const owners = accountsOf(item.id).filter(entry => entry.enabled);
     const first = owners[0];
-    if (!first) return { status: 'error', message: '사용 중인 계정이 없습니다. 앱의 연결 > 내 앱에서 계정을 켜 주세요.' };
+    if (!first) return { status: 'error', message: '사용 중인 계정이 없습니다. 업무 서비스는 연결에서, 그 밖의 도구는 확장 → 내 확장에서 계정을 켜 주세요.' };
     const live = owners.find(entry => connections.get(entry.id)?.status === 'connected');
     if (live && !reconnect) return report(item, live.id, call.sessionId);
     const recipe = item.catalog_id ? catalogRecipe(item.catalog_id, item.recipe_id)?.recipe : undefined;
@@ -1748,12 +1748,12 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     { id: 'dooray', name: '두레이 (My-bot 내장)', prefix: 'dooray_', keywords: ['dooray', '두레이', 'mail', '메일', 'task', '업무', 'calendar', '캘린더', 'messenger', '메신저', 'wiki', '위키', 'drive', '드라이브'],
       tools: '메일 읽기·초안·보내기, 업무, 캘린더, 메신저, 위키, 드라이브, 통합 검색',
       connect: '연결 → 두레이에서 회사 두레이 주소와 인증 토큰을 넣고 [확인 후 연결]을 누릅니다. 토큰은 두레이 웹 → 설정 → API → 인증 토큰에서 만듭니다. 토큰은 채팅에 붙여 넣지 않고 그 화면에만 넣습니다. 메일 알림을 켜면 들어온 메일이 받은 요청 봇에 전달됩니다.' },
-    { id: 'google', name: 'Google · Gmail (My-bot 내장)', prefix: 'gmail_', keywords: ['google', 'gmail', '구글', '지메일', 'mail', '메일'],
+    { id: 'google', name: 'Gmail (My-bot 내장)', prefix: 'gmail_', keywords: ['google', 'gmail', '구글', '지메일', 'mail', '메일'],
       tools: 'Gmail 검색·읽기·초안·보내기',
-      connect: '연결 → Google에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
-    { id: 'imap', name: 'IMAP 메일 (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', 'outlook'],
+      connect: '연결 → Gmail에서 Google Cloud 클라이언트 JSON 파일을 올린 뒤(최초 1회) Google 계정으로 로그인합니다.' },
+    { id: 'imap', name: '기타 메일 · IMAP (My-bot 내장)', prefix: 'imap_', keywords: ['imap', 'mail', '메일', 'naver', '네이버', 'daum', 'outlook'],
       tools: '메일 읽기, 임시보관함에 초안 저장(보내지 않음)',
-      connect: '연결 → IMAP 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
+      connect: '연결 → 기타 메일에서 서버, 아이디, 앱 비밀번호로 메일함을 추가합니다.' },
   ];
   const toolGroups = toolGroupSettings(store.db);
   // `connected`: the account is linked (its tools are listed); `enabledForThisBot`: the user left the feature on for this bot.
@@ -1966,7 +1966,9 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const unregisterHealth = registerHealthSource(context, { id: 'connectors', probe: () => (store.db.prepare('SELECT * FROM feature_connectors WHERE enabled = 1 AND bot_only = 0 ORDER BY name').all() as unknown as ConnectorRow[]).flatMap(item => {
     const view = info(item);
     if (view.status !== 'authorization-required' && view.status !== 'error') return [];
-    return [{ fingerprint: `${item.id}:${view.status}`, title: view.status === 'authorization-required' ? `${item.name} 다시 로그인 필요` : `${item.name} 연결 오류`, reason: view.message ?? (view.status === 'authorization-required' ? '로그인이 만료됐습니다. 연결 → 설치됨에서 다시 로그인하세요.' : '연결에 실패했습니다. 연결 → 설치됨에서 확인하세요.'), target: { surface: 'plugins' as const, page: 'installed' as const } }];
+    const page = connectorPage(view);
+    const location = page === 'installed' ? '확장 → 내 확장' : `연결 → ${page === 'github' ? 'GitHub' : 'Notion'}`;
+    return [{ fingerprint: `${item.id}:${view.status}`, title: view.status === 'authorization-required' ? `${item.name} 다시 로그인 필요` : `${item.name} 연결 오류`, reason: view.message ?? (view.status === 'authorization-required' ? `로그인이 만료됐습니다. ${location}에서 다시 로그인하세요.` : `연결에 실패했습니다. ${location}에서 확인하세요.`), target: { surface: 'plugins' as const, page } }];
   }) });
   return {
     async restore(port) {

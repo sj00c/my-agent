@@ -324,7 +324,7 @@ function imageFailureHint(output: string): string {
   if (/no matching manifest.*windows|cannot be used on this platform.*windows|linux.*cannot be used on this platform/i.test(output)) return 'Docker Desktop에서 Linux 컨테이너로 전환한 뒤 다시 시도하세요.';
   if (/cannot connect to the docker daemon|dockerDesktopLinuxEngine|docker_engine|daemon is not running/i.test(output)) return 'Docker Desktop을 열고 엔진이 실행된 뒤 다시 시도하세요.';
   if (/no such host|i\/o timeout|TLS handshake timeout|temporary failure resolving|proxyconnect|connection (reset|refused)|EAI_AGAIN|ENOTFOUND/i.test(output)) return '다운로드 서버에 연결하지 못했습니다. 인터넷 연결과 Docker Desktop의 프록시 설정을 확인하세요.';
-  return '준비 상태에서 [작업 기록]을 열어 마지막 오류를 확인하세요.';
+  return '시스템 상태에서 [작업 기록]을 열어 마지막 오류를 확인하세요.';
 }
 
 /** Each image has its own checklist item: the runner image blocks every bot, the computer image only what opens Dooray mail and uses the computer. */
@@ -358,7 +358,7 @@ async function checkImage(deps: SetupDeps, docker: DockerProbe, kind: ImageKind)
           const skipped = staleArchives.get(deps) ?? new Set<string>();
           skipped.add(archive);
           staleArchives.set(deps, skipped);
-          throw new SetupFailure(`앱에 포함된 ${IMAGE_NAMES[kind]} 이미지를 사용할 수 없습니다.\n${imageSource(deps, kind) ? '준비 상태에서 [이미지 만들기]를 눌러 새로 만드세요.' : '최신 My-bot을 다시 설치하세요.'}`);
+          throw new SetupFailure(`앱에 포함된 ${IMAGE_NAMES[kind]} 이미지를 사용할 수 없습니다.\n${imageSource(deps, kind) ? '시스템 상태에서 [이미지 만들기]를 눌러 새로 만드세요.' : '최신 My-bot을 다시 설치하세요.'}`);
         }
         if (result.code !== 0) {
           const output = `${result.stderr}\n${result.stdout}`;
@@ -375,7 +375,7 @@ async function checkImage(deps: SetupDeps, docker: DockerProbe, kind: ImageKind)
           await deps.sleep(DOCKER_POLL_MS, fix.signal);
           checked = await verify();
         }
-        if (checked === 'engine-down') throw new SetupFailure('Docker 엔진이 응답하지 않습니다. Docker Desktop을 다시 시작한 뒤 준비 상태를 확인하세요.');
+        if (checked === 'engine-down') throw new SetupFailure('Docker 엔진이 응답하지 않습니다. Docker Desktop을 다시 시작한 뒤 시스템 상태를 확인하세요.');
         if (checked === 'missing') throw new SetupFailure(`${image} 이미지를 Docker에서 찾지 못했습니다. Docker Desktop의 Images 목록과 실행 로그를 확인하세요.`);
         if (checked === 'outdated' && source.kind === 'load') rejectArchive(source.archive);
         if (checked === 'outdated') throw new SetupFailure(`${IMAGE_NAMES[kind]} 이미지 버전이 맞지 않습니다. 최신 My-bot을 설치하세요.`);

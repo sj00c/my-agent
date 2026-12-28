@@ -36,13 +36,13 @@ function hasGmail(granted: string): boolean {
 }
 const GMAIL_LIBRARY = 'https://console.cloud.google.com/apis/library/gmail.googleapis.com';
 
-const GOOGLE_REAUTH_MESSAGE = 'Google 로그인 만료됨. 연결 → Google에서 다시 로그인합니다.';
-const CLIENT_INVALID = '클라이언트 ID 또는 보안 비밀번호 오류. 연결 → Google에서 JSON 파일을 다시 올립니다.';
-const NOT_CONFIGURED = 'Google 설정 미완료. 연결 → Google에서 클라이언트 JSON 파일을 올립니다.';
+const GOOGLE_REAUTH_MESSAGE = 'Google 로그인 만료됨. 연결 → Gmail에서 다시 로그인합니다.';
+const CLIENT_INVALID = '클라이언트 ID 또는 보안 비밀번호 오류. 연결 → Gmail에서 JSON 파일을 다시 올립니다.';
+const NOT_CONFIGURED = 'Google 설정 미완료. 연결 → Gmail에서 클라이언트 JSON 파일을 올립니다.';
 const NETWORK = 'Google 서버에 연결 불가. 인터넷 연결 확인 후 다시 시도합니다.';
 const DISCONNECTED = 'Google 계정 연결 해제됨';
-const GMAIL_REFUSED = 'Gmail이 요청을 거부함(401). 잠시 뒤 다시 확인하며, 계속되면 연결 → Google에서 다시 로그인합니다.';
-const SCOPE_MISSING = 'Gmail 권한 미허용. 연결 → Google에서 다시 로그인 후 Gmail 접근을 허용합니다.';
+const GMAIL_REFUSED = 'Gmail이 요청을 거부함(401). 잠시 뒤 다시 확인하며, 계속되면 연결 → Gmail에서 다시 로그인합니다.';
+const SCOPE_MISSING = 'Gmail 권한 미허용. 연결 → Gmail에서 다시 로그인 후 Gmail 접근을 허용합니다.';
 const CLIENT_KEY = 'google-client';
 const tokenKey = (accountId: string) => `google-token-${accountId}`;
 const CLIENT_ID = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;

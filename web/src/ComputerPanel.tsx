@@ -4,9 +4,10 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import { Icon } from './Icon';
 import { THIS_COMPUTER, isWindows } from './platform';
 import type { ComputerInputEvent, ComputerStatus, WebAuthnStatus } from '../../shared/computer';
+import type { Translate } from './shell-locale';
 import './computer-panel.css';
 
-interface Props { sessionId: string | null }
+interface Props { sessionId: string | null; t: Translate }
 interface BrowserFile { name: string; size: number }
 type KeyFields = Extract<ComputerInputEvent, { action: 'keyboard' }>;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -14,7 +15,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const modifierBits = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
   (event.altKey ? 1 : 0) | (event.ctrlKey || (mac && event.metaKey) ? 2 : 0) | (!mac && event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
 
-export function ComputerPanel({ sessionId }: Props) {
+export function ComputerPanel({ sessionId, t }: Props) {
   const [status, setStatus] = useState<ComputerStatus | null>(null);
   const [owner, setOwner] = useState('');
   const [frame, setFrame] = useState('');
@@ -256,9 +257,9 @@ export function ComputerPanel({ sessionId }: Props) {
       <input id="computer-address" aria-label="브라우저 주소" value={address} onChange={event => setAddress(event.target.value)} disabled={!canInput} spellCheck={false} placeholder="https://example.com" />
       <button disabled={!canInput}>이동</button>
     </form>
-    <div ref={screenRef} className={`computer-screen ${live ? 'interactive' : ''}`} role="group" aria-label="원격 브라우저 실시간 화면. 직접 제어 중에는 클릭 후 키보드로 입력합니다."
+    <div ref={screenRef} className={`computer-screen ${live ? 'interactive' : ''}`} role="group" aria-label={t('원격 작업 화면. 직접 제어 중에는 클릭 후 키보드로 입력합니다.', 'Remote task screen. Click and type while controlling it directly.')}
       onPointerDown={event => pointer(event, 'down')} onPointerUp={event => pointer(event, 'up')} onPointerMove={event => pointer(event, 'move')} onContextMenu={event => { if (live) event.preventDefault(); }}>
-      {frame ? <img ref={imageRef} src={frame} draggable={false} alt="현재 브라우저 화면" /> : <div className="computer-empty"><Icon name="display" size={32} /><p>{status?.humanOwned && !mine ? '직접 제어 중인 비공개 화면' : status?.running ? liveState === 'connecting' ? '실시간 화면 연결 중…' : '화면을 가져오는 중…' : '[시작]을 누르면 브라우저 화면 표시'}</p></div>}
+      {frame ? <img ref={imageRef} src={frame} draggable={false} alt={t('현재 작업 화면', 'Current task screen')} /> : <div className="computer-empty"><Icon name="display" size={32} /><p>{status?.humanOwned && !mine ? t('직접 제어 중인 비공개 작업 화면', 'Private task screen under direct control') : status?.running ? liveState === 'connecting' ? t('실시간 작업 화면 연결 중…', 'Connecting to the live task screen…') : t('작업 화면을 가져오는 중…', 'Loading task screen…') : t('[시작]을 누르면 작업 화면 표시', 'Start the browser to show the task screen')}</p></div>}
       {live && <textarea ref={keyboardRef} className="computer-keyboard" aria-label="원격 브라우저 키보드 입력" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || pasteShortcut(event)) return;
@@ -295,7 +296,7 @@ export function ComputerPanel({ sessionId }: Props) {
       <div className="computer-toolbar"><label className="computer-checkbox"><input type="checkbox" checked={showInput} onChange={event => setShowInput(event.target.checked)} />입력 표시</label><button disabled={!canInput || !input}>브라우저에 입력</button></div>
       <small>직접 입력·붙여넣기·이 입력란의 내용은 모델과 가르치기 기록에 전달되지 않음<br />※ 제어를 봇에게 돌려주면 봇이 현재 웹페이지 내용을 볼 수 있음</small>
     </form>
-    <section className="computer-teaching"><h3>동작 가르치기</h3><p>기록 대상: 주소 이동·클릭·키·스크롤 (입력 텍스트는 가림, 드래그는 제외)<br />저장된 기록은 자동화의 스킬 편집기에서 검토 후 사용</p><button disabled={!canInput} onClick={() => void run(() => api('recording', { action: recording ? 'stop' : 'start' }))}>{recording ? <Icon name="debug-stop" size={14} /> : <Icon name="play" size={14} />}{recording ? '기록 중지 및 저장' : '기록 시작'}</button>{status?.recording && <span>{status.recording.steps.length}단계 · {recording ? '기록 중' : '저장됨'}</span>}</section>
+    <section className="computer-teaching"><h3>동작 가르치기</h3><p>기록 대상: 주소 이동·클릭·키·스크롤 (입력 텍스트는 가림, 드래그는 제외)<br />{t('저장된 기록은 확장 → 스킬에서 검토 후 사용', 'Review saved recordings under Extensions → Skills before using them')}</p><button disabled={!canInput} onClick={() => void run(() => api('recording', { action: recording ? 'stop' : 'start' }))}>{recording ? <Icon name="debug-stop" size={14} /> : <Icon name="play" size={14} />}{recording ? '기록 중지 및 저장' : '기록 시작'}</button>{status?.recording && <span>{status.recording.steps.length}단계 · {recording ? '기록 중' : '저장됨'}</span>}</section>
     <details className="computer-files"><summary>명시적 파일 전송</summary><p>브라우저 다운로드는 대화 작업 파일과 자동 공유되지 않음<br />파일별로 직접 전송 (기존 파일은 덮어쓰지 않음)</p>
       <button disabled={!canInput} onClick={() => void run(loadFiles)}>브라우저 파일 새로고침</button>
       <ul>{files.map(file => <li key={file.name}><span>{file.name} ({Math.ceil(file.size / 1024)} KB)</span><button disabled={!canInput} onClick={() => void run(async () => { await api('files', { direction: 'export', name: file.name }); setNotice('대화 작업 파일로 복사됨'); })}>대화로 복사</button><button disabled={!canInput} onClick={() => { setFileName(file.name); }}>선택</button></li>)}</ul>
