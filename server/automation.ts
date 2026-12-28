@@ -7,6 +7,8 @@ import { providerEvents, WATCH_MAX_MINUTES, WATCH_MAX_ROUTINES, WATCH_MIN_MINUTE
 import type { ReceivedMail } from '../shared/mail-owners.js';
 import { routineMailInstructions } from './mail-turn.js';
 import { BUILTIN_SKILL_EARLIER, BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
+import { builtinHash, installBuiltinSkills, skillSchema } from './skill-origin.js';
+import { skillReadiness } from './skill-readiness.js';
 import { QUIET_REPLY } from '../shared/types.js';
 import { isOfflineError, providerReachable } from './network.js';
 import { z } from 'zod';
@@ -19,12 +21,6 @@ const routineScheduleSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('provider'), timezone: z.string(), provider: z.enum(['github', 'gmail', 'dooray', 'imap']), connectionId: z.string(), event: z.string(), source: z.string() }),
   z.object({ kind: z.literal('watch'), timezone: z.string(), url: z.string(), selector: z.string(), mode: z.enum(['items', 'value']), minutes: z.number() }),
 ]);
-const skillSchema: z.ZodType<Skill> = z.object({
-  id: z.string(), name: z.string(), instructions: z.string(), requirements: z.string(), approvalBoundaries: z.string(),
-  enabled: z.boolean(), sessionIds: z.array(z.string()).nullable(),
-  steps: z.array(z.object({ action: z.string(), detail: z.string() })), createdAt: z.string(), updatedAt: z.string(),
-  owner: z.string().nullable().default(null),
-});
 const routineSchema: z.ZodType<Routine> = z.object({
   id: z.string(), name: z.string(), sessionId: z.string(), prompt: z.string(), enabled: z.boolean(),
   schedule: routineScheduleSchema,
@@ -90,8 +86,6 @@ const parse = <T>(row: unknown, schema: z.ZodType<T>): T => {
   return schema.parse(JSON.parse(row.data));
 };
 const hash = (token: string) => createHash('sha256').update(token).digest();
-/** The text of a bundled skill as it is stored (saveSkill trims), so a stored copy can be told from an edited one. */
-const builtinHash = (skill: BuiltinSkill): string => createHash('sha256').update(JSON.stringify([skill.instructions.trim(), skill.requirements.trim(), skill.approvalBoundaries.trim()])).digest('hex');
 const previewNotice = '확장 미리보기일 뿐입니다. 모델·도구·외부 작업·제출은 실행하지 않았습니다. 실제 실행에는 해당 작업 승인이 여전히 필요합니다.';
 const ownerPattern = /^[a-z]+:[A-Za-z0-9._:-]{1,190}$/;
 const ownerTag = (value: unknown): string => {
@@ -227,6 +221,8 @@ export interface WatchRegistration {
   /** The routine was turned off, changed into another kind or deleted. */
   stopped(routineId: string): void;
 }
+export const skillCommand = (prompt: string) => /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
+
 export interface AutomationApi {
   /** Editor validation without persistence; throws FeatureError(400). Past one-shot dates are allowed (installed routines are paused). */
   validateSkill(input: unknown): TemplateSkillInput;
@@ -336,28 +332,57 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (duplicate) throw new FeatureError(409, '같은 이름의 스킬이 이미 있습니다.');
     const scopes = input.sessionIds === undefined ? old?.sessionIds ?? null : input.sessionIds === null ? null : strings(input.sessionIds, '봇 ID 목록');
     scopes?.forEach(id => requireSession(context, id));
-    const skill: Skill = { id: old?.id ?? randomUUID(), ...fields, enabled: boolean(input.enabled, old?.enabled ?? true), sessionIds: scopes, createdAt: old?.createdAt ?? now(), updatedAt: now(), owner };
+    // Queue selections use updatedAt as a revision, including two saves in the same millisecond.
+    const updatedAt = old ? new Date(Math.max(Date.now(), Date.parse(old.updatedAt) + 1)).toISOString() : now();
+    const skill: Skill = { id: old?.id ?? randomUUID(), ...fields, enabled: boolean(input.enabled, old?.enabled ?? true), sessionIds: scopes, createdAt: old?.createdAt ?? updatedAt, updatedAt, owner };
     db.prepare('INSERT INTO automation_skills(id,name,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,data=excluded.data').run(skill.id, skill.name, JSON.stringify(skill));
     context.changed('skills');
     return skill;
   };
-  // Bundled slash commands follow the app while the user leaves them alone. `hash` is the shipped text a skill was last set
-  // to (NULL: seeded before texts were recorded, or the skill of that name is the user's own): an untouched copy gets the
-  // text of a newer app, an edited one stays as edited, and a deleted one stays deleted.
   const earlier = options.builtinEarlier ?? (options.builtinSkills ? {} : BUILTIN_SKILL_EARLIER);
-  for (const builtin of options.builtinSkills ?? BUILTIN_SKILLS) {
-    const shipped = builtinHash(builtin);
-    const seeded = db.prepare('SELECT hash FROM automation_builtin_skills WHERE name=?').get(builtin.name) as { hash: string | null } | undefined;
-    const row = db.prepare('SELECT data FROM automation_skills WHERE name=?').get(builtin.name);
-    const skill = row ? parse(row, skillSchema) : undefined;
-    const track = (hash: string | null) => db.prepare('INSERT INTO automation_builtin_skills(name,hash) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET hash=excluded.hash').run(builtin.name, hash);
-    if (!skill) { if (!seeded) { saveSkill({ ...builtin }); track(shipped); } continue; }
-    if (skill.owner !== null || seeded?.hash === shipped) continue;
-    const current = builtinHash(skill);
-    if (current === shipped) track(shipped);
-    else if (seeded?.hash ? current === seeded.hash : earlier[builtin.name]?.includes(current)) { saveSkill({ ...builtin }, skill); track(shipped); }
-    else if (!seeded) track(null);
-  }
+  const transaction = <T>(operation: () => T): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try { const value = operation(); db.exec('COMMIT'); return value; } catch (error) { db.exec('ROLLBACK'); throw error; }
+  };
+  const isBuiltin = transaction(() => {
+    const migrateLegacy = !db.prepare('PRAGMA table_info(automation_builtin_skills)').all().some(column => column.name === 'skill_id');
+    if (migrateLegacy) db.exec('ALTER TABLE automation_builtin_skills ADD COLUMN skill_id TEXT');
+    return installBuiltinSkills(db, options.builtinSkills ?? BUILTIN_SKILLS, earlier, saveSkill, migrateLegacy);
+  });
+  const saveUserSkill = (input: Record<string, unknown>, old?: Skill) => transaction(() => {
+    const saved = saveSkill(input, old);
+    // A previously edited installation can be restored to this release without restarting.
+    if (old && isBuiltin(saved)) {
+      db.prepare('UPDATE automation_builtin_skills SET hash=? WHERE skill_id=? AND name=?').run(builtinHash(saved), saved.id, saved.name);
+    }
+    return saved;
+  });
+  const readiness = skillReadiness(context, isBuiltin, (provider, id) => {
+    const source = eventSources.get(provider);
+    if (!source) return false;
+    if (id) return source.validate(id, 'mail', '') === null;
+    return source.describe().some(item => source.validate(item.connectionId, 'mail', '') === null);
+  });
+  const assertReady = (skill: Skill, sessionId: string, turnId?: string) => {
+    const reason = readiness(sessionId, turnId)(skill);
+    if (reason) throw new FeatureError(409, reason);
+  };
+  const candidates = (sessionId: string, turnId?: string) => {
+    const reason = readiness(sessionId, turnId);
+    const unavailable: Record<string, string> = {};
+    const builtin: Skill[] = [], personal: Skill[] = [];
+    const probingIds: string[] = [];
+    for (const skill of listSkills(sessionId)) {
+      const error = reason(skill);
+      if (error) unavailable[skill.id] = `/${skill.name}: ${error}`;
+      else if (isBuiltin(skill)) {
+        builtin.push(skill);
+        const documentTool = skill.name === 'form' ? 'office_inspect' : ['report', 'hwp'].includes(skill.name) ? 'hwp_report' : null;
+        if (documentTool && context.tools.get(documentTool)?.probing?.()) probingIds.push(skill.id);
+      } else personal.push(skill);
+    }
+    return { skills: [...builtin, ...personal], unavailable, probingIds };
+  };
   const storeRoutine = (routine: Routine) => {
     db.prepare('INSERT INTO automation_routines(id,session_id,enabled,next_run_at,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,enabled=excluded.enabled,next_run_at=excluded.next_run_at,data=excluded.data').run(routine.id, routine.sessionId, Number(routine.enabled), routine.nextRunAt, JSON.stringify(routine));
     context.changed('routines', routine.sessionId);
@@ -423,17 +448,22 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return sentence.length > 80 ? `${sentence.slice(0, 79)}…` : sentence;
   };
   /** A `/skill` prompt expands that skill; any other prompt lists this bot's enabled skills so a matching request uses one. */
-  const transform = (sessionId: string, prompt: string): string => {
-    const match = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
-    const skills = listSkills(sessionId);
-    const invoked = match ? skills.find(item => item.name === match[1]) : undefined;
+  const transform = (sessionId: string, prompt: string, turnId?: string): string => {
+    const selected = turnId ? context.submission(turnId)?.skill : undefined;
+    const match = selected === null ? null : skillCommand(prompt);
+    const invoked = match ? listSkills(sessionId).find(item => item.name === match[1]) : undefined;
+    if (selected && (invoked?.id !== selected.id || invoked.updatedAt !== selected.updatedAt)) {
+      throw new FeatureError(409, '대기 중 스킬이 변경되었거나 삭제됐습니다. 다시 선택하세요.');
+    }
     if (invoked) {
-      if (!available(invoked, sessionId)) throw new FeatureError(409, '이 스킬은 꺼져 있습니다.');
+      assertReady(invoked, sessionId, turnId);
       return expand(invoked, match![2] ?? '');
     }
-    const enabled = skills.filter(skill => available(skill, sessionId)).slice(0, 20);
+    const { skills } = candidates(sessionId, turnId);
+    const enabled = skills.slice(0, 20);
     if (!enabled.length) return prompt;
-    return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}\n\n${prompt}`;
+    const more = skills.length > 20 ? `\n${skills.length - 20} more: skills_list(offset=20)` : '';
+    return `Skills you have (use skills_use with the name when the request matches; "/name" also works):\n${enabled.map(skill => `- ${skill.name} — ${summary(skill)}`).join('\n')}${more}\n\n${prompt}`;
   };
   context.promptTransforms.add(transform);
   const settled = new Set<(run: RoutineRun, end: RunEnd) => void>();
@@ -557,7 +587,17 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   });
 
   const { app } = context;
-  app.get('/api/skills', route((req, res) => { const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined; if (sessionId) requireSession(context, sessionId); res.json({ skills: listSkills(sessionId) }); }));
+  app.get('/api/skills', route((req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
+    if (sessionId) requireSession(context, sessionId);
+    const skills = listSkills(sessionId);
+    res.json({ skills, builtinIds: skills.filter(isBuiltin).map(skill => skill.id) });
+  }));
+  app.get('/api/skills/candidates', route((req, res) => {
+    const sessionId = text(req.query.sessionId, '봇 ID', 200);
+    requireSession(context, sessionId);
+    res.json(candidates(sessionId));
+  }));
   app.post('/api/skills', route((req, res) => res.status(201).json({ skill: saveSkill(object(req.body)) })));
   app.post('/api/skills/learn', route(async (req, res) => {
     const body = object(req.body); const sessionId = text(body.sessionId, '봇 ID', 200); requireSession(context, sessionId);
@@ -582,14 +622,31 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     res.status(202).json({ ...submission, nonce, notice: '시연을 봇에 보냈습니다. 대화와 승인된 skills_save 도구가 성공해야 학습이 끝난 것입니다.' });
   }));
   app.get('/api/skills/:id', route((req, res) => res.json({ skill: getSkill(String(req.params.id)) })));
-  app.patch('/api/skills/:id', route((req, res) => res.json({ skill: saveSkill(object(req.body), getSkill(String(req.params.id))) })));
-  app.delete('/api/skills/:id', route((req, res) => { getSkill(String(req.params.id)); db.prepare('DELETE FROM automation_skills WHERE id=?').run(String(req.params.id)); context.changed('skills'); res.json({ deleted: true }); }));
+  const requirePersonal = (skill: Skill) => {
+    if (isBuiltin(skill)) throw new FeatureError(403, '내장 스킬은 켜짐 여부와 적용 봇만 변경할 수 있습니다.');
+  };
+  app.patch('/api/skills/:id', route((req, res) => {
+    const skill = getSkill(String(req.params.id));
+    const changes = object(req.body);
+    if (Object.keys(changes).some(key => key !== 'enabled' && key !== 'sessionIds')) requirePersonal(skill);
+    res.json({ skill: saveUserSkill(changes, skill) });
+  }));
+  app.delete('/api/skills/:id', route((req, res) => {
+    const skill = getSkill(String(req.params.id));
+    requirePersonal(skill);
+    db.prepare('DELETE FROM automation_skills WHERE id=?').run(skill.id);
+    context.changed('skills');
+    res.json({ deleted: true });
+  }));
   app.post('/api/skills/:id/run', route(async (req, res) => {
     const body = object(req.body); const sessionId = text(body.sessionId, '봇 ID', 200); requireSession(context, sessionId);
-    const skill = getSkill(String(req.params.id)); if (!available(skill, sessionId)) throw new FeatureError(409, '이 봇에서는 이 스킬이 꺼져 있습니다.');
-    const prompt = expand(skill, text(body.input ?? '', '입력', 24000, true));
-    if (boolean(body.test, false)) { res.json({ preview: prompt, requirements: skill.requirements, approvalBoundaries: skill.approvalBoundaries, notice: previewNotice }); return; }
-    res.status(202).json(await context.submit(sessionId, prompt, { source: 'user' }));
+    const skill = getSkill(String(req.params.id));
+    assertReady(skill, sessionId);
+    const input = text(body.input ?? '', '입력', 24000, true);
+    if (boolean(body.test, false)) { res.json({ preview: expand(skill, input), requirements: skill.requirements, approvalBoundaries: skill.approvalBoundaries, notice: previewNotice }); return; }
+    res.status(202).json(await context.submit(sessionId, `/${skill.name}${input ? ` ${input}` : ''}`, {
+      source: 'user', skill: { id: skill.id, updatedAt: skill.updatedAt },
+    }));
   }));
   app.get('/api/routines', route((req, res) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined; if (sessionId) requireSession(context, sessionId);
@@ -636,15 +693,29 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
 
   const toolNames = ['skills_list', 'skills_save', 'skills_use', 'routines_list', 'routines_create', 'routines_update', 'routines_pause', 'routines_resume', 'routines_run', 'routines_history', 'event_sources_list'];
   const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
-  context.tools.set('skills_list', { name: 'skills_list', description: 'List reusable skills available to this bot, including requirements and approval boundaries.', risk: 'read', inputSchema: { type: 'object', properties: {} }, execute: async (_input, toolContext) => result({ skills: listSkills(toolContext.sessionId) }) });
+  context.tools.set('skills_list', {
+    name: 'skills_list', description: 'List available skill summaries. Pass nextOffset as offset for the next page; use skills_use for one full skill.', risk: 'read',
+    inputSchema: { type: 'object', properties: { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 20 } } },
+    execute: async ({ offset = 0, limit = 20 }, call) => {
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20) {
+        throw new FeatureError(400, 'offset은 0 이상의 정수, limit은 1~20 사이의 정수여야 합니다.');
+      }
+      const { skills } = candidates(call.sessionId, call.turnId);
+      if (offset > skills.length) throw new FeatureError(400, 'offset이 현재 스킬 목록 범위를 넘었습니다.');
+      return result({ skills: skills.slice(offset, offset + limit).map(skill => ({ name: skill.name, summary: summary(skill) })),
+        total: skills.length, nextOffset: offset + limit < skills.length ? offset + limit : null });
+    },
+  });
   context.tools.set('skills_save', { name: 'skills_save', description: 'Save or update a reusable skill. Default scope is this bot; global scope must be explicitly requested. Saving does not execute its instructions.', risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, instructions: { type: 'string' }, requirements: { type: 'string' }, approvalBoundaries: { type: 'string' }, global: { type: 'boolean' }, steps: { type: 'array', maxItems: 500, items: { type: 'object', properties: { action: { type: 'string' }, detail: { type: 'string' } }, required: ['action', 'detail'] } } }, required: ['name', 'instructions'] }, execute: async (input, toolContext) => {
     const old = typeof input.id === 'string' ? getSkill(input.id) : undefined;
     if (old && !available(old, toolContext.sessionId)) throw new FeatureError(403, '이 봇에서는 이 스킬을 쓸 수 없습니다.');
-    return result({ skill: saveSkill({ ...input, sessionIds: input.global === true ? null : [toolContext.sessionId] }, old) });
+    if (old) requirePersonal(old);
+    return result({ skill: saveUserSkill({ ...input, sessionIds: input.global === true ? null : [toolContext.sessionId] }, old) });
   } });
   context.tools.set('skills_use', { name: 'skills_use', description: 'Expand a saved skill into instructions for the current turn. Does not itself execute actions; every resulting action retains its normal approval requirements.', risk: 'read', inputSchema: { type: 'object', properties: { name: { type: 'string' }, input: { type: 'string' } }, required: ['name'] }, execute: async (input, toolContext) => {
-    const skill = listSkills(toolContext.sessionId).find(item => item.name === input.name && available(item, toolContext.sessionId));
-    if (!skill) throw new FeatureError(404, '켜져 있는 스킬을 찾을 수 없습니다.');
+    const skill = listSkills(toolContext.sessionId).find(item => item.name === input.name);
+    if (!skill) throw new FeatureError(404, '스킬을 찾을 수 없습니다.');
+    assertReady(skill, toolContext.sessionId, toolContext.turnId);
     return result({ instructions: expand(skill, text(input.input ?? '', '입력', 24000, true)) });
   } });
   const routineForTool = (id: unknown, sessionId: string) => {
@@ -750,10 +821,6 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     }
   };
   const timer = setInterval(tick, 1000); timer.unref();
-  const transaction = <T>(operation: () => T): T => {
-    db.exec('BEGIN IMMEDIATE');
-    try { const value = operation(); db.exec('COMMIT'); return value; } catch (error) { db.exec('ROLLBACK'); throw error; }
-  };
   const api: AutomationApi = {
     validateSkill: input => skillFields(object(input)),
     validateRoutine: input => routineFields(object(input)),

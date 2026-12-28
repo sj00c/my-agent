@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { FeatureContext, LocalTool } from './feature-context.js';
+import { isMailTurn, mailTurnBlocks } from './mail-turn.js';
 import { toolGroupIds, type ToolGroupId } from '../shared/product.js';
 
 /**
@@ -50,6 +52,12 @@ export function toolGroupSettings(db: DatabaseSync) {
   const disabled = (sessionId: string): Set<ToolGroupId> => new Set(select.all(sessionId).map(row => String(row.group_id)).filter(isToolGroupId));
   return {
     disabled,
+    visibility(context: FeatureContext, sessionId: string, turnId?: string) {
+      const off = disabled(sessionId);
+      const mail = turnId !== undefined && isMailTurn(context, turnId);
+      return (tool: LocalTool) => this.allows(sessionId, tool.name, off)
+        && !(mail && mailTurnBlocks(tool)) && tool.available?.(sessionId) !== false;
+    },
     /** Connector tools (and unmapped built-ins) count as core here; connector tools keep their own per-bot switches. */
     allows(sessionId: string, name: string, off?: Set<ToolGroupId>): boolean {
       const group = classifyTool(name) ?? 'core';

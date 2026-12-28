@@ -7,12 +7,22 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FeatureContext, LocalTool, ToolResult } from './feature-context.js';
 import { Store } from './store.js';
+import { BUILTIN_SKILLS } from './builtin-skills.js';
 import { taskRegistry } from './tasks.js';
 import { DEFAULT_PYTHONS, PYTHON_RETRY_MS, defaultPythons, findHwpPython, pythonEnv, pythonResolver } from './hwp-report.js';
 import { MAX_INSPECT_CHARS, boundInspect, installOfficeForm, parseEdits, type OfficeFormOptions } from './office-form.js';
 
 const python = await findHwpPython(DEFAULT_PYTHONS);
 const skip = python ? false : 'python-hwpx is not installed';
+
+test('/form requests automatic styling by omitting plain, not passing a string', () => {
+  const guide = BUILTIN_SKILLS.find(skill => skill.name === 'form')!.instructions;
+  assert.match(guide, /plain 생략/);
+  assert.doesNotMatch(guide, /plain:\s*"?auto/);
+  const edit = { op: 'set', id: 't1.r0.c1', text: '홍길동' };
+  assert.deepEqual(parseEdits([edit]), [edit]);
+  assert.throws(() => parseEdits([{ ...edit, plain: 'auto' }]), /plain must be true or false/);
+});
 
 /** A small form in every supported format: a 2x2 table "성명 | (빈칸)" / "소속 | 기관명" (xlsx: A1:B2), plus a guide line. */
 const FIXTURES = String.raw`
@@ -589,24 +599,67 @@ test('Windows interpreters: the packaged app\'s Python, python.org per-user then
 });
 
 test('a missing interpreter is probed again: on the next call, and from availability checks at most every retry interval', async () => {
-  let clock = 0, probes = 0, installed = false;
-  const python = pythonResolver(['python'], async () => { probes++; return installed ? 'C:\\py\\python.exe' : undefined; }, () => clock);
-  assert.equal(python.current(), null);
+  let clock = 0, probes = 0, changes = 0, installed = false;
+  const python = pythonResolver(['python'], async () => { probes++; return installed ? 'C:\\py\\python.exe' : undefined; }, () => clock, () => { changes++; });
+  const available = () => python.current() !== undefined;
+  const probing = () => python.current() === null;
+  assert.equal(available(), true);
+  assert.equal(probing(), true);
   assert.equal(await python.resolve(), undefined); // joins the start-up probe
   assert.equal(probes, 1);
+  assert.equal(changes, 2, 'the initial probe start and result invalidate tool availability');
+  assert.equal(available(), false);
+  assert.equal(probing(), false);
   assert.equal(await python.resolve(), undefined);
   assert.equal(probes, 2);
+  assert.equal(changes, 4, 'an explicit retry notifies when probing starts and finishes');
   clock += PYTHON_RETRY_MS - 1;
   assert.equal(python.current(), undefined);
   assert.equal(probes, 2);
   installed = true;
   clock += 1;
-  assert.equal(python.current(), null);
+  assert.equal(available(), true);
+  assert.equal(probing(), true);
   assert.equal(probes, 3);
+  assert.equal(changes, 5, 'availability checks re-expose the tools as probing starts');
   assert.equal(await python.resolve(), 'C:\\py\\python.exe');
-  assert.equal(python.current(), 'C:\\py\\python.exe');
+  assert.equal(available(), true);
+  assert.equal(probing(), false);
+  assert.equal(changes, 6, 'the discovered interpreter is published');
   assert.equal(await python.resolve(), 'C:\\py\\python.exe');
   assert.equal(probes, 3);
+});
+
+test('both form tools stay visible while probing, resolve during execution, and disappear when Python is missing', async t => {
+  const base = await mkdtemp(path.join(tmpdir(), 'office-form-python-'));
+  const store = new Store(path.join(base, 'data'), { cabinetRoot: path.join(base, 'Documents') });
+  t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
+  const bot = store.create('claude', undefined, '양식 봇').session;
+  const changed: string[] = [];
+  const context = {
+    tools: new Map<string, LocalTool>(), store, deletingSessions: new Set<string>(),
+    changed: (topic: string) => { changed.push(topic); },
+  } as unknown as FeatureContext;
+  const service = installOfficeForm(context, { python: path.join(base, 'missing-python') });
+  t.after(() => service.close());
+  const inspect = context.tools.get('office_inspect')!;
+  const fill = context.tools.get('office_fill')!;
+  const call = (tool: LocalTool, input: Record<string, unknown>) => tool.execute(input, { sessionId: bot.id, turnId: 'turn', signal: new AbortController().signal });
+
+  for (const tool of [inspect, fill]) {
+    assert.equal(tool.available?.(bot.id), true);
+    assert.equal(tool.probing?.(), true);
+  }
+  assert.doesNotMatch(inspect.description, /skills_use/);
+  await Promise.all([
+    assert.rejects(call(inspect, { path: 'form.hwpx' }), /python-hwpx가 설치된 Python/),
+    assert.rejects(call(fill, { path: 'form.hwpx', edits: [{ op: 'set', id: 'p0', text: '답변' }] }), /python-hwpx가 설치된 Python/),
+  ]);
+  for (const tool of [inspect, fill]) {
+    assert.equal(tool.available?.(bot.id), false);
+    assert.equal(tool.probing?.(), false);
+  }
+  assert.ok(changed.includes('skills'), 'Python status changes invalidate the listed tools');
 });
 
 test('the Python environment carries what Windows Python and COM need, in any variable case, and nothing else', () => {

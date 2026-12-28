@@ -6,6 +6,23 @@
 .automation-heading p { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; }
 .automation-message { margin: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: var(--sand-fill-quaternary); color: var(--sand-text-secondary); font-size: 13px; }
 .automation-help { margin: 0; color: var(--sand-text-tertiary); font-size: 12px; line-height: 18px; }
+.skill-management-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--sand-border-tertiary); }
+.gk .skill-management-tabs > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: 1 1 130px; min-width: 0; min-height: 40px; padding: 6px 12px; border-radius: var(--sand-radius-lg) var(--sand-radius-lg) 0 0; background: transparent; color: var(--sand-text-secondary); text-align: center; white-space: normal; font-weight: var(--sand-font-weight-medium); }
+.gk .skill-management-tabs > button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .skill-management-tabs > button[aria-selected=true] { background: var(--sand-fill-selected); color: var(--sand-text-primary); }
+.skill-management-tabs > button > span { display: inline-grid; place-items: center; min-width: 20px; min-height: 20px; padding: 0 5px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; }
+.skill-management-tabs > button:focus-visible { outline: 2px solid var(--sand-focus-ring); outline-offset: 2px; }
+.skill-probing { display: inline-flex; align-items: center; width: fit-content; padding: 2px 7px; border-radius: var(--sand-radius-full); background: var(--sand-fill-tertiary); color: var(--sand-text-secondary); font-size: 11px; line-height: 16px; }
+.skill-readonly { overflow-wrap: anywhere; }
+.gk .skill-readonly > pre { max-height: 320px; font: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow: auto; }
+#skill-management-panel .automation-list strong { font-size: 14px; }
+#skill-management-panel .automation-list span { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.skill-candidate-unavailable { margin: 6px 10px; padding-top: 8px; border-top: 1px solid var(--sand-border-tertiary); color: var(--sand-text-secondary); }
+.skill-candidate-unavailable > summary { cursor: pointer; font-size: 12px; }
+.skill-candidate-unavailable ul { display: grid; gap: 5px; max-height: 180px; overflow: auto; margin: 6px 0 0; padding-left: 18px; }
+.skill-candidate-unavailable li { display: grid; gap: 2px; }
+.skill-command-hint { display: block; padding: 6px 12px; color: var(--sand-text-secondary); font-size: 14px; overflow-wrap: anywhere; }
+.skill-candidate-unavailable li span { color: var(--sand-text-tertiary); font-size: 12px; }
 .automation-layout { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 20px; align-items: start; }
 .automation-list { display: grid; gap: 2px; min-width: 0; }
 .gk .automation-list > button { display: grid; justify-items: start; gap: 2px; width: 100%; min-height: 0; padding: 10px 12px; border-radius: var(--sand-radius-lg); background: transparent; text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }

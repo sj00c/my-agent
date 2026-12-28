@@ -14,6 +14,7 @@ import './bot-presence.css';
 import './approval-panel.css';
 import './host-command-mode.css';
 import './automation-panel.css';
+import './inbox-lane.css';
 import './product-panels.css';
 import './computer-panel.css';
 import './connectors.css';

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -12,8 +11,10 @@ import { FeatureError, type FeatureContext, type SubmitOptions, type ToolResult 
 import type { SessionEvent } from '../shared/types.js';
 import { ensureInboxBot, findInboxBot, installProduct } from './product.js';
 import type { Provider } from '../shared/types.js';
+import type { Skill } from '../shared/automation.js';
 import { installAutomation } from './automation.js';
 import type { BuiltinSkill } from './builtin-skills.js';
+import { builtinHash } from './skill-origin.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 
@@ -43,6 +44,22 @@ async function fixture(t: TestContext, beforeMigration?: (store: Store, sessionI
   const request = (url: string, method = 'GET', body?: unknown) => fetch(base + url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
   const upload = (url: string, bytes: Uint8Array | string) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.from(bytes) });
   return { root, store, a, b, original, context, busy, request, upload };
+}
+
+async function reloadAutomation(context: FeatureContext, builtinSkills: readonly BuiltinSkill[], builtinEarlier?: Readonly<Record<string, readonly string[]>>): Promise<{ skills: Skill[]; builtinIds: string[] }> {
+  const app = express();
+  app.use(express.json());
+  const service = installAutomation({ ...context, app, tools: new Map() }, { builtinSkills, ...(builtinEarlier ? { builtinEarlier } : {}) });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const response = await fetch(`${base}/api/skills`);
+    return await response.json() as { skills: Skill[]; builtinIds: string[] };
+  } finally {
+    await service.close();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 }
 
 test('product migration preserves original conversations and remains additive on reinstall', async t => {
@@ -411,43 +428,134 @@ test('the skill list transform lists only this bot’s enabled skills and steps 
   assert.equal(await transform(plain.id, 'hi'), 'hi');
 });
 
-test('bundled slash commands follow the app: an untouched copy gets the new text, an edited one stays and a deleted one stays deleted', async t => {
+test('bundled slash commands upgrade a legacy DB without claiming edits or deleted skills, and protect installed copies', async t => {
   const bundled = (name: string, instructions: string) => ({ name, instructions, requirements: '', approvalBoundaries: '' });
-  const { context, store, a, request } = await fixture(t, undefined, { automation: true, builtinSkills: [bundled('mail', 'Bundled mail steps.'), bundled('form', 'Bundled form steps.'), bundled('hwp', 'Bundled hwp steps.')] });
+  const stored = (id: string, name: string, instructions: string) => ({
+    id, name, instructions, requirements: '', approvalBoundaries: '', enabled: true, sessionIds: null, steps: [],
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', owner: null,
+  });
+  const before = [bundled('mail', 'Bundled mail steps.'), bundled('form', 'Bundled form steps.'), bundled('hwp', 'Bundled hwp steps.')];
+  const { context, store, a, request } = await fixture(t, existing => {
+    // This is the on-disk schema before skill_id was introduced by the upgrade.
+    existing.db.exec(`CREATE TABLE automation_skills (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);`);
+    const insert = existing.db.prepare('INSERT INTO automation_skills(id,name,data) VALUES(?,?,?)');
+    const track = existing.db.prepare('INSERT INTO automation_builtin_skills(name,hash) VALUES(?,?)');
+    const mail = stored('legacy-mail', 'mail', 'My own mail steps.');
+    const form = stored('legacy-form', 'form', 'Bundled form steps.');
+    insert.run(mail.id, mail.name, JSON.stringify(mail));
+    insert.run(form.id, form.name, JSON.stringify(form));
+    track.run('mail', builtinHash(before[0]));
+    track.run('form', builtinHash(before[1]));
+    track.run('hwp', builtinHash(before[2])); // The old app recorded it, then the user deleted the skill.
+  }, { automation: true, builtinSkills: [bundled('mail', 'Newer mail steps.'), bundled('form', 'Newer form steps.'), bundled('hwp', 'Newer hwp steps.') ] });
   type Listed = { id: string; name: string; instructions: string; enabled: boolean; sessionIds: string[] | null };
-  const skills = async () => (await (await request('/api/skills')).json()).skills as Listed[];
+  const list = async () => await (await request('/api/skills')).json() as { skills: Listed[]; builtinIds: string[] };
+  const skills = async () => (await list()).skills;
   const texts = async () => (await skills()).map(skill => [skill.name, skill.instructions]);
   const id = async (name: string) => (await skills()).find(skill => skill.name === name)!.id;
-  assert.deepEqual((await skills()).map(skill => [skill.name, skill.sessionIds]), [['form', null], ['hwp', null], ['mail', null]], 'every bot has them');
-  const reinstall = (...builtinSkills: ReturnType<typeof bundled>[]) => installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills }).close();
+  const reinstall = (...builtinSkills: ReturnType<typeof bundled>[]) => reloadAutomation(context, builtinSkills);
 
-  assert.equal((await request(`/api/skills/${await id('mail')}`, 'PATCH', { name: 'mail', instructions: 'My own mail steps.' })).status, 200);
-  assert.equal((await request(`/api/skills/${await id('form')}`, 'PATCH', { name: 'form', enabled: false, sessionIds: [a.id] })).status, 200);
-  assert.equal((await request(`/api/skills/${await id('hwp')}`, 'DELETE')).status, 200);
-  await reinstall(bundled('mail', 'Newer mail steps.'), bundled('form', 'Newer form steps.'), bundled('hwp', 'Newer hwp steps.'), bundled('report', 'Bundled report steps.'));
-  assert.deepEqual(await texts(), [['form', 'Newer form steps.'], ['mail', 'My own mail steps.'], ['report', 'Bundled report steps.']], 'the untouched one is updated, the edited one kept, the deleted one stays deleted, a new one arrives');
-  const form = (await skills()).find(skill => skill.name === 'form')!;
-  assert.deepEqual([form.enabled, form.sessionIds], [false, [a.id]], 'an update changes the text only: where the skill is on stays the user\'s choice');
+  assert.deepEqual(await texts(), [['form', 'Newer form steps.'], ['mail', 'My own mail steps.']], 'the recorded untouched legacy copy updates, the edited one is left alone, and the deleted one is not recreated');
+  assert.deepEqual((await list()).builtinIds, [await id('form')], 'legacy migration attaches an ID only to the unchanged copy');
 
-  // Putting the shipped text back makes it follow the app again.
-  assert.equal((await request(`/api/skills/${await id('mail')}`, 'PATCH', { name: 'mail', instructions: 'Newer mail steps.' })).status, 200);
-  await reinstall(bundled('mail', 'Newer mail steps.'));
-  await reinstall(bundled('mail', 'Newest mail steps.'));
-  assert.equal((await texts()).find(([name]) => name === 'mail')![1], 'Newest mail steps.');
+  // An edited legacy row has no provable ID: restoring its current shipped text later does not reclassify it.
+  const mailId = await id('mail');
+  const restoredMail = { ...(await skills()).find(skill => skill.id === mailId)!, instructions: 'Newer mail steps.' };
+  store.db.prepare('UPDATE automation_skills SET data=? WHERE id=?').run(JSON.stringify(restoredMail), mailId);
+  const afterMailRestore = await reinstall(bundled('mail', 'Newer mail steps.'), bundled('form', 'Newer form steps.'), bundled('hwp', 'Newer hwp steps.'));
+  assert.deepEqual(afterMailRestore.builtinIds, [await id('form')], 'a legacy NULL install ID is not guessed after startup');
 
-  // A skill of that name the user already had is theirs, and so is a copy seeded before texts were tracked unless it equals the shipped one.
+  const formId = await id('form');
+  const attemptedEdit = await request(`/api/skills/${formId}`, 'PATCH', { name: 'form', instructions: 'Overwritten built-in.' });
+  assert.ok(attemptedEdit.status >= 400, 'the built-in body cannot be changed through the API');
+  assert.ok((await request(`/api/skills/${formId}`, 'DELETE')).status >= 400, 'the installed copy cannot be deleted through the API');
+  const form = (await skills()).find(skill => skill.id === formId)!;
+  assert.equal(form.instructions, 'Newer form steps.');
+  assert.equal((await request(`/api/skills/${formId}`, 'PATCH', { enabled: false, sessionIds: [a.id] })).status, 200, 'bot activation and scope stay editable');
+  const skillSave = context.tools.get('skills_save')!;
+  await assert.rejects(skillSave.execute({ id: formId, name: 'form', instructions: 'Tool overwrite.' }, { sessionId: a.id, turnId: 'skill-protection-test', signal: new AbortController().signal }));
+
+  // A user-created same-name skill that predates tracking remains personal on every later install, even if it already
+  // has the exact shipped text when the builtin is added to the manifest.
   assert.equal((await request('/api/skills', 'POST', { name: 'verify', instructions: 'My verify steps.' })).status, 201);
-  await reinstall(bundled('verify', 'Bundled verify steps.'));
-  await reinstall(bundled('verify', 'Newer verify steps.'));
-  assert.equal((await texts()).find(([name]) => name === 'verify')![1], 'My verify steps.');
-  store.db.prepare("UPDATE automation_builtin_skills SET hash=NULL WHERE name IN ('form','report')").run();
-  await reinstall(bundled('form', 'Newest form steps.'), bundled('report', 'Bundled report steps.'));
-  await reinstall(bundled('form', 'Latest form steps.'), bundled('report', 'Newer report steps.'));
-  assert.deepEqual((await texts()).filter(([name]) => name === 'form' || name === 'report'), [['form', 'Newer form steps.'], ['report', 'Newer report steps.']]);
-  // …or one an earlier app shipped: such a copy was never edited.
-  const earlier = createHash('sha256').update(JSON.stringify(['Newer form steps.', '', ''])).digest('hex');
-  installAutomation({ ...context, app: express(), tools: new Map() }, { builtinSkills: [bundled('form', 'Latest form steps.')], builtinEarlier: { form: [earlier] } }).close();
-  assert.equal((await texts()).find(([name]) => name === 'form')![1], 'Latest form steps.');
+  assert.equal((await request('/api/skills', 'POST', { name: 'archive', instructions: 'Bundled archive steps.' })).status, 201);
+  const afterUpdates = await reinstall(bundled('mail', 'Next mail steps.'), bundled('form', 'Newest form steps.'), bundled('hwp', 'Another hwp revision.'), bundled('verify', 'Bundled verify steps.'), bundled('archive', 'Bundled archive steps.'));
+  assert.deepEqual((await texts()).filter(([name]) => name === 'form' || name === 'mail' || name === 'verify' || name === 'archive'), [
+    ['archive', 'Bundled archive steps.'], ['form', 'Newest form steps.'], ['mail', 'Newer mail steps.'], ['verify', 'My verify steps.'],
+  ]);
+  const formAfterUpgrade = (await skills()).find(skill => skill.id === formId)!;
+  assert.deepEqual([formAfterUpgrade.enabled, formAfterUpgrade.sessionIds], [false, [a.id]], 'internal text updates preserve user activation and scope');
+  assert.deepEqual(afterUpdates.builtinIds, [formId], 'personal and disabled states do not change the installed-origin classification');
+
+  await reinstall(bundled('archive', 'A newer archive copy.'));
+  assert.equal((await skills()).find(skill => skill.name === 'archive')?.instructions, 'Bundled archive steps.', 'an untracked same-name skill is preserved after the migration window');
+  store.db.prepare("UPDATE automation_builtin_skills SET hash=NULL WHERE name='form'").run();
+  await reinstall(bundled('form', 'Newest form steps.'));
+  await reinstall(bundled('form', 'Latest form steps.'));
+  assert.equal((await skills()).find(skill => skill.id === formId)?.instructions, 'Latest form steps.', 'the original official hash rules still upgrade a tracked older copy');
+  // An explicit historical hash remains recognized for a copy whose installed ID was already proven.
+  const earlierText = bundled('form', 'Earlier official form steps.');
+  store.db.prepare('UPDATE automation_skills SET data=? WHERE id=?').run(JSON.stringify({ ...(await skills()).find(skill => skill.id === formId), instructions: earlierText.instructions }), formId);
+  store.db.prepare("UPDATE automation_builtin_skills SET hash=NULL WHERE name='form'").run();
+  const earlier = builtinHash(earlierText);
+  const fromEarlier = await reloadAutomation(context, [bundled('form', 'Current official form steps.')], { form: [earlier] });
+  assert.equal(fromEarlier.skills.find(skill => skill.id === formId)?.instructions, 'Current official form steps.');
+});
+
+test('builtin classification is tied to the installed ID, original name, shipped text, owner and empty demonstration', async t => {
+  const bundled = (name: string, instructions: string) => ({ name, instructions, requirements: '', approvalBoundaries: '' });
+  const stored = (id: string, name: string, instructions: string, extra: Record<string, unknown> = {}) => ({
+    id, name, instructions, requirements: '', approvalBoundaries: '', enabled: true, sessionIds: null, steps: [],
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', owner: null, ...extra,
+  });
+  const builtins = [bundled('form', 'Official form steps.'), bundled('demo', 'Official demo steps.'), bundled('owned', 'Official owned steps.')];
+  const { context, store, request } = await fixture(t, existing => {
+    existing.db.exec(`CREATE TABLE automation_skills (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE automation_builtin_skills (name TEXT PRIMARY KEY, hash TEXT);`);
+    const insert = existing.db.prepare('INSERT INTO automation_skills(id,name,data) VALUES(?,?,?)');
+    for (const skill of [
+      stored('legacy-form', 'form', 'Official form steps.'),
+      stored('legacy-demo', 'demo', 'Official demo steps.', { steps: [{ action: 'click', detail: 'reviewed step' }] }),
+      stored('legacy-owned', 'owned', 'Official owned steps.', { owner: 'plugin:planner' }),
+    ]) insert.run(skill.id, skill.name, JSON.stringify(skill));
+  }, { automation: true, builtinSkills: builtins });
+  const read = async () => await (await request('/api/skills')).json() as { skills: { id: string; name: string; instructions: string }[]; builtinIds: string[] };
+  const reinstall = (...current: BuiltinSkill[]) => reloadAutomation(context, current);
+
+  const initial = await read();
+  assert.deepEqual(initial.builtinIds, ['legacy-form']);
+  assert.equal(initial.skills.find(skill => skill.name === 'demo')?.instructions, 'Official demo steps.');
+  assert.equal(initial.skills.find(skill => skill.name === 'owned')?.instructions, 'Official owned steps.');
+
+  // A different ID cannot inherit the deleted/renamed install identity even when it reuses its name and body.
+  const form = initial.skills.find(skill => skill.id === 'legacy-form')!;
+  const renamed = { ...form, name: 'form-renamed' };
+  store.db.prepare('UPDATE automation_skills SET name=?,data=? WHERE id=?').run(renamed.name, JSON.stringify(renamed), renamed.id);
+  const replacement = stored('replacement-form', 'form', 'Official form steps.');
+  store.db.prepare('INSERT INTO automation_skills(id,name,data) VALUES(?,?,?)').run(replacement.id, replacement.name, JSON.stringify(replacement));
+  const replacementInstall = await reinstall(bundled('form', 'New official form steps.'), ...builtins.slice(1));
+  assert.deepEqual(replacementInstall.builtinIds, [], 'a replacement name does not inherit the original install ID');
+  assert.equal((await read()).skills.find(skill => skill.id === replacement.id)?.instructions, 'Official form steps.');
+
+  // Restoring the same ID, original name and exact current text makes that original installation builtin again.
+  store.db.prepare('DELETE FROM automation_skills WHERE id=?').run(replacement.id);
+  store.db.prepare("UPDATE automation_builtin_skills SET hash='previous-release' WHERE name='form'").run();
+  assert.equal((await request(`/api/skills/${form.id}`, 'PATCH', { name: 'form', instructions: 'Official form steps.' })).status, 200);
+  assert.deepEqual((await read()).builtinIds, [form.id], 'same-ID restoration is protected immediately, before restart');
+  assert.equal(store.db.prepare("SELECT hash FROM automation_builtin_skills WHERE name='form'").get()?.hash, builtinHash(builtins[0]!), 'future upgrades recognize the restored version');
+  assert.equal((await request(`/api/skills/${form.id}`, 'DELETE')).status, 403);
+  assert.equal((await request(`/api/skills/${form.id}`, 'PATCH', { instructions: 'not the original' })).status, 403);
+  const restored = { ...renamed, name: 'form', instructions: 'New official form steps.', owner: null, steps: [] };
+  store.db.prepare('UPDATE automation_skills SET name=?,data=? WHERE id=?').run(restored.name, JSON.stringify(restored), restored.id);
+  const restoredInstall = await reinstall(bundled('form', 'New official form steps.'), ...builtins.slice(1));
+  assert.deepEqual(restoredInstall.builtinIds, ['legacy-form']);
+
+  const changedWithDemo = { ...restored, steps: [{ action: 'click', detail: 'user demo' }] };
+  store.db.prepare('UPDATE automation_skills SET data=? WHERE id=?').run(JSON.stringify(changedWithDemo), changedWithDemo.id);
+  const demoInstall = await reinstall(bundled('form', 'Next official form steps.'), ...builtins.slice(1));
+  assert.equal((await read()).skills.find(skill => skill.id === 'legacy-form')?.instructions, 'New official form steps.', 'a demonstrated copy is not overwritten');
+  assert.deepEqual(demoInstall.builtinIds, []);
 });
 
 test('reset-context clears the SDK session, records a divider event and refuses while busy', async t => {

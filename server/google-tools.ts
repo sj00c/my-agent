@@ -21,12 +21,18 @@ export interface GoogleRequest {
   contentType?: string;
 }
 export interface GoogleApiUrls { gmail: string; gmailUpload: string }
+/** Existing received-mail requests stay keyed by their mail-owner key; direct Gmail requests are isolated by account. */
+export const gmailTaskKey = (accountId: string, messageId: string, receivedMail = false) => receivedMail ? `gmail:${messageId}` : `gmail:${accountId}:${messageId}`;
 /** What the tools need from the Google service; tokens never cross this boundary. */
 export interface GoogleToolHost {
   context: FeatureContext;
   urls: GoogleApiUrls;
   /** Linked accounts whose grant covers Gmail. */
   accounts(): GoogleAccountRef[];
+  /** Account fixed by this turn's direct read or received-message ownership, if any. */
+  accountForMessage(sessionId: string, turnId: string, messageId: string): string | undefined;
+  /** Fix the account used by a successful single-message read; a different existing pin is an error. */
+  pinMessageAccount(sessionId: string, turnId: string, messageId: string, accountId: string): void;
   isClosed(): boolean;
   /** Authorized call. Non-2xx responses and network failures throw Korean FeatureErrors with secrets redacted. */
   request(account: GoogleAccountRef, url: string, init: GoogleRequest, signal: AbortSignal): Promise<Response>;
@@ -192,6 +198,10 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
       return found.id;
     }))];
   };
+  const requirePinnedAccount = (account: GoogleAccountRef, tool: ToolContext, messageId: string) => {
+    const pinned = host.accountForMessage(tool.sessionId, tool.turnId, messageId);
+    if (pinned && pinned !== account.id) throw new FeatureError(409, '이 Gmail 메일은 이 턴에서 다른 Google 계정이 고정되어 있습니다. 같은 계정으로 계속하세요.');
+  };
   const summary = (message: GmailMessage, names: Map<string, string>) => ({
     id: message.id, threadId: message.threadId,
     from: oneLine(headerValue(message.payload, 'From'), 500), to: oneLine(headerValue(message.payload, 'To'), 500), subject: oneLine(headerValue(message.payload, 'Subject'), 500),
@@ -201,12 +211,24 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     unread: (message.labelIds ?? []).includes('UNREAD'),
     hasAttachments: hasAttachment(message.payload),
   });
-  const readMessage = async (account: GoogleAccountRef, id: string, budget: number, save: { sessionId: string; turnId: string; remaining: number } | null, names: Map<string, string>, signal: AbortSignal) => {
+  const readMessage = async (account: GoogleAccountRef, id: string, budget: number, save: { sessionId: string; turnId: string; remaining: number } | null, names: Map<string, string>, signal: AbortSignal, onRead?: () => void) => {
     const message = await call<GmailMessage>(account, gmail(`/messages/${encodeURIComponent(id)}`), { query: { format: 'raw' } }, signal);
     const parsed = await simpleParser(Buffer.from(message.raw ?? '', 'base64url'), { maxHtmlLengthToParse: 2 * 1024 * 1024 });
     const attachments: Record<string, unknown>[] = [];
     const registry = taskRegistry(context.store);
-    const task = save && parsed.attachments.length ? registry.ensureTask(save.sessionId, { kind: 'gmail', key: `gmail:${message.id}`, title: parsed.subject, dated: parsed.date ?? (message.internalDate ? new Date(Number(message.internalDate)) : undefined) }) : undefined;
+    const submission = save ? context.submission(save.turnId) : undefined;
+    const receivedMailKey = submission?.receivedMail?.mailKey ?? (submission?.source === 'mail' ? submission.mailKey : undefined);
+    const receivedMail = receivedMailKey === `gmail:${message.id}`;
+    const bound = save ? registry.boundTask(save.sessionId, save.turnId) : undefined;
+    const routedTask = receivedMail && bound?.kind === 'gmail' && bound.key === receivedMailKey ? bound : undefined;
+    if (receivedMail && save && !routedTask && registry.taskByKey(save.sessionId, receivedMailKey!)) {
+      throw new FeatureError(409, '이 Gmail message ID의 기존 수신 요청은 계정을 확인할 수 없어 첨부를 저장하지 않았습니다. 기존 요청을 열어 확인하세요.');
+    }
+    onRead?.();
+    const task = save && parsed.attachments.length ? routedTask ?? registry.ensureTask(save.sessionId, {
+      kind: 'gmail', key: gmailTaskKey(account.id, message.id, receivedMail), title: parsed.subject,
+      dated: parsed.date ?? (message.internalDate ? new Date(Number(message.internalDate)) : undefined),
+    }) : undefined;
     if (save && task) registry.bindTurn(save.turnId, task.id, save.sessionId);
     for (const [index, item] of parsed.attachments.entries()) {
       const name = safeFilename(item.filename, `attachment-${index + 1}`);
@@ -235,8 +257,14 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     const body = text(input.body, '본문', 100_000, { multiline: true }) ?? '';
     if (sending && !body.trim()) throw new FeatureError(400, '본문이 필요합니다(최대 100,000자).');
     let threadId: string | undefined, inReplyTo: string | undefined, references: string[] | undefined;
+    const submission = context.submission(tool.turnId);
+    const mailKey = submission?.receivedMail?.mailKey ?? (submission?.source === 'mail' ? submission.mailKey : undefined);
+    if (mailKey?.startsWith('gmail:') && input.replyToMessageId !== mailKey.slice('gmail:'.length)) {
+      throw new FeatureError(409, '수신 Gmail 메일의 원래 ID를 replyToMessageId로 지정하세요.');
+    }
     if (input.replyToMessageId !== undefined) {
       const [id] = apiIds(input.replyToMessageId, 'replyToMessageId', 1);
+      requirePinnedAccount(account, tool, id!);
       const original = await call<GmailMessage>(account, gmail(`/messages/${encodeURIComponent(id!)}`), { query: { format: 'metadata', metadataHeaders: ['Message-ID', 'References'] } }, tool.signal);
       threadId = original.threadId;
       const messageId = headerValue(original.payload, 'Message-ID').trim();
@@ -280,16 +308,19 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     }),
     define({
       name: 'gmail_read', risk: 'read',
-      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Attachments are listed; with saveAttachments: true they are filed in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call). ${UNTRUSTED}`,
+      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Reading one message fixes its account for this turn and message: goal_set and a reply draft must use that same account, and will stop rather than switch if it is disconnected or needs sign-in. Attachments are listed; with saveAttachments: true they are filed in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call). ${UNTRUSTED}`,
       properties: { messageId: { type: 'string' }, threadId: { type: 'string' }, saveAttachments: { type: 'boolean', default: false } },
       async run(input, account, tool) {
         if ((input.messageId === undefined) === (input.threadId === undefined)) throw new FeatureError(400, 'messageId 또는 threadId 중 하나만 지정하세요.');
         const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
-        const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
         if (input.messageId !== undefined) {
           const [id] = apiIds(input.messageId, 'messageId', 1);
-          return result({ untrusted: true, account: account.email, message: await readMessage(account, id!, MAX_TEXT, save, names, tool.signal) });
+          requirePinnedAccount(account, tool, id!);
+          const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
+          const message = await readMessage(account, id!, MAX_TEXT, save, names, tool.signal, () => host.pinMessageAccount(tool.sessionId, tool.turnId, id!, account.id));
+          return result({ untrusted: true, account: account.email, message });
         }
+        const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
         const [threadId] = apiIds(input.threadId, 'threadId', 1);
         const thread = await call<{ id: string; messages?: GmailMessage[] }>(account, gmail(`/threads/${encodeURIComponent(threadId!)}`), { query: { format: 'minimal' } }, tool.signal);
         const all = thread.messages ?? [], recent = all.slice(-MAX_THREAD_MESSAGES);
@@ -363,7 +394,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     }),
     define({
       name: 'gmail_draft', risk: 'write', draft: mailDraft, sends: ['attachments'], localWrite: true,
-      description: 'Save a plain-text email as a Gmail draft (it is NOT sent; the user can review and send it in Gmail). Optional replyToMessageId threads it; attachments are workspace files or deliverable:<id> references.',
+      description: 'Save a plain-text email as a Gmail draft (it is NOT sent; the user can review and send it in Gmail). Optional replyToMessageId threads it; a message read earlier in this turn must use that same account. Attachments are workspace files or deliverable:<id> references.',
       required: ['subject', 'body'],
       properties: composeProperties,
       async run(input, account, tool) {

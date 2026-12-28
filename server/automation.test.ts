@@ -7,16 +7,19 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
-import type { FeatureContext, ReviewResult, SubmitOptions } from './feature-context.js';
+import type { FeatureContext, LocalTool, ReviewResult, SubmitOptions } from './feature-context.js';
 import type { SessionEvent } from '../shared/types.js';
-import type { Routine, RoutineRun } from '../shared/automation.js';
+import type { Routine, RoutineRun, Skill } from '../shared/automation.js';
 import { installAutomation, type RoutineNetworkOptions } from './automation.js';
+import { BUILTIN_SKILLS, type BuiltinSkill } from './builtin-skills.js';
 import { installEvents } from './events.js';
 import { isOfflineError, offlineNotice } from './network.js';
+import { toolGroupIds } from '../shared/product.js';
+import { toolGroupSettings } from './tool-groups.js';
 
 const SDK_OFFLINE = "API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)";
 
-async function fixture(t: { after(callback: () => Promise<void> | void): void }, network: RoutineNetworkOptions) {
+async function fixture(t: { after(callback: () => Promise<void> | void): void }, network: RoutineNetworkOptions, builtinSkills: readonly BuiltinSkill[] = []) {
   const root = await mkdtemp(path.join(tmpdir(), 'my-bot-automation-'));
   const store = new Store(root), app = express();
   app.use(express.json());
@@ -43,7 +46,7 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
       return { status: review.answer, input: request.input };
     },
   };
-  const automation = installAutomation(context, { builtinSkills: [], network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
+  const automation = installAutomation(context, { builtinSkills, network: { firstDelayMs: 5, maxDelayMs: 20, ...network } });
   const events = installEvents(context, { judge: async () => null });
   app.use((error: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => { res.status(error.status ?? 500).json({ error: error.message }); });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -74,6 +77,29 @@ async function fixture(t: { after(callback: () => Promise<void> | void): void },
     while (!check()) { if (Date.now() > end) assert.fail(`timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 5)); }
   };
   return { store, call, bot, routine, runs, emit, submissions, approvals, reviewed, review, until, automation, context };
+}
+
+const fakeToolNames = [
+  'goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report',
+  'office_inspect', 'office_fill', 'dooray_search',
+  'gmail_read', 'gmail_draft', 'imap_read', 'imap_draft', 'dooray_mail_read', 'dooray_mail_draft',
+] as const;
+
+function addFakeTools(f: Awaited<ReturnType<typeof fixture>>, available: Set<string>, probing = new Set<string>(), reauth = new Set<string>()) {
+  for (const provider of ['gmail', 'imap', 'dooray'] as const) {
+    f.automation.api.registerEventSource({
+      provider, validate: id => id === provider && !reauth.has(provider) ? null : '다시 로그인',
+      describe: () => [{ connectionId: provider, label: provider, account: provider, workspace: null, state: 'connected', error: null, grants: [] }],
+    });
+  }
+  for (const name of fakeToolNames) {
+    const tool: LocalTool = {
+      name, description: `Synthetic ${name}`, risk: 'read', inputSchema: { type: 'object' },
+      available: () => available.has(name), probing: () => probing.has(name),
+      async execute() { return { content: [{ type: 'text', text: 'synthetic' }] }; },
+    };
+    f.context.tools.set(name, tool);
+  }
 }
 
 test('offline errors are recognized and shown in plain language with the code kept', () => {
@@ -398,4 +424,182 @@ test('a recurring routine that is busy at its time is skipped and moves on to th
   assert.match(f.runs(routine.id)[1]!.error!, /건너뛰었습니다/);
   const next = (f.store.db.prepare('SELECT next_run_at FROM automation_routines WHERE id=?').get(routine.id) as { next_run_at: string }).next_run_at;
   assert.ok(Date.parse(next) > Date.now());
+});
+
+test('the seven built-in candidates follow live tool, group, Python-probe and three-provider availability', async t => {
+  const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
+  const available = new Set<string>(fakeToolNames), probing = new Set<string>();
+  const reauth = new Set<string>();
+  addFakeTools(f, available, probing, reauth);
+  const groups = toolGroupSettings(f.store.db);
+  groups.setEnabled(f.bot.id, toolGroupIds);
+  const readCandidates = async () => {
+    const response = await f.call('GET', `/api/skills/candidates?sessionId=${encodeURIComponent(f.bot.id)}`);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body as unknown as { skills: Skill[]; unavailable: Record<string, string>; probingIds: string[] };
+  };
+  const skillId = (name: string) => {
+    const skill = f.automation.api.getSkillByName(name);
+    assert.ok(skill, `installed built-in /${name}`);
+    return skill.id;
+  };
+
+  let result = await readCandidates();
+  assert.deepEqual(result.skills.map(skill => skill.name), BUILTIN_SKILLS.map(skill => skill.name).sort());
+  assert.deepEqual(result.unavailable, {});
+
+  const shared = ['goal_set', 'goal_check', 'web_search', 'web_fetch', 'verify_sources', 'hwp_report', 'office_inspect', 'office_fill', 'dooray_search'];
+  const mailPairs = [
+    ['gmail_read', 'gmail_draft'],
+    ['imap_read', 'imap_draft'],
+    ['dooray_mail_read', 'dooray_mail_draft'],
+  ];
+  for (const pair of mailPairs) {
+    available.clear();
+    for (const name of [...shared, ...pair]) available.add(name);
+    result = await readCandidates();
+    assert.ok(result.skills.some(skill => skill.name === 'mail'), `${pair[0]}/${pair[1]} alone is a valid same-provider pair`);
+  }
+  available.clear();
+  for (const name of shared) available.add(name);
+  result = await readCandidates();
+  assert.ok(!result.skills.some(skill => skill.name === 'mail'));
+  assert.match(result.unavailable[skillId('mail')]!, /같은 메일 계정/);
+
+  available.add('gmail_read'); available.add('imap_draft');
+  result = await readCandidates();
+  assert.ok(!result.skills.some(skill => skill.name === 'mail'), 'a read tool and draft tool from different providers are not a pair');
+  available.delete('imap_draft'); available.add('gmail_draft');
+  reauth.add('gmail');
+  assert.ok(!(await readCandidates()).skills.some(skill => skill.name === 'mail'), 'a stale pair with no usable account is unavailable');
+  reauth.clear();
+  groups.setEnabled(f.bot.id, toolGroupIds.filter(id => id !== 'google'));
+  result = await readCandidates();
+  assert.ok(!result.skills.some(skill => skill.name === 'mail'), 'a disabled provider group cannot satisfy the mail skill');
+  groups.setEnabled(f.bot.id, toolGroupIds);
+
+  groups.setEnabled(f.bot.id, toolGroupIds.filter(id => id !== 'documents'));
+  result = await readCandidates();
+  for (const name of ['form', 'hwp', 'report']) {
+    assert.ok(!result.skills.some(skill => skill.name === name), `/${name} requires the documents group`);
+    assert.match(result.unavailable[skillId(name)]!, /한글·오피스 문서/);
+  }
+  assert.ok(result.skills.some(skill => skill.name === 'mail'), 'turning documents off leaves the Gmail-backed mail skill available');
+
+  groups.setEnabled(f.bot.id, toolGroupIds);
+  available.delete('hwp_report');
+  result = await readCandidates();
+  for (const name of ['hwp', 'report']) {
+    assert.ok(!result.skills.some(skill => skill.name === name), `/${name} is not advertised without the document runtime`);
+    assert.match(result.unavailable[skillId(name)]!, /Python과 python-hwpx/);
+    assert.ok(!result.probingIds.includes(skillId(name)), 'a missing Python-backed tool is not reported as merely probing');
+  }
+
+  available.add('hwp_report'); probing.add('hwp_report'); probing.add('office_inspect');
+  result = await readCandidates();
+  assert.deepEqual(result.probingIds.map(id => f.automation.api.getSkillByName('form')?.id === id ? 'form' : f.automation.api.getSkillByName('hwp')?.id === id ? 'hwp' : 'report').sort(), ['form', 'hwp', 'report']);
+  assert.deepEqual(result.skills.map(skill => skill.name), BUILTIN_SKILLS.map(skill => skill.name).sort());
+});
+
+test('a manual Dooray handover needs its original connection, not an ownership row or another available mailbox', async t => {
+  const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
+  const reauth = new Set<string>();
+  addFakeTools(f, new Set(fakeToolNames), new Set(), reauth);
+  const { turnId } = await f.context.submit(f.bot.id, 'mail', { source: 'mail', mailKey: 'mail:123', doorayMemberId: 'dooray' });
+  const transform = [...f.context.promptTransforms][0]!;
+  for (const name of ['report', 'research', 'mail']) {
+    assert.match(await transform(f.bot.id, `/${name}`, turnId), /^Reusable skill:/);
+  }
+  reauth.add('dooray');
+  for (const name of ['report', 'research', 'mail']) {
+    await assert.rejects(async () => transform(f.bot.id, `/${name}`, turnId), /수신 계정/);
+  }
+});
+
+test('skills_list exposes only summaries and pages 21 eligible skills exactly once', async t => {
+  const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
+  const available = new Set<string>(fakeToolNames);
+  addFakeTools(f, available);
+  const names = Array.from({ length: 14 }, (_, index) => `custom-${String(index).padStart(2, '0')}`);
+  for (const name of names) {
+    const response = await f.call('POST', '/api/skills', { name, instructions: 'S'.repeat(120), sessionIds: [f.bot.id] });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+  }
+  const disabled = await f.call('POST', '/api/skills', { name: 'disabled-custom', instructions: 'Disabled', enabled: false, sessionIds: [f.bot.id] });
+  assert.equal(disabled.status, 201, JSON.stringify(disabled.body));
+  const otherBot = f.store.create('claude', undefined, 'Other bot').session;
+  const otherOnly = await f.call('POST', '/api/skills', { name: 'other-only', instructions: 'Private to another bot', sessionIds: [otherBot.id] });
+  assert.equal(otherOnly.status, 201, JSON.stringify(otherOnly.body));
+
+  const candidates = await f.call('GET', `/api/skills/candidates?sessionId=${encodeURIComponent(f.bot.id)}`);
+  assert.equal(candidates.status, 200);
+  const candidateBody = candidates.body as unknown as { skills: Skill[]; unavailable: Record<string, string> };
+  assert.equal(candidateBody.skills.length, 21);
+  const disabledId = (disabled.body.skill as Skill).id;
+  assert.match(candidateBody.unavailable[disabledId]!, /꺼져 있습니다/);
+  assert.ok(!candidateBody.skills.some(skill => skill.name === 'disabled-custom' || skill.name === 'other-only'));
+
+  const transform = [...f.context.promptTransforms][0]!;
+  const ordinaryPrompt = await transform(f.bot.id, 'Summarize the current task.');
+  assert.match(ordinaryPrompt, /1 more: skills_list\(offset=20\)/);
+  assert.equal(ordinaryPrompt.split('\n').filter(line => line.startsWith('- ')).length, 20);
+  assert.doesNotMatch(ordinaryPrompt, /disabled-custom|other-only/);
+
+  const listTool = f.context.tools.get('skills_list');
+  assert.ok(listTool);
+  const list = async (offset: number, limit = 20) => {
+    const response = await listTool.execute({ offset, limit }, { sessionId: f.bot.id, turnId: 'page-turn', signal: new AbortController().signal });
+    assert.equal(response.isError, undefined);
+    const first = response.content[0]!;
+    assert.equal(first.type, 'text');
+    return JSON.parse(first.text) as { skills: { name: string; summary: string }[]; total: number; nextOffset: number | null };
+  };
+  const first = await list(0, 20), last = await list(20, 20);
+  const builtins = BUILTIN_SKILLS.map(skill => skill.name).sort();
+  assert.equal(first.total, 21);
+  assert.equal(first.skills.length, 20);
+  assert.equal(first.nextOffset, 20);
+  assert.equal(last.total, 21);
+  assert.equal(last.skills.length, 1);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual([...first.skills, ...last.skills].map(skill => skill.name), [...builtins, ...names]);
+  for (const skill of [...first.skills, ...last.skills]) {
+    assert.deepEqual(Object.keys(skill).sort(), ['name', 'summary']);
+    assert.ok(skill.summary.length <= 80, `${skill.name} summary is at most 80 characters`);
+  }
+  await assert.rejects(() => list(-1), /offset/);
+  await assert.rejects(() => list(1.5), /offset/);
+  await assert.rejects(() => list(0, 0), /limit/);
+  await assert.rejects(() => list(0, 21), /limit/);
+  await assert.rejects(() => list(0, 1.5), /limit/);
+  await assert.rejects(() => list(22), /offset|범위/);
+});
+
+test('skill preview is side-effect free and disabled skills cannot submit', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const created = await f.call('POST', '/api/skills', {
+    name: 'checklist', instructions: 'Check each item without performing actions.', steps: [{ action: 'inspect', detail: 'Read current state only.' }],
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const skill = created.body.skill as Skill;
+  const preview = await f.call('POST', `/api/skills/${skill.id}/run`, { sessionId: f.bot.id, input: 'Review these items', test: true });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.match(String(preview.body.preview), /Reusable skill: \/checklist/);
+  assert.match(String(preview.body.preview), /Reviewed demonstration steps/);
+  assert.match(String(preview.body.notice), /미리보기/);
+  assert.equal(f.submissions.length, 0, 'preview does not submit a turn');
+
+  const actual = await f.call('POST', `/api/skills/${skill.id}/run`, { sessionId: f.bot.id, input: 'Review these items' });
+  assert.equal(actual.status, 202, JSON.stringify(actual.body));
+  assert.equal(f.submissions.length, 1);
+  assert.match(f.submissions[0]!.text, /Review these items/);
+
+  const paused = await f.call('PATCH', `/api/skills/${skill.id}`, { enabled: false });
+  assert.equal(paused.status, 200, JSON.stringify(paused.body));
+  const blocked = await f.call('POST', `/api/skills/${skill.id}/run`, { sessionId: f.bot.id, input: 'Do not run' });
+  assert.equal(blocked.status, 409);
+  assert.equal(f.submissions.length, 1, 'disabled skill cannot add another submitted turn');
+  const candidates = await f.call('GET', `/api/skills/candidates?sessionId=${encodeURIComponent(f.bot.id)}`);
+  const unavailable = candidates.body.unavailable as Record<string, string>;
+  assert.match(unavailable[skill.id]!, /꺼져 있습니다/);
 });

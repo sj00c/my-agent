@@ -22,7 +22,7 @@ interface DispatcherOptions {
   store: Store;
   publish(sessionId: string, turnId: string, event: EventPayload): SessionEvent;
   changed(topic: string, sessionId?: string): void;
-  transforms: Set<(sessionId: string, prompt: string) => string | Promise<string>>;
+  transforms: Set<(sessionId: string, prompt: string, turnId?: string) => string | Promise<string>>;
   blocked(sessionId: string): boolean;
   unavailable(): boolean;
   execute(job: QueuedJob, prompt: string, onEvent: (event: EventPayload) => void, signal: AbortSignal): Promise<RunningTurn>;
@@ -176,7 +176,7 @@ export class TurnDispatcher {
     this.options.publish(job.sessionId, job.turnId, { type: 'status', status: 'running' });
     try {
       let prompt = job.text;
-      for (const transform of this.options.transforms) prompt = await transform(job.sessionId, prompt);
+      for (const transform of this.options.transforms) prompt = await transform(job.sessionId, prompt, job.turnId);
       if (job.options.modelInstructions) prompt = `${job.options.modelInstructions}\n\n${prompt}`;
       if (active.cancelled || this.closed) { this.finish(job, 'cancelled'); return; }
       if (prompt.length > MAX_PROMPT_CHARS) throw new FeatureError(413, `메시지에 기억·스킬·연결 안내가 더해진 전체 길이(${prompt.length.toLocaleString('ko-KR')}자)가 한도(${MAX_PROMPT_CHARS.toLocaleString('ko-KR')}자)를 넘었습니다. 메시지를 줄여 다시 보내세요.`);

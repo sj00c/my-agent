@@ -13,6 +13,7 @@ import { openActivity, watchFeatures } from './activity';
 import { useEscapeLayer } from './escapeStack';
 import { InlineApprovalCard, type ApprovalRequest } from './ApprovalPanel';
 import type { PageCommentDraft } from './page-comments';
+import { useSkillCandidates } from './skill-candidates';
 
 /**
  * Pending approvals and message annotations of one conversation. Nothing polls: approvals reload when the session stream
@@ -153,27 +154,25 @@ export function ErrorActions({ text, at, bubble, issue, locale, onReport, t }: {
 export type ComposerPicker = 'bots' | 'skills';
 /** @bot handoff and /skill pickers: opened from the composer + menu or by typing `@` / `/`. */
 export function ComposerPickers({ sessionId, bots, draft, revision, open, onOpenChange, onDraft, onRecipient, onSkills, t }: { sessionId: string; bots: ProductBot[]; draft: string; revision: number; open: ComposerPicker | null; onOpenChange: (value: ComposerPicker | null) => void; onDraft: (value: string) => void; onRecipient: (id: string) => void; onSkills: (skills: Skill[]) => void; t: Translate }) {
-  const [skills, setSkills] = useState<Skill[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { skills, unavailable, probingIds, loading, error, sessionId: responseSessionId } = useSkillCandidates(sessionId);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const reportSkills = useRef(onSkills);
-  reportSkills.current = onSkills;
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true); setError('');
-    void api<{ skills: Skill[] }>(`/api/skills?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal })
-      .then(value => { const enabled = value.skills.filter(skill => skill.enabled); setSkills(enabled); reportSkills.current(enabled); })
-      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [sessionId, open, revision]);
+  useEffect(() => onSkills(skills), [onSkills, skills, revision]);
   const typed = draft.match(/(?:^|\s)([@/])([^\s]*)$/);
   const mode = open ?? (dismissed === draft ? null : typed?.[1] === '@' ? 'bots' : typed?.[1] === '/' ? 'skills' : null);
   const query = open ? '' : typed?.[2].toLowerCase() ?? '';
   const matchingBots = bots.filter(bot => bot.id !== sessionId && `${bot.title} ${bot.profile.label}`.toLowerCase().includes(query));
-  const matchingSkills = skills.filter(skill => skill.name.includes(query));
+  const currentResponse = responseSessionId === sessionId;
+  const matchingSkills = (currentResponse ? skills : []).filter(skill => skill.name.includes(query));
+  const probing = new Set(currentResponse ? probingIds : []);
+  const unavailableEntries = Object.entries(currentResponse ? unavailable : {});
+  const currentLoading = loading || !currentResponse;
+  const currentError = currentResponse ? error : '';
+  const command = /^\s*\/[a-z][a-z0-9-]*(?=\s|$)/.exec(draft)?.[0].trim();
+  const blocked = command && unavailableEntries.find(([, reason]) => reason.startsWith(`${command}:`))?.[1];
+  const hint = command && !skills.some(skill => `/${skill.name}` === command)
+    ? currentLoading ? t('스킬 확인 중…', 'Checking skill…') : currentError || blocked || t('미등록 명령 · 일반 텍스트로 전송', 'Unknown command · sent as plain text')
+    : null;
   const close = () => { onOpenChange(null); setDismissed(draft); };
   useEscapeLayer(Boolean(mode), () => { close(); document.getElementById('composer')?.focus(); }, 'menu', false);
   useEffect(() => {
@@ -190,14 +189,15 @@ export function ComposerPickers({ sessionId, bots, draft, revision, open, onOpen
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   });
-  if (!mode) return null;
+  if (!mode) return hint ? <span className="skill-command-hint" role="status">{hint}</span> : null;
   return <div className="composer-picker-menu" ref={menu} role="dialog" aria-label={mode === 'bots' ? t('이 봇에게 전달', 'Hand off to bot') : t('스킬 선택', 'Choose skill')}>
     <header><Icon name={mode === 'bots' ? 'at' : 'skills'} size={14} /><span>{mode === 'bots' ? t('이 봇에게 전달', 'Hand off to bot') : t('스킬 선택', 'Choose skill')}</span><button type="button" className="sand-icon-button" aria-label={t('닫기', 'Close')} onClick={close}><Icon name="close" size={14} /></button></header>
-    {mode === 'bots' ? matchingBots.map(bot => <button data-choice type="button" key={bot.id} onClick={() => { onRecipient(bot.id); if (typed) onDraft(draft.slice(0, draft.length - typed[0].length)); close(); document.getElementById('composer')?.focus(); }}>{bot.profile.label || bot.title}</button>) : matchingSkills.map(skill => <button data-choice type="button" key={skill.id} onClick={() => { const prefix = typed ? draft.slice(0, draft.length - typed[0].length).trim() : draft.trim(); onDraft(`/${skill.name} ${prefix}`); onOpenChange(null); document.getElementById('composer')?.focus(); }}>/{skill.name}<small>{skill.instructions.split('\n', 1)[0].slice(0, 120)}</small></button>)}
-    {mode === 'skills' && loading && <p role="status">{t('불러오는 중…', 'Loading…')}</p>}
-    {mode === 'skills' && !loading && !error && matchingSkills.length === 0 && <p>{t('일치하는 스킬 없음 · 봇 정보 > 스킬 탭에서 추가', 'No matching skills. Add one in the bot’s Skills tab.')}</p>}
+    {mode === 'bots' ? matchingBots.map(bot => <button data-choice type="button" key={bot.id} onClick={() => { onRecipient(bot.id); if (typed) onDraft(draft.slice(0, draft.length - typed[0].length)); close(); document.getElementById('composer')?.focus(); }}>{bot.profile.label || bot.title}</button>) : matchingSkills.map(skill => <button data-choice type="button" key={skill.id} onClick={() => { const prefix = typed ? draft.slice(0, draft.length - typed[0].length).trim() : draft.trim(); onDraft(`/${skill.name} ${prefix}`); onOpenChange(null); document.getElementById('composer')?.focus(); }}>/{skill.name}<small>{skill.instructions.split('\n', 1)[0].slice(0, 120)}</small>{probing.has(skill.id) && <small className="skill-probing">{t('Python 탐색 중 · 계속 선택 가능', 'Python probing · still selectable')}</small>}</button>)}
+    {mode === 'skills' && currentLoading && <p role="status">{t('불러오는 중…', 'Loading…')}</p>}
+    {mode === 'skills' && !currentLoading && !currentError && matchingSkills.length === 0 && <p>{hint || t('일치하는 스킬 없음 · 봇 정보 > 스킬 탭에서 추가', 'No matching skills. Add one in the bot’s Skills tab.')}</p>}
+    {mode === 'skills' && unavailableEntries.length > 0 && <details className="skill-candidate-unavailable"><summary>{t(`사용할 수 없는 스킬 ${unavailableEntries.length}개`, `${unavailableEntries.length} unavailable skill(s)`)}</summary><ul>{unavailableEntries.map(([id, reason]) => <li key={id}><span>{reason}</span></li>)}</ul></details>}
     {mode === 'bots' && matchingBots.length === 0 && <p>{t('일치하는 다른 봇 없음', 'No other matching bots.')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {currentError && <p role="alert">{currentError}</p>}
   </div>;
 }
 
@@ -251,7 +251,7 @@ export function ReferenceChips({ recipient, skill, onRemoveRecipient, onRemoveSk
   if (!recipient && !skill) return null;
   return <div className="reference-chips">
     {recipient && <span className="reference-chip"><Icon name="at" size={12} /><span>{t('전달 대상', 'Hand off to')}: <strong>{recipient}</strong></span><button type="button" onClick={onRemoveRecipient} aria-label={t('전달 취소', 'Cancel handoff')}><Icon name="close" size={12} /></button></span>}
-    {skill && <span className={`reference-chip${skill.known ? '' : ' unknown'}`} title={skill.known ? t('메시지가 이 스킬의 지침으로 실행됩니다.', 'The message runs with this skill’s instructions.') : t('없는 스킬 → 일반 텍스트로 전송됨', 'Not an available skill; it will be sent as plain text.')}><Icon name="skills" size={12} /><span>{t('스킬', 'Skill')}: <strong>{skill.name}</strong>{!skill.known && ` · ${t('알 수 없음', 'unknown')}`}</span><button type="button" onClick={onRemoveSkill} aria-label={t('스킬 참조 제거', 'Remove skill reference')}><Icon name="close" size={12} /></button></span>}
+    {skill && <span className={`reference-chip${skill.known ? '' : ' unknown'}`} title={skill.known ? t('메시지가 이 스킬의 지침으로 실행됩니다.', 'The message runs with this skill’s instructions.') : t('입력창에서 사용 가능 여부를 확인하세요.', 'Check availability in the composer.')}><Icon name="skills" size={12} /><span>{t('스킬', 'Skill')}: <strong>{skill.name}</strong>{!skill.known && ` · ${t('확인 필요', 'check availability')}`}</span><button type="button" onClick={onRemoveSkill} aria-label={t('스킬 참조 제거', 'Remove skill reference')}><Icon name="close" size={12} /></button></span>}
   </div>;
 }
 
