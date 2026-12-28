@@ -78,6 +78,12 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/sj00c/my-agent/main/scri
 
 앱이 뜨면 준비 카드의 **한 번에 준비** → Claude 또는 ChatGPT 계정으로 로그인. 중간에 멈추면 화면 안내대로 고친 뒤 같은 한 줄을 다시 실행합니다(끝난 단계는 건너뜀).
 
+## Horizon 동향 조사 (선택)
+
+슬래시 없이 “Horizon으로 국내 로봇 산업 동향 조사해줘”라고 요청해도 됩니다. 내장 스킬이 켜진 봇에서는 질문에 맞춰 모델이 스킬을 선택합니다. “웹 검색만”이라고 지정하면 Horizon을 사용하지 않도록 안내합니다.
+
+`/horizon 국내 로봇 산업 동향`은 내장 스킬입니다. Horizon 서버는 앱에 포함되지 않습니다. Mac에서 `uv`와 [설정을 마친 Horizon 프로젝트](https://github.com/Thysrael/Horizon/blob/main/src/mcp/integration.md)를 준비한 뒤 **플러그인 → 앱 목록 → Horizon**에서 프로젝트 폴더를 지정하고 실행을 승인하세요. `uv run horizon-mcp`가 사용자 권한으로 실행되며 의존성을 내려받을 수 있습니다. 수집 결과는 Horizon에 남고, 현재 봇이 질문에 맞는 근거를 선별합니다. 일반 웹 조사에는 연결 없이 `/research`를 쓸 수 있습니다.
+
 ## 결과물과 내 폴더
 
 - **결과물**: 봇이 만든 파일은 `문서/My-bot/output/<날짜>/`에 쌓입니다. 왼쪽 아래 **결과물 폴더**를 누르면 바로 열립니다.

@@ -537,7 +537,37 @@ test('a recurring routine that is busy at its time is skipped and moves on to th
   assert.ok(Date.parse(next) > Date.now());
 });
 
-test('the nine built-in candidates follow live tool, group, Python-probe and three-provider availability', async t => {
+test('natural language Horizon routing follows the enabled built-in, not a name collision or incoming mail', async t => {
+  const f = await fixture(t, {}, BUILTIN_SKILLS);
+  const transform = [...f.context.promptTransforms][0]!;
+  const question = 'Horizon으로 국내 피지컬 AI 동향을 조사해줘';
+  const { turnId } = await f.context.submit(f.bot.id, question, { source: 'user' });
+  const hook = /skills_use with name="horizon"/;
+  const prompt = await transform(f.bot.id, question, turnId);
+  assert.match(prompt, hook);
+  assert.match(prompt, /web-only requests never use Horizon/);
+  assert.ok(prompt.endsWith(question));
+  assert.doesNotMatch(prompt, /hz_fetch_items/, 'no full skill expansion until the model selects it');
+  const response = await f.context.tools.get('skills_use')!.execute({ name: 'horizon', input: question }, {
+    sessionId: f.bot.id, turnId, signal: new AbortController().signal,
+  });
+  assert.match(JSON.stringify(response.content), /hz_fetch_items/);
+  const mail = await f.context.submit(f.bot.id, question, { source: 'mail' });
+  assert.doesNotMatch(await transform(f.bot.id, question, mail.turnId), hook);
+  const other = f.store.create('codex', undefined, 'Other').session;
+  const skill = f.automation.api.getSkillByName('horizon')!;
+  assert.equal((await f.call('PATCH', `/api/skills/${skill.id}`, { sessionIds: [other.id] })).status, 200);
+  assert.doesNotMatch(await transform(f.bot.id, question), hook);
+  assert.match(await transform(other.id, question), hook);
+  assert.equal((await f.call('PATCH', `/api/skills/${skill.id}`, { enabled: false })).status, 200);
+  assert.doesNotMatch(await transform(other.id, question), hook);
+
+  const personal = await fixture(t, {});
+  assert.equal((await personal.call('POST', '/api/skills', { name: 'horizon', instructions: 'Personal project' })).status, 201);
+  assert.doesNotMatch(await [...personal.context.promptTransforms][0]!(personal.bot.id, question), hook);
+});
+
+test('built-in candidates follow live tool, group, Python-probe and three-provider availability', async t => {
   const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
   const available = new Set<string>(fakeToolNames), probing = new Set<string>();
   const reauth = new Set<string>();
@@ -558,6 +588,11 @@ test('the nine built-in candidates follow live tool, group, Python-probe and thr
   let result = await readCandidates();
   assert.deepEqual(result.skills.map(skill => skill.name), BUILTIN_SKILLS.map(skill => skill.name).sort());
   assert.deepEqual(result.unavailable, {});
+
+  const transform = [...f.context.promptTransforms][0]!;
+  const prompt = await transform(f.bot.id, '/horizon 국내 로봇 산업 동향', 'turn-user');
+  assert.match(prompt, /hz_fetch_items/);
+  assert.match(prompt, /국내 로봇 산업 동향/);
 
   available.delete('contribution_search');
   result = await readCandidates();
@@ -645,7 +680,7 @@ test('a manual Dooray handover needs its original connection, not an ownership r
   }
 });
 
-test('skills_list exposes only summaries and pages 23 eligible skills exactly once', async t => {
+test('skills_list exposes only summaries and pages eligible skills exactly once', async t => {
   const f = await fixture(t, { online: async () => true }, BUILTIN_SKILLS);
   const available = new Set<string>(fakeToolNames);
   addFakeTools(f, available);
@@ -663,14 +698,15 @@ test('skills_list exposes only summaries and pages 23 eligible skills exactly on
   const candidates = await f.call('GET', `/api/skills/candidates?sessionId=${encodeURIComponent(f.bot.id)}`);
   assert.equal(candidates.status, 200);
   const candidateBody = candidates.body as unknown as { skills: Skill[]; unavailable: Record<string, string> };
-  assert.equal(candidateBody.skills.length, 23);
+  const expectedTotal = BUILTIN_SKILLS.length + names.length;
+  assert.equal(candidateBody.skills.length, expectedTotal);
   const disabledId = (disabled.body.skill as Skill).id;
   assert.match(candidateBody.unavailable[disabledId]!, /꺼져 있습니다/);
   assert.ok(!candidateBody.skills.some(skill => skill.name === 'disabled-custom' || skill.name === 'other-only'));
 
   const transform = [...f.context.promptTransforms][0]!;
   const ordinaryPrompt = await transform(f.bot.id, 'Summarize the current task.');
-  assert.match(ordinaryPrompt, /3 more: skills_list\(offset=20\)/);
+  assert.ok(ordinaryPrompt.includes(`${expectedTotal - 20} more: skills_list(offset=20)`));
   assert.equal(ordinaryPrompt.split('\n').filter(line => line.startsWith('- ')).length, 20);
   assert.doesNotMatch(ordinaryPrompt, /disabled-custom|other-only/);
 
@@ -685,11 +721,11 @@ test('skills_list exposes only summaries and pages 23 eligible skills exactly on
   };
   const first = await list(0, 20), last = await list(20, 20);
   const builtins = BUILTIN_SKILLS.map(skill => skill.name).sort();
-  assert.equal(first.total, 23);
+  assert.equal(first.total, expectedTotal);
   assert.equal(first.skills.length, 20);
   assert.equal(first.nextOffset, 20);
-  assert.equal(last.total, 23);
-  assert.equal(last.skills.length, 3);
+  assert.equal(last.total, first.total);
+  assert.equal(last.skills.length, first.total - 20);
   assert.equal(last.nextOffset, null);
   assert.deepEqual([...first.skills, ...last.skills].map(skill => skill.name), [...builtins, ...names]);
   for (const skill of [...first.skills, ...last.skills]) {
@@ -701,7 +737,8 @@ test('skills_list exposes only summaries and pages 23 eligible skills exactly on
   await assert.rejects(() => list(0, 0), /limit/);
   await assert.rejects(() => list(0, 21), /limit/);
   await assert.rejects(() => list(0, 1.5), /limit/);
-  await assert.rejects(() => list(24), /offset|범위/);
+  assert.deepEqual((await list(expectedTotal)).skills, []);
+  await assert.rejects(() => list(expectedTotal + 1), /offset|범위/);
 });
 
 test('skill preview is side-effect free and disabled skills cannot submit', async t => {

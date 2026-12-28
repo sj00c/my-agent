@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { connectorSpec, installConnectors, isKordocConnector, type ConnectorDeps } from './connectors.js';
 import { pathParameters, reservedParts, stageWorkspaceFiles, writesFiles } from './workspace-files.js';
 import { installSecrets, type SecretStorage } from './secrets.js';
-import { classifyConnectorTool, hostConnectorTemplates, presetAllows, type ConnectorInfo, type ConnectorUsage, type McpConfigFile, CONNECTOR_SCHEMA_BUDGET } from '../shared/connectors.js';
+import { classifyConnectorTool, hostConnectorTemplates, presetAllows, templateToolAccess, type ConnectorInfo, type ConnectorUsage, type McpConfigFile, CONNECTOR_SCHEMA_BUDGET } from '../shared/connectors.js';
 import { taskRegistry } from './tasks.js';
 import { sha256 } from './cabinet.js';
 import { zipSync } from 'fflate';
@@ -561,6 +561,61 @@ test('the kordoc template adds a pinned, workspace-confined connector for every 
   assert.match(String(card.input.instructions), /patch_document/, 'kordoc explains how to fill a form');
   await assert.rejects(f.prepare('connectors_add', { template: 'unknown' }), /template/);
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
+});
+
+test('Horizon chat approval launches the selected project and exposes collection but not delivery', hostOnly, async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'my-bot-horizon-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const f = await fixture(t, { hostPath: async () => cwd });
+  const catalog = await f.call<{ localTemplates: { template: string }[] }>('connectors_catalog', { query: 'Horizon 연결' });
+  assert.deepEqual(catalog.value.localTemplates.map(t => t.template), ['horizon']);
+  await writeFile(path.join(cwd, 'pyproject.toml'), '[project]\nname = "horizon"\n');
+  await writeFile(path.join(cwd, 'uv'), `#!${process.execPath}
+import { McpServer } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/mcp.js'))};
+import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))};
+import { existsSync } from 'node:fs';
+if (!existsSync('pyproject.toml') || process.argv.slice(2).join(' ') !== 'run horizon-mcp') process.exit(1);
+const server = new McpServer({ name: 'test-horizon', version: '1.0.0' });
+for (const name of ['hz_fetch_items', 'hz_get_run_stage', 'hz_send_webhook', 'hz_run_pipeline']) {
+  server.registerTool(name, { description: name }, async () => ({ content: [{ type: 'text', text: name }] }));
+}
+await server.connect(new StdioServerTransport());
+`, { mode: 0o700 });
+  const card = await f.prepare('connectors_add', { template: 'horizon', cwd });
+  const added = await f.call('connectors_add', card.input);
+  assert.equal(added.value.status, 'connected', added.text);
+  assert.equal((await f.connectors())[0]?.templateId, 'horizon');
+  const tools = [...f.context.tools.values()].filter(tool => tool.name.startsWith('mcp_'));
+  assert.deepEqual(Object.fromEntries(tools.map(tool => [tool.title, tool.risk])), {
+    'Horizon · hz_fetch_items': 'external', 'Horizon · hz_get_run_stage': 'read',
+  });
+  assert.ok(tools.every(tool => tool.available?.(f.bot.id) && !tool.available?.(f.other.id)));
+});
+
+test('Horizon uses a trusted project cwd and explicit host consent, never a shell or a global installation', hostOnly, async t => {
+  const f = await fixture(t);
+  const cwd = path.join(f.store.root, 'My Horizon');
+  await mkdir(cwd);
+  const input = { template: 'horizon', cwd };
+  await assert.rejects(f.prepare('connectors_add', { template: 'horizon' }), /pyproject.toml/);
+  await assert.rejects(f.prepare('connectors_add', input), /pyproject.toml/);
+  await writeFile(path.join(cwd, 'pyproject.toml'), '[project]\nname = "horizon"\n');
+  await assert.rejects(f.prepare('connectors_add', input, 'turn-routine'), /자동 실행/);
+  const card = await f.prepare('connectors_add', input);
+  assert.deepEqual([card.risk, card.requireHuman, card.input.commandLine, card.input.cwd, card.input.preset],
+    ['host', true, 'uv run horizon-mcp', cwd, 'write']);
+  assert.equal(templateToolAccess('horizon', 'hz_fetch_items'), 'write');
+  assert.equal(templateToolAccess('horizon', 'hz_get_run_stage'), 'read');
+  assert.equal(templateToolAccess('horizon', 'hz_send_webhook'), undefined);
+  const body = { name: 'Horizon', transport: 'host', auth: 'none', command: 'uv', args: ['run', 'horizon-mcp'], cwd, templateId: 'horizon' };
+  const add = (patch: Record<string, unknown>) => f.request('/api/connectors', 'POST', { ...body, ...patch });
+  assert.equal((await add({})).status, 400);
+  assert.equal((await add({ hostConsent: true, args: ['run', 'another'] })).status, 400);
+  const created = await add({ hostConsent: true });
+  assert.equal(created.status, 201, created.text);
+  const info: ConnectorInfo = JSON.parse(created.text);
+  assert.deepEqual([info.templateId, info.cwd, info.executable, info.command], ['horizon', cwd, 'uv', body.args]);
+  assert.equal((await f.request(`/api/connectors/${info.id}/config`, 'PUT', { cwd: '', hostConsent: true })).status, 400);
 });
 
 test('obsidian connects one existing vault folder per connection: bot add, app add, duplicates and vault edits are checked', hostOnly, async t => {

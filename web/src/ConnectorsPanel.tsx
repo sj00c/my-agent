@@ -7,7 +7,7 @@ import {
 } from '../../shared/connectors';
 import { watchFeatures } from './activity';
 import { Icon } from './Icon';
-import { SECURE_STORE, THIS_COMPUTER } from './platform';
+import { isWindows, SECURE_STORE, THIS_COMPUTER } from './platform';
 import './connectors.css';
 
 /** Carries the server's plain-language failure category so the UI can offer the right next step. */
@@ -368,6 +368,8 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
     return [entry.id, { catalogId: entry.id, installed: installed.length, connected: installed.filter(item => item.status === 'connected').length }];
   })) as Record<string, ConnectorCatalogStatus>, [connectors]);
   const obsidianConnected = connectors.filter(item => item.templateId === 'obsidian' && item.status === 'connected').length;
+  const horizon = connectors.find(item => item.templateId === 'horizon');
+  if (selected === 'horizon') return <HorizonSetup sessionId={sessionId} busy={busy} act={act} onBack={() => setSelected(null)} onDone={async () => { await onReload(); onInstalled(); }} />;
   if (obsidian) return <ObsidianSetup connectors={connectors} sessionId={sessionId} busy={busy} act={act} onBack={() => setObsidian(false)} onDone={async () => { await onReload(); onInstalled(); }} />;
   const entry = connectorCatalog.find(item => item.id === selected);
   if (entry) return <ConnectCard key={entry.id} entry={entry} recipes={entry.recipes} connectors={connectors} callbackUrl={callbackUrl} sessionId={sessionId} scope={scope} busy={busy} act={act} onReload={onReload} onBack={() => setSelected(null)} onFinish={onInstalled} />;
@@ -383,6 +385,11 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
           <span className={`gk-pill${connected ? ' added' : ''}`} aria-hidden>{connected ? '연결됨' : installed ? '로그인 필요' : '연결'}</span>
         </button></li>;
       })}
+      {!isWindows && <li><button type="button" className="gk-provider" onClick={() => horizon ? onInstalled() : setSelected('horizon')} aria-label={horizon ? 'Horizon 연결 관리' : 'Horizon 연결'}>
+        <ServiceTile name={horizonTemplate.name} />
+        <span className="gk-provider-text"><strong>Horizon</strong><span>{horizonTemplate.description}</span></span>
+        <span className={`gk-pill${horizon?.status === 'connected' ? ' added' : ''}`} aria-hidden>{horizon?.status === 'connected' ? '연결됨' : horizon ? '관리' : '연결'}</span>
+      </button></li>}
       <li><button type="button" className="gk-provider" onClick={() => setObsidian(true)} aria-label="Obsidian 볼트 연결">
         <span className="gk-tile connector-logo" style={{ background: '#7c3aed', color: '#fff' }} aria-hidden>O</span>
         <span className="gk-provider-text"><strong>Obsidian</strong><span>{obsidianTemplate.description}</span></span>
@@ -390,6 +397,32 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
       </button></li>
     </ul>
   </div>;
+}
+
+const horizonTemplate = hostConnectorTemplates.find(template => template.id === 'horizon')!;
+
+function HorizonSetup({ sessionId, busy, act, onBack, onDone }: {
+  sessionId?: string; busy: boolean; act(action: () => Promise<unknown>): Promise<boolean>; onBack(): void; onDone(): Promise<void>;
+}) {
+  const [cwd, setCwd] = useState('');
+  const [consent, setConsent] = useState(false);
+  const template = horizonTemplate;
+  return <form className="connector-catalog" onSubmit={event => { event.preventDefault(); void act(async () => {
+    const saved = await request<ConnectorInfo>('/api/connectors', 'POST', {
+      name: template.name, transport: 'host', auth: 'none', command: template.command, args: template.args, cwd: cwd.trim(),
+      templateId: template.id, instructions: template.instructions, preset: template.preset, hostConsent: consent, sessionId,
+    });
+    await request(`/api/connectors/${saved.id}/connect`, 'POST', {});
+  }).then(async ok => { if (ok) await onDone(); }); }}>
+    <button type="button" className="link-button connector-back" onClick={onBack}><Icon name="chevron-left" size={14} />앱 목록</button>
+    <h3>Horizon</h3>
+    <p className="connector-help">연결 후 <code>/horizon 국내 Physical AI 동향</code>처럼 조사할 주제를 입력하세요.<br />
+      {template.cwdHint} <a href={template.docsUrl} target="_blank" rel="noopener noreferrer">연결 안내</a></p>
+    <label>Horizon 프로젝트 폴더 (절대 경로)<input required value={cwd} onChange={event => { setCwd(event.target.value); setConsent(false); }} placeholder="/Users/이름/Horizon" spellCheck={false} /></label>
+    <p className="connector-note"><code>{formatCommandLine(template.command, template.args)}</code> · 샌드박스 없이 파일·네트워크에 접근합니다. 수집 결과는 Horizon에 저장됩니다.</p>
+    <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />이 폴더에서 내 권한으로 실행하는 것에 동의함</label>
+    <button disabled={busy || !cwd.trim() || !consent} type="submit">Horizon 연결</button>
+  </form>;
 }
 
 const obsidianTemplate = hostConnectorTemplates.find(template => template.id === 'obsidian')!;
@@ -531,7 +564,7 @@ function CustomConnectorForm({ callbackUrl, busy, sessionId, act, onSaved }: { c
     <p className="connector-help">① 서비스의 MCP 주소 또는 실행 명령 입력<br />② [연결 저장]<br />③ 설치됨에서 로그인<br />※ 채팅에서 봇에게 추가를 요청해도 됨</p>
     <label>연결 이름<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} placeholder="내 업무 계정" /></label>
     <label>연결 방식<select value={transport} onChange={event => setTransport(event.target.value as ConnectorInfo['transport'])}>{transportOptions}</select></label>
-    {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.filter(template => !template.folderArg).map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
+    {transport === 'host' && <div className="connector-actions">{hostConnectorTemplates.filter(template => !template.folderArg && !template.cwdHint).map(template => <button key={template.id} type="button" title={template.description} onClick={() => {
       setName(template.name); setExtras({ preset: template.preset, instructions: template.instructions, templateId: template.id });
       setHost({ ...emptyHostDraft, command: template.command, args: template.args.join('\n'), workspaceFiles: template.workspaceFiles });
     }}>{template.name} 채우기</button>)}</div>}
