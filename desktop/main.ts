@@ -793,13 +793,23 @@ async function validateSession(value: unknown): Promise<string> {
  */
 const SERVER_REPLY_MS = 15_000;
 
-/** A refused connection or a reply that timed out: nothing is serving yet, which is "not ready", not a failure. */
-function notListening(error: unknown): boolean {
-  const cause = error instanceof Error ? error.cause : undefined;
-  return (!!cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') || (error as Error).name === 'TimeoutError';
+function connectionCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (error.name === 'TimeoutError') return error.name;
+  const cause = error.cause ?? error;
+  return cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined;
 }
 
-const unreachable = (cause: unknown): StartupError => new StartupError('unreachable', `${origin}에 연결하지 못했습니다. 포트 4318을 쓰는 서비스를 확인하세요.`, { cause });
+const transientConnection = new Set(['TimeoutError', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT']);
+
+async function startupJson(response: Response) {
+  if (!response.ok) return null;
+  try { return await response.json(); }
+  catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
 
 /**
  * The access key lives in `<data folder>/api-secret` (0600), written by the server. Before any cookie is sent, whatever
@@ -814,10 +824,10 @@ async function proveServer(): Promise<boolean> {
   try {
     response = await fetch(`${origin}${PROOF_PATH}?nonce=${nonce}`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   } catch (error) {
-    if (notListening(error)) return false;
-    throw unreachable(error);
+    if (connectionCode(error) === 'ECONNREFUSED') return false;
+    throw error;
   }
-  const body = response.ok ? await response.json().catch(() => null) as { proof?: unknown } | null : null;
+  const body = await startupJson(response) as { proof?: unknown } | null;
   if (!/^[0-9a-f]{64}$/.test(secret) || typeof body?.proof !== 'string' || !equalSecret(proofFor(secret, nonce), body.proof)) {
     throw new StartupError('foreign', `포트 4318의 서버가 이 앱의 접근 키를 갖고 있지 않습니다. 데이터 폴더: ${dataRoot}`);
   }
@@ -857,8 +867,8 @@ const claude = claudeChats({
 
 /** `GET /api/storage/status` as a My-bot server answers it (it carries `dataRoot`); undefined for anything else. */
 async function storageStatus(): Promise<(StartupStatus & { dataRoot: string }) | undefined> {
-  const response = await serverFetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' }).catch(() => undefined);
-  const body = response?.ok ? await response.json().catch(() => null) as (StartupStatus & { dataRoot?: unknown }) | null : null;
+  const response = await serverFetch(`${origin}/api/storage/status`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
+  const body = await startupJson(response) as (StartupStatus & { dataRoot?: unknown }) | null;
   return body && typeof body.dataRoot === 'string' ? body as StartupStatus & { dataRoot: string } : undefined;
 }
 
@@ -877,12 +887,12 @@ function startupFailureText(error: unknown): { title: string; body: string } {
   const rebuild = standalone ? 'My-bot을 다시 설치하세요.' : `${root}에서 npm run build 후 npm run desktop을 실행하세요.`;
   const [title, body] = ({
     port: ['포트 4318을 다른 프로그램이 쓰는 중', 'My-bot 서버가 쓰는 포트 4318을 My-bot이 아닌 프로그램이 점유하고 있습니다.\n그 프로그램을 종료한 뒤 My-bot을 다시 여세요.'],
-    unreachable: ['서버에 연결할 수 없음', `${origin}에 연결하지 못했습니다.\n포트 4318을 쓰는 서비스와 방화벽·보안 프로그램을 확인한 뒤 My-bot을 다시 여세요.`],
-    foreign: ['이전 버전 서버가 실행 중', '포트 4318의 서버가 이 버전의 My-bot 서버가 아닙니다.\n실행 중인 My-bot을 모두 종료한 뒤 다시 여세요.'],
+    unreachable: ['서버에 연결할 수 없음', detail],
+    foreign: ['서버를 확인할 수 없음', `${origin}에서 응답한 서버가 이 앱과 일치하지 않아 연결하지 않았습니다.`],
     build: ['앱 파일을 찾을 수 없음', `서버 파일(dist/server.js)이 없습니다.\n${rebuild}`],
     dataRoot: ['이전 버전 서버가 실행 중', detail],
     exit: ['서버가 시작 중 종료됨', `My-bot 서버가 멈췄습니다 (${detail}).\n아래 서버 출력과 로그를 확인한 뒤 다시 여세요.`],
-    timeout: ['서버가 제때 시작하지 않음', 'My-bot 서버가 60초 안에 응답하지 않았습니다.\n잠시 뒤 다시 열고, 계속되면 서버 로그를 확인하세요.'],
+    timeout: ['서버가 제때 시작하지 않음', detail],
     stalled: ['데이터 이동이 멈춤', '데이터 이전이 진행되지 않아 기다리기를 그만뒀습니다. 원본은 그대로입니다.\n서버 로그를 확인한 뒤 다시 여세요.'],
   } satisfies Record<StartupKind, [string, string]>)[error.kind];
   return { title, body: body + where };
@@ -920,20 +930,14 @@ function closeStartupWindow(): void {
  * `ready` once the server answers My-bot's session and health APIs. While it migrates it answers 503 on /api/sessions
  * but still serves /api/storage/status: that is "not ready yet" and carries its progress, never an occupied port.
  */
-async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }> {
-  if (!await proveServer()) return { ready: false };
-  let response: Response;
-  try {
-    response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
-  } catch (error) {
-    if (notListening(error)) return { ready: false };
-    throw unreachable(error);
-  }
+async function serverState(): Promise<{ ready: boolean; refused?: boolean; status?: StartupStatus }> {
+  if (!await proveServer()) return { ready: false, refused: true };
+  const response = await serverFetch(`${origin}/api/sessions`, { signal: AbortSignal.timeout(SERVER_REPLY_MS), redirect: 'error' });
   if (response.status === 503) {
     const status = await storageStatus();
     if (status) return { ready: false, status };
   }
-  const sessions = response.ok ? await response.json().catch(() => null) : null;
+  const sessions = await startupJson(response);
   if (!Array.isArray(sessions?.sessions)) throw new StartupError('port', 'Port 4318 is occupied by a service that is not My-bot.');
   let healthResponse: Response;
   try {
@@ -943,15 +947,13 @@ async function serverState(): Promise<{ ready: boolean; status?: StartupStatus }
     if ((error as Error).name === 'TimeoutError') return { ready: true };
     throw error;
   }
-  const health = healthResponse.ok ? await healthResponse.json().catch(() => null) : null;
+  const health = await startupJson(healthResponse);
   if (typeof health?.docker?.available !== 'boolean' || typeof health?.docker?.imageReady !== 'boolean'
     || !Array.isArray(health?.providers) || !['claude', 'codex'].every(id => health.providers.some((provider: { id?: string }) => provider?.id === id))) {
     throw new StartupError('foreign', `The service at ${origin} does not expose the expected My-bot health API.`);
   }
   return { ready: true };
 }
-
-const serverReady = async (): Promise<boolean> => (await serverState()).ready;
 
 /** A server this desktop did not start must use the same data folder; an older build would hide the migrated bots. */
 async function assertSameDataRoot(): Promise<void> {
@@ -979,7 +981,7 @@ async function prepareCabinet(): Promise<void> {
 }
 
 async function ensureServer(): Promise<void> {
-  if (await serverReady()) { await assertSameDataRoot(); return; }
+  if (await waitForServer(false) || quitting) return;
   await access(path.join(root, 'dist', 'server.js')).catch(error => { throw new StartupError('build', 'dist/server.js is missing.', { cause: error }); });
   await prepareCabinet();
   const environment: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: '4318', MYBOT_DESKTOP: '1', AGENT_DESK_DATA_DIR: dataRoot, MYBOT_CABINET_DIR: cabinetRoot };
@@ -1021,24 +1023,43 @@ async function ensureServer(): Promise<void> {
     log.end();
     if (initialized && !quitting && !updateRestarting) void offerServerRestart();
   });
+  await waitForServer(true);
+}
+
+/** Only a refused initial proof permits launching a server. A slow listener may already own the data folder. */
+async function waitForServer(owned: boolean): Promise<boolean> {
   // 60 s while nothing answers; up to 10 min while the server reports migration progress that keeps moving; no limit
   // while it moves the data folder (it has no port yet), only the process ending ends that wait.
   let track = startupTrack(Date.now());
+  let lastCode = '';
   for (;;) {
-    if (quitting) return;
+    if (quitting) return false;
     if (serverFailure) throw new StartupError('exit', serverFailure);
-    const state = await serverState();
-    if (state.ready) {
-      if (serverFailure) throw new StartupError('exit', serverFailure);
-      await assertSameDataRoot();
-      return;
+    let status: StartupStatus | undefined;
+    try {
+      const state = await serverState();
+      if (state.refused && !owned) return false;
+      if (state.ready) {
+        await assertSameDataRoot();
+        if (serverFailure) throw new StartupError('exit', serverFailure);
+        return true;
+      }
+      status = state.status;
+      lastCode = state.refused ? 'ECONNREFUSED' : '';
+    } catch (error) {
+      if (error instanceof StartupError) throw error;
+      const code = connectionCode(error);
+      if (!code || !transientConnection.has(code)) {
+        throw new StartupError('unreachable', `${origin} 연결 실패: ${code ?? String(error)}`, { cause: error });
+      }
+      lastCode = code;
     }
-    const waited = startupWait(state.status, Date.now(), track, { dataMoving: dataMoving(serverOutput) });
+    const waited = startupWait(status, Date.now(), track, { dataMoving: owned && dataMoving(serverOutput) });
     track = waited.track;
     if (waited.expired) break;
     await delay(200);
   }
-  throw new StartupError(track.migrating ? 'stalled' : 'timeout', `My-bot did not become ready at ${origin}.`);
+  throw new StartupError(track.migrating ? 'stalled' : 'timeout', `${origin}에서 서버 준비를 확인하지 못했습니다.${lastCode ? ` 마지막 연결 오류: ${lastCode}` : ''}`);
 }
 
 /** The server died after My-bot opened: say why and offer to start it again instead of leaving a window with no server. */
@@ -1155,6 +1176,32 @@ function zoomKeys(window: BrowserWindow): void {
   window.webContents.on('did-finish-load', applyZoom);
 }
 
+function mainLoadFailed(window: BrowserWindow, error: Error & { code?: string; errno?: number }): void {
+  if (window !== mainWindow || window.isDestroyed() || quitting || updateRestarting || restartOffered) return;
+  if (error.code === 'ERR_ABORTED' || error.errno === -3) return;
+  // A failed navigation leaves a live error page. Don't focus it on the next tray/shortcut activation.
+  window.destroy();
+  const refused = error.code === 'ERR_CONNECTION_REFUSED' || error.errno === -102;
+  const ko = preferences.locale === 'ko';
+  if (!refused) {
+    dialog.showErrorBox(ko ? 'My-bot을 열 수 없습니다' : 'My-bot could not open', error.message);
+    return;
+  }
+  // The child may still own the port without accepting connections. Never spawn a second server
+  // alongside it. A confirmed relaunch goes through before-quit and stops only our own child.
+  const response = dialog.showMessageBoxSync({
+    type: 'error', title: 'My-bot',
+    message: ko ? 'My-bot 서버에 연결할 수 없습니다' : 'Cannot connect to the My-bot server',
+    detail: (ko ? '앱을 다시 시작하면 진행 중인 작업이 중단될 수 있습니다.' : 'Restarting the app may interrupt running tasks.') + `\n\n${error.message}`,
+    buttons: ko ? ['앱 다시 시작', '취소'] : ['Restart app', 'Cancel'],
+    defaultId: 1, cancelId: 1, noLink: true,
+  });
+  if (response === 0 && !quitting && !updateRestarting) {
+    app.relaunch(relaunchOptions());
+    app.quit();
+  }
+}
+
 function showMain(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     rendererReady = false;
@@ -1174,7 +1221,6 @@ function showMain(): void {
       window.on('leave-full-screen', () => syncMacControls(window));
     }
     window.webContents.on('did-start-loading', () => { rendererReady = false; commandReady = false; });
-    window.webContents.once('did-finish-load', () => { console.log(`My-bot desktop ready pid=${process.pid} origin=${origin}`); });
     window.once('ready-to-show', () => { if (!quitting) { window.show(); window.focus(); } });
     window.on('focus', () => { if (viewedSession) markRead(viewedSession); });
     window.on('close', event => {
@@ -1185,9 +1231,11 @@ function showMain(): void {
     window.on('hide', () => { clearTimeout(release); release = setTimeout(() => { if (!quitting && !window.isDestroyed() && !window.isVisible()) window.destroy(); }, 10 * 60_000); });
     window.on('show', () => clearTimeout(release));
     window.on('closed', () => { clearTimeout(release); if (mainWindow === window) { mainWindow = null; rendererReady = false; } });
-    void window.loadURL(origin).catch(error => {
-      if (!quitting) dialog.showErrorBox('My-bot could not open', `${error.message}\nCheck ${origin} and restart npm run desktop.`);
-    });
+    // Chromium also fires did-finish-load for its network error page.
+    void window.loadURL(origin).then(
+      () => console.log(`My-bot desktop ready pid=${process.pid} origin=${origin}`),
+      error => mainLoadFailed(window, error),
+    );
   } else {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();

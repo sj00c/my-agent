@@ -90,6 +90,7 @@ On first start, the app starts Docker Desktop and loads the bot images.
 
 | Problem | Fix |
 |---|---|
+| `ERR_CONNECTION_REFUSED (-102)` on reopen | Choose **Restart app** when it is safe to interrupt running tasks. On older versions, choose **Quit My-bot** in the tray, then reopen the app. |
 | Image builds fail on a network that blocks `deb.debian.org` | Set a mirror, e.g. `AGENT_DESK_APT_MIRROR=ftp.kr.debian.org` |
 | Docker Desktop asks for a WSL update | Run `wsl --update`, then restart Docker Desktop |
 | A copied folder (no `.git`) cannot update | Clone again |
