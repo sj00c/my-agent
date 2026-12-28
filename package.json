@@ -8,6 +8,7 @@
     "node": ">=24.11"
   },
   "scripts": {
+    "release": "tsx scripts/release.ts",
     "dev": "tsx server/index.ts",
     "build": "tsc --noEmit && npm run build:bundles",
     "build:bundles": "vite build && npm run build:node",
