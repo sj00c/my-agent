@@ -10,7 +10,13 @@
 .inbox-items :is(button, summary, p) { width: 100%; text-align: left; padding: 10px 14px; overflow-wrap: anywhere; line-height: 1.5; }
 .inbox-items :is(button, summary) { border-top: 1px solid var(--sand-border-quaternary); cursor: pointer; }
 .inbox-items :is(button, summary):hover { background: var(--sand-fill-secondary-hover); }
-.inbox-items small { display: block; color: var(--sand-text-secondary); }
+.inbox-heading { display: flex; flex-direction: column; gap: 3px; }
+.inbox-heading strong { font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.inbox-heading > span, .inbox-heading small { color: var(--sand-text-secondary); font-size: 12px; }
+.inbox-heading span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.inbox-heading b { font-size: 12px; font-weight: 600; }
+.inbox-heading small { display: flex; gap: 8px; font-size: 11px; }
+.inbox-heading time { margin-left: auto; flex-shrink: 0; }
 .inbox-items p { white-space: pre-wrap; }
 @container (max-width: 760px) {
   .inbox-lane { order: -1; width: 100%; max-height: 34%; border: 0; border-bottom: 1px solid var(--sand-border-quaternary); }
@@ -19,5 +25,5 @@
   .inbox-groups { padding: 2px; }
   .inbox-groups strong { display: inline; font-size: inherit; }
   .inbox-items :is(button, summary, p) { padding: 4px 10px; }
-  .inbox-items small { display: inline; margin-right: 8px; }
+  .inbox-heading { gap: 1px; }
 }

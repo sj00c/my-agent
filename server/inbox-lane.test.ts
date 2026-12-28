@@ -16,7 +16,23 @@ test('inbox separates quiet turns and explicit reports from requests, newest fir
     mail('work', '[Gmail 새 메일 · me]\nFrom: sender\nSubject: Report'), reply('work', 'Report\n- 요청: 제출\n- 할 일: 내용 검토'),
   ], quietTurns: { q: true }, turnStatuses: { ad: 'completed', q: 'completed', work: 'completed' } });
   assert.deepEqual(items.map(item => [item.title, item.group, item.hidden]), [
-    ['Report', 'action', false], ['Notice', 'quiet', true], ['회의', 'quiet', false],
+    ['내용 검토', 'action', false], ['Notice', 'quiet', true], ['회의', 'quiet', false],
+  ]);
+  assert.equal(items[0].context, '제출');
+  assert.equal(items[0].origin, 'sender · Gmail');
+});
+
+test('same-room messages show distinct tasks, real deadlines and the mention rather than earlier chat', () => {
+  const room = '[두레이 메신저 · DM: 김민수]\n\n김민수 · 오후 3:00\n';
+  const items = inboxItems({ messages: [
+    mail('a', room + '자료 주세요'), reply('a', '- 요청: 자료 제출\n- 기한: 없음\n- 할 일: 자료 제출'),
+    mail('b', room + '일정은요?'), reply('b', '- 요청: 회의 시간 조율\n- **기한:** 12월 30일\n- **할 일:** 참석 가능 시간 회신'),
+    mail('c', '[두레이 메신저 · 그룹: 기획]\n\n── 앞 대화 ──\n이름 · 오전 9:00\n안녕하세요\n── 나를 언급한 메시지 ──\n이름 · 오전 10:00\n견적 확인 부탁드립니다'),
+  ], quietTurns: { c: true }, turnStatuses: { a: 'completed', b: 'completed', c: 'completed' } });
+  assert.deepEqual(items.map(({ title, context, origin, deadline }) => [title, context, origin, deadline]), [
+    ['견적 확인 부탁드립니다', '', '두레이 그룹: 기획', ''],
+    ['참석 가능 시간 회신', '회의 시간 조율', '김민수 · 두레이 DM', '12월 30일'],
+    ['자료 제출', '', '김민수 · 두레이 DM', ''],
   ]);
 });
 
@@ -27,4 +43,5 @@ test('untrusted previews, interrupted and ambiguous reports stay in review', () 
     mail('none'), reply('none', '- 할 일: 없음'), mail('other'), reply('other', '본문을 읽지 못했습니다.'),
   ], quietTurns: {}, turnStatuses: { preview: 'completed', partial: 'running', failed: 'failed', none: 'completed', other: 'completed' } });
   assert.deepEqual(items.map(item => item.group), Array(5).fill('review'));
+  assert.deepEqual(items.map(item => item.title), ['회의', '회의', '회의', '회의', 'ad']);
 });
