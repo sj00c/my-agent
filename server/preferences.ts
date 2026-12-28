@@ -68,7 +68,7 @@ export function assertWithinLocalBudget(context: FeatureContext): void {
   if (!row) return;
   const { budget } = JSON.parse(row.value) as Preferences;
   const usage = context.store.db.prepare('SELECT COALESCE(SUM(input_tokens + output_tokens),0) tokens, COALESCE(SUM(cost),0) cost FROM preferences_usage WHERE month=?').get(new Date().toISOString().slice(0, 7)) as { tokens: number; cost: number };
-  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, '이번 달 사용 한도에 도달함. 사용량·업데이트 페이지에서 한도 조정 (AI 구독 한도와 무관)');
+  if ((budget.monthlyTokens !== null && usage.tokens >= budget.monthlyTokens) || (budget.monthlyUsd !== null && usage.cost >= budget.monthlyUsd)) throw new FeatureError(429, '이번 달 사용 한도에 도달했습니다. 앱에 설정된 월간 한도이며 AI 구독 한도와는 무관합니다.');
 }
 
 function withDefaults(value: Partial<Preferences> | null | undefined, base: Preferences = defaultPreferences): Preferences {

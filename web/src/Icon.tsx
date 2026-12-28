@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import {
-  AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AtSign, BarChart3, Bell, Bold, Book, BookOpen, Bot, Brain, Braces, Bug, Cable, Calendar, CalendarClock,
+  AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AtSign, Bell, Bold, Book, BookOpen, Bot, Brain, Braces, Bug, Cable, Calendar, CalendarClock,
   Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, Circle, CircleAlert, CircleCheck, CircleHelp, CircleX, Clock, CloudDownload,
   CloudUpload, Code, Command, Compass, Copy, CornerUpLeft, CreditCard, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, Files, Filter, FlaskConical, Folder,
   GitBranch, Globe, Hourglass, Image, Inbox, Info, Italic, Key, Keyboard, Laptop, Layers, LayoutGrid, Library, Link, List, ListOrdered, LoaderCircle, Lock, LockOpen,
@@ -31,7 +31,6 @@ const icons = {
   'bug': Bug,
   'calendar': Calendar,
   'calendar-clock': CalendarClock,
-  'chart-bars': BarChart3,
   'chat-bubble': MessageSquare,
   'chat-bubbles': MessagesSquare,
   'check': Check,
