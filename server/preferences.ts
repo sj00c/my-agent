@@ -183,6 +183,8 @@ export function installPreferences(context: FeatureContext, options: Preferences
   const installed = options.installed ?? options.root ?? resourceRoot();
   // The Windows folder app runs its own copy, so an update also rebuilds that folder; the desktop swaps it on restart.
   const repackage = options.repackage ?? (isPackagedApp() && process.platform === 'win32');
+  const managed = repackage && isPackagedApp();
+  let releaseHead: string | undefined;
   const packagedMessage = '소스 폴더 없이 설치된 앱 → 앱 안에서 업데이트 불가 (저장소에서 만든 앱만 가능)';
   let child: ChildProcess | undefined;
   let status: LocalUpdateStatus = { state: 'unchecked', version: 'unknown', message: root ? '아직 확인하지 않음' : packagedMessage, restartRequired: false };
@@ -193,7 +195,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   // a staged update), so only this boot-time record says whether the app the user is looking at matches the checkout.
   const running = readFile(path.join(installed, STAMP), 'utf8').then(text => JSON.parse(text) as Partial<BuildStamp>, () => undefined);
   async function localVersion(): Promise<string> {
-    const metadata: unknown = JSON.parse(await readFile(path.join(root ?? installed, 'package.json'), 'utf8'));
+    const metadata: unknown = JSON.parse(await readFile(path.join(managed ? installed : root ?? installed, 'package.json'), 'utf8'));
     if (!metadata || typeof metadata !== 'object' || !('version' in metadata) || typeof metadata.version !== 'string') throw new FeatureError(500, '앱 버전 정보를 찾을 수 없음');
     return metadata.version;
   }
@@ -204,27 +206,43 @@ export function installPreferences(context: FeatureContext, options: Preferences
   }
   let checking: Promise<LocalUpdateStatus> | undefined;
   const shutdown = new AbortController();
-  const inspectChannel = (directory: string, fetch: boolean) => options.run
-    ? devChannel(directory, { fetch, run: options.run })
-    : checkChannel(directory, fetch, AbortSignal.any([shutdown.signal, AbortSignal.timeout(120_000)]));
-  /** What the header button and the settings page show; `error` alone (a flaky fetch) does not change it. */
+  async function inspectChannel(directory: string, fetch: boolean) {
+    if (managed && !releaseHead) {
+      const { base } = JSON.parse(await readFile(path.join(installed, 'source.json'), 'utf8'));
+      if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)) throw new Error('앱의 업데이트 기준 커밋을 확인할 수 없습니다.');
+      releaseHead = base;
+    }
+    if (options.run) return devChannel(directory, { fetch, run: options.run });
+    return checkChannel(directory, fetch, AbortSignal.any([shutdown.signal, AbortSignal.timeout(120_000)]), { base: releaseHead });
+  }
+  /** Notify windows on a changed result, not just a changed timestamp. */
   const summary = (value: LocalUpdateStatus) => JSON.stringify([value.state, value.message, value.git && { ...value.git, error: undefined }]);
   /**
    * One check at a time; a timer tick and a button press share it. Open windows reload the status only on 'local-update',
    * so every check that changes what they show announces it, whichever path ran it.
    */
-  function check(fetch = true): Promise<LocalUpdateStatus> {
+  function check(): Promise<LocalUpdateStatus> {
     if (!checking) {
       const before = summary(status);
-      checking = checkNow(fetch).then(next => { if (summary(next) !== before) context.changed('local-update'); return next; }).finally(() => { checking = undefined; });
+      checking = checkNow().catch(error => {
+        if (!shutdown.signal.aborted && root && !updating.has(context) && status.state !== 'ready') {
+          status = { state: 'check-failed', version: status.version, restartRequired: false,
+            message: `업데이트 확인 실패: ${error instanceof Error ? error.message : String(error)}` };
+        }
+        throw error;
+      }).finally(() => {
+        checking = undefined;
+        if (summary(status) !== before) context.changed('local-update');
+      });
     }
     return checking;
   }
-  async function checkNow(fetch: boolean): Promise<LocalUpdateStatus> {
+  async function checkNow(): Promise<LocalUpdateStatus> {
     if (updating.has(context)) return status;
     if (!root) throw new FeatureError(409, packagedMessage);
-    const git = await inspectChannel(root, fetch) ?? undefined;
+    const git = await inspectChannel(root, true) ?? undefined;
     if (updating.has(context)) return status;
+    if (git?.error && (managed || !git.behind)) throw new Error(git.error);
     const incoming = git?.following ? git.behind : 0;
     const version = await localVersion();
     const sourceFingerprint = await fingerprint(false);
@@ -267,19 +285,23 @@ export function installPreferences(context: FeatureContext, options: Preferences
     if (!root) throw new FeatureError(409, packagedMessage);
     if (updating.has(context) || context.store.list().some(session => context.isBusy(session.id))) throw new FeatureError(409, UPDATE_BUSY_MESSAGE);
     updating.add(context);
-    // Incoming dev commits are fast-forwarded first, and only when their CI passed.
+    // Only fast-forward to a CI-passed release.
     let git: DevChannel | null = null;
     let builtHead: string | undefined;
     try {
       if (checking) await checking;
       git = await inspectChannel(root, true);
       if (git?.blocked) throw new FeatureError(409, git.blocked);
+      if (managed && git?.error) throw new FeatureError(409, git.error);
+      if ((managed || (git?.following && git.behind)) && git?.ci !== 'success') {
+        throw new FeatureError(409, `원격 main의 CI 결과를 확인하지 못했습니다(${git?.ci ?? 'unknown'}). 통과한 커밋만 받습니다.`);
+      }
       // The commit the running build was made from, when it is a clean build of HEAD: its web bundle may be reused.
       if (git?.head && !git.dirty && (await running)?.source === await fingerprint(false)) builtHead = git.head;
       if (git?.following && git.behind > 0 && git.remote) {
-        if (git.ci !== 'success') throw new FeatureError(409, `원격 ${git.branch}의 CI 결과를 확인하지 못했습니다(${git.ci}${git.error ? `: ${git.error}` : ''}). 통과한 커밋만 받습니다.`);
         try { await pullChannel(root, git.remote, options.run); }
         catch (error) { throw new FeatureError(409, `원격 ${git.branch}을 받지 못했습니다: ${error instanceof Error ? error.message : String(error)}`); }
+        if (managed) releaseHead = git.remote;
         git = await inspectChannel(root, false);
       }
     } catch (error) { updating.delete(context); throw error; }
@@ -291,7 +313,8 @@ export function installPreferences(context: FeatureContext, options: Preferences
       // package-lock.json changed since the running build: the staged build installs its own node_modules (the desktop
       // moves them into the checkout on restart). Unknown (a build from before locks were recorded): keep the checkout's.
       const saved = await running;
-      const install = Boolean(saved?.lock) && saved?.lock !== lock;
+      const install = (Boolean(saved?.lock) && saved?.lock !== lock)
+        || (managed && !await lstat(path.join(root, 'node_modules')).then(info => info.isDirectory(), () => false));
       // Staged builds live in the checkout, not in the data folder: they are build output, not user data.
       await clearStaging(root);
       await mkdir(path.join(root, '.local-update'), { recursive: true });

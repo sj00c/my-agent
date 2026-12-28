@@ -198,7 +198,7 @@ export default function SetupDialog({ health, setup, loading, error, focus, onRe
       </li>
     </ol>
     {error && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{error}</p></div>}
-    {environmentBlock && <div className="notice warning"><CircleAlert size={16} /><p>{blockerSummary(environmentBlock)} {t('로그인은 지금 해 두어도 됩니다.', 'You can still sign in now.')}</p><button className="button secondary" onClick={onReadiness}>{t('준비 상태 열기', 'Open readiness')}</button></div>}
+    {environmentBlock && <div className="notice warning"><CircleAlert size={16} /><p>{blockerSummary(environmentBlock)} {t('로그인은 지금 해 두어도 됩니다.', 'You can still sign in now.')}</p><button className="button secondary" onClick={onReadiness}>{t('시스템 상태 열기', 'Open system status')}</button></div>}
     <section className="setup-section">
       <div className="setup-section-title"><KeyRound size={18} /><h3>{t('에이전트 계정', 'Agent accounts')}</h3><span className="setup-state">{t('공식 OAuth', 'Official OAuth')}</span></div>
       {authError && <div className="notice danger" role="alert"><CircleAlert size={16} /><p>{t('인증 상태를 확인하지 못했습니다.', 'Could not check authentication.')} {authError}</p></div>}

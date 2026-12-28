@@ -93,7 +93,7 @@ test('roster preview names a routine run, marks automatic turns and skips quiet 
   const { store, a, request } = await fixture(t);
   const preview = async () => ((await (await request('/api/product/bots')).json()).bots as { id: string; preview?: { text: string; role: string } }[]).find(bot => bot.id === a.id)?.preview;
   store.append(a.id, 'report', { type: 'user', text: 'Long routine instructions', source: 'routine', label: 'Reply watch' });
-  const routine = await preview(); assert.equal(routine?.text, '루틴 · Reply watch'); assert.equal(routine?.role, 'incoming');
+  const routine = await preview(); assert.equal(routine?.text, '자동화 · Reply watch'); assert.equal(routine?.role, 'incoming');
   store.append(a.id, 'report', { type: 'text', messageId: 'm', mode: 'delta', text: 'One reply arrived.' });
   store.append(a.id, 'quiet', { type: 'user', text: 'Long routine instructions', source: 'routine', label: 'Reply watch' });
   store.append(a.id, 'quiet', { type: 'text', messageId: 'q', mode: 'delta', text: 'NO_REPORT' });

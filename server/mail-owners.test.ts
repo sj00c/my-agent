@@ -118,8 +118,8 @@ test('a mail goes to the first routine that takes it; the request is made at onc
   assert.equal(queueRows(f), 1);
   const owner = f.owners.api.owner('gmail:m2')!;
   assert.deepEqual([owner.owner, owner.state, owner.routineId], ['routine', 'queued', routine.id]);
-  assert.deepEqual(requestHistory(f, 'gmail:m2'), [[`routine:${routine.id}`, 'created', '견적 처리 루틴이 받음']]);
-  assert.deepEqual(history(f, 'gmail:m2').map(entry => [entry.to, entry.reason]), [['routine', '견적 처리 루틴이 처리함']]);
+  assert.deepEqual(requestHistory(f, 'gmail:m2'), [[`routine:${routine.id}`, 'created', '견적 처리 자동화 작업이 받음']]);
+  assert.deepEqual(history(f, 'gmail:m2').map(entry => [entry.to, entry.reason]), [['routine', '견적 처리 자동화 작업이 처리함']]);
   await until(() => f.submissions.length === 1, 'routine run submitted');
   const submitted = f.submissions[0]!;
   assert.deepEqual(submitted.options.receivedMail, { source: 'gmail', account: 'acct', address: 'me@example.com', mailKey: 'gmail:m2', taskId: owner.taskId });
@@ -186,7 +186,7 @@ test('a routine run that cannot go ahead hands the mail to the inbox once; a ref
   assert.equal(f.owners.api.intake(mail(1)), 'handed', 'a mailbox asking again does not deliver it itself');
   const handed = history(f, 'gmail:m1').at(-1)!;
   assert.deepEqual([handed.actor, handed.from, handed.to, handed.notify], ['auto', 'routine', 'inbox', 1]);
-  assert.match(handed.reason, /^견적 처리 루틴이 실행하지 못함: 대기열에 있던 루틴 실행이 취소됐습니다/);
+  assert.match(handed.reason, /^견적 처리 자동화 작업이 실행하지 못함: 대기열에 있던 자동화 작업 실행이 취소됐습니다/);
   assert.deepEqual(requestHistory(f, 'gmail:m1').at(-1), ['auto', 'handed', handed.reason]);
 
   // Failed after a tool ran: the routine keeps it, and the user is told.
@@ -228,7 +228,7 @@ test('a routine run that cannot go ahead hands the mail to the inbox once; a ref
   assert.equal(f.owners.api.intake(mail(7)), 'routine');
   f.automation.api.pauseRoutinesForConnection('acct');
   await until(() => f.owners.api.owner('gmail:m7')!.owner === 'inbox', 'handed back after pause');
-  assert.match(history(f, 'gmail:m7').at(-1)!.reason, /루틴이 일시 중지돼 실행하지 않았습니다/);
+  assert.match(history(f, 'gmail:m7').at(-1)!.reason, /자동화 작업이 일시 중지돼 실행하지 않았습니다/);
   assert.equal(routine.id, f.owners.api.owner('gmail:m7')!.routineId);
 
   // The desktop app reads the changes to tell the user in one notice.
@@ -266,11 +266,11 @@ test('a condition that cannot be checked, or not within five minutes, hands the 
   assert.equal(f.owners.api.intake(mail(1)), 'parked');
   await until(() => f.owners.api.owner('gmail:m1')!.state === 'delivered', 'failed check → inbox');
   assert.equal(f.judge.prompts.length, 3, 'a failed check is tried up to three times');
-  assert.equal(history(f, 'gmail:m1').at(-1)!.reason, '고객 문의 루틴 조건을 확인하지 못함');
+  assert.equal(history(f, 'gmail:m1').at(-1)!.reason, '고객 문의 자동화 작업 조건을 확인하지 못함');
   f.judge.replies.push('hang');
   assert.equal(f.owners.api.intake(mail(2)), 'parked');
   await until(() => f.owners.api.owner('gmail:m2')!.state === 'delivered', 'ceiling → inbox');
-  assert.equal(history(f, 'gmail:m2').at(-1)!.reason, '루틴 조건 확인이 5분 안에 끝나지 않음');
+  assert.equal(history(f, 'gmail:m2').at(-1)!.reason, '자동화 작업 조건 확인이 5분 안에 끝나지 않음');
   assert.deepEqual(f.mailbox.deliveries, ['gmail:m1', 'gmail:m2']);
 
   // Restarted while a check is under way: the parked mail is checked again and still has one owner and one run.

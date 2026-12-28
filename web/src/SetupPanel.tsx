@@ -76,7 +76,7 @@ export function SetupPanel({ setup, t, onAccounts }: { setup: SetupHook; t: Tran
     finally { setBusy(null); }
   };
   const jobOf = (id: SetupId) => status?.jobs.find(job => job.id === id);
-  return <section className="setup-panel" aria-label={t('준비 상태', 'Readiness')}>
+  return <section className="setup-panel" aria-label={t('시스템 상태', 'System status')}>
     <div className="gk-row setup-panel-head">
       <p>{t('봇 실행·문서 작성에 필요한 항목 (설치는 버튼을 누를 때만 진행)', 'Needed to run bots and build documents (installs only when you click)')}</p>
       <button type="button" onClick={() => void load(true)} disabled={checking}><Icon name={checking ? 'loading' : 'refresh'} size={14} />{t('다시 확인', 'Check again')}</button>

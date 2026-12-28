@@ -68,14 +68,22 @@ export function CabinetOpenButtons({ fileId, taskId, name, withFolder = false }:
   </div>;
 }
 
-/** Opens the 서류함 `output/` folder (every result) natively; the plain browser has no native open, so the 위치 line is all it shows. */
-export function OpenOutputButton({ className }: { className?: string }) {
-  const bridge = typeof window === 'undefined' ? undefined : window.agentDeskDesktop;
-  const [error, setError] = useState('');
-  if (!bridge) return null;
+function OpenOutputButton({ root }: { root: string }) {
+  const bridge = window.agentDeskDesktop;
+  const [message, setMessage] = useState('');
+  const path = `${root}${root.includes('\\') ? '\\' : '/'}output`;
+  const open = async () => {
+    try {
+      if (bridge) await bridge.openCabinet({ action: 'open-output' });
+      else {
+        await navigator.clipboard.writeText(path);
+        setMessage(`복사됨 · ${path}`);
+      }
+    } catch (error) { setMessage(bridge ? errorMessage(error) : `직접 복사하세요: ${path}`); }
+  };
   return <>
-    <button type="button" className={className} onClick={() => { setError(''); bridge.openCabinet({ action: 'open-output' }).catch(reason => setError(errorMessage(reason))); }}>결과물 폴더 열기</button>
-    {error && <p className="connector-error" role="alert">{error}</p>}
+    <button type="button" disabled={!bridge && !root} onClick={() => void open()}>{bridge ? '결과물 폴더 열기' : '결과물 폴더 경로 복사'}</button>
+    {message && <p role="status">{message}</p>}
   </>;
 }
 
@@ -261,7 +269,10 @@ export function CabinetPanel() {
   if (selected) return <TaskDetail id={selected} timeZone={timeZone} onBack={() => setSelected(null)} onChanged={() => void load()} />;
   const sorted = [...tasks].sort((a, b) => b.dated.localeCompare(a.dated) || b.updatedAt.localeCompare(a.updatedAt));
   return <section className="connections-panel cabinet-panel" aria-label="서류함">
-    <header><h2>서류함</h2><p>요청마다 폴더 1개 (받은 파일 + 봇이 만든 결과물)<br />※ 봇을 삭제해도 폴더는 유지됨{root ? <><br />위치: <code>{root}</code></> : null}</p>{window.agentDeskDesktop && <OpenOutputButton />}</header>
+    <header><p>받은 파일과 결과물을 요청별로 모았어요. 봇을 삭제해도 파일은 남습니다.</p>
+      <OpenOutputButton root={root} />
+      {root && <details><summary>저장 위치</summary><code>{root}</code></details>}
+    </header>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {sweep && sweep.at > sweepSeen && <div className="connector-card" role="status">
       <h3>자동 정리 {sweep.closed.length}건 · {formatMoment(sweep.at, timeZone)}</h3>

@@ -14,7 +14,15 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { deviceLogins } from './device-login.js';
 import { beginConnectorAuthorization, describeConnectorFailure, installConnectors, sanitizeConnectorTool, type ConnectorDeps } from './connectors.js';
 import { secretRedactor, type SecretStorage } from './secrets.js';
-import { classifyConnectorTool, connectorCatalog, connectorCategories, connectorErrorMessages, type ConnectorConnectResult, type ConnectorInfo } from '../shared/connectors.js';
+import { classifyConnectorTool, connectorCatalog, connectorCategories, connectorErrorMessages, connectorPage, type ConnectorConnectResult, type ConnectorInfo } from '../shared/connectors.js';
+
+test('service accounts and custom MCP servers have one management destination', () => {
+  assert.equal(connectorPage({ catalogId: 'github', url: 'https://example.org/mcp' }), 'github');
+  assert.equal(connectorPage({ catalogId: null, url: 'https://api.githubcopilot.com/mcp/' }), 'github');
+  assert.equal(connectorPage({ catalogId: null, url: 'https://mcp.notion.com/mcp' }), 'notion');
+  assert.equal(connectorPage({ catalogId: null, url: 'https://example.org/mcp' }), 'installed');
+  assert.equal(connectorPage({ catalogId: null, url: '' }), 'installed');
+});
 
 test('connector catalogs reject credential-bearing remote tool identifiers', () => {
   const credential = 'synthetic-credential-not-an-account-token';

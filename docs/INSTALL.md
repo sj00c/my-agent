@@ -13,7 +13,7 @@ macOS 기준입니다. Windows는 [설치](#windows)를 보세요.
 - Git과 Xcode 명령줄 도구(`xcode-select --install`)
 - Node.js 24.11 이상
 - 실행 중인 Docker Desktop
-- [python.org](https://www.python.org/downloads/)의 Python 3.10 이상: 한글·PowerPoint·Excel 문서 기능에 씁니다. 패키지는 앱의 설정 › 준비 상태에서 설치합니다. macOS 기본 Python(3.9)과 Homebrew Python에는 설치되지 않습니다.
+- [python.org](https://www.python.org/downloads/)의 Python 3.10 이상: 한글·PowerPoint·Excel 문서 기능에 씁니다. 패키지는 앱의 설정 › 시스템 › 시스템 상태에서 설치합니다. macOS 기본 Python(3.9)과 Homebrew Python에는 설치되지 않습니다.
 
 ```sh
 git clone https://github.com/sj00c/my-agent.git
@@ -83,7 +83,7 @@ npm run desktop:package:win:full
 
 **다른 PC에 배포하기:** `dist\native\My-bot-win32-x64` 폴더를 복사해 `My-bot.exe`를 실행합니다.
 - 받는 PC에는 Git·Node.js·Python이 없어도 됩니다.
-- WSL이나 Docker Desktop이 없으면 앱의 설정 › 준비 상태 › **한 번에 준비**로 설치합니다. 둘 다 없으면 WSL 설치 → 재시작 → 한 번 더 눌러 Docker Desktop 설치 → 재시작 순서입니다(관리자 확인 두 번).
+- WSL이나 Docker Desktop이 없으면 앱의 설정 › 시스템 › 시스템 상태 › **한 번에 준비**로 설치합니다. 둘 다 없으면 WSL 설치 → 재시작 → 한 번 더 눌러 Docker Desktop 설치 → 재시작 순서입니다(관리자 확인 두 번).
 - 복사한 폴더는 체크아웃이 없어 앱 안에서 업데이트하지 못합니다. 새 폴더로 바꿔야 합니다.
 
 ### 문제 해결
@@ -126,7 +126,7 @@ Windows는 이 PC에서 패키징한 앱만 앱 안에서 업데이트할 수 �
 desktop/   Electron 앱: 창, 바탕화면 패널, 알림, 단축키, 업데이트, 로컬 서버 수명주기
 web/       React UI: 채팅, 플러그인·설정 패널, 승인 카드
 server/    로컬 서버(127.0.0.1:4318): SQLite, 실행 대기열, 승인·도구 브로커,
-           MCP 연결, 두레이·Gmail, 루틴, 서류함
+           MCP 연결, 두레이·Gmail, 자동화, 서류함
 runner/    봇 실행 이미지: Claude Agent SDK·Codex SDK 스트림 어댑터, 턴 전용 MCP 브리지
 computer/  봇 브라우저 이미지(Chromium)와 인증 CDP 중계
 shared/    서버·실행기·UI가 함께 쓰는 타입과 계약

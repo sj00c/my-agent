@@ -49,8 +49,8 @@ const PENDING = "('awaiting_approval','waiting_network','queued','running')";
 const UNDISPATCHED = "('awaiting_approval','waiting_network')";
 const APPROVAL_EXPIRED = '응답 없음(만료): 승인 요청에 10분 안에 답하지 않아 실행하지 않았습니다.';
 const APPROVAL_DENIED = '승인이 거절돼 실행하지 않았습니다.';
-const ROUTINE_STOPPED = '루틴이 멈췄거나 지워져 실행하지 않았습니다.';
-const ROUTINE_PAUSED = '루틴이 일시 중지돼 실행하지 않았습니다.';
+const ROUTINE_STOPPED = '자동화 작업이 멈췄거나 지워져 실행하지 않았습니다.';
+const ROUTINE_PAUSED = '자동화 작업이 일시 중지돼 실행하지 않았습니다.';
 const RUN_SKIPPED = '이전 실행이 아직 끝나지 않아 이번 실행을 건너뛰었습니다.';
 const RUN_DEFERRED = '이전 실행이 아직 끝나지 않아 미뤘습니다. 이전 실행이 끝나면 다시 실행합니다.';
 const OFFLINE_PARTIAL = '실행 중에 인터넷 연결이 끊겨 멈췄습니다. 일부 단계가 이미 실행돼 자동으로 다시 하지 않습니다. 대화에서 "계속"이라고 보내면 이어서 진행합니다.';
@@ -157,7 +157,7 @@ function nextRun(value: RoutineSchedule, after = Date.now()): string | null {
   return CronExpressionParser.parse(value.expression, { currentDate: new Date(after), tz: value.timezone }).next().toISOString();
 }
 /** A condition is read by a model before an event run; a timed routine has no event to check it against. */
-const CONDITION_TIMED = '조건 설명은 이벤트·웹훅 루틴에만 쓸 수 있습니다. 정해진 시각에 도는 루틴은 루틴 내용에 적으세요.';
+const CONDITION_TIMED = '조건 설명은 이벤트·웹훅 자동화 작업에만 쓸 수 있습니다. 정해진 시각에 도는 자동화 작업은 자동화 작업 내용에 적으세요.';
 function eventFilter(value: unknown): RoutineEventFilter {
   const input = value === undefined ? {} : object(value);
   const provider = input.provider ?? 'generic';
@@ -186,7 +186,7 @@ function skillFields(input: Record<string, unknown>, old?: Skill) {
 }
 function routineFields(input: Record<string, unknown>, old?: Routine) {
   const fields = {
-    name: text(input.name ?? old?.name, '루틴 이름', 120), prompt: text(input.prompt ?? old?.prompt, '루틴 내용'),
+    name: text(input.name ?? old?.name, '자동화 작업 이름', 120), prompt: text(input.prompt ?? old?.prompt, '자동화 작업 내용'),
     schedule: input.schedule === undefined && old ? old.schedule : schedule(input.schedule),
     eventFilter: input.eventFilter === undefined && old ? old.eventFilter : eventFilter(input.eventFilter),
   };
@@ -316,7 +316,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   };
   const getRoutine = (id: string): Routine => {
     const row = db.prepare('SELECT data FROM automation_routines WHERE id=?').get(id);
-    if (!row) throw new FeatureError(404, '루틴을 찾을 수 없습니다.');
+    if (!row) throw new FeatureError(404, '자동화 작업을 찾을 수 없습니다.');
     return parse(row, routineSchema);
   };
   const getRun = (id: string): RoutineRun => {
@@ -393,7 +393,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
   const watchRoutines = (): Routine[] => db.prepare('SELECT data FROM automation_routines WHERE enabled=1').all().map(row => parse(row, routineSchema)).filter(routine => routine.schedule.kind === 'watch');
   /** At most WATCH_MAX_ROUTINES enabled watch routines across all bots; `old` (being edited) does not count against itself. */
   const requireWatchRoom = (old?: Routine) => {
-    if (watchRoutines().filter(routine => routine.id !== old?.id).length >= WATCH_MAX_ROUTINES) throw new FeatureError(409, `웹페이지 감시는 모든 루틴을 합쳐 ${WATCH_MAX_ROUTINES}개까지입니다.`);
+    if (watchRoutines().filter(routine => routine.id !== old?.id).length >= WATCH_MAX_ROUTINES) throw new FeatureError(409, `웹페이지 감시는 모든 자동화 작업을 합쳐 ${WATCH_MAX_ROUTINES}개까지입니다.`);
   };
   /** A watch routine is turned on (or its page changed while on): its page must be read once first, and that reading is the baseline. */
   const turnsOnWatch = (fields: { schedule: RoutineSchedule }, input: Record<string, unknown>, old?: Routine) =>
@@ -441,7 +441,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       const baseline = await watcher.check(sessionId, fields.schedule as WatchSchedule, controller.signal);
       if (closed) throw new FeatureError(503, '앱이 종료 중입니다.');
       // The routine may have been deleted or edited while the page was read.
-      if (old && getRoutine(old.id).updatedAt !== old.updatedAt) throw new FeatureError(409, '확인하는 동안 루틴이 바뀌었습니다. 다시 시도하세요.');
+      if (old && getRoutine(old.id).updatedAt !== old.updatedAt) throw new FeatureError(409, '확인하는 동안 자동화 작업이 바뀌었습니다. 다시 시도하세요.');
       return saveRoutine(input, old, undefined, baseline);
     } finally { watchChecks.delete(controller); }
   };
@@ -507,7 +507,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       // A short pause before a retry so a connection still settling after wake is not hit again at once; pausing or deleting stops it.
       if (retry) await sleep(retry.delayMs, undefined, { signal: controller.signal }).catch(() => undefined);
       if (!await waitOnline(routine.sessionId, run.id, controller.signal)) {
-        if (!closed) finish(run.id, controller.signal.aborted ? 'cancelled' : 'deferred', controller.signal.aborted ? '네트워크를 기다리는 동안 루틴이 멈췄거나 지워져 실행하지 않았습니다.' : offlineDeferred(routine, run.trigger));
+        if (!closed) finish(run.id, controller.signal.aborted ? 'cancelled' : 'deferred', controller.signal.aborted ? '네트워크를 기다리는 동안 자동화 작업이 멈췄거나 지워져 실행하지 않았습니다.' : offlineDeferred(routine, run.trigger));
         return;
       }
       if (!retry) {
@@ -537,7 +537,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     requireSession(context, routine.sessionId);
     if (trigger !== 'test' && !context.isReady()) throw new FeatureError(503, '앱이 아직 준비되지 않았습니다. 시작이나 점검이 끝난 뒤 다시 시도하세요.');
     if (!routine.enabled && trigger !== 'manual' && trigger !== 'test') throw new FeatureError(409, ROUTINE_PAUSED);
-    if (trigger !== 'test' && db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${PENDING}`).get(routine.id)) throw new FeatureError(409, '이 루틴에 아직 끝나지 않은 실행이 있습니다.');
+    if (trigger !== 'test' && db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${PENDING}`).get(routine.id)) throw new FeatureError(409, '이 자동화 작업에 아직 끝나지 않은 실행이 있습니다.');
     const run = newRun(routine, trigger);
     if (trigger !== 'test') void dispatch(routine, run, payload, undefined, mail);
     context.changed('routines', routine.sessionId);
@@ -558,7 +558,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     if (attempt > network.retries) { finish(run.id, 'failed', OFFLINE_REPEATED); return; }
     if (!routine || !submission) { finish(run.id, 'failed', OFFLINE_RESTARTED); return; }
     // Paused while its turn was queued or running: do not wait to send it again.
-    if (!routine.enabled && run.trigger !== 'manual') { finish(run.id, 'cancelled', '루틴이 일시 중지돼 연결이 끊긴 실행을 다시 보내지 않았습니다.'); return; }
+    if (!routine.enabled && run.trigger !== 'manual') { finish(run.id, 'cancelled', '자동화 작업이 일시 중지돼 연결이 끊긴 실행을 다시 보내지 않았습니다.'); return; }
     if (!db.prepare("UPDATE automation_runs SET status='waiting_network',error=NULL WHERE id=? AND status IN ('queued','running')").run(run.id).changes) return;
     attempts.set(run.id, attempt);
     context.changed('routines', run.sessionId);
@@ -584,7 +584,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     // While a retry waits for the network no turn of the run is live, so nothing may finish it.
     const bound = getRun(id);
     if (bound.turnId !== event.turnId || bound.status === 'waiting_network') return;
-    if (event.type === 'queue' && event.action === 'cancelled') { finish(id, 'cancelled', '대기열에 있던 루틴 실행이 취소됐습니다.'); return; }
+    if (event.type === 'queue' && event.action === 'cancelled') { finish(id, 'cancelled', '대기열에 있던 자동화 작업 실행이 취소됐습니다.'); return; }
     if (event.type === 'error') db.prepare('UPDATE automation_runs SET error=? WHERE id=?').run(event.message, id);
     if (event.type === 'tool' && event.name !== 'ToolSearch') db.prepare('UPDATE automation_runs SET acted=1 WHERE id=? AND acted=0').run(id);
     // The dispatcher may recover a queued submission committed just before a crash, before our turn-id update.
@@ -674,8 +674,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     res.json({ routine });
   }));
   const deleteRoutine = (routine: Routine) => {
-    if (db.prepare("SELECT id FROM automation_runs WHERE routine_id=? AND status IN ('queued','running')").get(routine.id)) throw new FeatureError(409, '삭제하기 전에 이 루틴의 대기·실행 중인 대화 턴을 멈추거나 취소하세요.');
-    for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) { pending.get(String(row.id))?.abort(); finish(String(row.id), 'cancelled', '루틴이 삭제됐습니다.'); }
+    if (db.prepare("SELECT id FROM automation_runs WHERE routine_id=? AND status IN ('queued','running')").get(routine.id)) throw new FeatureError(409, '삭제하기 전에 이 자동화 작업의 대기·실행 중인 대화 턴을 멈추거나 취소하세요.');
+    for (const row of db.prepare(`SELECT id FROM automation_runs WHERE routine_id=? AND status IN ${UNDISPATCHED}`).all(routine.id)) { pending.get(String(row.id))?.abort(); finish(String(row.id), 'cancelled', '자동화 작업이 삭제됐습니다.'); }
     db.prepare('DELETE FROM automation_routines WHERE id=?').run(routine.id); context.changed('routines', routine.sessionId);
     watcher?.stopped(routine.id);
     for (const [controller, id] of watchChecks) if (id === routine.id) controller.abort();
@@ -765,8 +765,8 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return result({ instructions: expand(skill, text(input.input ?? '', '입력', 24000, true)) });
   } });
   const routineForTool = (id: unknown, sessionId: string) => {
-    const routine = getRoutine(text(id, '루틴 ID', 200));
-    if (routine.sessionId !== sessionId) throw new FeatureError(403, '다른 봇의 루틴입니다.');
+    const routine = getRoutine(text(id, '자동화 작업 ID', 200));
+    if (routine.sessionId !== sessionId) throw new FeatureError(403, '다른 봇의 자동화 작업입니다.');
     return routine;
   };
   const currentRoutineId = (turnId: string) => {
@@ -778,7 +778,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return source !== undefined && source !== 'user';
   };
   const requireRoutineMutation = (routine: Routine, turnId: string) => {
-    if (autonomousTurn(turnId) && currentRoutineId(turnId) !== routine.id) throw new FeatureError(403, '자동 실행 턴은 자기 루틴만 바꿀 수 있습니다. 다른 루틴은 사용자에게 바꿔 달라고 하세요.');
+    if (autonomousTurn(turnId) && currentRoutineId(turnId) !== routine.id) throw new FeatureError(403, '자동 실행 턴은 자기 자동화 작업만 바꿀 수 있습니다. 다른 자동화 작업은 사용자에게 바꿔 달라고 하세요.');
   };
   const routineProperties: Record<string, unknown> = {
     name: { type: 'string', maxLength: 120 }, prompt: { type: 'string', maxLength: 24000 }, enabled: { type: 'boolean' },
@@ -796,7 +796,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
     return result({ routines: db.prepare('SELECT data FROM automation_routines WHERE session_id=? ORDER BY rowid DESC').all(toolContext.sessionId).map(row => parse(row, routineSchema)) });
   } });
   context.tools.set('routines_create', { name: 'routines_create', description: 'Create a local routine for this bot, subject to normal tool approval. Autonomous turns may create only paused routines; the user must enable them. Webhook filters are not provider subscriptions.', risk: 'write', inputSchema: { type: 'object', properties: routineProperties, required: ['name', 'prompt', 'schedule'] }, execute: async (input, toolContext) => {
-    if (autonomousTurn(toolContext.turnId) && input.enabled !== false) throw new FeatureError(403, '자동 실행 턴은 루틴을 일시 중지(enabled:false) 상태로만 만들 수 있습니다. 켜는 것은 사용자가 합니다.');
+    if (autonomousTurn(toolContext.turnId) && input.enabled !== false) throw new FeatureError(403, '자동 실행 턴은 자동화 작업을 일시 중지(enabled:false) 상태로만 만들 수 있습니다. 켜는 것은 사용자가 합니다.');
     return result({ routine: await saveRoutineChecked({ ...input, sessionId: toolContext.sessionId }) });
   } });
   context.tools.set('routines_update', { name: 'routines_update', description: 'Update a routine for this bot using the same validation as the editor. An executing routine may update itself; action approval remains required.', risk: 'write', inputSchema: { type: 'object', properties: { id: { type: 'string' }, ...routineProperties }, required: ['id'] }, execute: async (input, toolContext) => {
@@ -816,7 +816,7 @@ export function installAutomation(context: FeatureContext, options: { builtinSki
       const preview = transform(routine.sessionId, routine.prompt); const run = newRun(routine, 'test'); context.changed('routines', routine.sessionId);
       return result({ run, preview, notice: previewNotice });
     }
-    if (autonomousTurn(toolContext.turnId)) throw new FeatureError(403, '자동 실행 턴은 루틴 실행을 다시 시작할 수 없습니다. 사용자에게 실행해 달라고 하세요.');
+    if (autonomousTurn(toolContext.turnId)) throw new FeatureError(403, '자동 실행 턴은 자동화 작업 실행을 다시 시작할 수 없습니다. 사용자에게 실행해 달라고 하세요.');
     return result({ run: start(routine, 'manual') });
   } });
   context.tools.set('routines_history', { name: 'routines_history', description: 'Read durable run history for a routine in this bot. Queued, awaiting approval or waiting for the network is not completion; deferred means the computer was offline (not a failure).', risk: 'read', inputSchema: { type: 'object', properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 }, offset: { type: 'integer', minimum: 0 } }, required: ['id'] }, execute: async (input, toolContext) => {

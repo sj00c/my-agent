@@ -392,12 +392,12 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login (
   assert.match(expired, /Google 로그인 만료/);
   for (const secret of f.google.secrets()) assert.ok(!expired.includes(secret));
   const account = (await f.status()).accounts[0]!;
-  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
+  assert.deepEqual([account.status, account.error], ['reauth_required', 'Google 로그인 만료됨. 연결 → Gmail에서 다시 로그인합니다.']);
   assert.match(await f.call('gmail_labels', {}), /만료/);
   assert.equal(f.google.refreshCalls, 2, 'no further refresh attempts until the user signs in again');
   initiative.probe(); initiative.probe();
   assert.deepEqual(cards(), ['pending'], 'one card for one expired login, however often it is probed');
-  assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 플러그인 → Google에서 다시 로그인합니다.']);
+  assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 연결 → Gmail에서 다시 로그인합니다.']);
 
   const again = await f.login();
   assert.equal(again.accountId, accountId, 'signing in with the same account replaces tokens and keeps the id');
@@ -1016,7 +1016,7 @@ test('a mail a routine hands back reaches the 받은 요청 bot once, on its own
   // The automated mail: recorded and told, never delivered.
   assert.deepEqual(routedOf(f, 'm3'), [{ turnId: null, reason: '루틴 처리' }]);
   const handed = f.store.db.prepare("SELECT reason, notify FROM mail_owner_history WHERE mail_key='gmail:m3' AND to_owner='inbox'").all().map(row => ({ ...row }));
-  assert.deepEqual(handed, [{ reason: '견적 루틴 루틴이 실행하지 못함: 루틴이 일시 중지돼 실행하지 않았습니다; 자동 발송 메일이라 받은 요청 봇에 넘기지 않음', notify: 1 }]);
+  assert.deepEqual(handed, [{ reason: '견적 루틴 자동화 작업이 실행하지 못함: 자동화 작업이 일시 중지돼 실행하지 않았습니다; 자동 발송 메일이라 받은 요청 봇에 넘기지 않음', notify: 1 }]);
   const task = taskRegistry(f.store).taskByKey(f.bot.id, 'gmail:m3')!;
   assert.ok(taskRegistry(f.store).detail(task.id)!.history.some(entry => entry.action === 'handed'));
 });

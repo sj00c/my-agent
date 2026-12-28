@@ -126,7 +126,9 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   const pushed = await git(developer, 'rev-parse', 'HEAD');
   const head = await git(checkout, 'rev-parse', 'HEAD');
   let conclusion = 'failure';
+  let offline = false;
   const exec: Run = async (command, args, cwd) => {
+    if (offline && args[0] === 'rev-list') throw new Error('inspection failed');
     if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/sj00c/my-agent.git';
     if (command === 'gh') return JSON.stringify({ check_runs: [{ status: 'completed', conclusion }] });
     return run(command, args, cwd);
@@ -154,6 +156,13 @@ test('a commit pushed to main shows as an update, and is not pulled while its CI
   const recheck = async () => { idle.topics.length = 0; return (await fetch(`${idle.base}/api/preferences/update/check`, { method: 'POST' })).json() as Promise<{ git: { ci: string } }>; };
   assert.equal((await recheck()).git.ci, 'failure');
   assert.deepEqual(idle.topics, [], 'an unchanged result is not announced');
+  offline = true;
+  assert.equal((await fetch(`${idle.base}/api/preferences/update/check`, { method: 'POST' })).status, 500);
+  const failed = await (await fetch(`${idle.base}/api/preferences/update/status`)).json();
+  assert.equal(failed.state, 'check-failed');
+  assert.match(failed.message, /inspection failed/);
+  assert.deepEqual(idle.topics, ['local-update']);
+  offline = false;
   conclusion = 'success';
   assert.equal((await recheck()).git.ci, 'success');
   assert.deepEqual(idle.topics, ['local-update'], 'CI passing is announced even though no timer tick saw it');

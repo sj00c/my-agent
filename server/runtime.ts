@@ -34,14 +34,14 @@ async function docker(args: readonly string[]): Promise<string> {
 
 const IMAGE_PROBLEMS: Record<ImageKind, Record<Exclude<ImageProbe, 'ready'>, string>> = {
   runner: {
-    outdated: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.',
-    missing: '봇 실행 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.',
-    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.',
+    outdated: '봇 이미지가 이 버전의 My-bot과 맞지 않습니다. 설정 → 시스템 → 시스템 상태에서 이미지를 다시 만드세요.',
+    missing: '봇 실행 이미지가 없습니다. 설정 → 시스템 → 시스템 상태에서 이미지를 준비하세요.',
+    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 시스템 → 시스템 상태에서 Docker Desktop을 준비하세요.',
   },
   computer: {
-    outdated: '컴퓨터 사용 이미지가 이 버전의 My-bot과 맞지 않아 두레이 메일을 열 수 없습니다. 설정 → 준비 상태에서 이미지를 다시 만드세요.',
-    missing: '두레이 메일을 열 컴퓨터 사용 이미지가 없습니다. 설정 → 준비 상태에서 이미지를 준비하세요.',
-    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 준비 상태에서 Docker Desktop을 준비하세요.',
+    outdated: '컴퓨터 사용 이미지가 이 버전의 My-bot과 맞지 않아 두레이 메일을 열 수 없습니다. 설정 → 시스템 → 시스템 상태에서 이미지를 다시 만드세요.',
+    missing: '두레이 메일을 열 컴퓨터 사용 이미지가 없습니다. 설정 → 시스템 → 시스템 상태에서 이미지를 준비하세요.',
+    'engine-down': 'Docker 엔진에 연결할 수 없습니다. 설정 → 시스템 → 시스템 상태에서 Docker Desktop을 준비하세요.',
   },
 };
 

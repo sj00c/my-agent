@@ -56,7 +56,7 @@ export function HostPanel({ sessionId }: { sessionId: string }) {
       <label>{label('Time limit (ms)', '시간 제한 (ms)')}<input type="number" min="100" max="120000" value={timeoutMs} onChange={event => setTimeoutMs(Number(event.target.value))} /></label>
       <label>{label('Output limit (bytes)', '출력 제한 (바이트)')}<input type="number" min="1024" max="262144" value={outputLimit} onChange={event => setOutputLimit(Number(event.target.value))} /></label>
       <label>{label('Secret values (optional, ENV_NAME=secret-id)', '비밀값 연결 (선택, 환경변수명=비밀값 ID)')}<textarea rows={2} value={secretEnv} onChange={event => setSecretEnv(event.target.value)} spellCheck={false} placeholder="API_KEY=saved-secret-id" /></label>
-      <p>{label('Save the value first in Accounts & secrets · approval shows only the ID · the value is injected after approval and removed from the output', '계정·비밀값 페이지에서 먼저 저장 · 승인 화면에는 ID만 표시 · 값은 승인 후 주입되고 출력에서 제거됨')}</p>
+      <p>{label('Save the value first in Accounts & authentication · approval shows only the ID · the value is injected after approval and removed from the output', '계정 및 인증 페이지에서 먼저 저장 · 승인 화면에는 ID만 표시 · 값은 승인 후 주입되고 출력에서 제거됨')}</p>
       <button type="submit">{label('Request approval', '승인 요청')}</button>
     </fieldset></form>
     <form onSubmit={event => { event.preventDefault(); void request('transfer'); }}><fieldset disabled={busy}><legend><Icon name="arrow-swap" size={16} /> {label('Transfer a file', '파일 전송')}</legend>
@@ -67,7 +67,7 @@ export function HostPanel({ sessionId }: { sessionId: string }) {
       <p>{label('One regular file, up to 100 MiB · the parent folder must exist · no folder mounts', '일반 파일 1개, 최대 100 MiB · 상위 폴더가 있어야 함 · 폴더 마운트 불가')}</p>
       <button type="submit">{label('Request approval', '승인 요청')}</button>
     </fieldset></form>
-    {busy && <div role="status"><p>{label('Waiting for approval or execution · decide in the bot’s Approvals tab', '승인 또는 실행 대기 중 · 봇 정보의 승인 탭에서 결정')}</p><button onClick={() => controller.current?.abort()}>{label('Cancel request', '요청 취소')}</button></div>}
+    {busy && <div role="status"><p>{label('Waiting for approval or execution · decide in the bot’s Approvals tab', '승인 또는 실행 대기 중 · 봇 설정 → 승인 요청에서 결정')}</p><button onClick={() => controller.current?.abort()}>{label('Cancel request', '요청 취소')}</button></div>}
     {result && <pre className="native-output" aria-label={label('Output with secrets removed', '비밀값이 제거된 출력')}>{result}</pre>}
   </section>;
 }

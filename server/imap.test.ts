@@ -875,8 +875,8 @@ test('a rebuilt mailbox and a refused login are 다시 연결 cards in plain Kor
   await assert.rejects(f.service.poll(account.id), /로그인 실패/);
   initiative.probe();
   const auth = cards().find(card => card.fingerprint === `imap:${account.id}:auth`)!;
-  assert.deepEqual([auth.status, auth.title, auth.target], ['pending', 'IMAP 다시 로그인 필요: 회사 메일', { surface: 'plugins', page: 'imap' }]);
-  assert.match(auth.reason, /플러그인 → IMAP 메일.*앱 비밀번호/);
+  assert.deepEqual([auth.status, auth.title, auth.target], ['pending', '기타 메일 다시 로그인 필요: 회사 메일', { surface: 'plugins', page: 'imap' }]);
+  assert.match(auth.reason, /연결 → 기타 메일.*앱 비밀번호/);
   assert.ok(!/UIDVALIDITY|UIDNEXT/.test(JSON.stringify(cards())));
   assert.equal((await f.request(`/api/imap/accounts/${account.id}`, 'PATCH', { password: 'rotated' })).status, 200);
   initiative.probe();
@@ -1088,14 +1088,14 @@ test('IMAP: turning a routine on takes the starting point at once on an account 
 
   const orphan = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: '없는 계정', prompt: 'x', schedule: { kind: 'provider', timezone: 'UTC', provider: 'imap', connectionId: 'gone', event: 'mail', source: '' } }] }).routines[0]!;
   const refused = await f.request(`/api/routines/${orphan.id}`, 'PATCH', { enabled: true });
-  assert.deepEqual([refused.status, JSON.parse(refused.text).error], [409, 'IMAP 메일함 연결 없음. 플러그인 → IMAP 메일에서 연결합니다.']);
+  assert.deepEqual([refused.status, JSON.parse(refused.text).error], [409, '연결된 메일함 없음. 연결 → 기타 메일에서 연결합니다.']);
   // A refused login: turning a routine on is refused with the reason, and no connection is tried.
   f.imap.users.set(USER, 'rotated');
   await assert.rejects(f.service.poll(account.id), /로그인 실패/);
   const logins = f.imap.logins.length;
   const paused = f.automation.api.installForBot(f.bot.id, { skills: [], routines: [{ name: '비밀번호 바뀐 계정', prompt: 'x', schedule: { kind: 'provider', timezone: 'UTC', provider: 'imap', connectionId: account.id, event: 'mail', source: '' } }] }).routines[0]!;
   const blocked = await f.request(`/api/routines/${paused.id}`, 'PATCH', { enabled: true });
-  assert.deepEqual([blocked.status, JSON.parse(blocked.text).error], [409, '로그인 실패: 아이디 또는 앱 비밀번호 확인. 플러그인 → IMAP 메일에서 앱 비밀번호를 다시 넣으세요.']);
+  assert.deepEqual([blocked.status, JSON.parse(blocked.text).error], [409, '로그인 실패: 아이디 또는 앱 비밀번호 확인. 연결 → 기타 메일에서 앱 비밀번호를 다시 넣으세요.']);
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(f.imap.logins.length, logins, 'no login attempt with the refused password');
   const sources = JSON.parse((await f.call('event_sources_list', {})).text) as { sources: { provider: string; connections: { connectionId: string; label: string; account: string; state: string }[] }[] };

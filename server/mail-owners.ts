@@ -30,9 +30,9 @@ const PRUNE_MS = 3_600_000;
 const FINAL: MailOwnerState[] = ['done', 'denied', 'failed', 'inbox', 'delivered', 'skipped_automated', 'orphaned'];
 
 const REASON = {
-  ceiling: '루틴 조건 확인이 5분 안에 끝나지 않음',
+  ceiling: '자동화 작업 조건 확인이 5분 안에 끝나지 않음',
   judgeBudget: '조건 확인은 1시간에 120번까지입니다',
-  noRoutine: '조건에 맞는 루틴 없음',
+  noRoutine: '조건에 맞는 자동화 작업 없음',
   gone: '메일 계정이나 메일이 없어져 받은 요청 봇에 넘기지 못함',
   automated: '자동 발송 메일이라 받은 요청 봇에 넘기지 않음',
   off: '이 메일함은 받은 요청 봇 전달이 꺼져 있어 넘기지 않음',
@@ -200,9 +200,9 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       const routine = automation.routine(meta.candidates[index]!);
       if (!eligible(routine, mail, meta, payload)) continue;
       const room = events.mailRoom(routine, summary, payload);
-      if (room) { reason = `${routine.name} 루틴: ${room}`; continue; }
+      if (room) { reason = `${routine.name} 자동화 작업: ${room}`; continue; }
       if (routine.eventFilter.description && approved !== routine.id) return { owner: 'parked', routine, index };
-      const task = registry.ensureTask(routine.sessionId, { kind: taskKind[mail.source], key: mail.mailKey, title: meta.subject, dated: new Date(mail.receivedAt), createdBy: { actor: `routine:${routine.id}`, reason: `${routine.name} 루틴이 받음` } });
+      const task = registry.ensureTask(routine.sessionId, { kind: taskKind[mail.source], key: mail.mailKey, title: meta.subject, dated: new Date(mail.receivedAt), createdBy: { actor: `routine:${routine.id}`, reason: `${routine.name} 자동화 작업이 받음` } });
       const received: ReceivedMail = { source: mail.source, account: mail.account, address: meta.address, mailKey: mail.mailKey, taskId: task.id };
       events.reserveMail(routine, summary, payload, received);
       return { owner: 'routine', routine, taskId: task.id };
@@ -214,10 +214,10 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     const next: Meta = { ...meta, index: placed.owner === 'parked' ? placed.index : meta.index, attempts: undefined, retryAt: undefined };
     if (placed.owner === 'routine') {
       db.prepare("UPDATE mail_owners SET owner='routine',state='queued',routine_id=?,task_id=?,meta=?,updated_at=? WHERE mail_key=?").run(placed.routine.id, placed.taskId, JSON.stringify(next), now(), current.mailKey);
-      history(current.mailKey, 'auto', current.owner, 'routine', 'queued', `${placed.routine.name} 루틴이 처리함`, false);
+      history(current.mailKey, 'auto', current.owner, 'routine', 'queued', `${placed.routine.name} 자동화 작업이 처리함`, false);
     } else if (placed.index !== meta.index) {
       db.prepare("UPDATE mail_owners SET routine_id=?,meta=?,updated_at=? WHERE mail_key=?").run(placed.routine.id, JSON.stringify(next), now(), current.mailKey);
-      history(current.mailKey, 'auto', 'parked', 'parked', 'judging', `${placed.routine.name} 루틴 조건 확인 중`, false);
+      history(current.mailKey, 'auto', 'parked', 'parked', 'judging', `${placed.routine.name} 자동화 작업 조건 확인 중`, false);
     }
     context.changed('mail-owners');
     if (placed.owner === 'parked') kick();
@@ -241,7 +241,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
       const state: MailOwnerState = placed.owner === 'routine' ? 'queued' : placed.owner === 'parked' ? 'judging' : 'inbox';
       db.prepare('INSERT INTO mail_owners(mail_key,source,account,owner,routine_id,state,received_at,meta,inbox_turn_id,task_id,parked_at,updated_at) VALUES(?,?,?,?,?,?,?,?,NULL,?,?,?)')
         .run(mail.mailKey, mail.source, mail.account, placed.owner, placed.owner === 'inbox' ? null : placed.routine.id, state, mail.receivedAt, JSON.stringify(stored), placed.owner === 'routine' ? placed.taskId : null, placed.owner === 'parked' ? at : null, at);
-      history(mail.mailKey, 'auto', null, placed.owner, state, placed.owner === 'routine' ? `${placed.routine.name} 루틴이 처리함` : placed.owner === 'parked' ? `${placed.routine.name} 루틴 조건 확인 중` : placed.reason, false);
+      history(mail.mailKey, 'auto', null, placed.owner, state, placed.owner === 'routine' ? `${placed.routine.name} 자동화 작업이 처리함` : placed.owner === 'parked' ? `${placed.routine.name} 자동화 작업 조건 확인 중` : placed.reason, false);
       return placed.owner;
     });
     if (owner === 'routine' || owner === 'parked') context.changed('mail-owners');
@@ -317,13 +317,13 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     const current = row(end.mailKey);
     if (!current || current.owner !== 'routine') return;
     const name = routineName(current.routineId ?? '');
-    if ('dropped' in end) { transfer(end.mailKey, 'auto', `${name} 루틴이 실행하지 못함: ${end.dropped}`); return; }
+    if ('dropped' in end) { transfer(end.mailKey, 'auto', `${name} 자동화 작업이 실행하지 못함: ${end.dropped}`); return; }
     const { run } = end;
-    if (run.status === 'succeeded') settle(end.mailKey, 'done', 'auto', `${name} 루틴 실행 끝`, false);
+    if (run.status === 'succeeded') settle(end.mailKey, 'done', 'auto', `${name} 자동화 작업 실행 끝`, false);
     else if (end.denied) settle(end.mailKey, 'denied', 'user', '승인 거절', false);
     // Something may already have happened: the routine keeps the mail and the user decides.
-    else if (end.acted) settle(end.mailKey, 'failed', 'auto', `${name} 루틴 실행 실패: ${oneLine(run.error ?? run.status, 160)}`, true);
-    else transfer(end.mailKey, 'auto', `${name} 루틴이 실행하지 못함: ${oneLine(run.error ?? run.status, 160)}`);
+    else if (end.acted) settle(end.mailKey, 'failed', 'auto', `${name} 자동화 작업 실행 실패: ${oneLine(run.error ?? run.status, 160)}`, true);
+    else transfer(end.mailKey, 'auto', `${name} 자동화 작업이 실행하지 못함: ${oneLine(run.error ?? run.status, 160)}`);
   });
   // The routine's turn works on the mail's request from its first step on.
   const unsubscribeEvents = context.onEvent((sessionId, event) => {
@@ -371,7 +371,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     if (!verdict) {
       if (Date.parse(current.parkedAt ?? now()) + ceiling <= Date.now()) { transfer(current.mailKey, 'auto', REASON.ceiling); return true; }
       const attempts = (meta.attempts ?? 0) + 1;
-      if (attempts >= JUDGE_ATTEMPTS) { transfer(current.mailKey, 'auto', `${routine.name} 루틴 조건을 확인하지 못함`); return true; }
+      if (attempts >= JUDGE_ATTEMPTS) { transfer(current.mailKey, 'auto', `${routine.name} 자동화 작업 조건을 확인하지 못함`); return true; }
       // A transient failure: the next try comes after the pause, within the ceiling.
       const retry: Meta = { ...meta, attempts, retryAt: new Date(Date.now() + retryMs).toISOString() };
       db.prepare("UPDATE mail_owners SET meta=?,updated_at=? WHERE mail_key=? AND owner='parked'").run(JSON.stringify(retry), now(), current.mailKey);
@@ -387,7 +387,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     judging = true;
     void (async () => {
       try { while (!closed && await judgeNext()); }
-      catch (error) { console.error('메일 루틴 조건 확인 실패', error); }
+      catch (error) { console.error('메일 자동화 작업 조건 확인 실패', error); }
       finally { judging = false; }
     })();
   }
@@ -417,7 +417,7 @@ export function installMailOwners(context: FeatureContext, options: MailOwnersOp
     drain,
   };
   apis.set(context, api);
-  // The mails a routine's condition is being checked for, shown on the routine as 루틴 조건 확인 중.
+  // The mails a routine's condition is being checked for, shown on the routine as 자동화 작업 조건 확인 중.
   context.app.get('/api/routines/:id/mail-judging', route((req, res) => {
     const rows = db.prepare("SELECT meta,parked_at AS parkedAt FROM mail_owners WHERE owner='parked' AND routine_id=? ORDER BY parked_at").all(String(req.params.id)) as { meta: string; parkedAt: string }[];
     res.json({ mails: rows.map(item => { const meta = JSON.parse(item.meta) as Meta; return { subject: meta.subject, from: meta.from, parkedAt: item.parkedAt }; }) });

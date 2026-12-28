@@ -167,7 +167,7 @@ test('[추가] creates the routine once, only after the click, with the shown pr
   assert.equal(routinesOf(f).length, 1);
   assert.deepEqual([created!.name, created!.prompt, created!.schedule, created!.enabled], ['주간 요약', card!.draft!.prompt, card!.draft!.schedule, true]);
   assert.equal(((await f.call('GET', '/api/initiative/suggestions')).body.suggestions as Suggestion[]).length, 0);
-  assert.equal(((await history(f)).at(-1))!.reason.startsWith('루틴 추가: 주간 요약'), true);
+  assert.equal(((await history(f)).at(-1))!.reason.startsWith('자동화 추가: 주간 요약'), true);
   assert.equal(((await history(f)).at(-1))!.actor, 'user');
 
   f.model.replies.push(replyOf(proposal('주간 요약', { kind: 'cron', expression: '0 10 * * 1' }, '다른 내용이지만 이름이 같음')));

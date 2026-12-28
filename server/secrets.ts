@@ -405,7 +405,7 @@ export function installSecrets(context: FeatureContext, vault: SecretStorage = p
       + 'title = what to enter as a noun ("Gmail 앱 비밀번호"); purpose = one short sentence on what it unlocks ("job-watch 알림 메일을 내 Gmail로 보낼 때 씁니다."); '
       + 'steps = how to get the value, one action per item, in order, naming the exact buttons and menus ("Google 계정에서 2단계 인증을 켭니다.", "앱 이름에 My-bot을 적고 [만들기]를 누릅니다.", "나온 16자리를 복사해 아래 칸에 붙여 넣습니다."); '
       + 'link = the https page where step 1 starts, when there is one. No filler, no apologies, no talk about yourself. Returns only a request ID; secret values are never exposed to the model. '
-      + 'Not for a website account\'s ID/password (Kakao, Google, a company portal): the user saves those under 설정 › 계정·비밀값 › 웹 로그인, and login_fill types them only into that site. '
+      + 'Not for a website account\'s ID/password (Kakao, Google, a company portal): the user saves those under 설정 › 계정 › 웹 로그인, and login_fill types them only into that site. '
       + 'Not available in a turn started by a received mail or message or a routine payload: say in one line what is needed instead.',
     risk: 'write',
     inputSchema: {

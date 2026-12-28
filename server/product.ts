@@ -341,7 +341,7 @@ Every remember call remains subject to normal tool approval. Do not bypass appro
     const latest = rows[0];
     if (!latest) return undefined;
     const incoming = latest.event.type === 'user' && latest.event.source !== undefined && latest.event.source !== 'user';
-    let value = latest.event.source === 'routine' ? `루틴 · ${latest.event.label ?? '실행'}` : messagePreviewText(latest.event.text ?? '');
+    let value = latest.event.source === 'routine' ? `자동화 · ${latest.event.label ?? '실행'}` : messagePreviewText(latest.event.text ?? '');
     if (latest.event.type === 'text') {
       value = '';
       for (const { event } of rows.filter(row => row.event.type === 'text' && row.event.messageId === latest.event.messageId).reverse()) value = event.mode === 'replace' ? event.text ?? '' : value + (event.text ?? '');

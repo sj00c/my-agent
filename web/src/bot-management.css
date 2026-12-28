@@ -1,0 +1,46 @@
+/* Bot management overview and grouped settings. Colors stay on the Sand theme tokens. */
+.bot-management-overview { display: grid; gap: 12px; min-width: 0; }
+.bot-management-intro { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bot-management-intro > strong { min-width: 0; overflow: hidden; color: var(--sand-text-primary); font-size: 18px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.bot-management-shortcuts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+.gk .bot-management-shortcut { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; min-width: 0; min-height: 46px; padding: 6px 8px; border: 1px solid var(--sand-border-tertiary); border-radius: var(--sand-radius-lg); background: var(--sand-bg-elevated); color: var(--sand-text-primary); text-align: center; white-space: normal; font-weight: var(--sand-font-weight-medium); }
+.gk .bot-management-shortcut:hover:not(:disabled) { background: var(--sand-fill-secondary); }
+.bot-management-shortcut > .ci-svg { flex: none; color: var(--sand-icon-secondary); }
+.bot-management-shortcut > strong { font-size: 14px; line-height: 18px; font-weight: var(--sand-font-weight-semibold); }
+.bot-management-state { flex-basis: 100%; color: var(--sand-text-tertiary); font-size: 12px; line-height: 16px; }
+.bot-management-state.running { color: var(--sand-success-text); }
+.bot-management-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px; min-width: 0; }
+.bot-management-group { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 10px; border: 1px solid var(--sand-border-tertiary); border-radius: var(--sand-radius-xl); background: var(--sand-bg-elevated); }
+.bot-management-group-heading { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 2px 4px; color: var(--sand-icon-secondary); }
+.bot-management-group-heading h2 { margin: 0; color: var(--sand-text-primary); font-size: 18px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); }
+.gk .bot-management-link { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 6px; width: 100%; min-width: 0; min-height: 40px; padding: 5px 4px; border-radius: var(--sand-radius-base); background: transparent; color: var(--sand-text-primary); text-align: left; white-space: normal; font-weight: var(--sand-font-weight-regular); }
+.gk .bot-management-link:hover:not(:disabled) { background: var(--sand-hover); }
+.bot-management-link > span { display: grid; gap: 1px; min-width: 0; }
+.bot-management-link strong { overflow-wrap: anywhere; color: var(--sand-text-primary); font-size: 15px; line-height: 20px; font-weight: var(--sand-font-weight-semibold); }
+.bot-management-link small { color: var(--sand-text-tertiary); font-size: 13px; line-height: 18px; }
+.bot-management-link > .ci-svg { color: var(--sand-icon-tertiary); }
+.bot-management-pane .bot-pane-head { grid-template-columns: 40px minmax(0, 1fr) 40px; min-height: 60px; padding: 10px 8px; }
+.bot-management-pane .bot-pane-head h2 { font-size: 24px; line-height: 30px; font-weight: 700; }
+
+.bot-management-settings { gap: 12px; }
+.bot-management-tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; padding: 2px; border-bottom: 1px solid var(--sand-border-tertiary); scrollbar-width: thin; }
+.gk .bot-management-tabs > button { display: inline-flex; flex: 1 0 auto; align-items: center; justify-content: center; gap: 6px; min-width: 66px; min-height: 38px; padding: 6px 10px; border-radius: var(--sand-radius-lg) var(--sand-radius-lg) 0 0; background: transparent; color: var(--sand-text-secondary); font-size: 14px; line-height: 20px; font-weight: var(--sand-font-weight-medium); }
+.gk .bot-management-tabs > button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .bot-management-tabs > button[aria-selected=true] { background: var(--sand-fill-selected); color: var(--sand-text-primary); font-weight: var(--sand-font-weight-semibold); }
+.bot-management-content { display: grid; gap: 12px; min-width: 0; padding-top: 2px; }
+.bot-management-content > section { display: grid; gap: 10px; min-width: 0; }
+.bot-management-content > section > h3 { margin: 0; color: var(--sand-text-primary); font-size: 18px; line-height: 24px; font-weight: var(--sand-font-weight-semibold); }
+.bot-management-content .bot-profile-form { gap: 14px; }
+.bot-profile-form > label { font-size: 14px; font-weight: 600; color: var(--sand-text-primary); }
+.bot-avatar-options > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 15px; font-weight: 600; }
+
+.bot-management-routes { padding-top: 10px; border-top: 1px solid var(--sand-border-tertiary); }
+.bot-management-subtabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 6px; border-bottom: 1px solid var(--sand-border-tertiary); }
+.gk .bot-management-subtabs > button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-text-secondary); font-size: 13px; font-weight: var(--sand-font-weight-medium); white-space: nowrap; }
+.gk .bot-management-subtabs > button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .bot-management-subtabs > button[aria-current=page] { background: var(--sand-fill-selected); color: var(--sand-text-primary); }
+
+@media (max-width: 480px) {
+  .bot-management-groups { grid-template-columns: minmax(0, 1fr); }
+  .bot-management-group { padding: 9px 10px; }
+}

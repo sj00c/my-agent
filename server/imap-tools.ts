@@ -78,7 +78,7 @@ export function createImapTools(host: ImapToolHost): { tools: LocalTool[]; readT
   };
   const pick = (value: unknown): ImapAccountRef => {
     const list = host.accounts();
-    if (!list.length) throw new FeatureError(409, '연결된 IMAP 메일함이 없습니다. 플러그인 → IMAP 메일에서 메일함을 추가하세요.');
+    if (!list.length) throw new FeatureError(409, '연결된 IMAP 메일함이 없습니다. 연결 → 기타 메일에서 메일함을 추가하세요.');
     if (value === undefined || value === null || value === '') {
       if (list.length === 1) return list[0]!;
       throw new FeatureError(400, `IMAP 메일함이 여러 개 연결되어 있습니다. mailKey 또는 account에 사용할 로그인을 지정하세요: ${list.map(item => item.user).join(', ')}`);

@@ -331,7 +331,7 @@ test('caps: the 21st event run in an hour and the 51st waiting event are not run
   await until(() => !f.store.db.prepare('SELECT 1 FROM automation_event_queue').get(), 'all ran');
   assert.equal(f.events.api.enqueue(busy, mention('e21')), 'limit');
   assert.equal(f.events.api.enqueue(busy, mention('e22')), 'limit');
-  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건 건너뜀\n이유: 이 루틴은 1시간에 20번까지만 이벤트로 실행합니다'], 'one notice an hour per routine');
+  assert.deepEqual(notices(f).map(item => item.text), ['Busy: 이벤트 1건 건너뜀\n이유: 이 자동화 작업은 1시간에 20번까지만 이벤트로 실행합니다'], 'one notice an hour per routine');
   assert.equal(f.events.api.log(busy.id)[0]!.outcome, 'limit');
 
   const flood = eventRoutine(f, bot.id, 'Flood');
@@ -349,7 +349,7 @@ test('a condition is refused on a timed routine and kept on an event routine', a
   const call = await serve(t, f.app);
   const timed = await call('POST', '/api/routines', { name: 'Daily', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Seoul' }, eventFilter: { description: '버그만' } });
   assert.equal(timed.status, 400);
-  assert.match(String(timed.body.error), /이벤트·웹훅 루틴에만/);
+  assert.match(String(timed.body.error), /이벤트·웹훅 자동화 작업에만/);
   const long = await call('POST', '/api/routines', { name: 'Hook', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { description: 'x'.repeat(501) } });
   assert.equal(long.status, 400);
   const hook = await call('POST', '/api/routines', { name: 'Hook', prompt: 'Check.', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { description: '버그만', senders: ['*@example.com'], keywords: ['오류'], automated: 'exclude' } });
@@ -362,7 +362,7 @@ test('a condition is refused on a timed routine and kept on an event routine', a
   assert.equal((await call('POST', '/api/routines', { name: 'Bad', prompt: 'x', sessionId: bot.id, schedule: { kind: 'webhook', timezone: 'UTC' }, eventFilter: { senders: ['*@'] } })).status, 400);
 });
 
-test('a Plugins → GitHub login is an event connection without a token, follows sign-out and sign-in, and cannot be edited here', async t => {
+test('a Connections → GitHub login is an event connection without a token, follows sign-out and sign-in, and cannot be edited here', async t => {
   const { context, app, vault, store } = await fixture(t);
   const bot = store.create('claude', undefined, 'Synthetic plugin bot').session;
   let accounts = [{ accountId: 'plugin-account', identity: 'octo-synthetic', token: 'synthetic-plugin-token' }];
@@ -395,7 +395,7 @@ test('a Plugins → GitHub login is an event connection without a token, follows
 
   const routine = await call('POST', '/api/routines', { name: 'Issue triage', prompt: 'Triage the issue.', sessionId: bot.id, schedule: { kind: 'provider', timezone: 'UTC', provider: 'github', connectionId: linked!.id, event: 'issues', source: 'synthetic/repo' } });
   assert.equal(routine.status, 201, 'routines can use the linked login right away');
-  assert.equal((await call('DELETE', `/api/listeners/${linked!.id}`)).status, 409, 'removed from Plugins → GitHub, not here');
+  assert.equal((await call('DELETE', `/api/listeners/${linked!.id}`)).status, 409, 'removed from Connections → GitHub, not here');
   assert.equal((await call('PATCH', `/api/listeners/${linked!.id}`, { token: 'ghp_synthetic_replacement' })).status, 409);
 
   accounts = [];
@@ -423,7 +423,7 @@ test('a GitHub account already added with its own token is not linked a second t
     if (url.pathname === '/user/repos') return Response.json([]);
     return new Response('{}', { status: 404 });
   };
-  // Plugins → GitHub does not always know the login name (identity ''); the account is matched by its GitHub login.
+  // Connections → GitHub does not always know the login name (identity ''); the account is matched by its GitHub login.
   const listeners = installListeners(context, { vault, fetch: fakeFetch, autoPoll: false, githubAccounts: () => [{ accountId: 'plugin-account', identity: '', token: 'synthetic-plugin-token' }] });
   t.after(() => listeners.close());
   const call = await serve(t, app);

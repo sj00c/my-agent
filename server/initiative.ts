@@ -197,7 +197,7 @@ export function installInitiative(context: FeatureContext, options: InitiativeOp
   /** Why a retrigger card no longer fits (null while it does): its routine is unchanged and its mailbox is still the one the card names. */
   const retriggerBlock = (card: Suggestion): string | null => {
     const routine = card.routineId ? automationApi(context).routine(card.routineId) : undefined;
-    if (!routine || JSON.stringify(routine.schedule) !== JSON.stringify(card.draft?.current)) return '루틴이 그 사이 바뀌어 바꾸지 않았습니다.';
+    if (!routine || JSON.stringify(routine.schedule) !== JSON.stringify(card.draft?.current)) return '자동화 작업이 그 사이 바뀌어 바꾸지 않았습니다.';
     const mailbox = triggerMailbox(), target = card.draft?.schedule;
     if (!mailbox || target?.kind !== 'provider' || target.provider !== mailbox.provider || target.connectionId !== mailbox.connectionId) return '메일함 연결이나 받은 요청 봇 전달 설정이 바뀌어 바꾸지 않았습니다. 바꾸면 받은 요청 봇이 이 메일함의 메일을 받지 못하게 됩니다.';
     return null;
@@ -229,7 +229,7 @@ export function installInitiative(context: FeatureContext, options: InitiativeOp
         fingerprint,
         data: {
           title: `${routine.name}: 새 메일이 올 때 바로 실행`,
-          reason: '이 메일함에 새 메일이 올 때마다 이 루틴이 한 번씩 실행됩니다(메일마다 요청 하나). 지금처럼 정해진 시각에는 더 이상 돌지 않습니다.',
+          reason: '이 메일함에 새 메일이 올 때마다 이 자동화 작업이 한 번씩 실행됩니다(메일마다 요청 하나). 지금처럼 정해진 시각에는 더 이상 돌지 않습니다.',
           routineId: routine.id, draft: { name: routine.name, prompt: routine.prompt, schedule, current: routine.schedule },
         },
       };
@@ -245,7 +245,7 @@ export function installInitiative(context: FeatureContext, options: InitiativeOp
       .map(item => `- ${item.at.slice(0, 10)} ${clip(String(item.text).replace(/\s+/g, ' '), 200)}`);
     const names = new Map(routines.map(routine => [routine.id, routine.name]));
     const runs = (db.prepare('SELECT routine_id AS routineId, status, started_at AS startedAt FROM automation_runs WHERE session_id=? ORDER BY rowid DESC LIMIT 30').all(session.id) as unknown as { routineId: string; status: string; startedAt: string }[])
-      .map(run => `- ${run.startedAt.slice(0, 16)} ${names.get(run.routineId) ?? '(삭제된 루틴)'}: ${run.status}`);
+      .map(run => `- ${run.startedAt.slice(0, 16)} ${names.get(run.routineId) ?? '(삭제된 자동화 작업)'}: ${run.status}`);
     const text = [
       `Bot: ${session.title}`, `Today: ${localTime(new Date(), timezone).day} (${timezone})`,
       '## Recent requests the user typed (newest first)', ...(requests.length ? requests : ['(none)']),
@@ -414,7 +414,7 @@ ${digestText}
       } else {
         // The user saw the prompt and schedule and clicked, so the routine is created turned on; its runs still ask for approval like any routine run.
         const routine = await automation.saveRoutine({ name: card.draft.name, prompt: card.draft.prompt, schedule: card.draft.schedule, enabled: true, sessionId: card.sessionId });
-        reason = `루틴 추가: ${routine.name} · ${scheduleLabel(card.draft.schedule, true)}`; routineId = routine.id;
+        reason = `자동화 추가: ${routine.name} · ${scheduleLabel(card.draft.schedule, true)}`; routineId = routine.id;
       }
       db.prepare('UPDATE initiative_suggestions SET data=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(row.data), routineId }), row.id);
       setStatus(row, 'added', 'user', reason);

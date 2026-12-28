@@ -20,7 +20,7 @@ Bots take the requests that arrive by mail (Dooray, Gmail, IMAP) and as Dooray t
   - Commands that delete files on this PC
   - Copies that overwrite an existing file on this PC, or bring in credential and key files
 - **Runs without asking**: creating and saving inside the bot's workspace, mail drafts, other commands and file copies on this PC.
-- **Secrets**: web logins and API keys are kept in the macOS Keychain (Windows: Credential Manager). Bots cannot see the values. Manage them in **Settings → 계정·비밀값** (Accounts & secrets).
+- **Secrets**: web logins and API keys are kept in the macOS Keychain (Windows: Credential Manager). Bots cannot see the values. Manage them in **Settings → Account**.
 
 ## Install on Windows
 
@@ -82,12 +82,12 @@ When the app opens, press **한 번에 준비** (Set up everything) on the setup
 
 You can also ask “Use Horizon to research robotics trends in Korea.” When the built-in skill is enabled for the bot, the model is prompted to select it for these requests and to respect web-only requests.
 
-`/horizon robotics trends in Korea` uses a built-in skill. The Horizon server is not bundled. On macOS, prepare `uv` and a [configured Horizon project](https://github.com/Thysrael/Horizon/blob/main/src/mcp/integration.md), select **Plugins → App list → Horizon**, enter its project folder and approve the command. `uv run horizon-mcp` runs with your permissions and may download dependencies. Horizon stores the collected items; the current bot selects evidence for each question. `/research` works without Horizon.
+`/horizon robotics trends in Korea` uses a built-in skill. The Horizon server is not bundled. On macOS, prepare `uv` and a [configured Horizon project](https://github.com/Thysrael/Horizon/blob/main/src/mcp/integration.md), select **Extensions → Plugins → Horizon**, enter its project folder and approve the command. `uv run horizon-mcp` runs with your permissions and may download dependencies. Horizon stores the collected items; the current bot selects evidence for each question. `/research` works without Horizon.
 
 ## Results and your folders
 
-- **Results**: files the bots make collect in `Documents/My-bot/output/<date>/`. **Results folder** at the bottom left opens it.
-- **Connected folders**: add your folders at the top of a bot's **Settings** and the bot can read and edit the files in them. A copy of each result also lands in that folder's `output/<date>/`. Credentials, `.env` and key files are never readable.
+- **Results**: files the bots make collect in `Documents/My-bot/output/<date>/`. **Cabinet → Open results folder** opens it.
+- **Connected folders**: add your folders in **Bot settings → Reference files** and the bot can read and edit the files in them. A copy of each result also lands in that folder's `output/<date>/`. Credentials, `.env` and key files are never readable.
 
 ## Updates
 

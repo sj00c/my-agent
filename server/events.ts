@@ -30,13 +30,13 @@ const PUMP_MS = 5_000;
 const NOT_RUN: RoutineEventOutcome[] = ['limit', 'dropped', 'judge_failed', 'rejected'];
 
 const REASON = {
-  routineLimit: `이 루틴은 1시간에 ${EVENT_RUNS_PER_HOUR}번까지만 이벤트로 실행합니다`,
-  totalLimit: `모든 루틴을 합쳐 1시간에 ${EVENT_RUNS_PER_HOUR_TOTAL}번까지만 이벤트로 실행합니다`,
+  routineLimit: `이 자동화 작업은 1시간에 ${EVENT_RUNS_PER_HOUR}번까지만 이벤트로 실행합니다`,
+  totalLimit: `모든 자동화 작업을 합쳐 1시간에 ${EVENT_RUNS_PER_HOUR_TOTAL}번까지만 이벤트로 실행합니다`,
   dropped: `실행을 기다리는 이벤트가 이미 ${EVENT_QUEUE_MAX}건입니다`,
   tooLarge: '이벤트 내용이 64 KiB를 넘습니다',
-  beforeEnable: '루틴을 켜기 전에 생긴 이벤트입니다',
+  beforeEnable: '자동화 작업을 켜기 전에 생긴 이벤트입니다',
   filtered: '조건에 맞지 않습니다',
-  stopped: '루틴이 일시 중지돼 실행하지 않았습니다',
+  stopped: '자동화 작업이 일시 중지돼 실행하지 않았습니다',
   judgeBudget: `조건 확인은 1시간에 ${JUDGE_CALLS_PER_HOUR}번까지입니다`,
   judgeFailed: '조건을 확인하지 못했습니다',
 } as const;
@@ -254,7 +254,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     // Rows of deleted routines, and rows whose run ended while the server was down, go first.
     const orphans = db.prepare('SELECT received_mail AS mail FROM automation_event_queue WHERE received_mail IS NOT NULL AND routine_id NOT IN (SELECT id FROM automation_routines)').all() as { mail: string }[];
     db.prepare('DELETE FROM automation_event_queue WHERE routine_id NOT IN (SELECT id FROM automation_routines)').run();
-    for (const { mail } of orphans) mailEnded({ mailKey: (JSON.parse(mail) as ReceivedMail).mailKey, dropped: '루틴이 지워졌습니다' });
+    for (const { mail } of orphans) mailEnded({ mailKey: (JSON.parse(mail) as ReceivedMail).mailKey, dropped: '자동화 작업이 지워졌습니다' });
     for (const table of ['automation_event_log', 'automation_event_deliveries', 'automation_event_notices']) db.prepare(`DELETE FROM ${table} WHERE routine_id NOT IN (SELECT id FROM automation_routines)`).run();
     // A run that ended without a settle event (cut off by a restart: interrupted) frees its row, unless the dispatcher will
     // still run its queued turn. A reserved mail learns whether the run had used a tool.
@@ -344,7 +344,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
   const { app } = context;
   app.get('/api/routines/:id/events', route((req, res) => {
     const routine = automation.routine(String(req.params.id));
-    if (!routine) throw new FeatureError(404, '루틴을 찾을 수 없습니다.');
+    if (!routine) throw new FeatureError(404, '자동화 작업을 찾을 수 없습니다.');
     res.json({ events: api.log(routine.id), waiting: Number((db.prepare('SELECT count(*) AS n FROM automation_event_queue WHERE routine_id=? AND run_id IS NULL').get(routine.id) as { n: number }).n) });
   }));
   app.get('/api/routine-event-notices', route((req, res) => {
@@ -361,7 +361,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     const valid = timingSafeEqual(supplied, expected);
     if (!valid || !row?.token_hash || !token) throw new FeatureError(401, '웹훅 토큰이 올바르지 않습니다.');
     const routine = automation.routine(id);
-    if (!routine?.enabled || !routine.webhookEnabled) throw new FeatureError(409, '루틴이 일시 중지됐거나 웹훅이 꺼져 있습니다.');
+    if (!routine?.enabled || !routine.webhookEnabled) throw new FeatureError(409, '자동화 작업이 일시 중지됐거나 웹훅이 꺼져 있습니다.');
     if (!req.is('application/json')) throw new FeatureError(415, '웹훅은 application/json이어야 합니다.');
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new FeatureError(400, 'JSON 객체가 필요합니다.');
     const payload = req.body as Record<string, unknown>;

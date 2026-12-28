@@ -113,7 +113,7 @@ test('a bot asking how to connect Dooray is pointed at the built-in plugin, conn
   type BuiltIn = { id: string; connected: boolean; enabledForThisBot: boolean; howToConnect: string };
   const asked = await f.call<{ builtIn?: BuiltIn[]; note?: string }>('connectors_catalog', { query: '두레이 연결' });
   assert.deepEqual(asked.value.builtIn?.map(entry => [entry.id, entry.connected]), [['dooray', false]]);
-  assert.match(asked.value.builtIn![0]!.howToConnect, /플러그인 → 두레이.*인증 토큰/);
+  assert.match(asked.value.builtIn![0]!.howToConnect, /연결 → 두레이.*인증 토큰/);
   assert.match(String(asked.value.note), /내장.*외부 MCP 서버를 찾거나 권하지/);
   assert.equal((await f.call<{ builtIn?: BuiltIn[] }>('connectors_catalog', { query: 'github' })).value.builtIn, undefined, 'other services get no built-in entry');
   const listed = await f.call<{ builtIn: BuiltIn[] }>('connectors_list', {});

@@ -469,14 +469,14 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     ...(spec.prepare ? { prepare: async (input: Record<string, unknown>, tool: ToolContext) => ({ input: await spec.prepare!(input, connected(tool), tool) }) } : {}),
     async execute(input, tool) {
       const account = connected(tool);
-      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 플러그인 → 두레이에서 켜 수 있습니다.');
+      if (spec.messenger && !host.messengerReadEnabled()) throw new FeatureError(409, '메신저 읽기가 꺼져 있습니다. 연결 → 두레이에서 켤 수 있습니다.');
       return spec.run(input, account, tool);
     },
   });
   function connected(tool: ToolContext): DoorayAccountRef {
     requireSession(context, tool.sessionId);
     const account = host.account();
-    if (!account) throw new FeatureError(409, '연결된 두레이 계정이 없습니다. 플러그인 → 두레이에서 인증 토큰을 등록하세요.');
+    if (!account) throw new FeatureError(409, '연결된 두레이 계정이 없습니다. 연결 → 두레이에서 인증 토큰을 등록하세요.');
     return account;
   }
 
@@ -1094,7 +1094,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
     }),
     define({
       name: 'dooray_drive_download', risk: 'read',
-      description: `Download Dooray drive files (personal or project drive; IDs from dooray_drive_files or …/drive-files/{ID} links) into the current request: the original goes to 받은 파일 and a read-only copy to your workspace in/ (up to ${MAX_SAVED_ATTACHMENTS} files, ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB each). Official drive API with the Dooray token the user registered in My-bot (Plugins → 두레이); never look for Dooray tokens in files, .env or saved secrets. ${UNTRUSTED}`,
+      description: `Download Dooray drive files (personal or project drive; IDs from dooray_drive_files or …/drive-files/{ID} links) into the current request: the original goes to 받은 파일 and a read-only copy to your workspace in/ (up to ${MAX_SAVED_ATTACHMENTS} files, ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB each). Official drive API with the Dooray token the user registered in My-bot (Connections → 두레이); never look for Dooray tokens in files, .env or saved secrets. ${UNTRUSTED}`,
       required: ['files'],
       properties: {
         files: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_SAVED_ATTACHMENTS, description: 'Drive file IDs or Dooray drive file links.' },
@@ -1570,7 +1570,7 @@ export function createDoorayTools(host: DoorayToolHost): LocalTool[] {
   }
 
   async function composeMailDraft(input: Record<string, unknown>, account: DoorayAccountRef, tool: ToolContext) {
-    if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 플러그인 → 두레이에서 다시 연결하세요.');
+    if (!account.email) throw new FeatureError(409, '두레이 계정의 메일 주소를 확인하지 못했습니다. 연결 → 두레이에서 다시 연결하세요.');
     const replyTo = input.replyToMailId === undefined || input.replyToMailId === '' ? undefined : mailIdOf(input.replyToMailId, 'replyToMailId');
     const attachOriginal = flag(input.attachOriginalFiles, 'attachOriginalFiles') === true;
     if (attachOriginal && !replyTo) throw new FeatureError(400, 'attachOriginalFiles는 replyToMailId와 함께 씁니다.');

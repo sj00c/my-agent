@@ -1002,7 +1002,7 @@ test('drive files are downloaded through the file host into the request, with di
   await f.restart();
   const rejected = await f.call('dooray_drive_download', { files: ['9100000000000000004'] });
   assert.equal(rejected.isError, true);
-  assert.match(rejected.text, /인증 토큰을 거부했습니다.*플러그인 → 두레이/);
+  assert.match(rejected.text, /인증 토큰을 거부했습니다.*연결 → 두레이/);
   assert.ok(!rejected.text.includes('revoked-token-value-123'));
   assert.equal((await f.status()).account?.status, 'auth_failed', 'the panel shows the token needs registering again');
 
@@ -1672,11 +1672,11 @@ test('Dooray: a routine runs with 메일 알림 off; a manual hand-over waits fo
 
   // The first mail's run has started: the routine keeps it until the run ends.
   const busy = await f.request(`/api/dooray/mail/${first}/request`, 'POST');
-  assert.deepEqual([busy.status, JSON.parse(busy.text).error], [409, `루틴 '${routine.name}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`]);
+  assert.deepEqual([busy.status, JSON.parse(busy.text).error], [409, `자동화 작업 '${routine.name}'이 이 메일을 처리하는 중입니다. 끝난 뒤 다시 시도하세요.`]);
 
   // With 메일 알림 off the 받은 요청 bot would not get it: refused before the routine loses it.
   const off = await f.request(`/api/dooray/mail/${second}/request`, 'POST');
-  assert.deepEqual([off.status, JSON.parse(off.text).error], [409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 플러그인 → 두레이에서 메일 알림을 켜세요.']);
+  assert.deepEqual([off.status, JSON.parse(off.text).error], [409, '두레이 메일 알림이 꺼져 있어 받은 요청 봇에 넘길 수 없습니다. 연결 → 두레이에서 메일 알림을 켜세요.']);
   assert.deepEqual([f.owners.api.owner(`mail:${second}`)!.owner, f.owners.api.owner(`mail:${second}`)!.state], ['routine', 'queued']);
 
   // Mail alerts back on: the routine kept reading, so the position stays and nothing is replayed.

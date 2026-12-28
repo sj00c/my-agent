@@ -1,4 +1,3 @@
-import { ResultsFolderButton } from './ResultsFolderButton';
 import { openActivity } from './activity';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
@@ -25,8 +24,7 @@ import { BotPresence, type PresenceMood } from './BotPresence';
 import { UpdateIndicator } from './UpdateIndicator';
 import { CommandPalette } from './FeatureShell';
 import { useEscapeLayer } from './escapeStack';
-import { settingsPages, type BotDetailTab, type PanelTarget, type PluginsPage, type SettingsPage } from './panel-targets';
-import { usePluginCount } from './plugin-count';
+import type { BotDetailTab, PanelTarget, PluginsPage, SettingsPage } from './panel-targets';
 import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
 import { InboxLane } from './InboxLane';
@@ -89,7 +87,7 @@ function attachmentName(file: File): string {
 /** Grok Bot shell geometry: 280px sidebar (240–400 resizable), 88px compact rail, main area never below 424px. */
 const THREAD_WIDTH = 440;
 const sidebar = { default: 280, min: 240, max: 400, compact: 88, mainMin: 424, collapseBelow: 210, expandAbove: 220, widthKey: 'sand.sidebar.width', collapsedKey: 'sand.sidebar.collapsed' } as const;
-const detail = { default: 340, min: 280, max: 560, widthKey: 'my-bot:detail.width' } as const;
+const detail = { default: 440, min: 320, max: 680, widthKey: 'my-bot:detail.width' } as const;
 const mobileWidth = 640;
 const formatBarKey = 'my-bot:format-toolbar';
 function storedNumber(key: string, fallback: number, min: number, max: number): number {
@@ -108,7 +106,6 @@ export default function App() {
   const [plugins, setPlugins] = useState<{ page?: PluginsPage } | null>(null);
   const [settings, setSettings] = useState<{ page?: SettingsPage } | null>(null);
   const [detailTab, setDetailTab] = useState<BotDetailTab | null>(null);
-  const [accountMenu, setAccountMenu] = useState(false);
   const [plusMenu, setPlusMenu] = useState(false);
   const [picker, setPicker] = useState<ComposerPicker | null>(null);
   const [formatBar, setFormatBar] = useState(() => { try { return localStorage.getItem(formatBarKey) === 'true'; } catch { return false; } });
@@ -117,7 +114,6 @@ export default function App() {
   const [sidebarAnimating, setSidebarAnimating] = useState(false);
   const [detailWidth, setDetailWidth] = useState(() => storedNumber(detail.widthKey, detail.default, detail.min, detail.max));
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  const pluginCount = usePluginCount();
   const toggleSidebarRef = useRef<() => void>(() => {});
   const jumpToBotRef = useRef<(slot: number) => void>(() => {});
   const mobile = windowWidth <= mobileWidth;
@@ -132,15 +128,15 @@ export default function App() {
   }, []);
   useEffect(() => { try { localStorage.setItem(sidebar.widthKey, String(sidebarWidth)); localStorage.setItem(sidebar.collapsedKey, String(collapsed)); localStorage.setItem(detail.widthKey, String(detailWidth)); localStorage.setItem(formatBarKey, String(formatBar)); } catch { /* Layout preferences stay in memory when storage is unavailable. */ } }, [sidebarWidth, collapsed, detailWidth, formatBar]);
   useEffect(() => {
-    if (!accountMenu && !plusMenu) return;
+    if (!plusMenu) return;
     const close = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest('.account-anchor, .composer-plus-anchor')) return;
-      setAccountMenu(false); setPlusMenu(false);
+      if (event.target instanceof Element && event.target.closest('.composer-plus-anchor')) return;
+      setPlusMenu(false);
     };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
-  }, [accountMenu, plusMenu]);
-  useEscapeLayer(accountMenu || plusMenu, () => { setAccountMenu(false); setPlusMenu(false); }, 'menu');
+  }, [plusMenu]);
+  useEscapeLayer(plusMenu, () => setPlusMenu(false), 'menu');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [artifact, setArtifactState] = useState<{ sessionId: string; path: string } | null>(null);
   const artifactRef = useRef(artifact);
@@ -925,11 +921,10 @@ export default function App() {
     ] : []),
   ];
 
-  const accountMenuItems = <div className="account-menu" role="menu" aria-label={t('설정 및 계정', 'Settings and account')}>
-    {settingsPages.map(page => <button key={page.id} role="menuitem" onClick={() => { setAccountMenu(false); setSettings({ page: page.id }); }}><Icon name={page.icon} size={16} /><span>{t(page.ko, page.en)}</span>{page.id === 'general' && <kbd>{shortcutKey},</kbd>}</button>)}
-    <hr />
-    <button role="menuitem" onClick={() => { setAccountMenu(false); setPaletteOpen(true); }}><Icon name="search" size={16} /><span>{t('검색 및 명령', 'Search and commands')}</span><kbd>{shortcutKey}K</kbd></button>
-  </div>;
+  const sidebarAction = (icon: IconName, label: string, open: () => void) =>
+    <button className="sidebar-footer-row" aria-label={label} title={label} onClick={() => { setSidebarOpen(false); open(); }}>
+      <span className="footer-icon"><Icon name={icon} size={17} /></span><span className="footer-label">{label}</span>
+    </button>;
 
   return <div className={`app-shell${desktopBridge ? ` desktop-app desktop-${desktopBridge.platform}` : ''}${compact ? ' sidebar-compact' : ''}${mobile ? ' mobile' : ''}${detailTab ? ' details-open' : ''}${detailOverlay ? ' details-overlay' : ''}${threadDocked ? ' thread-docked' : ''}`} data-sidebar-animating={sidebarAnimating || undefined} style={{ gridTemplateColumns: `${sidebarColumn}px minmax(0, 1fr) ${threadDocked ? `${THREAD_WIDTH}px ` : ''}${detailTab && !detailOverlay ? `${detailWidth}px` : 'auto'}`, ['--sand-sidebar-width' as string]: `${sidebarColumn}px`, ['--detail-width' as string]: detailTab && !detailOverlay ? `${detailWidth}px` : '0px', ['--detail-inset' as string]: detailTab ? `${detailWidth}px` : '0px' }}>
     <a className="skip-link" href="#composer">{t('메시지 작성으로 건너뛰기', 'Skip to composer')}</a>
@@ -939,19 +934,17 @@ export default function App() {
         <button className="sand-icon-button sidebar-toggle" aria-label={t('사이드바 접기/펼치기', 'Toggle compact sidebar')} title={`${t('사이드바 접기/펼치기', 'Toggle compact sidebar')} · ${shortcutKey}B`} aria-expanded={!compact || sidebarOpen} onClick={toggleSidebar}><Icon name="layout-sidebar-left" size={16} /></button>
         <span className="sidebar-header-spacer" />
         {compact && !sidebarOpen && <button className="sand-icon-button" aria-label={t('검색', 'Search')} title={`${t('검색', 'Search')} · ${shortcutKey}K`} onClick={() => setPaletteOpen(true)}><Icon name="search" size={16} /></button>}
-        <button className="sand-icon-button" aria-label={t('새 봇', 'New bot')} title={`${t('새 봇', 'New bot')} · ⇧${shortcutKey}N`} onClick={() => { setSidebarOpen(false); setNewTaskOpen(true); }}><Icon name="plus" size={16} /></button>
+        <button className="sand-icon-button sidebar-create" aria-label={t('새 봇', 'New bot')} title={`${t('새 봇', 'New bot')} · ⇧${shortcutKey}N`} onClick={() => { setSidebarOpen(false); setNewTaskOpen(true); }}><Icon name="plus" size={16} />{(!compact || sidebarOpen) && <span>{t('새 봇', 'New bot')}</span>}</button>
       </div>
       {(!compact || sidebarOpen) && <button className="sidebar-search" onClick={() => setPaletteOpen(true)} aria-label={t('검색 및 명령', 'Search and commands')}><Icon name="search" size={14} /><span>{t('검색', 'Search')}</span><kbd>{shortcutKey}K</kbd></button>}
       <nav className="roster" aria-label={t('봇', 'Bots')}>
+        {sidebarAction('folder', t('서류함', 'Cabinet'), () => setPlugins({ page: 'cabinet' }))}
         {sessionsLoading ? <div className="sidebar-empty" role="status"><Icon name="loading" size={16} /><p>{t('불러오는 중', 'Loading')}</p></div> : sessionsError ? <div className="sidebar-error" role="alert"><p>{sessionsError}</p><button className="sand-button" data-variant="ghost" onClick={() => void refreshSessions()}>{t('다시 시도', 'Retry')}</button></div> : rosterBots.length === 0 ? <div className="sidebar-empty"><p>{t('첫 봇 만들기', 'Create your first bot')}</p><button className="sand-button" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇', 'New bot')}</button></div> : <BotRoster bots={rosterBots} sections={sections} selectedId={selectedId} compact={compact && !sidebarOpen} onSelect={selectSession} onDetails={id => { selectSession(id); setDetailTab('settings'); }} t={t} locale={locale} />}
       </nav>
       <footer className="sidebar-footer">
-        <ResultsFolderButton t={t} />
-        <button className="sidebar-footer-row" onClick={() => { setSidebarOpen(false); setPlugins({}); }} aria-label={`${t('플러그인', 'Plugins')} ${pluginCount}`} title={t('플러그인', 'Plugins')}><span className="footer-icon"><Icon name="plug" size={16} /></span><span className="footer-label">{t('플러그인', 'Plugins')}</span>{pluginCount > 0 && <span className="footer-count">{pluginCount}</span>}</button>
-        <div className="account-anchor">
-          <button className="sidebar-footer-row" aria-haspopup="menu" aria-expanded={accountMenu} onClick={() => setAccountMenu(value => !value)} title={t('설정', 'Settings')}><span className="footer-icon account-avatar"><Icon name="settings-gear" size={16} /></span><span className="footer-label">{t('설정', 'Settings')}</span>{conversationFeatures.approvals.length > 0 && <span className="footer-count attention" title={t('승인 대기', 'Pending approvals')}>{conversationFeatures.approvals.length}</span>}</button>
-          {accountMenu && accountMenuItems}
-        </div>
+        {sidebarAction('plug', t('연결', 'Connections'), () => setPlugins({}))}
+        {sidebarAction('extensions', t('확장', 'Extensions'), () => setPlugins({ page: 'catalog' }))}
+        {sidebarAction('settings-gear', t('설정', 'Settings'), () => setSettings({}))}
       </footer>
       {!mobile && !sidebarOpen && <div className="sidebar-resize" role="separator" aria-orientation="vertical" aria-label={t('사이드바 너비 조절', 'Resize sidebar')} onPointerDown={resizeSidebar} onDoubleClick={() => { setCollapsed(false); setSidebarWidth(sidebar.default); }} />}
     </aside>
@@ -960,16 +953,15 @@ export default function App() {
       {dragging && <div className="drop-overlay" aria-hidden="true"><Icon name="upload" size={24} /><p>{session ? running ? t('실행 중에는 파일을 첨부할 수 없습니다', 'Files cannot be attached while a run is in progress.') : t('여기에 놓으면 다음 메시지에 첨부됩니다 · 파일당 최대 20 MB', 'Drop to attach to the next message · up to 20 MB each') : t('먼저 대화를 선택하거나 새로 만들기', 'Select or create a conversation first.')}</p></div>}
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
-        {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 정보', 'Bot details')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span></button> : <span className="chat-title"><MyBotIcon size={22} /><span>My-bot</span></span>}
-        {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} effort={currentBot.effort} disabled={!session || running || sending || uploading || loading || changingModel} onChange={(model, effort) => void changeModel(model, effort)} /></div>}
+        {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 설정', 'Bot settings')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span><Icon name="chevron-down" size={14} /></button> : <span className="chat-title"><MyBotIcon size={22} /><span>My-bot</span></span>}
         {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
           <SetupNotice setup={setup} serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
           <UpdateIndicator />
           {desktopBridge && selectedId && <button className="sand-icon-button" aria-label={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} title={desktopState?.sessionId === selectedId ? t('바탕화면에서 제거', 'Remove from desktop') : t('바탕화면에 띄우기', 'Float on desktop')} aria-pressed={desktopState?.sessionId === selectedId} disabled={desktopBusy} onClick={() => void toggleDesktopMount()}><Icon name="app-window" size={16} /></button>}
-          {/* The open detail pane carries its own header actions (settings, close), as in Grok Bot. */}
-          {!detailTab && selectedId && <button className="sand-icon-button" aria-label={t('컴퓨터', 'Computer')} title={t('컴퓨터', 'Computer')} onClick={() => toggleDetail('computer')}><Icon name="display" size={16} /></button>}
-          {!detailTab && <button className="sand-icon-button" aria-label={t('정보 패널 열기', 'Open details')} title={t('정보 패널 열기', 'Open details')} aria-expanded={false} onClick={() => setDetailTab('overview')}><Icon name="layout-sidebar-right" size={16} /></button>}
+          {selectedId && conversationFeatures.approvals.length > 0 && <button className="sand-icon-button" aria-label={t('승인 요청', 'Approvals')} title={t('승인 요청', 'Approvals')} onClick={() => toggleDetail('approvals')}><span className="footer-count attention">{conversationFeatures.approvals.length}</span></button>}
+          {selectedId && <button className="sand-icon-button" aria-label={t('파일', 'Files')} title={t('파일', 'Files')} aria-expanded={detailTab === 'files'} onClick={() => toggleDetail('files')}><Icon name="folder" size={17} /></button>}
+          {selectedId && <button className="sand-icon-button" aria-label={t('봇 설정', 'Bot settings')} title={t('봇 설정', 'Bot settings')} aria-expanded={detailTab === 'settings'} onClick={() => toggleDetail('settings')}><Icon name="settings-gear" size={17} /></button>}
         </div>
       </header>
       <div className="chat-banners">
@@ -1031,6 +1023,7 @@ export default function App() {
                 </div>}
               </div>
               <textarea id="composer" className="composer-textarea" ref={textArea} placeholder={running ? t('추가 지시 입력', 'Send an additional instruction') : selectedId ? t(`${botName}에게 메시지 보내기`, `Message ${botName}`) : t('작업 내용 입력', 'What would you like to work on?')} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={composerKeyDown} onPaste={pasteFiles} onFocus={() => { composerFocusWanted.current = true; }} onBlur={event => { if (event.relatedTarget) composerFocusWanted.current = false; }} rows={1} maxLength={maxPromptLength} spellCheck={spellCheck} disabled={composerDisabled} readOnly={sending} aria-busy={sending} />
+              {currentBot && <div className="chat-model" title={session?.resolvedModel ? `SDK: ${session.resolvedModel}` : undefined}><ModelPicker key={currentBot.id} provider={currentBot.provider} model={currentBot.model} effort={currentBot.effort} disabled={!session || running || sending || uploading || loading || changingModel} onChange={(model, effort) => void changeModel(model, effort)} /></div>}
               <div className="composer-submit">
                 {draft.length > 30000 && <span className="char-count near-limit">{draft.length.toLocaleString(locale)} / 32,000</span>}
                 {!health && !healthError && selectedId && <span className="composer-checking" role="status" title={t('실행 환경 확인 중', 'Checking environment')}><Icon name="loading" size={14} /></span>}
@@ -1044,19 +1037,19 @@ export default function App() {
       </div>
     </main>
 
-    {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 정보', 'Bot details')} style={{ width: detailWidth }}>
+    {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 설정', 'Bot settings')} style={{ width: detailWidth }}>
       {!detailOverlay && <div className="detail-resize" role="separator" aria-orientation="vertical" aria-label={t('정보 패널 너비 조절', 'Resize details')} onPointerDown={resizeDetail} onDoubleClick={() => setDetailWidth(detail.default)} />}
-      <Suspense fallback={null}><BotDetailPane sessionId={selectedId} tab={detailTab} onTab={setDetailTab} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} /></Suspense>
+      <Suspense fallback={null}><BotDetailPane key={selectedId} onGitHub={() => setPlugins({ page: 'github' })} sessionId={selectedId} tab={detailTab} onTab={tab => tab === 'skills' ? setPlugins({ page: 'skills' }) : setDetailTab(tab)} onClose={() => setDetailTab(null)} state={state} onChange={() => { void refreshSessions(); reload(); }} onArtifact={openArtifact} t={t} /></Suspense>
     </aside>}
     {threadTarget && selectedId && currentBot && <ThreadPane key={threadTarget.kind === 'open' ? threadTarget.thread.id : `new:${threadTarget.rootEventId}`} parentId={selectedId} parentTitle={botName} provider={currentBot.provider} target={threadTarget} sendBlocker={sendBlocker} spellCheck={spellCheck} onCreated={thread => { setThreads(current => [...current, thread]); setThreadTarget({ kind: 'open', thread }); void refreshSessions(); }} onBack={rootEventId => { setThreadTarget(null); setJumpEvent(rootEventId); }} onClose={() => setThreadTarget(null)} onOpenFull={id => selectSession(id)} onArtifact={openArtifactIn} t={t} locale={locale} />}
     {(plugins || settings) && <Suspense fallback={null}>
-      {plugins && <PluginsDialog initialPage={plugins.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />}
-      {settings && <SettingsDialog initialPage={settings.page} sessionId={selectedId} bots={sessions} health={health} setup={setup} onAccounts={() => openAccounts()} onOpen={openTarget} onClose={() => setSettings(null)} t={t} />}
+      {plugins && <PluginsDialog botName={botName} initialPage={plugins.page} sessionId={selectedId} onClose={() => setPlugins(null)} onBotCreated={botCreated} t={t} />}
+      {settings && <SettingsDialog initialPage={settings.page} sessionId={selectedId} bots={sessions} health={health} setup={setup} onAccounts={() => openAccounts()} onClose={() => setSettings(null)} t={t} />}
     </Suspense>}
     {paletteOpen && <CommandPalette bots={sessions} onSelect={(id, eventId) => { selectSession(id); setJumpEvent(eventId); }} onOpen={openTarget} onNew={() => setNewTaskOpen(true)} onAccounts={() => openAccounts()} onToggleSidebar={toggleSidebar} onArtifact={openArtifactIn} onClose={() => setPaletteOpen(false)} t={t} />}
     {artifact && <div className="artifact-drawer"><Suspense fallback={null}><ArtifactPanel key={`${artifact.sessionId}\u0000${artifact.path}`} sessionId={artifact.sessionId} path={artifact.path} leaveGuard={artifactGuard} onClose={closeArtifact} /></Suspense></div>}
     {issueTarget && <IssueDialog key={issueTarget.eventId} sessionId={issueTarget.sessionId} source={{ kind: 'error', eventId: issueTarget.eventId }} onClose={() => setIssueTarget(null)} onReported={report => { issueReports.add(report); setIssueTarget(null); }} t={t} />}
-    {newTaskOpen && <NewSessionDialog health={health} setupBlocker={environmentBlock?.label} onSetup={() => setSettings({ page: 'setup' })} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
+    {newTaskOpen && <NewSessionDialog health={health} setupBlocker={environmentBlock?.label} onSetup={() => setSettings({ page: 'setup' })} onTemplates={() => { setNewTaskOpen(false); setPlugins({ page: 'templates' }); }} onClose={() => setNewTaskOpen(false)} onCreated={createdSession} t={t} />}
     {setupOpen && <SetupDialog focus={setupProvider ?? undefined} health={health} setup={setup.status} loading={healthLoading} error={healthError} onRefresh={() => void refreshHealth()} onReadiness={() => { setSetupOpen(false); setSettings({ page: 'setup' }); }} onClose={() => setSetupOpen(false)} t={t} />}
     <TemplateImportConfirm onCreated={botCreated} />
     <WebAuthnConsent />

@@ -298,7 +298,7 @@ function AccountRow({ account, bots, sessionId, busy, act, login }: { account: G
   const mine = flow.phase !== 'idle' && flow.reauth === account.id;
   const loginBusy = flow.phase === 'starting' || flow.phase === 'waiting';
   const disconnect = () => {
-    if (!window.confirm(`${account.email} 연결 해제\n- 봇의 Gmail 사용 중단\n- 이 계정의 메일 루틴 일시정지\n- Google에 준 권한 취소`)) return;
+    if (!window.confirm(`${account.email} 연결 해제\n- 봇의 Gmail 사용 중단\n- 이 계정의 메일 자동화 일시정지\n- Google에 준 권한 취소`)) return;
     void act(() => api(`/api/google/accounts/${encodeURIComponent(account.id)}`, json('DELETE')));
   };
   return <li className="connector-account-row">
@@ -354,7 +354,7 @@ function Capabilities() {
   </section>;
 }
 
-/** Plugins → Google: one Google sign-in connects Gmail for every bot. */
+/** Connections → Google: one Google sign-in connects Gmail for every bot. */
 export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [bots, setBots] = useState<ProductBot[]>([]);
@@ -389,10 +389,10 @@ export function GooglePanel({ sessionId }: { sessionId?: string | null }) {
   const inbox = bots.find(bot => bot.profile.inbox);
   const newLogin = login.flow.phase !== 'idle' && login.flow.reauth === null;
   const showLogin = !accounts.length || adding || newLogin;
-  return <section className="connections-panel google-panel" aria-label="Google">
+  return <section className="connections-panel google-panel" aria-label="Gmail">
     <div className="connector-detail-head">
       <span className="gk-tile connector-logo google-mark" aria-hidden>G</span>
-      <div><h3>Google</h3><p className="connector-help">Gmail 연결 · 로그인 정보: {THIS_COMPUTER}의 {SECURE_STORE}에만 저장</p></div>
+      <div><p className="connector-help">Gmail 연결 · 로그인 정보: {THIS_COMPUTER}의 {SECURE_STORE}에만 저장</p></div>
     </div>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {status?.inboxPending && <p className="connector-note"><Icon name="info" size={14} /><span>Claude 또는 Codex에 로그인하면 받은 요청 봇이 만들어지고, 그동안 도착한 메일은 그때 전달됩니다.</span></p>}

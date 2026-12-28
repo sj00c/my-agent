@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { providerTriggerLabel, type Routine } from '../../shared/automation';
 import type { ComputerStatus } from '../../shared/computer';
 import type { ProductBot } from '../../shared/product';
 import { ApprovalPanel } from './ApprovalPanel';
@@ -9,7 +8,9 @@ import { botTabs, type BotDetailTab } from './panel-targets';
 import type { SessionState } from './session-state';
 import type { Translate } from './shell-locale';
 import { api } from './use-session';
+import type { BotManagementCategory } from './BotDetailsPanel';
 import './grok-panels.css';
+import './bot-management.css';
 
 // Each tab body loads when its tab opens.
 const ArtifactBrowser = lazy(() => import('./ArtifactPanel').then(module => ({ default: module.ArtifactBrowser })));
@@ -17,42 +18,47 @@ const AutomationPanel = lazy(() => import('./AutomationPanel').then(module => ({
 const BotDetailsPanel = lazy(() => import('./BotDetailsPanel').then(module => ({ default: module.BotDetailsPanel })));
 const CollaborationPanel = lazy(() => import('./CollaborationPanel').then(module => ({ default: module.CollaborationPanel })));
 const ComputerPanel = lazy(() => import('./ComputerPanel').then(module => ({ default: module.ComputerPanel })));
-const SkillsPanel = lazy(() => import('./SkillsPanel').then(module => ({ default: module.SkillsPanel })));
 
 export type { BotDetailTab, PanelTarget } from './panel-targets';
 
-interface Props { sessionId: string | null; tab: BotDetailTab; onTab: (tab: BotDetailTab) => void; onClose: () => void; state: SessionState; onChange: () => void; onArtifact: (path: string) => void; t: Translate }
+interface Props { sessionId: string | null; tab: BotDetailTab; onTab: (tab: BotDetailTab | 'skills') => void; onGitHub: () => void; onClose: () => void; state: SessionState; onChange: () => void; onArtifact: (path: string) => void; t: Translate }
 
-/** Grok's right-hand bot detail pane: overview (computer preview + routines) and one view per bot surface. */
-export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, onChange, onArtifact, t }: Props) {
-  const [routineId, setRoutineId] = useState<string | null>(null);
+/** Grok's right-hand bot detail pane: overview (shortcuts and settings groups) and one view per bot surface. */
+export default function BotDetailPane({ sessionId, tab, onTab, onGitHub, onClose, state, onChange, onArtifact, t }: Props) {
+  const [settingsCategory, setSettingsCategory] = useState<BotManagementCategory>('basic');
   const [bot, setBot] = useState<ProductBot | null>(null);
   useEffect(() => {
-    setRoutineId(null); setBot(null);
+    setBot(null);
     if (!sessionId) return;
     let alive = true;
     void api<{ bot: ProductBot }>(`/api/product/bots/${encodeURIComponent(sessionId)}`).then(result => { if (alive) setBot(result.bot); }).catch(() => undefined);
     return () => { alive = false; };
   }, [sessionId]);
+  useEffect(() => {
+    if (tab !== 'settings') setSettingsCategory('basic');
+  }, [tab]);
   const name = bot?.profile.label || bot?.title || state.session?.title || '';
   const current = botTabs.find(item => item.id === tab)!;
-  const openRoutine = (id: string | null) => { setRoutineId(id); onTab('routines'); };
-  return <div className="gk bot-pane">
+  const isManagementView = tab === 'overview' || tab === 'settings' || tab === 'memory' || tab === 'references';
+  const openSettings = (category: BotManagementCategory = 'basic') => {
+    setSettingsCategory(category);
+    onTab('settings');
+  };
+  return <div className={`gk bot-pane${isManagementView ? ' bot-management-pane' : ''}`}>
     <header className="bot-pane-head">
-      <div className="gk-row">{tab !== 'overview' && <button type="button" className="gk-icon-button" onClick={() => { setRoutineId(null); onTab('overview'); }} aria-label={t('개요로 돌아가기', 'Back to overview')} title={t('뒤로', 'Back')}><Icon name="chevron-left" size={18} /></button>}</div>
-      <h2>{tab === 'overview' ? name || t('봇 정보', 'Bot details') : t(current.ko, current.en)}</h2>
+      <div className="gk-row">{tab !== 'overview' && <button type="button" className="gk-icon-button" onClick={() => onTab('overview')} aria-label={t('봇 설정으로 돌아가기', 'Back to bot settings')} title={t('뒤로', 'Back')}><Icon name="chevron-left" size={18} /></button>}</div>
+      <h2>{isManagementView ? t('봇 설정', 'Bot settings') : tab === 'routines' ? t('자동화', 'Automation') : t(current.ko, current.en)}</h2>
       <div className="gk-row">
-        {tab !== 'settings' && sessionId && <button type="button" className="gk-icon-button" onClick={() => onTab('settings')} aria-label={t('봇 설정', 'Bot settings')} title={t('봇 설정', 'Bot settings')}><Icon name="settings-gear" size={17} /></button>}
+        {!isManagementView && sessionId && <button type="button" className="gk-icon-button" onClick={() => openSettings()} aria-label={t('봇 설정', 'Bot settings')} title={t('봇 설정', 'Bot settings')}><Icon name="settings-gear" size={17} /></button>}
         <button type="button" className="gk-icon-button" onClick={onClose} aria-label={t('정보 패널 닫기', 'Close details')} title={t('닫기', 'Close')}><Icon name="chevron-double-right" size={18} /></button>
       </div>
     </header>
     <div className="bot-pane-body">
       {!sessionId ? <div className="gk-empty"><Icon name="robot" size={24} /><p>{t('봇을 선택하면 정보가 표시됩니다.', 'Select a bot to see its details.')}</p></div> : <Suspense fallback={<p className="bot-pane-muted" role="status">{t('불러오는 중…', 'Loading…')}</p>}>
-        {tab === 'overview' && <Overview sessionId={sessionId} name={name} bot={bot} state={state} onTab={onTab} onRoutine={openRoutine} t={t} />}
-        {tab === 'computer' && <ComputerPanel sessionId={sessionId} />}
-        {tab === 'routines' && <AutomationPanel key={`${sessionId}:${routineId ?? ''}`} sessionId={sessionId} initialRoutineId={routineId} botName={name} t={t} />}
-        {tab === 'skills' && <SkillsPanel sessionId={sessionId} t={t} />}
-        {(tab === 'settings' || tab === 'memory' || tab === 'references') && <BotDetailsPanel key={sessionId} sessionId={sessionId} view={tab} onChange={onChange} />}
+        {tab === 'overview' && <Overview sessionId={sessionId} name={name} bot={bot} state={state} onTab={onTab} onSettings={openSettings} t={t} />}
+        {tab === 'computer' && <ComputerPanel sessionId={sessionId} t={t} />}
+        {tab === 'routines' && <AutomationPanel key={sessionId} sessionId={sessionId} botName={name} t={t} onGitHub={onGitHub} />}
+        {(tab === 'settings' || tab === 'memory' || tab === 'references') && <BotDetailsPanel key={sessionId} sessionId={sessionId} view={tab} initialCategory={settingsCategory} onNavigate={onTab} onChange={onChange} />}
         {tab === 'files' && <ArtifactBrowser sessionId={sessionId} onOpen={onArtifact} />}
         {tab === 'group' && <CollaborationPanel key={sessionId} sessionId={sessionId} />}
         {tab === 'approvals' && <ApprovalPanel sessionId={sessionId} />}
@@ -61,49 +67,60 @@ export default function BotDetailPane({ sessionId, tab, onTab, onClose, state, o
   </div>;
 }
 
-function Overview({ sessionId, name, bot, state, onTab, onRoutine, t }: { sessionId: string; name: string; bot: ProductBot | null; state: SessionState; onTab: (tab: BotDetailTab) => void; onRoutine: (id: string | null) => void; t: Translate }) {
+function Overview({ sessionId, name, bot, state, onTab, onSettings, t }: { sessionId: string; name: string; bot: ProductBot | null; state: SessionState; onTab: (tab: BotDetailTab | 'skills') => void; onSettings: (category?: BotManagementCategory) => void; t: Translate }) {
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
-  const [routines, setRoutines] = useState<Routine[] | null>(null);
+  const [routineCount, setRoutineCount] = useState<number | null | undefined>(null);
   useEffect(() => {
     let alive = true;
-    setComputer(null); setRoutines(null);
+    setComputer(null); setRoutineCount(null);
     void api<ComputerStatus>(`/api/computer/${encodeURIComponent(sessionId)}/status`).then(value => { if (alive) setComputer(value); }).catch(() => undefined);
-    void api<{ routines: Routine[] }>(`/api/routines?sessionId=${encodeURIComponent(sessionId)}`).then(value => { if (alive) setRoutines(value.routines); }).catch(() => { if (alive) setRoutines([]); });
+    void api<{ routines: unknown[] }>(`/api/routines?sessionId=${encodeURIComponent(sessionId)}`).then(value => { if (alive) setRoutineCount(value.routines.length); }).catch(() => { if (alive) setRoutineCount(undefined); });
     return () => { alive = false; };
   }, [sessionId]);
   const usages = Object.values(state.usage);
   const usage = usages.reduce((sum, turn) => ({ input: sum.input + turn.inputTokens, output: sum.output + turn.outputTokens, cost: sum.cost + (turn.costUsd ?? 0) }), { input: 0, output: 0, cost: 0 });
   const latestCost = usages.findLast(turn => turn.costUsd !== undefined)?.costUsd;
   const cost = state.session?.provider === 'claude' ? latestCost : latestCost === undefined ? undefined : usage.cost;
-  const when = (routine: Routine) => {
-    const schedule = routine.schedule;
-    if (schedule.kind === 'provider') return t(`${providerTriggerLabel(schedule)} 때`, `On ${providerTriggerLabel(schedule)}`);
-    if (schedule.kind === 'webhook') return t('웹훅 이벤트 시', 'On webhook events');
-    if (schedule.kind === 'watch') return t(`웹페이지 변화 · ${schedule.minutes}분마다 확인`, `Web page change · checked every ${schedule.minutes} min`);
-    const next = routine.nextRunAt ? new Date(routine.nextRunAt).toLocaleString(t('ko-KR', 'en-US'), { timeZone: schedule.timezone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : t('예정 없음', 'Not scheduled');
-    return schedule.kind === 'interval' ? t(`${schedule.minutes}분마다 · 다음 ${next}`, `Every ${schedule.minutes} min · next ${next}`) : t(`다음 실행 ${next}`, `Next ${next}`);
-  };
   return <>
-    <section aria-label={t('컴퓨터', 'Computer')}>
-      <button type="button" className="bot-screen" onClick={() => onTab('computer')} aria-label={t(`${name}의 화면 열기`, `Open ${name}’s screen`)}><Icon name="display" size={22} /></button>
-      <p className="bot-screen-caption">{t(`${name}의 화면`, `${name}’s screen`)}{computer && <span className={`gk-badge${computer.running ? ' ok' : ''}`}>{computer.running ? t('실행 중', 'Running') : t('중지됨', 'Stopped')}</span>}</p>
-    </section>
-    <section aria-label={t('루틴', 'Routines')}>
-      <div className="bot-pane-section-head"><h3>{t('루틴', 'Routines')}</h3><button type="button" className="gk-icon-button" onClick={() => onRoutine('new')} aria-label={t('새 루틴', 'New routine')} title={t('새 루틴', 'New routine')}><Icon name="plus" size={16} /></button></div>
-      {routines === null ? <p className="bot-pane-muted">{t('불러오는 중…', 'Loading…')}</p> : !routines.length ? <button type="button" className="bot-pane-item" onClick={() => onRoutine('new')}><Icon name="calendar-clock" size={16} className="bot-pane-item-icon" /><span><strong>{t('루틴 추가', 'Add a routine')}</strong><small>{t('정해진 시간에 이 봇이 할 일 등록', 'Schedule work for this bot')}</small></span><span /></button>
-        : <ul className="bot-pane-list">{routines.map(routine => <li key={routine.id}><button type="button" className="bot-pane-item" onClick={() => onRoutine(routine.id)}>
-          <Icon name="clock" size={16} className={`routine-dot ${routine.enabled ? 'on' : 'off'}`} />
-          <span><strong>{routine.name}</strong><small>{routine.enabled ? when(routine) : t('일시정지', 'Paused')}</small></span><span />
-        </button></li>)}</ul>}
-    </section>
-    <section aria-label={t('봇 정보', 'Bot details')}>
-      <div className="bot-pane-section-head"><h3>{t('이 봇', 'This bot')}</h3></div>
-      <ul className="bot-pane-list">{botTabs.filter(item => item.id !== 'overview' && item.id !== 'computer' && item.id !== 'routines').map(item => <li key={item.id}><button type="button" className="bot-pane-item" onClick={() => onTab(item.id)}>
-        {item.id === 'settings' && bot ? <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={20} /> : <Icon name={item.icon} size={16} className="bot-pane-item-icon" />}
-        <span><strong>{t(item.ko, item.en)}</strong><small>{t(item.hintKo, item.hintEn)}</small></span>
-        <span className="bot-pane-item-end"><Icon name="chevron-right" size={14} /></span>
-      </button></li>)}</ul>
-    </section>
+    <div className="bot-management-overview">
+      <div className="bot-management-intro">
+        {bot && <BotAvatar profile={bot.profile} id={bot.id} title={bot.title} size={40} />}
+        <strong>{name || t('봇 정보를 불러오는 중…', 'Loading bot details…')}</strong>
+      </div>
+      <section className="bot-management-shortcuts" aria-label={t('빠른 열기', 'Quick access')}>
+        <button type="button" className="bot-management-shortcut" onClick={() => onTab('computer')}>
+          <Icon name="display" size={18} /><strong>{t('작업 화면', 'Work screen')}</strong>{computer && <small className={`bot-management-state${computer.running ? ' running' : ''}`}>{computer.running ? t('실행 중', 'Running') : t('중지됨', 'Stopped')}</small>}
+        </button>
+        <button type="button" className="bot-management-shortcut" onClick={() => onTab('files')}>
+          <Icon name="folder" size={18} /><strong>{t('파일', 'Files')}</strong>
+        </button>
+        <button type="button" className="bot-management-shortcut" onClick={() => onTab('approvals')}>
+          <Icon name="shield" size={18} /><strong>{t('승인 요청', 'Approval requests')}</strong>
+        </button>
+      </section>
+      <div className="bot-management-groups">
+        <section className="bot-management-group">
+          <div className="bot-management-group-heading"><Icon name="settings-gear" size={18} /><h2>{t('기본', 'Basics')}</h2></div>
+          <button type="button" className="bot-management-link" onClick={() => onSettings()}><span><strong>{t('기본 정보', 'Basic information')}</strong><small>{t('이름 · 프로필 · 알림', 'Name, profile, notifications')}</small></span><Icon name="chevron-right" size={15} /></button>
+        </section>
+        <section className="bot-management-group">
+          <div className="bot-management-group-heading"><Icon name="brain" size={18} /><h2>{t('지식', 'Knowledge')}</h2></div>
+          <button type="button" className="bot-management-link" onClick={() => onTab('memory')}><span><strong>{t('기억', 'Memory')}</strong><small>{t('사실과 지침', 'Facts and instructions')}</small></span><Icon name="chevron-right" size={15} /></button>
+          <button type="button" className="bot-management-link" onClick={() => onTab('references')}><span><strong>{t('참고 자료', 'References')}</strong><small>{t('문서와 연결 폴더', 'Documents and folders')}</small></span><Icon name="chevron-right" size={15} /></button>
+        </section>
+        <section className="bot-management-group">
+          <div className="bot-management-group-heading"><Icon name="skills" size={18} /><h2>{t('기능', 'Features')}</h2></div>
+          <button type="button" className="bot-management-link" onClick={() => onTab('routines')}><span><strong>{t('자동화', 'Automation')}</strong><small>{routineCount === null ? t('불러오는 중…', 'Loading…') : routineCount === undefined ? t('확인할 수 없음', 'Unavailable') : t(`자동화 ${routineCount}개`, `${routineCount} automation${routineCount === 1 ? '' : 's'}`)}</small></span><Icon name="chevron-right" size={15} /></button>
+          <button type="button" className="bot-management-link" onClick={() => onTab('skills')}><span><strong>{t('스킬', 'Skills')}</strong><small>{t('재사용 가능한 지침', 'Reusable instructions')}</small></span><Icon name="chevron-right" size={15} /></button>
+          <button type="button" className="bot-management-link" onClick={() => onSettings('features')}><span><strong>{t('도구 및 앱', 'Feature settings')}</strong><small>{t('봇별 사용 권한', 'Per-bot access')}</small></span><Icon name="chevron-right" size={15} /></button>
+        </section>
+        <section className="bot-management-group">
+          <div className="bot-management-group-heading"><Icon name="wrench" size={18} /><h2>{t('관리', 'Management')}</h2></div>
+          <button type="button" className="bot-management-link" onClick={() => onSettings('management')}><span><strong>{t('공유 및 관리', 'Management settings')}</strong><small>{t('초기화 · 공유 · 삭제', 'Reset · share · delete')}</small></span><Icon name="chevron-right" size={15} /></button>
+          <button type="button" className="bot-management-link" onClick={() => onTab('group')}><span><strong>{t('그룹 대화', 'Group conversation')}</strong><small>{t('여러 봇과 함께 작업', 'Work with multiple bots')}</small></span><Icon name="chevron-right" size={15} /></button>
+        </section>
+      </div>
+    </div>
     {usages.length > 0 && <section className="bot-pane-usage gk-card" aria-label={t('사용량', 'Usage')}>
       <h3>{t('사용량', 'Usage')}</h3>
       <dl><dt>{t('입력 토큰', 'Input tokens')}</dt><dd>{usage.input.toLocaleString()}</dd><dt>{t('출력 토큰', 'Output tokens')}</dt><dd>{usage.output.toLocaleString()}</dd>{cost !== undefined && <><dt>{t('보고된 비용 (USD)', 'Reported cost (USD)')}</dt><dd>${cost.toFixed(4)}</dd></>}</dl>

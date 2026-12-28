@@ -53,7 +53,7 @@ export async function copyToWorkFolder(folder: string, subdir: string, name: str
 }
 
 const within = (root: string, target: string) => target === root || target.startsWith(`${root}${path.sep}`);
-const HERE = '봇 설정 › 연결된 폴더';
+const HERE = '봇 설정 › 지식 › 참고 자료 › 연결된 폴더';
 const expandHome = (value: string, home: string) => value.replace(/^~(?=$|[\\/])/, home);
 
 export interface ConnectedPath {

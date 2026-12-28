@@ -208,7 +208,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
             scope.signal.throwIfAborted();
             const why = error instanceof Error ? error.message : String(error);
             throw new FeatureError(400, why === NO_PILLOW
-              ? `HEIC photos and images over ${referenceLimits.imageBytes / 1024 / 1024} MiB are shown as a downscaled JPEG, which needs the app's Python with Pillow (설정 › 준비 상태); this one is ${mib} MiB.`
+              ? `HEIC photos and images over ${referenceLimits.imageBytes / 1024 / 1024} MiB are shown as a downscaled JPEG, which needs the app's Python with Pillow (설정 › 시스템 › 시스템 상태); this one is ${mib} MiB.`
               : `This ${mib} MiB image could not be converted for viewing (${why}); it may be damaged.`);
           }
         }

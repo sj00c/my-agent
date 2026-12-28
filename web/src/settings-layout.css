@@ -1,0 +1,25 @@
+.settings-dialog[open] { display: grid; grid-template-columns: 240px minmax(0, 1fr); }
+.settings-nav { display: flex; flex-direction: column; min-height: 0; overflow: auto; background: var(--sand-bg-sidebar); border-right: 1px solid var(--sand-border-quaternary); gap: 12px; padding: 24px 16px; }
+.settings-nav h1 { margin: 0 8px 4px; font-size: 24px; line-height: 32px; letter-spacing: -0.015em; font-weight: 700; }
+.settings-nav-groups { display: grid; gap: 4px; }
+.gk .settings-nav button { justify-content: flex-start; gap: 10px; width: 100%; min-height: 42px; padding: 8px 12px; border-radius: var(--sand-radius-lg); background: transparent; color: var(--sand-text-secondary); font-size: 17px; line-height: 24px; font-weight: 600; text-align: left; white-space: normal; }
+.gk .settings-nav button:hover:not(:disabled) { background: var(--sand-hover); color: var(--sand-text-primary); }
+.gk .settings-nav button[aria-current='page'] { color: var(--sand-text-primary); }
+.settings-nav-pages { display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px 20px; padding-left: 12px; border-left: 1px solid var(--sand-border-tertiary); }
+.gk .settings-nav .settings-nav-page { min-height: 36px; padding: 6px 10px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.gk .settings-nav .settings-nav-page[aria-current='page'], .gk .settings-nav-group[aria-current='page']:not(:has(+ .settings-nav-pages)) { background: var(--sand-fill-selected); font-weight: 600; }
+.settings-main-head h2 { font-size: 20px; line-height: 28px; letter-spacing: -0.008em; font-weight: 600; }
+.settings-main-body { font-size: 14px; line-height: 20px; }
+.settings-hint { margin-bottom: 18px; color: var(--sand-text-secondary); font-size: 13px; line-height: 18px; }
+@media (max-width: 760px) {
+  .settings-dialog[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { gap: 8px; padding: 12px 16px 10px; border-right: 0; border-bottom: 1px solid var(--sand-border-quaternary); }
+  .settings-nav h1 { margin: 0 4px; }
+  .settings-nav-groups { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .gk .settings-nav .settings-nav-group { justify-content: center; gap: 6px; min-height: 40px; padding: 6px; font-size: 15px; line-height: 20px; }
+  .gk .settings-nav-group[aria-current='page'] { background: var(--sand-fill-selected); }
+  .settings-nav-pages { grid-area: 2 / 1 / 3 / -1; flex-direction: row; gap: 4px; min-width: 0; margin: 0; padding: 0 0 2px; overflow-x: auto; border: 0; }
+  .gk .settings-nav .settings-nav-page { flex: none; width: auto; white-space: nowrap; }
+  .settings-main-head { min-height: 56px; padding-top: 12px; padding-bottom: 8px; }
+  .settings-main-body { padding-top: 4px; padding-bottom: 24px; }
+}

@@ -13,7 +13,7 @@ These steps are for macOS. For Windows, see [Installation](#windows).
 - Git and the Xcode Command Line Tools (`xcode-select --install`)
 - Node.js 24.11 or later
 - Docker Desktop (running)
-- Python 3.10 or later from [python.org](https://www.python.org/downloads/): used by the Hangul, PowerPoint and Excel document features. Install its packages from Settings › 준비 상태 (Readiness) in the app. They cannot be installed into the macOS system Python (3.9) or a Homebrew Python.
+- Python 3.10 or later from [python.org](https://www.python.org/downloads/): used by the Hangul, PowerPoint and Excel document features. Install its packages from Settings › System › System status (Readiness) in the app. They cannot be installed into the macOS system Python (3.9) or a Homebrew Python.
 
 ```sh
 git clone https://github.com/sj00c/my-agent.git
@@ -83,7 +83,7 @@ On first start, the app starts Docker Desktop and loads the bot images.
 
 **Deploying to another PC:** copy the `dist\native\My-bot-win32-x64` folder and run `My-bot.exe`.
 - That PC needs no Git, Node.js or Python.
-- If WSL or Docker Desktop is missing, install them from Settings › 준비 상태 (Readiness) › 한 번에 준비 (Set up everything) in the app. With both missing it goes WSL install → restart → press it again for Docker Desktop → restart (two administrator prompts).
+- If WSL or Docker Desktop is missing, install them from Settings › System › System status (Readiness) › 한 번에 준비 (Set up everything) in the app. With both missing it goes WSL install → restart → press it again for Docker Desktop → restart (two administrator prompts).
 - A copied folder has no checkout, so it cannot update itself in the app. Replace the folder to update it.
 
 ### Troubleshooting
