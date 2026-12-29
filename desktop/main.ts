@@ -385,7 +385,7 @@ async function notifyMailOwners(): Promise<void> {
 }
 
 let notifiedUpdate = '';
-/** One notification per pushed dev commit whose CI passed and that this checkout can fast-forward to. */
+/** One notification per installable release. */
 async function notifyUpdate(): Promise<void> {
   const response = await serverFetch(`${origin}/api/preferences/update/status`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!response.ok) return;
@@ -393,7 +393,7 @@ async function notifyUpdate(): Promise<void> {
   if (!upstreamUpdate(status) || status.git!.target!.sha === notifiedUpdate) return;
   notifiedUpdate = status.git!.target!.sha;
   if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  showNotification({ ...updateNotice(status.git!.target!.subject ?? '', preferences.locale === 'ko'), onClick: () => { mainWindow?.show(); mainWindow?.focus(); } });
+  showNotification({ ...updateNotice(status.git!.target!.subject ?? '', preferences.locale === 'ko'), onClick: showMain });
 }
 
 /** Setup and sign-in endings are worth a notification only while the user is elsewhere; in the app the setup notice shows them. */
