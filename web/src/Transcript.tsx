@@ -6,6 +6,7 @@ import type { SessionStatus } from '../../shared/types';
 import { messagePreviewText, splitAttachments } from '../../shared/attachments';
 import { ErrorActions, MessageActions } from './ConversationFeatures';
 import { Icon } from './Icon';
+import { parseIncomingMessage, previewIncomingBody, type IncomingKind } from './incoming-message';
 import InlineTool, { ToolGroup } from './InlineTool';
 import MessageAttachments from './MessageAttachments';
 import MessageMarkdown from './MessageMarkdown';
@@ -29,6 +30,42 @@ function sourceLabel(source: string, t: Translate): string {
   const labels: Record<string, [string, string]> = { mail: ['외부에서 전달됨 (메일·두레이)', 'Delivered from outside (mail/Dooray)'], routine: ['자동화 실행', 'Routine run'], handoff: ['다른 봇이 전달', 'Handed off by a bot'], group: ['그룹 대화', 'Group chat'] };
   const label = labels[source];
   return label ? t(...label) : t('자동 실행', 'Automatic');
+}
+
+function IncomingMessage({ text, t }: { text: string; t: Translate }) {
+  const message = parseIncomingMessage(text);
+  const labels: Record<IncomingKind, [string, string]> = {
+    'dooray-work': ['두레이 업무', 'Dooray task'],
+    'dooray-mail': ['두레이 메일', 'Dooray mail'],
+    'dooray-dm': ['두레이 메신저', 'Dooray Messenger'],
+    gmail: ['Gmail', 'Gmail'],
+    imap: ['기타 메일', 'Other mail'],
+    other: ['기타 수신', 'Other incoming'],
+  };
+  const preview = previewIncomingBody(message.body);
+  return <div className="message-content message-text incoming-message">
+    <header className="incoming-message-heading">
+      <span className="incoming-message-kind">{t(...labels[message.kind])}</span>
+      {message.recipient && <span className="incoming-message-recipient">{message.recipient}</span>}
+    </header>
+    {message.subject && <h3 className="incoming-message-subject">{message.subject}</h3>}
+    {message.sender && <p className="incoming-message-sender"><span>{t('보낸 사람', 'From')}</span> {message.sender}</p>}
+    {message.body && <div className="incoming-message-body">
+      <p>{preview.text || (preview.quote ? t('인용된 내용이 접혀 있습니다.', 'Quoted text is folded.') : '')}{preview.folded && preview.text && '…'}</p>
+      {preview.folded && <details className="incoming-message-fold">
+        <summary>{preview.quote ? t('인용·본문 전체 보기', 'Show quoted text and full body') : t('본문 전체 보기', 'Show full body')}</summary>
+        <pre>{message.body}</pre>
+      </details>}
+    </div>}
+    {message.ids.length > 0 && <details className="incoming-message-fold incoming-message-ids">
+      <summary>{t('식별 정보 보기', 'Show IDs')}</summary>
+      <dl>{message.ids.map((item, index) => <div key={`${item.label}:${index}`}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
+    </details>}
+    <details className="incoming-message-fold incoming-message-original">
+      <summary>{t('원문 보기', 'Show original')}</summary>
+      <pre>{message.raw}</pre>
+    </details>
+  </div>;
 }
 
 export type TranscriptEntry =
@@ -110,11 +147,12 @@ export const Transcript = memo(function Transcript({ entries, routineSteps, turn
                 : <article id={`message-${entry.value.order}`} tabIndex={-1} key={`message:${entry.value.key}`} className={`message ${entry.value.role}${entry.value.role === 'user' && entry.value.source ? ' incoming' : ''}`}>
                   {entry.value.role === 'error' && <Icon name="error" className="message-error-icon" size={16} />}
                   <div className="message-body">
-                    {entry.value.role === 'user' && entry.value.source && <span className="message-source">{sourceLabel(entry.value.source, t)}</span>}
+                    {entry.value.role === 'user' && entry.value.source && entry.value.source !== 'mail' && <span className="message-source">{sourceLabel(entry.value.source, t)}</span>}
                     <div className="message-meta sr-only"><span>{entry.value.role === 'user' ? entry.value.source ? sourceLabel(entry.value.source, t) : t('나', 'You') : entry.value.role === 'error' ? t('실행 오류', 'Execution error') : botName || providerName}</span><time dateTime={entry.value.at}>{new Date(entry.value.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time></div>
                     {(() => {
                       const sent = entry.value.role === 'user' ? splitAttachments(entry.value.text) : undefined;
                       const content = entry.value.role === 'assistant' ? <MessageMarkdown className="message-content markdown" text={entry.value.text} sessionId={sessionId} onArtifact={onArtifact} streaming={entry.value.key === streamingKey} t={t} />
+                        : entry.value.role === 'user' && entry.value.source === 'mail' ? <IncomingMessage text={entry.value.text} t={t} />
                         : sent?.names.length && sessionId ? <>
                           <MessageAttachments sessionId={sessionId} names={sent.names} onOpen={onArtifact} />
                           {sent.text.trim() && <div className="message-content message-text">{sent.text}</div>}

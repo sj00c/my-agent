@@ -27,7 +27,9 @@ import { useEscapeLayer } from './escapeStack';
 import type { BotDetailTab, PanelTarget, PluginsPage, SettingsPage } from './panel-targets';
 import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
+import { InboxSources, useInboxSources } from './InboxSources';
 import { InboxLane } from './InboxLane';
+import { inboxItems } from './inbox-lane';
 import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorChatCards';
 import { InitiativeCards } from './InitiativeCards';
@@ -798,11 +800,14 @@ export default function App() {
   const currentBot = session || summary;
   const providerName = currentBot?.provider === 'codex' ? 'Codex' : 'Claude Agent';
   // Automatic runs that found nothing to report leave no trace in the chat.
+  const sources = useInboxSources(!!summary?.profile.inbox);
+  const inbox = useMemo(() => summary?.profile.inbox ? inboxItems(state) : [], [summary?.profile.inbox, state.messages, state.quietTurns, state.turnStatuses]);
+  const muted = useMemo(() => new Set(inbox.filter(item => item.group === 'quiet').map(item => item.message.turnId)), [inbox]);
   const transcript = useMemo(() => [
-    ...state.messages.filter(message => !state.quietTurns[message.turnId]).map(message => ({ kind: 'message' as const, value: message })),
-    ...state.tools.filter(tool => !state.quietTurns[tool.turnId]).map(tool => ({ kind: 'tool' as const, value: tool })),
+    ...state.messages.filter(message => !state.quietTurns[message.turnId] && !muted.has(message.turnId)).map(message => ({ kind: 'message' as const, value: message })),
+    ...state.tools.filter(tool => !state.quietTurns[tool.turnId] && !muted.has(tool.turnId)).map(tool => ({ kind: 'tool' as const, value: tool })),
     ...state.contextResets.map(reset => ({ kind: 'reset' as const, value: reset })),
-  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets, state.quietTurns]);
+  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets, state.quietTurns, muted]);
   const lastMessage = state.messages.at(-1);
   const streamingKey = running && lastMessage?.role === 'assistant' && lastMessage.turnId === session?.activeTurnId ? lastMessage.key : null;
   // Consecutive tool calls (internal ToolSearch lookups hidden) render as one collapsible step group.
@@ -938,10 +943,13 @@ export default function App() {
       </div>
       {(!compact || sidebarOpen) && <button className="sidebar-search" onClick={() => setPaletteOpen(true)} aria-label={t('검색 및 명령', 'Search and commands')}><Icon name="search" size={14} /><span>{t('검색', 'Search')}</span><kbd>{shortcutKey}K</kbd></button>}
       <nav className="roster" aria-label={t('봇', 'Bots')}>
-        {sidebarAction('folder', t('서류함', 'Cabinet'), () => setPlugins({ page: 'cabinet' }))}
+        {sidebarAction('files', t('서류함', 'Cabinet'), () => setPlugins({ page: 'cabinet' }))}
         {sessionsLoading ? <div className="sidebar-empty" role="status"><Icon name="loading" size={16} /><p>{t('불러오는 중', 'Loading')}</p></div> : sessionsError ? <div className="sidebar-error" role="alert"><p>{sessionsError}</p><button className="sand-button" data-variant="ghost" onClick={() => void refreshSessions()}>{t('다시 시도', 'Retry')}</button></div> : rosterBots.length === 0 ? <div className="sidebar-empty"><p>{t('첫 봇 만들기', 'Create your first bot')}</p><button className="sand-button" onClick={() => setNewTaskOpen(true)}><Icon name="plus" size={14} />{t('새 봇', 'New bot')}</button></div> : <BotRoster bots={rosterBots} sections={sections} selectedId={selectedId} compact={compact && !sidebarOpen} onSelect={selectSession} onDetails={id => { selectSession(id); setDetailTab('settings'); }} t={t} locale={locale} />}
       </nav>
       <footer className="sidebar-footer">
+        {desktopBridge && sidebarAction('folder', t('결과물 폴더', 'Output folder'), () => {
+          void desktopBridge.openCabinet({ action: 'open-output' }).catch(reason => setOperationError(errorMessage(reason)));
+        })}
         {sidebarAction('plug', t('연결', 'Connections'), () => setPlugins({}))}
         {sidebarAction('extensions', t('확장', 'Extensions'), () => setPlugins({ page: 'catalog' }))}
         {sidebarAction('settings-gear', t('설정', 'Settings'), () => setSettings({}))}
@@ -954,7 +962,6 @@ export default function App() {
       <header className="chat-header">
         {mobile && <button className="sand-icon-button" aria-label={t('봇 목록 열기', 'Open bots')} aria-expanded={sidebarOpen} onClick={() => { setSidebarOpen(true); setDetailTab(null); }}><Icon name="layout-sidebar-left" size={16} /></button>}
         {currentBot ? <button className="chat-title" onClick={() => toggleDetail('overview')} aria-expanded={detailTab === 'overview'} aria-label={`${botName}: ${t('봇 설정', 'Bot settings')}`}><BotAvatar profile={summary?.profile} id={currentBot.id} title={currentBot.title} size={24} decorative /><span>{botName}</span><Icon name="chevron-down" size={14} /></button> : <span className="chat-title"><MyBotIcon size={22} /><span>My-bot</span></span>}
-        {summary?.profile.inbox && currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={!session || running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
         <div className="chat-header-actions">
           <SetupNotice setup={setup} serverError={healthError} botLogin={botLogin} openSignal={setupSignal} onDetails={() => setSettings({ page: 'setup' })} onAccounts={openAccounts} onRetry={() => void refreshHealth()} onSettled={() => void refreshHealth()} t={t} />
           <UpdateIndicator />
@@ -965,7 +972,7 @@ export default function App() {
         </div>
       </header>
       <div className="chat-banners">
-        {summary?.profile.inbox && <InboxMailNotice t={t} onOpen={page => setPlugins({ page })} />}
+        {summary?.profile.inbox && <InboxMailNotice sources={sources} t={t} onOpen={page => setPlugins({ page })} />}
         {selectedId && connection === 'reconnecting' && <div className="connection-banner" role="status"><Icon name="loading" size={14} />{t('실시간 연결 복구 중', 'Restoring live connection.')}</div>}
         {selectedId && <SecretRequestCards key={selectedId} sessionId={selectedId} t={t} />}
         {selectedBranch && <div className="thread-banner"><Icon name="chat-bubbles" size={14} /><span>{t('스레드 대화 · 원본의 파일·외부 작업은 복제되지 않음', 'This is a thread. Files and external effects of the original conversation were not copied.')}</span><button className="text-button" onClick={() => { selectSession(selectedBranch.parentSessionId); setJumpEvent(selectedBranch.rootEventId); }}><Icon name="arrow-left" size={12} />{t('원본 대화로', 'Back to original')}</button></div>}
@@ -996,9 +1003,6 @@ export default function App() {
           </div>
         </>}
       </ChatScroll>
-      </div>
-      {summary?.profile.inbox && !loading && session?.id === selectedId && <InboxLane key={selectedId} state={state} t={t} onJump={setJumpEvent} />}
-      </div></div>
       <div className="composer-section">
         <div className="composer-inner">
           {(preferencesError || conversationFeatures.error) && <p role="alert" className="feature-error">{preferencesError || conversationFeatures.error}</p>}
@@ -1035,6 +1039,13 @@ export default function App() {
           <input className="sr-only" type="file" multiple tabIndex={-1} ref={fileInput} onChange={pickFiles} aria-label={t('업로드할 파일 선택', 'Choose files to upload')} disabled={!session || running || sending} />
         </div>
       </div>
+      </div>
+      {summary?.profile.inbox && !loading && session && session.id === selectedId && <InboxLane key={session.id} sessionId={session.id} items={inbox} t={t} onJump={setJumpEvent}>
+        <InboxSources sources={sources} sessionId={session.id} t={t}>
+          {currentBot && <InboxProviderSwitch provider={currentBot.provider} disabled={running || sending || changingModel} onDone={() => { reload(); void refreshSessions(); }} onError={setOperationError} />}
+        </InboxSources>
+      </InboxLane>}
+      </div></div>
     </main>
 
     {detailTab && <aside className={`detail-pane${detailOverlay ? ' overlay' : ''}`} aria-label={t('봇 설정', 'Bot settings')} style={{ width: detailWidth }}>

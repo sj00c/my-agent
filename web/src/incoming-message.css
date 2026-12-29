@@ -1,0 +1,23 @@
+.message.user.incoming .incoming-message-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 5px; }
+.message.user.incoming .incoming-message-kind { color: var(--sand-text-secondary); font-size: 13px; line-height: 19px; font-weight: 600; }
+.message.user.incoming .incoming-message-recipient { min-width: 0; color: var(--sand-text-secondary); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+.message.user.incoming .incoming-message-sender > span { color: var(--sand-text-tertiary); }
+.message.user.incoming .incoming-message-subject { margin: 0 0 4px; color: var(--sand-text-primary); font-size: 17px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+.message.user.incoming .incoming-message-sender { margin: 0; color: var(--sand-text-secondary); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+.message.user.incoming .incoming-message-body { margin-top: 10px; color: var(--sand-text-primary); }
+.message.user.incoming .incoming-message-body > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.65; }
+.message.user.incoming .incoming-message-fold { margin-top: 8px; color: var(--sand-text-secondary); font-size: 13px; line-height: 19px; }
+.message.user.incoming .incoming-message-fold > summary { width: fit-content; color: var(--sand-text-tertiary); cursor: pointer; list-style: none; }
+.message.user.incoming .incoming-message-fold > summary::-webkit-details-marker { display: none; }
+.message.user.incoming .incoming-message-fold > summary::before { content: '＋'; margin-right: 4px; color: var(--sand-text-tertiary); }
+.message.user.incoming .incoming-message-fold[open] > summary::before { content: '−'; }
+.message.user.incoming .incoming-message-fold > summary:hover { color: var(--sand-text-primary); }
+.message.user.incoming .incoming-message-fold pre { max-height: 280px; margin: 6px 0 0; padding: 7px 9px; overflow: auto; border-left: 2px solid var(--sand-border-tertiary); color: var(--sand-text-secondary); font: 11px/16px var(--sand-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.user.incoming .incoming-message-ids dl { margin: 5px 0 0; }
+.message.user.incoming .incoming-message-ids dl > div { display: grid; grid-template-columns: minmax(58px, auto) minmax(0, 1fr); gap: 8px; padding: 3px 0; }
+.message.user.incoming .incoming-message-ids dt { color: var(--sand-text-tertiary); }
+.message.user.incoming .incoming-message-ids dd { min-width: 0; margin: 0; color: var(--sand-text-secondary); overflow-wrap: anywhere; }
+.message.user.incoming .incoming-message-original { padding-top: 5px; border-top: 1px solid var(--sand-border-quaternary); }
+@media (max-width: 520px) {
+  .message.user.incoming .incoming-message-ids dl > div { grid-template-columns: 1fr; gap: 0; }
+}

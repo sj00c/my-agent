@@ -63,6 +63,29 @@ async function served(t: TestContext) {
   return { ...f, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
+test('inbox completion tracks individual incoming events, respects cabinet closure and allows reopening', async t => {
+  const { store, base } = await served(t);
+  const { session } = store.create('claude');
+  const first = store.append(session.id, 'one', { type: 'user', source: 'mail', text: '회의' });
+  const next = store.append(session.id, 'two', { type: 'user', source: 'mail', text: '회의' });
+  const manual = store.append(session.id, 'chat', { type: 'user', text: '내 메시지' });
+  const registry = taskRegistry(store);
+  const task = registry.ensureTask(session.id, { kind: 'mail', key: 'mail:123', title: '회의' });
+  registry.bindTurn('one', task.id, session.id);
+  registry.updateTask(task.id, { status: 'done' }, { actor: 'user', reason: '처리함' });
+  const url = `${base}/api/cabinet/inbox/${session.id}`;
+  const read = async () => (await fetch(url)).json();
+  const change = (path: string, body: object) => fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await read(), { done: [first.id], autoSave: false });
+  assert.equal((await change(url, { eventId: first.id, done: false })).status, 200);
+  assert.equal((await change(url, { eventId: next.id, done: true })).status, 200);
+  assert.equal((await change(url, { eventId: manual.id, done: true })).status, 404);
+  assert.equal((await change(url, { eventId: first.id, done: 'yes' })).status, 400);
+  assert.equal((await change(`${base}/api/cabinet/mail-storage`, { autoSave: true })).status, 200);
+  assert.deepEqual(await read(), { done: [next.id], autoSave: true });
+  assert.equal(registry.task(task.id)?.status, 'done');
+});
+
 test('preview returns text-like files as their first 64 KiB, images and PDFs as bytes, and refuses Korean documents and other types', async t => {
   const { store, base } = await served(t);
   const bot = store.create('claude', undefined, '미리보기').session;

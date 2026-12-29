@@ -7,6 +7,7 @@ import { FeatureError, route, type FeatureContext, type FeatureService, type Loc
 import { readPreferences } from './preferences.js';
 import { takeMigrationNote } from './storage-migration.js';
 import { taskRegistry } from './tasks.js';
+import { autoSaveMail, setAutoSaveMail } from './mail-storage.js';
 
 /** How often stale requests are closed automatically (also once at startup). */
 const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -36,6 +37,37 @@ export function installCabinet(context: FeatureContext): CabinetService {
     return note ? `Notice from My-bot (one time): file locations changed. Old path → new place:\n${note}\n\nCurrent request:\n${prompt}` : prompt;
   };
   context.promptTransforms.add(transform);
+
+  // Triage belongs to one incoming message, not an entire thread or cabinet folder.
+  store.db.exec(`CREATE TABLE IF NOT EXISTS inbox_decisions (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    done INTEGER NOT NULL CHECK(done IN (0,1)))`);
+  const incoming = `e.session_id = ? AND json_extract(e.payload,'$.type') = 'user' AND json_extract(e.payload,'$.source') = 'mail'`;
+  app.get('/api/cabinet/inbox/:sessionId', route((req, res) => {
+    const rows = store.db.prepare(`SELECT e.id FROM events e
+      LEFT JOIN inbox_decisions d ON d.event_id = e.id
+      LEFT JOIN cabinet_turns b ON b.turn_id = e.turn_id
+      LEFT JOIN cabinet_tasks t ON t.id = b.task_id AND COALESCE(b.owner, t.owner) = e.session_id
+      WHERE ${incoming} AND COALESCE(d.done, t.kind <> 'chat' AND t.status = 'done') = 1`).all(req.params.sessionId);
+    res.json({ done: rows.map(row => row.id), autoSave: autoSaveMail(store) });
+  }));
+  app.patch('/api/cabinet/inbox/:sessionId', route((req, res) => {
+    const { eventId, done } = req.body ?? {};
+    if (!Number.isSafeInteger(eventId) || typeof done !== 'boolean') throw new FeatureError(400, '요청과 완료 여부를 확인하세요.');
+    const result = store.db.prepare(`INSERT INTO inbox_decisions(event_id, done)
+      SELECT e.id, ? FROM events e WHERE e.id = ? AND ${incoming}
+      ON CONFLICT(event_id) DO UPDATE SET done = excluded.done`).run(Number(done), eventId, req.params.sessionId);
+    if (!result.changes) throw new FeatureError(404, '받은 요청을 찾을 수 없습니다.');
+    context.changed('inbox');
+    res.json({ done });
+  }));
+  app.patch('/api/cabinet/mail-storage', route((req, res) => {
+    const value = req.body?.autoSave;
+    if (typeof value !== 'boolean') throw new FeatureError(400, '자동 저장 여부를 확인하세요.');
+    setAutoSaveMail(store, value);
+    context.changed('inbox');
+    res.json({ autoSave: value });
+  }));
 
   app.get('/api/cabinet/tasks', route((_req, res) => { res.json({ cabinetRoot: registry.cabinetRoot, tasks: registry.listTasks() }); }));
   app.get('/api/cabinet/tasks/:id', route((req, res) => {

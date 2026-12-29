@@ -248,6 +248,8 @@ export function CabinetPanel() {
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [botFilter, setBotFilter] = useState('');
   const [sweep, setSweep] = useState<CabinetSweep | null>(null);
   const [sweepSeen, setSweepSeen] = useState(() => window.localStorage.getItem(sweepSeenKey) ?? '');
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -268,10 +270,25 @@ export function CabinetPanel() {
   }, [load, loadSweep]);
   if (selected) return <TaskDetail id={selected} timeZone={timeZone} onBack={() => setSelected(null)} onChanged={() => void load()} />;
   const sorted = [...tasks].sort((a, b) => b.dated.localeCompare(a.dated) || b.updatedAt.localeCompare(a.updatedAt));
+  const bots = [...new Map(sorted.map(task => [task.owner, task.ownerTitle ?? t('삭제된 봇', 'Deleted bot')]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const needle = query.trim().toLocaleLowerCase();
+  const visible = sorted.filter(task => {
+    if (botFilter && task.owner !== botFilter) return false;
+    if (!needle) return true;
+    return [task.title, task.ownerTitle ?? '', formatDay(task.dated, timeZone), statusLabels[task.status], task.deadline ? formatDeadline(task.deadline, timeZone) : '']
+      .some(value => value.toLocaleLowerCase().includes(needle));
+  });
   return <section className="connections-panel cabinet-panel" aria-label="서류함">
-    <header><p>받은 파일과 결과물을 요청별로 모았어요. 봇을 삭제해도 파일은 남습니다.</p>
-      <OpenOutputButton root={root} />
-      {root && <details><summary>저장 위치</summary><code>{root}</code></details>}
+    <header className="cabinet-header">
+      <div className="cabinet-heading">
+        <h2>{t('서류함', 'Cabinet')}</h2>
+        <p>{t('봇이 가져온 파일과 만든 결과물이 이 컴퓨터에 저장돼요.', 'Files the bot imports and outputs it creates are saved on this computer.')}</p>
+        <small>{t('폴더를 열어도 새로 내려받지 않아요. 메일 첨부파일 자동 저장은 받은 요청에서 설정하세요.', 'Opening a folder does not download mail. Manage automatic attachment saving in Inbox.')}</small>
+      </div>
+      <div className="cabinet-header-actions">
+        <OpenOutputButton root={root} />
+        {root && <details><summary>저장 위치</summary><code>{root}</code></details>}
+      </div>
     </header>
     {error && <p className="connector-error" role="alert">{error}</p>}
     {sweep && sweep.at > sweepSeen && <div className="connector-card" role="status">
@@ -280,13 +297,30 @@ export function CabinetPanel() {
       <div className="connector-actions"><button type="button" onClick={() => { window.localStorage.setItem(sweepSeenKey, sweep.at); setSweepSeen(sweep.at); }}>확인</button></div>
     </div>}
     <PagesSection t={t} locale={locale} />
+    <div className="cabinet-controls">
+      <label className="cabinet-filter">
+        <span>{t('검색', 'Search')}</span>
+        <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('제목·봇·날짜·상태', 'Title, bot, date or status')} />
+      </label>
+      <label className="cabinet-filter">
+        <span>{t('봇', 'Bot')}</span>
+        <select value={botFilter} onChange={event => setBotFilter(event.target.value)}>
+          <option value="">{t('모든 봇', 'All bots')}</option>
+          {bots.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+    </div>
     {loaded && !error && !sorted.length && <p>서류함 비어 있음</p>}
-    <ul className="cabinet-tasks">{sorted.map(task => <li key={task.id}>
-      <button type="button" className="cabinet-task" onClick={() => setSelected(task.id)}>
-        <span className="cabinet-task-date">{formatDay(task.dated, timeZone)}</span>
-        <span className="cabinet-task-title">{task.title}</span>
-        <small>{task.ownerTitle ?? ''}{task.deadline ? `${task.ownerTitle ? ' · ' : ''}마감 ${formatDeadline(task.deadline, timeZone)}` : ''}</small>
-        <span className="cabinet-badge" data-status={task.status}>{statusLabels[task.status]}</span>
+    {loaded && sorted.length > 0 && !visible.length && <p className="cabinet-empty">{t('조건에 맞는 요청이 없습니다.', 'No matching requests.')}</p>}
+    <ul className="cabinet-request-list">{visible.map(task => <li key={task.id}>
+      <button type="button" className="cabinet-request" onClick={() => setSelected(task.id)}>
+        <span className="cabinet-request-title">{task.kind === 'chat' && /^\d{4}-\d{2}-\d{2} 결과물$/.test(task.title) ? t('대화 결과물', 'Chat output') : task.title}</span>
+        <span className="cabinet-request-meta">
+          <span>{task.ownerTitle ?? '봇 정보 없음'}</span>
+          <span>{formatDay(task.dated, timeZone)}</span>
+          {task.deadline && <span>마감 {formatDeadline(task.deadline, timeZone)}</span>}
+        </span>
+        <span className="cabinet-request-status" data-status={task.status}>{statusLabels[task.status]}</span>
       </button>
     </li>)}</ul>
   </section>;

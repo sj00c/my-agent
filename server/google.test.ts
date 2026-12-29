@@ -796,6 +796,33 @@ test('removing an account revokes the grant and clears its vault entry', async t
   assert.equal(f.vault.values.size, 0);
 });
 
+test('incoming Gmail saves no file on delivery and follows the inbox setting when reading one message', async t => {
+  const { setAutoSaveMail } = await import('./mail-storage.js');
+  const f = await fixture(t, { inboxProvider: async () => 'claude' });
+  f.store.db.exec(PRODUCT_TABLE);
+  await f.configure();
+  const { accountId } = await f.login();
+  await f.service.poll(accountId);
+  const message = f.google.addMessage('검토할 자료');
+  message.raw = [
+    'From: Carol <carol@example.com>', 'To: alice@example.com', 'Subject: Review', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="part"', '', '--part', 'Content-Type: text/plain', '', 'Review',
+    '--part', 'Content-Type: application/octet-stream; name="sample.txt"', 'Content-Disposition: attachment; filename="sample.txt"', '', 'inbox attachment', '--part--', '',
+  ].join('\r\n');
+  setAutoSaveMail(f.store, true);
+  assert.equal(await f.service.poll(accountId), 1);
+  const sessionId = f.submissions[0]!.sessionId;
+  const registry = taskRegistry(f.store);
+  const file = () => registry.lookup(sessionId, sha256(Buffer.from('inbox attachment')));
+  assert.ok(!file());
+  const read = (options: object) => f.context.tools.get('gmail_read')!.execute({ account: 'alice@example.com', messageId: message.id, ...options },
+    { sessionId, turnId: 'turn-1', signal: new AbortController().signal });
+  await read({ saveAttachments: false });
+  assert.ok(!file());
+  await read({});
+  assert.equal(await readFile(registry.absolute(file()!.path!), 'utf8'), 'inbox attachment');
+});
+
 test('gmail_read saveAttachments files the mail under its own request folder with a read-only in/ copy', async t => {
   const f = await fixture(t);
   await f.configure();
