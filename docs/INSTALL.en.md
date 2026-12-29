@@ -106,7 +106,10 @@ Packages built on `dev` use the latest `main` release whose file tree appears in
 
 **Repairing an early Windows installation**: Finish running tasks and rerun the [install command](../README.en.md#updates) in normal PowerShell as the original user. The installer refuses to discard tracked changes or local commits. Check `git status` and preserve your work. Do not delete the data folder or Cabinet.
 
-- Only verified processes in the same Windows account and session are stopped. For a conflict, check `OwningProcess` from `Get-NetTCPConnection -LocalPort 4318 -State Listen` in Task Manager. Stop a relative `node dist/server.js` in its own terminal.
+- Only verified processes in the same Windows account and session are stopped. The installer briefly waits for port 4318 to clear after shutdown. If it remains busy, check the current `OwningProcess` from `Get-NetTCPConnection -LocalPort 4318 -State Listen` in Task Manager. Stop a relative `node dist/server.js` in its own terminal.
+- The installer checks source and installed bundle fingerprints and required files. A match skips package installation and rebuilding without closing a running app. A previous download without a completed build still needs installation.
+- Only the Windows Electron ZIP is needed. Cached copies are checked against the pinned hash. If a download stalls for 90 seconds or exceeds 30 minutes, check GitHub Releases access and proxy settings before retrying.
+- Set `$env:MYBOT_VERBOSE = '1'` for detailed installer output or `$env:MYBOT_REPAIR = '1'` to force a rebuild of the same version before running the install command. Close that PowerShell window to clear the settings.
 - A staged package is checked before replacement. Close Explorer and terminal windows using the folder if a lock persists. If both the app and its `.install-backup` remain, inspect the backup and move it aside before retrying.
 - When no reboot is needed, the installer verifies the running app version and listener PID after the desktop authenticates the server and checks its data directory. If startup verification times out during data migration, let the move finish.
 
@@ -125,6 +128,9 @@ Packages built on `dev` use the latest `main` release whose file tree appears in
 | App data (conversations, bot workspaces, settings) | `~/Library/Application Support/My-bot/data` | `%APPDATA%\My-bot\data` |
 | Secrets | Keychain | Windows Credential Manager |
 
+- Browser profiles and downloads live in per-bot Docker volumes. Minimizing to the tray keeps the server alive. Quitting saves tabs and stops browser containers. Idle checks run every two minutes and retain only the active tab after ten minutes of inactivity.
+- **Settings → System status → Check storage** lists disk use for volumes from this installation with no current bot or container reference. A restored database may leave valuable files or sign-ins behind. Only confirm deletion of selected data you no longer need. A zero reference count alone does not distinguish an idle bot from an unused profile.
+- Docker labels `mybot.role` and `mybot.trigger` identify the role and trigger. Match `mybot.lane` to the bot list in the scan results. If a failed Docker lookup interrupts bot deletion, restore Docker Desktop and retry.
 - The cabinet gets one `YYYY-MM/MM-DD title/` folder per request. It is kept when a bot is deleted.
 - **Output folder** opens `output/` for daily chat results. Find request-specific files by title or bot in **Cabinet**. Opening Finder or Explorer does not fetch new mail.
 - In **Inbox**, disabling a source stops future delivery without deleting history. **Done** clears just that message from the active list. It does not send replies or close external tasks.

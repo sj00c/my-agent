@@ -1,4 +1,5 @@
 import { recoverWindowsInstall, releaseBase, replaceWindowsInstall } from './windows-install.mjs';
+import { packageWithElectron } from './electron-download.mjs';
 import { packager } from '@electron/packager';
 import { unzipSync } from 'fflate';
 import { builtinModules, createRequire } from 'node:module';
@@ -171,7 +172,9 @@ const WINDOWS_LOCALES = new Set(['ko.pak', 'en-US.pak']);
 const targetPlatform = option('platform');
 const main = path.join(root, 'dist/desktop/main.cjs');
 await access(main);
-let executable = require('electron');
+// Resolving electron itself runs its synchronous host installer when dist/ is missing.
+// A package (including an app-layer update) never needs that development executable.
+let executable;
 let args = [main];
 
 if (withImages && targetPlatform !== 'win32') throw new Error('--with-images applies to the Windows package (--platform=win32) only.');
@@ -253,7 +256,7 @@ if (targetPlatform === 'win32') {
 }
 
 if (launch) {
-  const child = spawn(executable, args, { cwd: root, stdio: 'inherit' });
+  const child = spawn(executable ?? require('electron'), args, { cwd: root, stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
   child.on('error', error => { console.error(error.message); process.exitCode = 1; });
   child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); });
@@ -298,6 +301,7 @@ async function packageWindows(arch) {
     await cp(path.join(root, 'package-lock.json'), path.join(appDirectory, 'package-lock.json'));
     // Locked versions, target-platform optional binaries (e.g. @koromix/koffi-win32-x64), no install scripts: the
     // packages ship prebuilt binaries and a cross-build cannot run Windows install steps anyway.
+    console.log('Preparing Windows runtime dependencies');
     const npm = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : [process.platform === 'win32' ? 'npm.cmd' : 'npm'];
     execFileSync(npm[0], [...npm.slice(1), 'install', '--omit=dev', '--os=win32', `--cpu=${arch}`, '--ignore-scripts', '--no-audit', '--no-fund', '--no-save'], { cwd: appDirectory, stdio: 'inherit', shell: npm.length === 1 && process.platform === 'win32' });
     await rm(path.join(appDirectory, 'package-lock.json'));
@@ -313,13 +317,13 @@ async function packageWindows(arch) {
     // The server only extracts PDF text (server/source-check.ts); pdf.js's optional canvas binary is for rendering.
     await rm(path.join(appDirectory, 'node_modules', '@napi-rs'), { recursive: true, force: true });
     for (const resource of ['legacy/build/pdf.mjs', 'cmaps', 'standard_fonts']) await access(path.join(appDirectory, 'node_modules', 'pdfjs-dist', resource));
-    // An in-app update reuses the installed Python when its pins are unchanged.
-    if (installed && await readFile(path.join(installed, 'python', PYTHON_KEY_FILE), 'utf8').catch(() => '') === pythonKey()) {
-      await cp(path.join(installed, 'python'), path.join(appDirectory, 'python'), { recursive: true });
+    const priorApp = installed || (installRebuild && process.env.MYBOT_REPAIR !== '1' && path.join(outFolder, 'resources/app'));
+    if (priorApp && await reusablePython(path.join(priorApp, 'python'))) {
+      await cp(path.join(priorApp, 'python'), path.join(appDirectory, 'python'), { recursive: true });
     } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
     await writeFile(path.join(appDirectory, FRAME_FILE), frame);
-    const icon = await windowsIcon(staging);
+    const icon = path.join(root, 'desktop/my-bot.ico');
     const packageOutput = installRebuild ? path.join(staging, 'package') : path.join(root, 'dist/native');
     if (!installRebuild) {
       // Existing behavior for non-installer full builds; the installer mode never kills processes here.
@@ -328,7 +332,8 @@ async function packageWindows(arch) {
         throw new Error(`The previous app folder could not be removed (${error.code ?? error.message}: ${error.path ?? outFolder}). Close every window or program using it (an Explorer window or terminal inside it counts), then build again.`);
       });
     }
-    const [output] = await packager({
+    console.log(`Preparing Electron ${require('electron/package.json').version} for Windows ${arch} (checking cache first)`);
+    const [output] = await packageWithElectron({
       dir: appDirectory,
       name: 'My-bot',
       executableName: 'My-bot',
@@ -340,6 +345,7 @@ async function packageWindows(arch) {
       win32metadata: { CompanyName: 'My-bot', FileDescription: 'My-bot', ProductName: 'My-bot', InternalName: 'My-bot', OriginalFilename: 'My-bot.exe' },
       appCopyright: 'My-bot',
       afterExtract: [async ({ buildPath }) => {
+        console.log('Packaging My-bot for Windows');
         const locales = path.join(buildPath, 'locales');
         for (const file of await readdir(locales)) if (!WINDOWS_LOCALES.has(file)) await rm(path.join(locales, file));
       }],
@@ -356,7 +362,7 @@ async function packageWindows(arch) {
     if (installRebuild) {
       if (path.resolve(path.dirname(output)) !== path.resolve(packageOutput)) throw new Error(`Windows package was built outside its staging folder: ${output}`);
       await replaceWindowsInstall(output, outFolder, { version: metadata.version, frame, python: pythonKey() });
-      console.log(`Installed My-bot ${metadata.version} for Windows (${arch}): ${outFolder}`);
+      console.log(`Installed My-bot ${metadata.version} for Windows (${arch})`);
       return outFolder;
     }
     console.log(`My-bot for Windows (${arch}): ${output}\nCopy this folder to the PC and run My-bot.exe. An installer (MSI/NSIS) is not produced.`);
@@ -394,7 +400,7 @@ async function frameKey(arch, dependencies) {
   const { lock } = JSON.parse(await readFile(path.join(root, 'dist/local-build.json'), 'utf8'));
   if (!lock) throw new Error('dist/local-build.json has no lock hash; run npm run build first.');
   const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, dependencies, pythonKey(), lock]));
-  for (const file of ['desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
+  for (const file of ['desktop/package.mjs', 'desktop/my-bot.ico']) hash.update(await readFile(path.join(root, file)));
   return hash.digest('hex');
 }
 
@@ -441,7 +447,7 @@ async function sha256(file) {
 async function cachedDownload(url, file, expected) {
   try { if (await sha256(file) === expected) return file; } catch { /* Not cached yet. */ }
   console.log(`Downloading ${url}`);
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(5 * 60_000) });
   if (!response.ok) throw new Error(`Download failed: ${url} (HTTP ${response.status}).`);
   const bytes = Buffer.from(await response.arrayBuffer());
   const actual = createHash('sha256').update(bytes).digest('hex');
@@ -507,7 +513,7 @@ async function pinnedWheel(directory, requirement) {
 async function windowsWheels(cache) {
   const python = process.env.MYBOT_BUILD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const pip = (args, what) => {
-    try { execFileSync(python, ['-m', 'pip', '--disable-pip-version-check', '--no-input', ...args], { stdio: 'inherit' }); }
+    try { execFileSync(python, ['-m', 'pip', '--disable-pip-version-check', '--no-input', '--quiet', ...args], { stdio: 'inherit' }); }
     catch (error) {
       throw new Error(`${what} failed (${String(error.message).split('\n')[0]}); see the pip output above. Every bundled package needs a CPython ${WINDOWS_PYTHON.version} win_amd64 or pure-Python (none-any) wheel. Set MYBOT_BUILD_PYTHON to a Python with pip if ${python} has none.`);
     }
@@ -553,6 +559,7 @@ function pythonKey() {
 
 async function bundleWindowsPython(target, cache) {
   const { version, sha256: expected } = WINDOWS_PYTHON;
+  console.log(`Preparing Python ${version} and document packages`);
   const zip = `python-${version}-embed-amd64.zip`;
   await extractZip(await readFile(await cachedDownload(`https://www.python.org/ftp/python/${version}/${zip}`, path.join(cache, zip), expected)), target);
   const stem = `python${version.split('.').slice(0, 2).join('')}`;
@@ -567,6 +574,25 @@ async function bundleWindowsPython(target, cache) {
       return data[1] === 'data' ? data[2] : undefined;
     });
   }
+  await checkPython(target);
+  await writeFile(path.join(target, PYTHON_KEY_FILE), pythonKey());
+}
+
+async function reusablePython(target) {
+  try {
+    if (await readFile(path.join(target, PYTHON_KEY_FILE), 'utf8') !== pythonKey()) return false;
+    await checkPython(target);
+    return true;
+  } catch { return false; }
+}
+
+async function checkPython(target) {
+  const stem = `python${WINDOWS_PYTHON.version.split('.').slice(0, 2).join('')}`;
+  for (const file of ['python.exe', `${stem}.zip`, `${stem}.dll`, `${stem}._pth`]) {
+    const info = await stat(path.join(target, file));
+    if (!info.isFile() || !info.size) throw new Error(`Missing Python runtime file: ${file}`);
+  }
+  const sitePackages = path.join('Lib', 'site-packages');
   const installed = new Set(await readdir(path.join(target, sitePackages)));
   const missing = [];
   for (const name of WINDOWS_IMPORTS) {
@@ -575,7 +601,6 @@ async function bundleWindowsPython(target, cache) {
     missing.push(name);
   }
   if (missing.length) throw new Error(`The bundled Python lacks ${missing.join(', ')} in site-packages.`);
-  await writeFile(path.join(target, PYTHON_KEY_FILE), pythonKey());
 }
 
 /**
@@ -659,43 +684,4 @@ function serverDependencies(source, metadata) {
     }
   }
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-/** A PNG-entry .ico of web/public/my-bot.png, resized by Electron's nativeImage so any build host can produce it. */
-async function windowsIcon(staging) {
-  const sizes = [16, 24, 32, 48, 64, 128, 256];
-  const script = path.join(staging, 'icon-sizes.cjs');
-  await writeFile(script, [
-    "const { app, nativeImage } = require('electron');",
-    "const { writeFileSync } = require('node:fs');",
-    'app.whenReady().then(() => {',
-    `  const image = nativeImage.createFromPath(${JSON.stringify(path.join(root, 'web/public/my-bot.png'))});`,
-    "  if (image.isEmpty()) { console.error('web/public/my-bot.png could not be decoded.'); app.exit(1); return; }",
-    `  for (const size of ${JSON.stringify(sizes)}) writeFileSync(${JSON.stringify(staging)} + '/icon-' + size + '.png', image.resize({ width: size, height: size, quality: 'best' }).toPNG());`,
-    '  app.exit(0);',
-    '});',
-    '',
-  ].join('\n'));
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  execFileSync(require('electron'), [script], { env, stdio: 'inherit' });
-  const images = [];
-  for (const size of sizes) images.push({ size, png: await readFile(path.join(staging, `icon-${size}.png`)) });
-  const header = Buffer.alloc(6 + 16 * images.length);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(images.length, 4);
-  let offset = header.length;
-  images.forEach(({ size, png }, index) => {
-    const entry = 6 + 16 * index;
-    header.writeUInt8(size % 256, entry);
-    header.writeUInt8(size % 256, entry + 1);
-    header.writeUInt16LE(1, entry + 4);
-    header.writeUInt16LE(32, entry + 6);
-    header.writeUInt32LE(png.length, entry + 8);
-    header.writeUInt32LE(offset, entry + 12);
-    offset += png.length;
-  });
-  const icon = path.join(staging, 'my-bot.ico');
-  await writeFile(icon, Buffer.concat([header, ...images.map(image => image.png)]));
-  return icon;
 }

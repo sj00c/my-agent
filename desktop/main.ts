@@ -1661,7 +1661,8 @@ async function stopOwnedServer(): Promise<void> {
   // Windows: kill() would be TerminateProcess, so ask over IPC for the same graceful shutdown SIGTERM triggers elsewhere.
   if (process.platform === 'win32' && child.connected) child.send('shutdown');
   else child.kill('SIGTERM');
-  await Promise.race([exited, delay(5000)]);
+  // Chromium flushes its profile before Docker removes the browser container.
+  await Promise.race([exited, delay(20000, undefined, { ref: false })]);
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL');
     await Promise.race([exited, delay(1000)]);

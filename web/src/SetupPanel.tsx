@@ -52,6 +52,10 @@ const STATE_BADGE: Record<SetupItem['state'], { ko: string; en: string; tone: st
   action: { ko: '조치 필요', en: 'Action needed', tone: ' warn' },
 };
 
+interface BrowserStorageCandidate { id: string; kind: 'profile' | 'workspace'; size: string }
+interface BrowserStorageLane { key: string; title: string }
+interface BrowserStorageInventory { candidates: BrowserStorageCandidate[]; lanes: BrowserStorageLane[] }
+
 /** Settings → 준비 상태: what this PC still needs, each with its own explicit fix button. */
 export function SetupPanel({ setup, t, onAccounts }: { setup: SetupHook; t: Translate; onAccounts: () => void }) {
   const { status, error, checking, running, load } = setup;
@@ -124,6 +128,83 @@ export function SetupPanel({ setup, t, onAccounts }: { setup: SetupHook; t: Tran
           {job && <SetupJobView job={job} onCancel={() => void act(item.id, 'cancel')} cancelling={busy === item.id} t={t} />}
         </div>;
       })}
+    </div>}
+    <BrowserStoragePanel t={t} />
+  </section>;
+}
+
+function BrowserStoragePanel({ t }: { t: Translate }) {
+  const [inventory, setInventory] = useState<BrowserStorageInventory | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const inspect = async () => {
+    setChecking(true); setError(''); setInventory(null); setSelected([]); setConfirming(false);
+    try { setInventory(await api<BrowserStorageInventory>('/api/computer/storage')); }
+    catch (cause) { setError(`${errorMessage(cause)} ${t('다시 검사하세요.', 'Please check again.')}`); }
+    finally { setChecking(false); }
+  };
+  const toggle = (id: string) => {
+    setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
+    setConfirming(false);
+  };
+  const remove = async () => {
+    if (!selected.length) return;
+    setRemoving(true); setError(''); setNotice('');
+    try {
+      const result = await api<{ removed: string[] }>('/api/computer/storage/remove', json({ ids: selected, confirm: true }));
+      setNotice(t(`${result.removed.length}개 저장 공간을 삭제했습니다.`, `${result.removed.length} storage volume(s) removed.`));
+      await inspect();
+    } catch (cause) {
+      setInventory(null); setSelected([]); setConfirming(false);
+      setError(`${errorMessage(cause)} ${t('상태를 확인하려면 다시 검사하세요.', 'Please check again to verify the state.')}`);
+    } finally { setRemoving(false); }
+  };
+
+  return <section className="gk-card setup-storage" aria-label={t('브라우저 저장 공간 관리', 'Browser storage management')}>
+    <h3>{t('미연결 브라우저 저장 공간', 'Unmatched browser storage')}</h3>
+    <p>{t('현재 봇이나 컨테이너에 연결되지 않은 Docker 볼륨만 표시합니다. 같은 번호의 프로필과 작업 공간은 한 쌍입니다.', 'Only Docker volumes not linked to a current bot or container are shown. Matching codes pair a profile with its workspace.')}</p>
+    <div className="gk-row">
+      <button type="button" onClick={() => void inspect()} disabled={checking || removing}>
+        <Icon name={checking ? 'loading' : 'refresh'} size={14} />{t('저장 공간 검사', 'Check storage')}
+      </button>
+      {inventory && inventory.candidates.length > 0 && <button type="button" onClick={() => setConfirming(true)} disabled={!selected.length || checking || removing}>
+        {t('선택 항목 삭제', 'Remove selected')}
+      </button>}
+    </div>
+    {error && <p className="setup-panel-error" role="alert">{error}</p>}
+    {notice && <p className="setup-storage-notice" role="status">{notice}</p>}
+    {checking && <p role="status">{t('저장 공간을 검사하는 중…', 'Checking storage…')}</p>}
+    {selected.length >= 100 && <p role="status">{t('한 번에 100개까지 선택할 수 있습니다.', 'Select up to 100 at a time.')}</p>}
+    {inventory && <>
+      {inventory.candidates.length === 0
+        ? <p>{t('삭제할 미연결 저장 공간이 없습니다.', 'No unmatched storage to remove.')}</p>
+        : <div className="setup-storage-list">
+          {inventory.candidates.map(candidate => {
+            return <label className="setup-storage-item" key={candidate.id}>
+              <input type="checkbox" checked={selected.includes(candidate.id)} disabled={removing || (selected.length >= 100 && !selected.includes(candidate.id))} onChange={() => toggle(candidate.id)} />
+              <span>{candidate.kind === 'profile' ? t('프로필', 'Profile') : t('작업 공간', 'Workspace')} <code>{candidate.id.slice(0, 12)}</code></span>
+              <small>{candidate.size}</small>
+            </label>;
+          })}
+        </div>}
+      <details className="setup-storage-lanes">
+        <summary>{t('Docker mybot.lane 라벨 대조', 'Compare Docker mybot.lane labels')} ({inventory.lanes.length})</summary>
+        {inventory.lanes.length
+          ? <ul>{inventory.lanes.map(lane => <li key={lane.key}><span>{lane.title}</span><code>{lane.key}</code></li>)}</ul>
+          : <p>{t('현재 mybot.lane 라벨이 없습니다.', 'No current mybot.lane labels.')}</p>}
+      </details>
+    </>}
+    {confirming && <div className="setup-storage-confirm" role="alertdialog" aria-label={t('저장 공간 영구 삭제 확인', 'Confirm permanent storage removal')}>
+      <p>{t('선택한 항목의 브라우저 로그인 정보와 파일이 영구 삭제되며 복구할 수 없습니다. 계속하시겠습니까?', 'The selected items’ browser sign-in data and files will be permanently deleted and cannot be recovered. Continue?')}</p>
+      <div className="gk-row">
+        <button type="button" className="gk-primary" onClick={() => void remove()} disabled={removing}>{removing ? <Icon name="loading" size={14} /> : null}{t('영구 삭제', 'Delete permanently')}</button>
+        <button type="button" onClick={() => setConfirming(false)} disabled={removing}>{t('취소', 'Cancel')}</button>
+      </div>
     </div>}
   </section>;
 }

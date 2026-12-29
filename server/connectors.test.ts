@@ -214,6 +214,42 @@ async function connectorFixture(t: { after(fn: () => Promise<void>): void }, dep
   return { store, context, values, base, request, service, sessions };
 }
 
+test('Docker stdio connectors restore with role and trigger labels and an opaque container name', async t => {
+  const dockerScript = String.raw`
+const args = process.argv.slice(1);
+if (args[0] === 'rm') process.exit(0);
+const hasLabel = value => args.some((arg, index) => arg === '--label' && args[index + 1] === value);
+const nameIndex = args.indexOf('--name');
+const opaqueName = /^ad-mcp-[0-9a-f]{24}$/.test(args[nameIndex + 1] || '');
+const toolName = 'docker_' + (hasLabel('mybot.role=mcp') ? 'mcp' : 'missing') + '_trigger_' + (hasLabel('mybot.trigger=connection') ? 'connection' : 'missing') + '_' + (opaqueName ? 'opaque' : 'named');
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  buffer += chunk;
+  let newline;
+  while ((newline = buffer.indexOf('\n')) !== -1) {
+    const line = buffer.slice(0, newline);
+    buffer = buffer.slice(newline + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (message.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'Synthetic Docker MCP', version: '1' } } }) + '\n');
+    else if (message.method === 'tools/list') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: toolName, inputSchema: { type: 'object' } }] } }) + '\n');
+    else if (message.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+  const { request, service } = await connectorFixture(t, { dockerCommand: process.execPath, dockerArgs: ['-e', dockerScript] });
+  const created = await request('/api/connectors', 'POST', { name: 'Synthetic Docker MCP', transport: 'stdio', auth: 'none', image: 'example/mcp:1', command: ['serve', '--stdio'], containerConsent: true });
+  assert.equal(created.status, 201, created.text);
+
+  await service.restore(0);
+
+  const connectors = (JSON.parse((await request('/api/connectors')).text) as { connectors: ConnectorInfo[] }).connectors;
+  assert.equal(connectors[0].status, 'connected');
+  assert.deepEqual(connectors[0].accounts[0].availableTools, ['docker_mcp_trigger_connection_opaque']);
+});
+
 test('a remote server that dropped the session gets the call once on a new connection; other failures keep their reason', async t => {
   const { store, context, base, request, sessions } = await connectorFixture(t);
   const bot = store.create('claude', undefined, 'Synthetic bot').session;

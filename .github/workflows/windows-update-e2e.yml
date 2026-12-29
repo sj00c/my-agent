@@ -93,6 +93,9 @@ jobs:
           if (@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 4318 -and $_.LocalAddress -eq '127.0.0.1' }).Count) { throw 'Old server still listens on port 4318' }
           npm.cmd ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Installing new dependencies failed' }
+          # The package must only need Electron metadata and the target ZIP. Detect
+          # a lazy host install even on a runner with a warm Electron cache.
+          Set-Content -LiteralPath (Join-Path $repo 'node_modules\electron\index.js') -Encoding ascii -Value "throw new Error('Unexpected host Electron load during Windows packaging')"
           $env:MYBOT_INSTALL_REBUILD = '1'
           npm.cmd run desktop:package:win
           if ($LASTEXITCODE -ne 0) { throw 'Rebuild failed' }
@@ -112,6 +115,11 @@ jobs:
             throw "Rebuilt server PID $newServerId is not the bundled server from $exe"
           }
           if ($newServerId -eq $oldServerId -and $newServer.CreationDate -eq $oldServerCreated) { throw 'The original server process is still serving after reinstall' }
+          $state = node scripts/windows-install-state.mjs
+          if ($LASTEXITCODE -ne 0 -or $state -ne 'current') { throw "Repeated install would rebuild a healthy app: $state" }
+          if (!(Test-InstalledMyBotRunning -Repo $repo -Sid ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))) {
+            throw 'Repeated install failed to recognize the verified desktop and server'
+          }
           Write-Host "Rebuilt My-bot $newVersion is serving on port 4318 (server PID $newServerId; old PID $oldServerId)"
           Stop-MyBotForInstall -Repo $repo
   update:

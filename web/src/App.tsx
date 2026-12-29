@@ -88,7 +88,7 @@ function attachmentName(file: File): string {
 
 /** Grok Bot shell geometry: 280px sidebar (240–400 resizable), 88px compact rail, main area never below 424px. */
 const THREAD_WIDTH = 440;
-const sidebar = { default: 280, min: 240, max: 400, compact: 88, mainMin: 424, collapseBelow: 210, expandAbove: 220, widthKey: 'sand.sidebar.width', collapsedKey: 'sand.sidebar.collapsed' } as const;
+const sidebar = { default: 320, min: 288, max: 440, compact: 88, mainMin: 424, collapseBelow: 250, expandAbove: 260, widthKey: 'sand.sidebar.width', collapsedKey: 'sand.sidebar.collapsed' } as const;
 const detail = { default: 440, min: 320, max: 680, widthKey: 'my-bot:detail.width' } as const;
 const mobileWidth = 640;
 const formatBarKey = 'my-bot:format-toolbar';

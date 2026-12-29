@@ -21,6 +21,7 @@ import { obsidianVaults } from './obsidian.js';
 import { deviceLogins, type DeviceLogins } from './device-login.js';
 import { maskToolText } from './approvals.js';
 import { HostProcessTransport, hostCommandInput, isSecretEnv, loginShellPath, resolveExecutable } from './host-mcp.js';
+import { dockerLabels } from './docker-identity.js';
 import { clearStaleStages, stageLimit, stageWorkspaceFiles, workspaceMount, writesFiles } from './workspace-files.js';
 import { taskRegistry, type TaskRegistry } from './tasks.js';
 import { mailTurnFlags } from './mail-turn.js';
@@ -140,6 +141,9 @@ export interface ConnectorDeps {
   reconnectDrainMs?: number;
   /** Spawn and stop log lines; defaults to the server log. */
   log?: (line: string) => void;
+  /** Docker CLI command and leading args; used to exercise stdio connectors without a Docker daemon. */
+  dockerCommand?: string;
+  dockerArgs?: string[];
 }
 
 class LoginUnavailableError extends Error {}
@@ -431,6 +435,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
   const spawned = new Map<string, number>(), live = new Map<string, number>();
   let bootSpawns = 0;
   const log = deps.log ?? ((line: string) => console.log(line));
+  const dockerCommand = deps.dockerCommand ?? 'docker';
+  const dockerArgs = deps.dockerArgs ?? [];
   function beginMutation(accountId: string, connectorId: string): void {
     if (changing.has(accountId) || cancelling.has(accountId) || changingConnectors.has(connectorId) || closing) throw new FeatureError(409, '이 연결에서 다른 작업이 진행 중입니다.');
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -867,7 +873,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
       await connection.transport?.close().catch(() => {});
       await connection.writes;
       if (connection.containerName) {
-        const child = spawn('docker', ['rm', '-f', connection.containerName], { stdio: 'ignore', env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+        const child = spawn(dockerCommand, [...dockerArgs, 'rm', '-f', connection.containerName], { stdio: 'ignore', env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
         const { promise, resolve } = Promise.withResolvers<void>();
         const timer = setTimeout(() => { child.kill(); resolve(); }, 10000);
         child.once('error', () => { clearTimeout(timer); resolve(); });
@@ -979,8 +985,8 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
         finally { clearTimeout(timer); }
       };
       if (item.transport === 'stdio') {
-        connection.containerName = `my-bot-mcp-${item.id}-${randomBytes(4).toString('hex')}`;
-        connection.transport = new StdioClientTransport({ command: 'docker', args: ['run', '--rm', '-i', '--init', '--name', connection.containerName, '--network', 'bridge', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '512m', '--cpus', '1', '--user', '65534:65534', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', item.image, ...JSON.parse(item.command) as string[]], env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '' }, stderr: 'ignore' });
+        connection.containerName = `ad-mcp-${randomBytes(12).toString('hex')}`;
+        connection.transport = new StdioClientTransport({ command: dockerCommand, args: [...dockerArgs, 'run', '--rm', '-i', '--init', '--name', connection.containerName, ...dockerLabels('mcp', 'connection'), '--network', 'bridge', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '512m', '--cpus', '1', '--user', '65534:65534', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', item.image, ...JSON.parse(item.command) as string[]], env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '' }, stderr: 'ignore' });
         recordSpawn(item, owner.id, connection, connection.transport, boot);
       } else if (item.transport === 'host') {
         try { connection.transport = new HostProcessTransport(await hostLaunch(item, connection)); recordSpawn(item, owner.id, connection, connection.transport, boot); } catch (error) {
@@ -1974,6 +1980,7 @@ export function installConnectors(context: FeatureContext, vault: SecretStorage 
     async restore(port) {
       const callback = `http://127.0.0.1:${port}/api/connectors/oauth/callback`;
       const rows = store.db.prepare('SELECT * FROM feature_connectors WHERE enabled = 1 ORDER BY name').all() as unknown as ConnectorRow[];
+      // Docker stdio sessions stay live: they carry tool-list change notifications, and a disconnect unregisters tools until an explicit reconnect.
       for (const item of rows) {
         for (const owner of accountsOf(item.id)) {
           if (closing) return;

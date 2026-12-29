@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { computerDocker, type DockerRun } from './computer-docker.js';
+import { dockerLabels, laneKey } from './docker-identity.js';
 import path from 'node:path';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +19,6 @@ import { bridgeSource, installWebAuthn } from './webauthn.js';
 import type { WebAuthnOutcome, WebAuthnService } from './webauthn.js';
 import type { BrowserRecording, BrowserRecordingStep, ComputerStatus } from '../shared/computer.js';
 
-const exec = promisify(execFile);
 export const computerImage = process.env.AGENT_DESK_COMPUTER_IMAGE || 'agent-desk-computer:local';
 const viewport = { width: 1280, height: 800 };
 const live = { maxFps: 8, maxViewers: 4, quality: 60 };
@@ -60,7 +60,8 @@ const liveInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('paste'), text: z.string().min(1).max(100000) }),
 ]);
 type LiveInput = z.infer<typeof liveInput>;
-const savedTabs = z.array(z.object({ url: z.string().max(8192), active: z.boolean() })).max(20);
+const tabLimit = 20;
+const savedTabs = z.array(z.object({ url: z.string().max(8192), active: z.boolean() })).max(tabLimit);
 const bridgeMessage = z.object({ type: z.enum(['get', 'create', 'cancel']), id: z.string().uuid(), options: z.unknown().optional() });
 
 interface Viewer { res: Response; owner: string; busy: boolean; heartbeat: NodeJS.Timeout }
@@ -68,7 +69,7 @@ interface Bridge { contexts: Map<number, { origin: string; frameId?: string; isD
 interface State {
   id: string; name: string; csrf: string; cdpToken: string; owner: string | null; humanOwned: boolean;
   browser?: Browser; pages: Map<string, Page>; active: string | null;
-  queue: Promise<unknown>; error: string | null; recording: BrowserRecording | null;
+  queue: Promise<unknown>; pending: number; error: string | null; recording: BrowserRecording | null;
   clients: Map<string, Promise<CDPSession>>; bridges: Map<string, Bridge>;
   viewers: Set<Viewer>; cast: { pageId: string; client: CDPSession; listener: (event: Protocol.Page.ScreencastFrameEvent) => void } | null;
   lastFrame: string | null; liveSync: Promise<void>; stateTimer: NodeJS.Timeout | null;
@@ -96,7 +97,7 @@ export async function withComputerPage<T>(context: FeatureContext, sessionId: st
 /** A bot browser unused this long is shut down (profile kept) to free memory; it restarts on the next use. */
 const IDLE_SLEEP_MS = 10 * 60_000;
 
-export function installComputer(context: FeatureContext): FeatureService {
+export function installComputer(context: FeatureContext, run?: DockerRun): FeatureService {
   const { db } = context.store;
   db.exec(`CREATE TABLE IF NOT EXISTS computer_sessions (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, human_owned INTEGER NOT NULL DEFAULT 0, cdp_token TEXT);
     CREATE TABLE IF NOT EXISTS computer_recordings (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, started_at INTEGER NOT NULL, data TEXT NOT NULL);
@@ -105,7 +106,8 @@ export function installComputer(context: FeatureContext): FeatureService {
   if (!columns.includes('cdp_token')) db.exec('ALTER TABLE computer_sessions ADD COLUMN cdp_token TEXT');
   if (!columns.includes('tabs')) db.exec('ALTER TABLE computer_sessions ADD COLUMN tabs TEXT');
   const states = new Map<string, State>();
-  const namespace = createHash('sha256').update(context.store.instanceKey).digest('hex').slice(0, 12);
+  const resources = computerDocker(context.store, run);
+  const { namespace, docker } = resources;
   const webauthn: WebAuthnService = installWebAuthn(context);
   const binding = `__mybotKey${randomBytes(8).toString('hex')}`, resolver = `__mybotKeyResult${randomBytes(8).toString('hex')}`;
   const bridgeScript = bridgeSource(binding, resolver);
@@ -118,8 +120,8 @@ export function installComputer(context: FeatureContext): FeatureService {
       const cdpToken = row?.cdp_token || token();
       db.prepare('INSERT INTO computer_sessions(session_id,cdp_token) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET cdp_token=excluded.cdp_token').run(id, cdpToken);
       current = {
-        id, name: `mybot-computer-${namespace}-${createHash('sha256').update(id).digest('hex').slice(0, 20)}`, csrf: token(), cdpToken, owner: null, humanOwned: !!row?.human_owned,
-        pages: new Map(), active: null, queue: Promise.resolve(), error: null, recording: null, clients: new Map(), bridges: new Map(),
+        id, name: resources.name(id), csrf: token(), cdpToken, owner: null, humanOwned: !!row?.human_owned,
+        pages: new Map(), active: null, queue: Promise.resolve(), pending: 0, error: null, recording: null, clients: new Map(), bridges: new Map(),
         viewers: new Set(), cast: null, lastFrame: null, liveSync: Promise.resolve(), stateTimer: null, press: null, lastUsed: Date.now(),
       };
       const latest = db.prepare('SELECT data FROM computer_recordings WHERE session_id=? ORDER BY started_at DESC LIMIT 1').get(id) as { data: string } | undefined;
@@ -142,23 +144,12 @@ export function installComputer(context: FeatureContext): FeatureService {
   /** `use: false` for read-only polling (status) so it does not keep an idle browser awake. */
   const serial = <T>(s: State, work: () => Promise<T>, use = true): Promise<T> => {
     if (use) s.lastUsed = Date.now();
-    const next = s.queue.catch(() => {}).then(work);
+    s.pending++;
+    const next = s.queue.then(work).finally(() => { s.pending--; });
     s.queue = next.catch(() => {});
     return next;
   };
-  const docker = async (args: string[], timeout = 30000): Promise<string> => {
-    try { return (await exec('docker', args, { timeout, maxBuffer: 1024 * 1024 })).stdout.trim(); }
-    catch { throw new FeatureError(503, 'Docker 컴퓨터 작업에 실패했습니다. Docker Desktop과 컴퓨터 이미지를 확인한 뒤 복구하세요.'); }
-  };
-  const inspect = async (s: State): Promise<{ running: boolean; port?: number } | null> => {
-    try {
-      const result = JSON.parse((await exec('docker', ['inspect', '--format', '{"label":{{json (index .Config.Labels "mybot.computer")}},"running":{{json .State.Running}},"ports":{{json .NetworkSettings.Ports}}}', s.name], { timeout: 5000, maxBuffer: 65536 })).stdout);
-      if (result.label !== namespace) throw new FeatureError(409, '다른 런타임 소유의 컨테이너입니다.');
-      const binding = result.ports?.['9223/tcp']?.[0];
-      if (binding && binding.HostIp !== '127.0.0.1') throw new FeatureError(409, '컴퓨터 포트는 루프백에만 연결되어야 합니다.');
-      return { running: !!result.running, port: binding ? Number(binding.HostPort) : undefined };
-    } catch (error) { if (error instanceof FeatureError) throw error; return null; }
-  };
+  const inspect = (s: State) => resources.container(s.name);
 
   // Live view: one CDP screencast per session on the active tab, shared by at most `live.maxViewers` loopback viewers.
   const endViewer = (s: State, viewer: Viewer, reason: string) => {
@@ -335,7 +326,6 @@ export function installComputer(context: FeatureContext): FeatureService {
   const restoreTabs = async (s: State): Promise<void> => {
     const row = db.prepare('SELECT tabs FROM computer_sessions WHERE session_id=?').get(s.id) as { tabs: string | null } | undefined;
     if (!row?.tabs || !s.browser) return;
-    db.prepare('UPDATE computer_sessions SET tabs=NULL WHERE session_id=?').run(s.id);
     const parsed = savedTabs.safeParse(JSON.parse(row.tabs));
     if (!parsed.success || !parsed.data.length) return;
     const browser = s.browser;
@@ -360,15 +350,20 @@ export function installComputer(context: FeatureContext): FeatureService {
       if (tab.active) activeId = entry[0];
     }
     await Promise.all(navigations);
-    // The saved list is authoritative: tabs Chromium restored on its own that were not saved are closed too.
-    for (const [id, page] of [...s.pages]) if (!claimed.has(id)) await page.close().catch(() => {});
+    // At the snapshot limit the list may be partial. Keep Chromium's other restored tabs.
+    if (parsed.data.length < tabLimit) {
+      for (const [id, page] of [...s.pages]) if (!claimed.has(id)) await page.close().catch(() => {});
+    }
     const activePage = activeId ? s.pages.get(activeId) : undefined;
     if (activeId && activePage) { s.active = activeId; await activePage.bringToFront().catch(() => {}); }
+    if (browser.connected && !closed) db.prepare('UPDATE computer_sessions SET tabs=NULL WHERE session_id=?').run(s.id);
     notifyState(s); syncLive(s);
   };
   const saveTabs = (s: State, activeOnly = false) => {
     if (!s.browser?.connected) return;
-    const tabs = [...s.pages].filter(([id, page]) => !page.isClosed() && /^https?:/.test(page.url()) && (!activeOnly || id === s.active)).map(([id, page]) => ({ url: page.url(), active: id === s.active })).slice(0, 20);
+    const tabs = [...s.pages].filter(([id, page]) => !page.isClosed() && /^https?:/.test(page.url()) && page.url().length <= 8192 && (!activeOnly || id === s.active))
+      .map(([id, page]) => ({ url: page.url(), active: id === s.active }));
+    if (tabs.length > tabLimit) tabs.sort((a, b) => Number(b.active) - Number(a.active)).splice(tabLimit);
     db.prepare('UPDATE computer_sessions SET tabs=? WHERE session_id=?').run(tabs.length ? JSON.stringify(tabs) : null, s.id);
   };
   // The CDP token reaches the container as a read-only bind-mounted file: `--env` would put it in Config.Env, visible to `docker inspect`.
@@ -377,12 +372,13 @@ export function installComputer(context: FeatureContext): FeatureService {
   const cdpTokenFile = (s: State) => path.join(cdpTokenDir, s.name);
   const removeCdpToken = (s: State) => rm(cdpTokenFile(s), { force: true });
   const launch = async (s: State): Promise<void> => {
+    if (closed) throw new FeatureError(503, '컴퓨터 서비스가 종료 중입니다.');
     const existing = await inspect(s);
     await mkdir(cdpTokenDir, { recursive: true, mode: 0o700 });
     await removeCdpToken(s);
     await writeFile(cdpTokenFile(s), s.cdpToken, { mode: 0o444 });
-    if (existing) { if (!existing.running) await docker(['start', s.name]); }
-    else await docker(['run', '-d', '--name', s.name, '--hostname', s.name, '--label', `mybot.computer=${namespace}`, '--label', `session=${s.id}`,
+    if (existing) { if (!existing.running) await docker(['start', existing.id]); }
+    else await docker(['run', '-d', '--name', s.name, '--hostname', s.name, '--label', `mybot.computer=${namespace}`, ...dockerLabels('browser', 'on-demand', s.id),
       '--user', '1000:1000', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--read-only', '--pids-limit=256', '--memory=2g', '--cpus=2',
       '--tmpfs', '/tmp:rw,nosuid,nodev,size=536870912,mode=1777', '--publish', '127.0.0.1::9223',
       '--mount', mountValue(['type=bind', `src=${cdpTokenFile(s)}`, 'dst=/run/secrets/cdp-token', 'readonly']), '--mount', `type=volume,src=${s.name}-profile,dst=/profile`, '--mount', `type=volume,src=${s.name}-workspace,dst=/workspace`, computerImage]);
@@ -394,16 +390,20 @@ export function installComputer(context: FeatureContext): FeatureService {
    * SIGTERM alone loses Chromium's unflushed cookie store; Browser.close shuts down cleanly and persists logins.
    * `activeOnly` (idle sleep) saves just the active tab so the relaunch does not reopen every old tab.
    */
-  const stopContainer = async (s: State, activeOnly = false): Promise<void> => {
+  const stopContainer = async (s: State, activeOnly = false, snapshotSaved = false): Promise<void> => {
     const existing = await inspect(s);
     if (!existing) return;
     if (existing.running) {
-      try { if (!s.browser?.connected) await connect(s, 4); saveTabs(s, activeOnly); await s.browser?.close(); } catch { /* Unreachable browser: fall back to docker stop. */ }
+      try {
+        if (!s.browser?.connected) await connect(s, 4);
+        if (!snapshotSaved) saveTabs(s, activeOnly);
+        await s.browser?.close();
+      } catch { /* Unreachable browser: fall back to docker stop. */ }
       disconnect(s);
-      try { await exec('docker', ['wait', s.name], { timeout: 15000 }); } catch { /* Still running after graceful close; docker stop below. */ }
-      if ((await inspect(s))?.running) await docker(['stop', '--time', '15', s.name]);
+      try { await docker(['wait', existing.id], 5000); } catch { /* Stop only the inspected container below. */ }
+      if ((await inspect(s))?.running) await docker(['stop', '--time', '5', existing.id]);
     } else disconnect(s);
-    await docker(['rm', s.name]);
+    await docker(['rm', existing.id]);
     await removeCdpToken(s);
   };
   const currentPage = (s: State, id?: unknown): Page => {
@@ -539,6 +539,18 @@ export function installComputer(context: FeatureContext): FeatureService {
     }
   };
 
+  context.app.get('/api/computer/storage', route(async (_req, res) => {
+    const candidates = await resources.candidates();
+    const lanes = context.store.list().map(session => ({ key: laneKey(session.id), title: session.title }));
+    res.json({ candidates, lanes });
+  }));
+  context.app.post('/api/computer/storage/remove', route(async (req, res) => {
+    const input = z.object({ ids: z.array(z.string().regex(/^[a-f0-9]{20}-(profile|workspace):[a-f0-9]{64}$/)).min(1).max(100), confirm: z.literal(true) }).safeParse(req.body);
+    if (!input.success) throw new FeatureError(400, '삭제할 브라우저 데이터를 선택하고 확인하세요.');
+    const ids = [...new Set(input.data.ids)];
+    await resources.removeSelected(ids);
+    res.json({ removed: ids });
+  }));
   context.app.get('/api/computer/:sessionId/status', route(async (req, res) => { const s = state(req.params.sessionId); res.json(await serial(s, () => status(req, s), false)); }));
   context.app.get('/api/computer/:sessionId/live', route(async (req, res) => {
     const s = state(req.params.sessionId);
@@ -566,9 +578,7 @@ export function installComputer(context: FeatureContext): FeatureService {
           await stopContainer(s);
           if (operation === 'reset') {
             db.prepare('UPDATE computer_sessions SET tabs=NULL WHERE session_id=?').run(s.id);
-            let exists = false;
-            try { await exec('docker', ['volume', 'inspect', `${s.name}-profile`], { timeout: 5000 }); exists = true; } catch { /* No profile exists before first launch. */ }
-            if (exists) await docker(['volume', 'rm', `${s.name}-profile`]);
+            await resources.removeVolume(`${s.name}-profile`);
           }
         }
         await launch(s); context.changed('computer', s.id);
@@ -724,12 +734,20 @@ export function installComputer(context: FeatureContext): FeatureService {
     },
   });
   const removeSession = async (id: string) => {
-    const s = internalState(id); s.humanOwned = true;
+    if (!db.prepare('SELECT 1 FROM computer_sessions WHERE session_id=?').get(id)) return;
+    const s = internalState(id);
     for (const viewer of [...s.viewers]) endViewer(s, viewer, 'deleted');
     webauthn.broker.cancel(target => target.sessionId === id, '대화가 삭제되었습니다.');
     // Accepted operations already in this queue settle before resources disappear.
     // New HTTP/tool requests must pass state()/requireSession and cannot enter after reservation.
-    await serial(s, async () => { disconnect(s); const existing = await inspect(s); if (existing) { if (existing.running) await docker(['stop', '--time', '15', s.name]); await docker(['rm', s.name]); } await removeCdpToken(s); for (const suffix of ['profile', 'workspace']) { const volume = `${s.name}-${suffix}`; try { await exec('docker', ['volume', 'inspect', volume], { timeout: 5000 }); } catch { continue; } await docker(['volume', 'rm', volume]); } });
+    await serial(s, async () => {
+      const existing = await inspect(s);
+      disconnect(s);
+      if (existing?.running) await docker(['stop', '--time', '15', existing.id]);
+      if (existing) await docker(['rm', existing.id]);
+      await removeCdpToken(s);
+      for (const suffix of ['profile', 'workspace']) await resources.removeVolume(`${s.name}-${suffix}`);
+    });
     await s.liveSync;
     clearTimeout(s.stateTimer ?? undefined);
     states.delete(id);
@@ -737,19 +755,21 @@ export function installComputer(context: FeatureContext): FeatureService {
   context.beforeDeleteSession.add(removeSession);
   // Idle sleep: a bot browser nobody used for IDLE_SLEEP_MS (no tool call, viewer, takeover, recording or running turn)
   // is shut down cleanly (cookies and the active tab saved, profile volume kept) and relaunched on its next use.
+  // After a crash the persisted privacy lock remains, but there is no live takeover owner.
+  const busy = (s: State) => s.viewers.size > 0 || (s.humanOwned && s.owner !== null) ||
+    (s.recording && !s.recording.stoppedAt) || context.isBusy(s.id);
   const sleepIdle = async () => {
     if (closed) return;
-    let names: string[] = [];
-    try { names = (await exec('docker', ['ps', '--filter', `label=mybot.computer=${namespace}`, '--format', '{{.Label "session"}}'], { timeout: 5000, maxBuffer: 65536 })).stdout.split('\n').filter(Boolean); } catch { return; }
-    for (const id of names) {
-      if (closed || !context.store.get(id) || context.deletingSessions.has(id)) continue;
+    const names = await resources.names().catch(() => null);
+    if (!names || closed) return;
+    for (const { id } of context.store.list()) {
+      if (closed || !names.has(resources.name(id)) || !context.store.get(id) || context.deletingSessions.has(id)) continue;
       const s = internalState(id);
-      const busy = s.viewers.size > 0 || s.humanOwned || (s.recording && !s.recording.stoppedAt) || context.isBusy(id);
-      if (busy) { s.lastUsed = Date.now(); continue; }
+      if (busy(s)) { s.lastUsed = Date.now(); continue; }
       if (Date.now() - s.lastUsed < IDLE_SLEEP_MS) continue;
       // serial() stamps lastUsed; any later use stamps it again, so only stop if ours is still the latest use.
       let mark = 0;
-      const sleep = serial(s, async () => { if (s.lastUsed === mark && !s.viewers.size && !s.humanOwned && !context.isBusy(id)) await stopContainer(s, true); });
+      const sleep = serial(s, async () => { if (s.lastUsed === mark && !busy(s)) await stopContainer(s, true); });
       mark = s.lastUsed;
       await sleep.catch(() => {});
       context.changed('computer', id);
@@ -761,10 +781,30 @@ export function installComputer(context: FeatureContext): FeatureService {
     clearInterval(idleTimer);
     closed = true; context.beforeDeleteSession.delete(removeSession); pageRunners.delete(context);
     for (const definition of tools) context.tools.delete(definition.name);
-    for (const s of states.values()) { for (const viewer of [...s.viewers]) endViewer(s, viewer, 'closed'); clearTimeout(s.stateTimer ?? undefined); }
+    const saved = new Set<State>();
+    for (const s of states.values()) {
+      for (const viewer of [...s.viewers]) endViewer(s, viewer, 'closed');
+      clearTimeout(s.stateTimer ?? undefined);
+      // A pending CDP navigation can outlive the desktop shutdown deadline.
+      // Snapshot and interrupt it now; stopContainer reconnects to flush Chromium.
+      if (s.browser?.connected) {
+        saveTabs(s);
+        saved.add(s);
+        if (s.pending) disconnect(s);
+      }
+    }
     await webauthn.close();
-    // Tabs are snapshotted so a later unclean container stop (Docker quit, reboot) can still reopen them.
-    await Promise.all([...states.values()].map(s => serial(s, async () => { if (s.recording && !s.recording.stoppedAt) { s.recording.stoppedAt = Date.now(); saveRecording(s); } saveTabs(s); disconnect(s); })));
-    // Persistent containers/profile volumes intentionally survive app shutdown; no cloud process exists.
+    // Full server shutdown only (not minimize-to-tray). Preserve both volumes.
+    const names = await resources.names().catch(() => null);
+    if (names) for (const { id } of context.store.list()) {
+      if (names.has(resources.name(id)) && !context.deletingSessions.has(id)) internalState(id);
+    }
+    await Promise.all([...states.values()].map(s => serial(s, async () => {
+      if (s.recording && !s.recording.stoppedAt) { s.recording.stoppedAt = Date.now(); saveRecording(s); }
+      try {
+        if (names?.has(s.name) || s.browser?.connected || saved.has(s)) await stopContainer(s, false, saved.has(s));
+      } catch { console.warn('브라우저 종료를 확인하지 못했습니다. 다음 실행 시 다시 확인합니다.'); }
+      finally { disconnect(s); }
+    })));
   } };
 }

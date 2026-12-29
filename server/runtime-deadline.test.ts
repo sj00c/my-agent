@@ -3,7 +3,9 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cleanLeftoverContainers, leftoverContainers, removeInterruptedContainers, startContainer, turnClock, type RuntimeOptions } from './runtime.js';
+import { DatabaseSync } from 'node:sqlite';
+import { removeInterruptedContainers, startContainer, turnClock, type RuntimeOptions } from './runtime.js';
+import { laneKey } from './docker-identity.js';
 import type { ToolBridge } from './tool-bridge.js';
 import type { Session } from '../shared/types.js';
 
@@ -63,32 +65,73 @@ test('the absolute cap still stops a turn that never finishes', { skip: noShell 
   assert.match(result.error ?? '', /실행 제한 시간/);
 });
 
-test('a Docker failure while cleaning interrupted containers returns the names instead of throwing', async () => {
+test('a Docker failure while cleaning interrupted containers returns the names instead of throwing', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
   const sessions = [{ id: 's1', activeTurnId: 't1' }, { id: 's2' }, { id: 's3', activeTurnId: 't3' }] as Session[];
+  const expected = ['ad-runner-' + laneKey('s1') + '-' + laneKey('t1'), 'agent-desk-s1-t1', 'ad-runner-' + laneKey('s3') + '-' + laneKey('t3'), 'agent-desk-s3-t3'];
   const calls: string[][] = [];
   const failing = async (args: string[]) => { calls.push(args); throw new Error('Cannot connect to the Docker daemon'); };
-  assert.deepEqual(await removeInterruptedContainers(sessions, failing), ['agent-desk-s1-t1', 'agent-desk-s3-t3']);
-  assert.equal(calls.length, 2);
-  const removed: string[] = [];
-  const working = async (args: string[]) => { if (args[0] === 'rm') removed.push(args[2]!); return args[0] === 'ps' ? 'abc\n' : ''; };
-  assert.deepEqual(await removeInterruptedContainers(sessions, working), []);
-  assert.deepEqual(removed, ['agent-desk-s1-t1', 'agent-desk-s3-t3']);
+  assert.deepEqual(await removeInterruptedContainers(db, sessions, failing), expected);
+  assert.equal(calls.length, 4);
+  for (const [index, name] of expected.entries()) {
+    assert.deepEqual(calls[index], ['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk']);
+  }
+  const removed: string[][] = [];
+  const working = async (args: string[]) => {
+    if (args[0] === 'rm') { removed.push(args.slice(2)); return ''; }
+    const filter = args.find(value => value.startsWith('name=^/'))!;
+    return `id-${filter.slice('name=^/'.length, -1)}\n`;
+  };
+  assert.deepEqual(await removeInterruptedContainers(db, sessions, working), []);
+  assert.deepEqual(removed, expected.map(name => [`id-${name}`]), 'removal uses the IDs verified by the app-owned, exact-name query');
 });
 
-test('once Docker answers, the containers kept in leftoverContainers are removed; the ones it still cannot reach stay', async () => {
-  leftoverContainers.clear();
-  for (const name of ['agent-desk-s1-t1', 'agent-desk-s2-t2']) leftoverContainers.add(name);
+test('once Docker answers only failures remain pending', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const sessions = [{ id: 's1', activeTurnId: 't1' }, { id: 's2', activeTurnId: 't2' }] as Session[];
   const removed: string[] = [];
   const reachable = async (args: string[]) => {
     if (args[0] === 'ps' && args.some(arg => arg.includes('s2-t2'))) throw new Error('Cannot connect to the Docker daemon');
     if (args[0] === 'rm') removed.push(args[2]!);
-    return args[0] === 'ps' ? 'abc\n' : '';
+    if (args[0] === 'ps') return `id-${args.find(arg => arg.startsWith('name=^/'))?.slice('name=^/'.length, -1)}\n`;
+    return '';
   };
-  await cleanLeftoverContainers(reachable);
-  assert.deepEqual(removed, ['agent-desk-s1-t1']);
-  assert.deepEqual([...leftoverContainers], ['agent-desk-s2-t2'], 'retried at the next Docker-ready');
-  await cleanLeftoverContainers(async () => '');
-  assert.equal(leftoverContainers.size, 0, 'a container that is already gone counts as cleaned');
+  assert.deepEqual(await removeInterruptedContainers(db, sessions, reachable), ['agent-desk-s2-t2']);
+  assert.equal(removed.length, 3);
+  assert.deepEqual(await removeInterruptedContainers(db, [], async () => ''), []);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM interrupted_containers').get()?.n, 0);
+});
+
+test('the Docker-ready retry survives another offline restart after the active turn was cleared', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'interrupted-'));
+  const file = path.join(dir, 'sessions.sqlite');
+  let db = new DatabaseSync(file);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const session = { id: 's-private', activeTurnId: 't-private' } as Session;
+  const names = [`ad-runner-${laneKey(session.id)}-${laneKey(session.activeTurnId!)}`, `agent-desk-${session.id}-${session.activeTurnId}`];
+  const unavailable = async () => { throw new Error('Cannot connect to the Docker daemon'); };
+  const failed = await removeInterruptedContainers(db, [session], unavailable);
+  assert.deepEqual(failed, names);
+  db.close();
+  db = new DatabaseSync(file);
+  assert.deepEqual(await removeInterruptedContainers(db, [], unavailable), names);
+
+  const checked: string[] = [], removed: string[] = [];
+  const reachable = async (args: string[]) => {
+    if (args[0] === 'ps') {
+      const exact = args.find(value => value.startsWith('name=^/'))!.slice('name=^/'.length, -1);
+      checked.push(exact);
+      return args.includes('label=app=agent-desk') ? `id-${exact}\n` : '';
+    }
+    if (args[0] === 'rm') removed.push(...args.slice(2));
+    return '';
+  };
+  assert.deepEqual(await removeInterruptedContainers(db, [], reachable), []);
+  assert.deepEqual(checked, names);
+  assert.deepEqual(removed, names.map(name => `id-${name}`));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM interrupted_containers').get()?.n, 0);
 });
 
 test('time the computer spends asleep counts toward neither the idle limit nor the deadline', () => {

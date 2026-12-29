@@ -23,6 +23,25 @@ const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"
 writeFileSync(out('my-bot.svg'), icon);
 execFileSync('rsvg-convert', ['-w', '1024', '-h', '1024', '-o', out('my-bot.png'), out('my-bot.svg')]);
 
+// Ship the ICO with the source so a Windows build never boots a host Electron.
+const sizes = [16, 24, 32, 48, 64, 128, 256];
+const header = Buffer.alloc(6 + 16 * sizes.length);
+header.writeUInt16LE(1, 2);
+header.writeUInt16LE(sizes.length, 4);
+let offset = header.length;
+const images = sizes.map((size, index) => {
+  const png = execFileSync('rsvg-convert', ['-w', String(size), '-h', String(size)], { input: icon });
+  const entry = 6 + 16 * index;
+  header[entry] = header[entry + 1] = size % 256;
+  header.writeUInt16LE(1, entry + 4);
+  header.writeUInt16LE(32, entry + 6);
+  header.writeUInt32LE(png.length, entry + 8);
+  header.writeUInt32LE(offset, entry + 12);
+  offset += png.length;
+  return png;
+});
+writeFileSync(path.join(root, 'desktop/my-bot.ico'), Buffer.concat([header, ...images]));
+
 // Menu-bar template: black outline with the screen cut out and the face left in (macOS tints template images itself).
 const tray = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="11 13 80 80">${mascotTemplateMarkup('t')}</svg>`;
 const traySource = path.join(root, 'web/public/.tray.svg');

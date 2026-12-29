@@ -15,6 +15,8 @@ import type { AuthManager, RunCredential } from './auth.js';
 import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.js';
 import { safeToolValue } from './approvals.js';
 import { probeImage, type ImageKind, type ImageProbe } from './setup.js';
+import { laneKey, dockerLabels } from './docker-identity.js';
+import type { DatabaseSync } from 'node:sqlite';
 
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
@@ -127,18 +129,35 @@ export function turnClock(idleMs: number, deadlineMs: number, now: () => number 
  * their own bounds: approval 10 min, MCP call 15 min) or when it reaches the absolute `deadlineMs` cap. Long multi-step
  * work keeps running as long as it makes progress. Time the computer spends asleep counts toward neither (`turnClock`).
  */
-export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number; idleMs?: number }
+export interface RuntimeOptions { bridge?: ToolBridge; deadlineMs?: number; idleMs?: number; trigger?: 'user' | 'schedule' | 'event' }
 const turnDeadlineMs = 3 * 60 * 60 * 1000;
 const turnIdleMs = 15 * 60 * 1000;
+
+function runnerContainerName(sessionId: string, turnId: string, role: 'runner' | 'review'): string {
+  return `ad-${role}-${laneKey(sessionId)}-${laneKey(turnId)}`;
+}
+
+/** User-initiated and legacy submissions are user turns; received mail is an external event. */
+export function runnerTrigger(source: string | undefined, routineTrigger?: string): 'user' | 'schedule' | 'event' {
+  if (source === 'mail') return 'event';
+  if (source === 'routine') {
+    if (routineTrigger === 'schedule') return 'schedule';
+    if (routineTrigger === 'event' || routineTrigger === 'webhook') return 'event';
+  }
+  return 'user';
+}
+
 export function startContainer(session: Session, turnId: string, workspace: string, state: string, input: RunnerInput, credential: RunCredential, onEvent: (event: RunnerEvent) => void, options: RuntimeOptions): RunningTurn {
   const runAbort = new AbortController();
   if (!input.reviewOnly && !options.bridge) throw new Error('An approval-gated tool bridge is required.');
   const bridge = input.reviewOnly ? undefined : options.bridge!.openRun(session.id, turnId, runAbort.signal);
-  const name = `agent-desk-${session.id}-${turnId}`;
+  const role = input.reviewOnly ? 'review' : 'runner';
+  const trigger = input.reviewOnly ? 'review' : options.trigger ?? 'user';
+  const name = runnerContainerName(session.id, turnId, role);
   const uid = process.getuid?.() ?? 1000;
   const gid = process.getgid?.() ?? 1000;
   const args = ['run', '--rm', '--init', '-i', '--name', name,
-    '--label', 'app=agent-desk', '--label', `session=${session.id}`,
+    '--label', 'app=agent-desk', ...dockerLabels(role, trigger, session.id),
     '--user', `${uid}:${gid}`, '--cap-drop=ALL', '--security-opt=no-new-privileges',
     '--pids-limit=256', '--memory=2g', '--cpus=2', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,size=536870912,mode=1777',
@@ -266,7 +285,7 @@ export function createActionReviewer(context: FeatureContext, auth: AuthManager)
         'ACTION',
         JSON.stringify({ tool: review.tool, declaredRisk: review.risk, exactInput: review.preview, provenance: { source: context.submission(review.turnId)?.source ?? 'local', authorization: 'not yet granted' } }),
       ].join('\n');
-      const text = await runIndependentModel(auth, { provider: review.provider, title: 'Independent action review', prompt, deadlineMs: 90000, maxChars: 4096, signal: review.signal });
+      const text = await runIndependentModel(auth, { sessionId: review.sessionId, provider: review.provider, title: 'Independent action review', prompt, deadlineMs: 90000, maxChars: 4096, signal: review.signal });
       if (text === null) return ask;
       const parsed = resultSchema.safeParse(JSON.parse(text));
       return parsed.success ? parsed.data : ask;
@@ -278,7 +297,7 @@ export function createActionReviewer(context: FeatureContext, auth: AuthManager)
  * One tool-less model call in a throwaway runner container: fresh context, no conversation, no files, no bridge.
  * Used for independent judgements (action review, goal checks). Null on failure, abort, or output over `maxChars`.
  */
-export async function runIndependentModel(auth: AuthManager, input: { provider: Session['provider']; model?: string; title: string; prompt: string; deadlineMs: number; maxChars: number; signal?: AbortSignal }): Promise<string | null> {
+export async function runIndependentModel(auth: AuthManager, input: { sessionId: string; provider: Session['provider']; model?: string; title: string; prompt: string; deadlineMs: number; maxChars: number; signal?: AbortSignal }): Promise<string | null> {
   if (input.signal?.aborted) return null;
   const root = await scratchDir('my-bot-review-');
   let running: RunningTurn | undefined;
@@ -290,7 +309,8 @@ export async function runIndependentModel(auth: AuthManager, input: { provider: 
     credential = await auth.resolve(input.provider);
     if (input.signal?.aborted) return null;
     const now = new Date().toISOString();
-    const session: Session = { id: randomUUID(), title: input.title, provider: input.provider, status: 'running', createdAt: now, updatedAt: now };
+    // Only the label follows the originating lane. The SDK state, files and turn stay isolated.
+    const session: Session = { id: input.sessionId, title: input.title, provider: input.provider, status: 'running', createdAt: now, updatedAt: now };
     const chunks = new Map<string, string>();
     running = startContainer(session, randomUUID(), workspace, state, { provider: input.provider, prompt: input.prompt, reviewOnly: true, ...(input.model ? { model: input.model } : {}) }, credential, event => {
       if (event.type === 'text') chunks.set(event.messageId, event.mode === 'replace' ? event.text : (chunks.get(event.messageId) ?? '') + event.text);
@@ -312,31 +332,32 @@ export async function runIndependentModel(auth: AuthManager, input: { provider: 
 
 const dockerExec = async (args: string[], timeout: number): Promise<string> => (await exec('docker', args, { timeout, maxBuffer: 8192 })).stdout;
 
-/** Containers of interrupted turns that could not be removed at boot (Docker down); cleaned again once Docker answers. */
-export const leftoverContainers = new Set<string>();
-
 type DockerExec = (args: string[], timeout: number) => Promise<string>;
 
 /** Removes one agent-desk container if it exists; false when Docker could not be asked. */
 async function removeContainer(name: string, run: DockerExec): Promise<boolean> {
   try {
-    if ((await run(['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], 5000)).trim()) await run(['rm', '-f', name], 10000);
+    const ids = (await run(['ps', '-aq', '--filter', `name=^/${name}$`, '--filter', 'label=app=agent-desk'], 5000)).trim().split(/\s+/).filter(Boolean);
+    if (ids.length) await run(['rm', '-f', ...ids], 10000);
     return true;
   } catch { return false; }
 }
 
-/** Removes the containers of interrupted turns. A Docker failure must not block boot, so it returns the names it could not clean. */
-export async function removeInterruptedContainers(sessions: Session[], run: DockerExec = dockerExec): Promise<string[]> {
-  const leftover: string[] = [];
+/** A failed status clears activeTurnId. Persist cleanup first, even across another offline restart. */
+export async function removeInterruptedContainers(db: DatabaseSync, sessions: Session[], run: DockerExec = dockerExec): Promise<string[]> {
+  db.exec('CREATE TABLE IF NOT EXISTS interrupted_containers (name TEXT PRIMARY KEY)');
+  const save = db.prepare('INSERT OR IGNORE INTO interrupted_containers(name) VALUES (?)');
   for (const session of sessions) {
     if (!session.activeTurnId) continue;
-    const name = `agent-desk-${session.id}-${session.activeTurnId}`;
-    if (!await removeContainer(name, run)) leftover.push(name);
+    save.run(runnerContainerName(session.id, session.activeTurnId, 'runner'));
+    save.run(`agent-desk-${session.id}-${session.activeTurnId}`);
+  }
+  const leftover: string[] = [];
+  const forget = db.prepare('DELETE FROM interrupted_containers WHERE name=?');
+  for (const { name } of db.prepare('SELECT name FROM interrupted_containers ORDER BY rowid').all() as { name: string }[]) {
+    // Docker interprets the name filter as a regular expression.
+    if (/^(?:ad-runner|agent-desk)-[a-zA-Z0-9_-]+$/.test(name) && await removeContainer(name, run)) forget.run(name);
+    else leftover.push(name);
   }
   return leftover;
-}
-
-/** Docker answers again: removes the containers `leftoverContainers` kept; those it still cannot reach stay for the next time. */
-export async function cleanLeftoverContainers(run: DockerExec = dockerExec): Promise<void> {
-  for (const name of [...leftoverContainers]) if (await removeContainer(name, run)) leftoverContainers.delete(name);
 }

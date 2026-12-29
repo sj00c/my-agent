@@ -24,11 +24,24 @@ Bots take the requests that arrive by mail (Dooray, Gmail, IMAP) and as Dooray t
 
 ## Install on Windows
 
-Do these in order. Windows needs two restarts; the first install takes about 1 to 1.5 hours.
+For a first install, check that Task Manager → Performance → CPU shows **Virtualization: Enabled**. If disabled, turn on Intel VT-x or AMD SVM in the BIOS/UEFI. Keep at least 30 GB free on drive C. Already installed? See [Updates](#updates).
 
-**0. Check** — Task Manager → Performance → CPU must show **Virtualization: Enabled**. If it is disabled, turn on Intel VT-x (or AMD SVM) in the BIOS/UEFI. Keep at least 30 GB free on drive C.
+**1. Run in normal PowerShell:**
 
-**1. Turn on the WSL features → restart (1)** — right-click PowerShell in the Start menu, **Run as administrator**, then:
+```powershell
+irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
+```
+
+The installer builds the app and installs WSL and Docker Desktop if needed. Choose **Yes** at the administrator prompt. Restart Windows when prompted. After enabling WSL features, installation resumes at sign-in and may require another restart after Docker setup.
+
+**2. Open Docker Desktop**, accept the terms and wait for **Engine running**. You can skip sign-in and the survey.
+
+**3. Open My-bot**, press **한 번에 준비** (Set up everything) on the setup card (bot images, 10 to 30 minutes), then sign in with a Claude or ChatGPT account.
+
+<details>
+<summary>Manual fallback only if automatic WSL setup fails</summary>
+
+In administrator PowerShell:
 
 ```powershell
 dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
@@ -37,36 +50,25 @@ dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /nores
 
 Then **restart** Windows.
 
-**2. Install WSL** — again in an administrator PowerShell:
+Again in administrator PowerShell:
 
 ```powershell
 wsl --update --web-download
 wsl --set-default-version 2
 ```
 
-**3. Install My-bot (20 to 40 minutes)** — this time in a **normal** PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/sj00c/my-agent/main/scripts/install-my-bot.ps1 | iex
-```
-
-It installs Git, Node.js and Python, builds the app, then installs Docker Desktop (about 600 MB). Choose **Yes** at the administrator prompt. **My-bot** appears on the Desktop and in the Start menu.
-
-**4. Restart (2)** — the Docker permission (docker-users) applies after signing in again.
-
-**5. First start of Docker Desktop** — open it from the Start menu, **Accept** the terms, **Skip** sign-in and the survey, and wait for **Engine running** at the bottom left.
-
-**6. My-bot** — open **My-bot** from the Desktop → press **한 번에 준비** (Set up everything) on the setup card (bot images, 10 to 30 minutes) → sign in with a Claude or ChatGPT account.
+Repeat step 1 in normal PowerShell.
+</details>
 
 ### If it gets stuck
 
 | On screen | Do |
 |---|---|
-| Virtual Machine Platform is not enabled | Check you restarted after step 1. If you did, see step 0 (BIOS virtualization) |
+| Virtual Machine Platform is not enabled | Check virtualization and restart Windows. See the manual WSL steps above. |
 | WSL needs updating / WSL 2 installation is incomplete | `wsl --update --web-download` in an administrator PowerShell |
 | not in the docker-users group | `net localgroup docker-users "$env:USERDOMAIN\$env:USERNAME" /add` in an administrator PowerShell, then sign out and in |
 | The Docker engine does not start | `wsl --shutdown`, then open Docker Desktop again |
-| The install script stops | Fix it, then run the step 3 line again; finished steps are skipped |
+| Electron download stalled / exceeded | Check proxy and firewall access to GitHub Releases, then repeat step 1. Verified Electron files are reused. |
 
 ## Install on macOS
 
@@ -92,6 +94,8 @@ You can also ask “Use Horizon to research robotics trends in Korea.” When th
 ## Updates
 
 When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
+
+Rerunning the Windows install command skips the build when the installed files match the source. `already running` means the existing app stays open. Otherwise the installer starts it. A completed Git download alone does not confirm installation.
 
 | When | Do |
 |---|---|

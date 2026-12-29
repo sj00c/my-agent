@@ -399,13 +399,16 @@ test('access tokens refresh once on expiry; invalid_grant asks for a new login (
   assert.deepEqual(cards(), ['pending'], 'one card for one expired login, however often it is probed');
   assert.deepEqual(history(), ['auto →pending Google 로그인 만료됨. 연결 → Gmail에서 다시 로그인합니다.']);
 
+  await f.login({ user: 'bob' });
+  assert.deepEqual(cards(), ['pending'], 'another account cannot clear the expired login');
+  f.changes.length = 0;
   const again = await f.login();
   assert.equal(again.accountId, accountId, 'signing in with the same account replaces tokens and keeps the id');
-  assert.equal((await f.status()).accounts[0]!.status, 'connected');
-  assert.match(await f.call('gmail_labels', {}), /Receipts/);
-  initiative.probe();
-  assert.deepEqual(cards(), ['resolved']);
+  assert.deepEqual(cards(), ['resolved'], 'login clears the card without waiting for the periodic probe');
+  assert.ok(f.changes.includes('initiative'), 'open chats are notified of the resolution');
   assert.equal(history().at(-1), 'auto pending→resolved 다시 연결됨');
+  assert.equal((await f.status()).accounts.find(row => row.id === accountId)?.status, 'connected');
+  assert.match(await f.call('gmail_labels', { account: 'alice@example.com' }), /Receipts/);
 });
 
 test('Gmail tools appear after sign-in and name the missing account, scope or disabled API', async t => {

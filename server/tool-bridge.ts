@@ -16,6 +16,7 @@ import { inputStrings, isMailTurn, MAIL_TURN_REFUSAL, mailTurnBlocks, savesReply
 import { NO_PILLOW, downscaleImage, isHeic } from './image-preview.js';
 import { referenceLimits } from '../shared/product.js';
 import { archiveScanLimit, hasReservedExtension, isReadOnlyInput, isReadOnlyInputRelative, readOnlyInputDirs, reservedParts } from './workspace-files.js';
+import { laneKey, dockerLabels } from './docker-identity.js';
 const exec = promisify(execFile);
 /** Largest picture workspace_read will decode for a downscaled preview. */
 const MAX_IMAGE_SOURCE_BYTES = 50 * 1024 * 1024;
@@ -24,6 +25,9 @@ const MAX_IMAGE_SOURCE_BYTES = 50 * 1024 * 1024;
 export const shellReadOnlyBindLimit = 400;
 /** One `--mount` value; fields with commas, quotes, or spaces are CSV-quoted as Docker parses them. */
 export const mountValue = (fields: string[]) => fields.map(field => /[",\s]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field).join(',');
+export function shellContainerName(sessionId: string): string {
+  return `ad-tool-${laneKey(sessionId)}-${randomBytes(6).toString('hex')}`;
+}
 /**
  * The `docker create` arguments of one workspace shell: the workspace read-write, then each of `readOnlyBinds`
  * (workspace-relative folders and files) mounted over it read-only, so received copies in `in/` and Korean documents cannot be
@@ -31,7 +35,7 @@ export const mountValue = (fields: string[]) => fields.map(field => /[",\s]/.tes
  */
 export function shellContainerArgs(workspaceReal: string, name: string, command: string, uid: number, gid: number, readOnlyBinds: readonly string[], sessionId: string, image = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local'): string[] {
   const binds = readOnlyBinds.flatMap(relative => ['--mount', mountValue(['type=bind', `src=${path.join(workspaceReal, relative)}`, `dst=${path.posix.join('/workspace', ...relative.split(path.sep))}`, 'readonly'])]);
-  return ['create', '--rm', '--init', '--name', name, '--label', 'app=my-bot-tool', '--label', `session=${sessionId}`, '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=1g', '--cpus=1', '--user', `${uid}:${gid}`,
+  return ['create', '--rm', '--init', '--name', name, '--label', 'app=my-bot-tool', ...dockerLabels('tool', 'tool', sessionId), '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=1g', '--cpus=1', '--user', `${uid}:${gid}`,
     '--tmpfs', '/tmp:rw,nosuid,size=134217728,mode=1777', '--mount', mountValue(['type=bind', `src=${workspaceReal}`, 'dst=/workspace']), ...binds,
     '--workdir', '/workspace', '--entrypoint', '/bin/sh', image, '-c', command];
 }
@@ -252,7 +256,7 @@ export function createToolBridge(context: FeatureContext, options: ToolBridgeOpt
       const seconds = input.timeoutSeconds ?? 60;
       if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 120) throw new FeatureError(400, 'Invalid command timeout.');
       scope.signal.throwIfAborted();
-      const name = `mybot-tool-${randomBytes(12).toString('hex')}`;
+      const name = shellContainerName(scope.sessionId);
       const workspaceReal = await realpath(context.store.workspace(scope.sessionId));
       const args = shellContainerArgs(workspaceReal, name, input.command, process.getuid?.() ?? 1000, process.getgid?.() ?? 1000, await shellReadOnlyBinds(workspaceReal), scope.sessionId);
       try {
