@@ -81,8 +81,9 @@ test('a prior checkout fast-forwards without losing untracked files and refuses 
   const read = () => readFileSync(path.join(repo, 'version'), 'utf8');
   const update = (reason = '') => run(`
     $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/install-my-bot.ps1).Path, [ref]$null, [ref]$null)
-    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-MyBotCheckout' }, $true)
-    . ([scriptblock]::Create($fn.Extent.Text))
+    foreach ($fn in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+      . ([scriptblock]::Create($fn.Extent.Text))
+    }
     try { Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE }
     catch { if ($env:REASON -and $_.Exception.Message.Contains($env:REASON)) { exit 0 }; throw }
     if ($env:REASON) { throw 'Unexpected success' }
@@ -176,6 +177,58 @@ test('an unrelated listener is reported by PID and retains its port', { skip }, 
       if (!$listener.Server.IsBound) { throw 'Listener stopped' }
     } finally { $listener.Stop() }
     Assert-MyBotPortFree $testPort
+  `);
+});
+
+test('a port released just after shutdown gets only a short bind retry', { skip }, () => {
+  run(`
+    . ./scripts/windows-install-processes.ps1
+    $script:bindAttempts = 0
+    function Test-MyBotPortBind {
+      $script:bindAttempts++
+      if ($script:bindAttempts -eq 1) { throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AccessDenied) }
+      if ($script:bindAttempts -eq 2) { throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AddressAlreadyInUse) }
+    }
+    Assert-MyBotPortFree -Port 4318 -RetryCount 2
+    if ($script:bindAttempts -ne 3) { throw 'Delayed release was not retried exactly twice' }
+  `);
+});
+
+test('a persistent external listener reports its socket error and unverified owner', { skip }, () => {
+  run(`
+    . ./scripts/windows-install-processes.ps1
+    $script:bindAttempts = 0
+    function Test-MyBotPortBind { $script:bindAttempts++; throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AddressAlreadyInUse) }
+    function Get-NetTCPConnection {
+      [CmdletBinding()]
+      param([string]$State)
+      [pscustomobject]@{LocalPort=4318; LocalAddress='127.0.0.1'; OwningProcess=702}
+    }
+    try { Assert-MyBotPortFree -Port 4318 -RetryCount 2; throw 'Occupied port was accepted' }
+    catch { $message = $_.Exception.GetBaseException().Message; if ($message -notlike '*SocketErrorCode=AddressAlreadyInUse*' -or $message -notlike '*PID 702 (127.0.0.1; unverified)*') { throw } }
+    if ($script:bindAttempts -ne 3) { throw 'Persistent owner retry was not bounded' }
+  `);
+});
+
+test('a replacement listener is reported as unverified, distinct from the prior owner', { skip }, () => {
+  run(`
+    . ./scripts/windows-install-processes.ps1
+    $script:bindAttempts = 0
+    function Test-MyBotPortBind { $script:bindAttempts++; throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AddressAlreadyInUse) }
+    function Get-NetTCPConnection {
+      [CmdletBinding()]
+      param([string]$State)
+      $owner = if ($script:bindAttempts -eq 1) { 701 } else { 702 }
+      [pscustomobject]@{LocalPort=4318; LocalAddress='127.0.0.1'; OwningProcess=$owner}
+    }
+    $before = @([pscustomobject]@{LocalPort=4318; LocalAddress='127.0.0.1'; OwningProcess=701})
+    $targets = @{ 701 = @{ Verified=$true; Handle=[pscustomobject]@{HasExited=$true} } }
+    try { Assert-MyBotPortFree -Port 4318 -RetryCount 2 -PreviousListeners $before -VerifiedTargets $targets; throw 'Replacement owner was accepted' }
+    catch {
+      $message = $_.Exception.GetBaseException().Message
+      if ($message -notlike '*before: PID 701 (127.0.0.1; verified before shutdown)*now: PID 702 (127.0.0.1; unverified)*') { throw }
+    }
+    if ($script:bindAttempts -ne 3) { throw 'Replacement owner retry was not bounded' }
   `);
 });
 

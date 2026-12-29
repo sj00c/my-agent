@@ -32,22 +32,53 @@ function Assert-MyBotIdentity($Original, $Current, [string]$Sid, [int]$Session, 
   if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $Sid) { throw 'Different or unknown Windows user.' }
 }
 
-function Assert-MyBotPortFree([int]$Port = 4318) {
+function Test-MyBotPortBind([int]$Port) {
   $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
-  try {
-    $socket.ExclusiveAddressUse = $true
-    $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $Port))
-  } catch {
-    $owners = @(Get-MyBotListeners $Port | ForEach-Object { "PID $($_.OwningProcess) ($($_.LocalAddress))" })
-    $who = if ($owners.Count) { $owners -join ', ' } else { 'a reserved port or a program still shutting down' }
-    throw "Cannot use 127.0.0.1:${Port}: $who. Check the PID in Task Manager. Close the identified program or ask IT, then retry."
-  } finally { $socket.Dispose() }
+  try { $socket.ExclusiveAddressUse = $true; $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $Port)) }
+  finally { $socket.Dispose() }
+}
+
+function Get-MyBotPortSummary($Listeners, [hashtable]$VerifiedTargets, [switch]$BeforeStop) {
+  if (!$Listeners.Count) { return 'none visible' }
+  $owners = foreach ($listener in $Listeners) {
+    $id = [int]$listener.OwningProcess
+    $status = 'unverified'
+    if ($VerifiedTargets -and $VerifiedTargets.ContainsKey($id) -and $VerifiedTargets[$id].Verified) {
+      if ($BeforeStop) { $status = 'verified before shutdown' }
+      elseif (!$VerifiedTargets[$id].Handle.HasExited) { $status = 'verified target' }
+    }
+    "PID $id ($($listener.LocalAddress); $status)"
+  }
+  @($owners | Sort-Object -Unique) -join ', '
+}
+
+function Assert-MyBotPortFree([int]$Port = 4318, [ValidateRange(0,5)][int]$RetryCount = 0, $PreviousListeners = @(), [hashtable]$VerifiedTargets = $null) {
+  # On Windows an exclusive bind can fail with either error while a listener closes.
+  # Only retry the bind. Never add newly observed owners to the shutdown targets.
+  for ($attempt = 0; $attempt -le $RetryCount; $attempt++) {
+    try {
+      Test-MyBotPortBind $Port
+      if ($attempt) { Write-Host "Port $Port is free after $attempt retries ($code)." }
+      return
+    } catch {
+      $failure = $_.Exception.GetBaseException()
+      if ($failure -isnot [Net.Sockets.SocketException]) { throw }
+      $code = [string]$failure.SocketErrorCode
+      if ($attempt -eq $RetryCount -or $code -notin 'AddressAlreadyInUse', 'AccessDenied') { break }
+      Start-Sleep -Milliseconds 200
+    }
+  }
+  $before = Get-MyBotPortSummary $PreviousListeners $VerifiedTargets -BeforeStop
+  try { $current = Get-MyBotPortSummary @(Get-MyBotListeners $Port) $VerifiedTargets }
+  catch { $current = 'owner lookup failed' }
+  throw "Cannot use 127.0.0.1:${Port}: SocketErrorCode=$code; before: $before; now: $current. Recheck Get-NetTCPConnection -LocalPort $Port -State Listen and Task Manager. Do not terminate an unverified PID."
 }
 
 function Stop-MyBotForInstall([string]$Repo, [int]$Port = 4318) {
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
   $targets = @{}
+  $stoppedVerifiedTarget = $false
   try {
     $listeners = @(Get-MyBotListeners $Port)
     $candidates = Get-CimInstance -ClassName Win32_Process -Filter "Name='My-bot.exe' OR Name='node.exe'" -ErrorAction Stop
@@ -60,21 +91,23 @@ function Stop-MyBotForInstall([string]$Repo, [int]$Port = 4318) {
       # it so a process that exited and had its PID reused cannot authorize a different process.
       $handle = Get-Process -Id $id -ErrorAction SilentlyContinue
       if (!$handle) { continue }
-      $targets[$id] = @{ Handle = $handle; Kind = $kind }
+      $targets[$id] = @{ Handle = $handle; Kind = $kind; Verified = $false }
       try {
         if ($handle.Handle -eq [IntPtr]::Zero) { throw 'Process handle not available.' }
         $fresh = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
         if ($handle.HasExited) { continue }
         Assert-MyBotIdentity $candidate $fresh $sid $session $Repo
+        $targets[$id].Verified = $true
       } catch {
-        throw "Cannot safely stop PID $id. Close My-bot from the account that started it and retry. $($_.Exception.Message)"
+        $failure = $_.Exception.GetBaseException()
+        throw "Cannot safely stop PID $id. Close My-bot from the account that started it and retry. $($failure.Message)"
       }
     }
     foreach ($listener in $listeners) {
       $id = [int]$listener.OwningProcess
       if (!$targets.ContainsKey($id) -or $targets[$id].Handle.HasExited) {
         # An IPv6-only wildcard does not necessarily prevent the IPv4 server from binding.
-        Assert-MyBotPortFree $Port
+        Assert-MyBotPortFree -Port $Port -PreviousListeners $listeners -VerifiedTargets $targets
       }
     }
     if ($targets.Count) {
@@ -85,13 +118,15 @@ function Stop-MyBotForInstall([string]$Repo, [int]$Port = 4318) {
           $handle = $target.Handle
           if ($target.Kind -ne $kind -or $handle.HasExited) { continue }
           if ($kind -eq 'Desktop') { [void]$handle.CloseMainWindow() }
-          if ($handle.WaitForExit(2000)) { continue }
+          if ($handle.WaitForExit(2000)) { $stoppedVerifiedTarget = $true; continue }
           Write-Host "Closing previous My-bot $kind (PID $($handle.Id))"
-          try { $handle.Kill() } catch { if (!$handle.HasExited) { throw "Cannot close My-bot PID $($handle.Id). Quit it from the tray or restart Windows and retry. $($_.Exception.Message)" } }
+          try { $handle.Kill() } catch { $failure = $_.Exception.GetBaseException(); if (!$handle.HasExited) { throw "Cannot close My-bot PID $($handle.Id). Quit it from the tray or restart Windows and retry. $($failure.Message)" } }
           if (!$handle.WaitForExit(10000)) { throw "My-bot PID $($handle.Id) did not exit. Restart Windows and retry." }
+          $stoppedVerifiedTarget = $true
         }
       }
     }
-    Assert-MyBotPortFree $Port
+    $retries = if ($stoppedVerifiedTarget) { 5 } else { 0 }
+    Assert-MyBotPortFree -Port $Port -RetryCount $retries -PreviousListeners $listeners -VerifiedTargets $targets
   } finally { foreach ($target in $targets.Values) { $target.Handle.Dispose() } }
 }

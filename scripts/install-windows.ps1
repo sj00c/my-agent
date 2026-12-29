@@ -25,7 +25,8 @@ Push-Location -LiteralPath $repo
 try {
 if (!$created) { throw 'Another My-bot installation or update is in progress. Try again when it finishes.' }
 if (-not $Resume) {
-if (-not (Have winget)) {
+function Ensure-Winget {
+  if (Have winget) { return }
   Step 'winget (Windows package manager)'
   Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
   Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope CurrentUser
@@ -38,6 +39,7 @@ $agree = '--source', 'winget', '--accept-package-agreements', '--accept-source-a
 # package.json needs Node.js 24.11 or later; an older one already on the PC is upgraded, not skipped.
 function NodeOk { if (-not (Have node)) { return $false }; try { [version]((& node -v).TrimStart('v')) -ge [version]'24.11' } catch { $false } }
 if (-not (NodeOk)) {
+  Ensure-Winget
   Step 'Node.js LTS'
   winget install -e --id OpenJS.NodeJS.LTS @agree
   if ($LASTEXITCODE -ne 0 -and (Have node)) { winget upgrade -e --id OpenJS.NodeJS.LTS @agree }
@@ -49,6 +51,7 @@ $python = $null
 # With ErrorActionPreference Stop, a native command's redirected stderr would end the script: py without 3.12 is expected.
 if (Have py) { try { $python = (& py -3.12 -c 'import sys; print(sys.executable)' 2>$null) } catch { $python = $null } }
 if (-not $python) {
+  Ensure-Winget
   Step 'Python 3.12'
   winget install -e --id Python.Python.3.12 @agree; Run 'Installing Python 3.12'
   Refresh-Path
@@ -60,7 +63,7 @@ $env:MYBOT_BUILD_PYTHON = $python
 Step 'Checking port 4318 and closing the previous My-bot'
 Stop-MyBotForInstall -Repo $repo
 Step 'Packages (npm ci)'
-npm.cmd ci; Run 'npm ci'
+npm.cmd ci --no-audit --no-fund; Run 'npm ci'
 
 Step 'Building the app (a few minutes)'
 $oldMode = $env:MYBOT_INSTALL_REBUILD
@@ -95,12 +98,15 @@ if (-not $wslReady -or -not $dockerReady) {
   if (-not $hypervisor -and -not $cpu.VirtualizationFirmwareEnabled) {
     throw 'CPU virtualization is turned off in the BIOS/UEFI, and WSL 2 and Docker need it. Restart into the BIOS/UEFI setup (usually F2 or Del at power-on), turn on Intel VT-x / Intel Virtualization Technology or AMD SVM, save, then run this again.'
   }
-  $dockerSetup = Join-Path $env:TEMP 'DockerDesktopInstaller.exe'
-  if (-not $dockerReady) {
+  $dockerSetup = Join-Path $env:TEMP 'My-bot-DockerDesktopInstaller.exe'
+  # RunOnce resumes after DISM. Reuse the completed download across that reboot;
+  # the elevated process still checks the signature on its private copy before running it.
+  if (-not $dockerReady -and !($Resume -and (Test-Path -LiteralPath $dockerSetup -PathType Leaf))) {
     Step 'Downloading Docker Desktop (about 600 MB)'
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -UseBasicParsing "https://desktop.docker.com/win/main/$arch/Docker%20Desktop%20Installer.exe" -OutFile $dockerSetup
+    Invoke-WebRequest -UseBasicParsing "https://desktop.docker.com/win/main/$arch/Docker%20Desktop%20Installer.exe" -OutFile "$dockerSetup.part" -TimeoutSec 1800
+    Move-Item -LiteralPath "$dockerSetup.part" -Destination $dockerSetup -Force
   }
   Step 'Installing WSL and Docker Desktop (choose Yes in the administrator prompt)'
   $log = Join-Path $env:TEMP 'my-bot-wsl-docker.log'
@@ -177,8 +183,9 @@ exit `$code
 if ($restart) {
   Write-Host "`nAlmost done. Restart Windows now, then open My-bot from the Desktop icon. Its setup card's first button makes the bot images (10 to 30 minutes)." -ForegroundColor Green
 } else {
-  Step "Starting $exe"
-  Stop-MyBotForInstall -Repo $repo
+  Step 'Starting My-bot'
+  # A process that appeared during the build is not the old installation. Never close it.
+  Assert-MyBotPortFree
   Start-InstalledMyBot -Exe $exe -Repo $repo
   Write-Host "`nIf the setup card asks, press its first button to make the bot images (10 to 30 minutes)." -ForegroundColor Green
 }

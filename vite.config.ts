@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 export default defineConfig({
   root: 'web',
+  // Avoid scrolling hundreds of asset names past the installer steps. Retain all diagnostics.
+  logLevel: process.env.MYBOT_INSTALL_REBUILD === '1' ? 'warn' : 'info',
   plugins: [react()],
   server: {
     fs: {
