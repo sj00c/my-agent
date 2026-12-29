@@ -13,7 +13,7 @@ import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } 
 import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
 import { installCabinet } from './cabinet-service.js';
 import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
-import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage } from './runtime.js';
+import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage, runnerTrigger } from './runtime.js';
 import { taskRegistry } from './tasks.js';
 import { listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthManager } from './auth.js';
@@ -233,9 +233,12 @@ const dispatcher = new TurnDispatcher({
     let credential: RunCredential | undefined = await auth.resolve(session.provider);
     try {
       signal.throwIfAborted();
+      const routineTrigger = job.options.routineRunId
+        ? (store.db.prepare('SELECT trigger FROM automation_runs WHERE id=?').get(job.options.routineRunId) as { trigger: string } | undefined)?.trigger
+        : undefined;
       const run = startContainer(session, job.turnId, store.workspace(session.id), store.state(session.id), {
         provider: session.provider, prompt, model: session.model, ...(session.effort ? { effort: session.effort } : {}), sdkSessionId: session.sdkSessionId,
-      }, credential, event => { if (event.type === 'models') saveClaudeModels(store.db, event.models); else onEvent(event); }, { bridge });
+      }, credential, event => { if (event.type === 'models') saveClaudeModels(store.db, event.models); else onEvent(event); }, { bridge, trigger: runnerTrigger(job.options.source, routineTrigger) });
       credential = undefined;
       return run;
     } finally { await credential?.dispose(); }
@@ -437,7 +440,7 @@ const bridge = createToolBridge(context, { replyPrecondition: call => goals.fina
 const judgeWith = (title: string, deadlineMs: number, maxChars: number) => async (sessionId: string, prompt: string, signal: AbortSignal) => {
   const session = store.get(sessionId);
   const model = session?.provider === 'claude' ? 'sonnet' : session?.model ?? session?.resolvedModel;
-  return session ? runIndependentModel(auth, { provider: session.provider, model, title, prompt, deadlineMs, maxChars, signal }) : null;
+  return session ? runIndependentModel(auth, { sessionId, provider: session.provider, model, title, prompt, deadlineMs, maxChars, signal }) : null;
 };
 // Routines, their event queue and mail ownership come before the mailboxes, which register as their sources.
 const automation = installAutomation(context);
@@ -497,7 +500,7 @@ server.listen(port, '127.0.0.1', () => {
     if (interrupted.length) {
       const leftover = await removeInterruptedContainers(interrupted);
       for (const name of leftover) leftoverContainers.add(name);
-      if (leftover.length) console.error(`Docker를 쓸 수 없어 이전 실행 컨테이너 ${leftover.length}개를 정리하지 못했습니다(Docker가 준비되면 다시 정리): ${leftover.join(', ')}`);
+      if (leftover.length) console.error('이전 실행 컨테이너를 정리하지 못했습니다. Docker가 준비되면 다시 시도합니다.');
       for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
     }
     // Phase B and the cabinet check run before ready, so no turn or routine sees a half-filed workspace.

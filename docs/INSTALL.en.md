@@ -126,6 +126,9 @@ Packages built on `dev` use the latest `main` release whose file tree appears in
 | App data (conversations, bot workspaces, settings) | `~/Library/Application Support/My-bot/data` | `%APPDATA%\My-bot\data` |
 | Secrets | Keychain | Windows Credential Manager |
 
+- Browser profiles and downloads live in per-bot Docker volumes. Minimizing to the tray keeps the server alive. Quitting saves tabs and stops browser containers. Idle checks run every two minutes and retain only the active tab after ten minutes of inactivity.
+- **Settings → System status → Check storage** lists disk use for volumes from this installation with no current bot or container reference. A restored database may leave valuable files or sign-ins behind. Only confirm deletion of selected data you no longer need. A zero reference count alone does not distinguish an idle bot from an unused profile.
+- Docker labels `mybot.role` and `mybot.trigger` identify the role and trigger. Match `mybot.lane` to the bot list in the scan results. If a failed Docker lookup interrupts bot deletion, restore Docker Desktop and retry.
 - The cabinet gets one `YYYY-MM/MM-DD title/` folder per request. It is kept when a bot is deleted.
 - **Output folder** opens `output/` for daily chat results. Find request-specific files by title or bot in **Cabinet**. Opening Finder or Explorer does not fetch new mail.
 - In **Inbox**, disabling a source stops future delivery without deleting history. **Done** clears just that message from the active list. It does not send replies or close external tasks.
