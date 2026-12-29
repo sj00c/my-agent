@@ -184,6 +184,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
   // The Windows folder app runs its own copy, so an update also rebuilds that folder; the desktop swaps it on restart.
   const repackage = options.repackage ?? (isPackagedApp() && process.platform === 'win32');
   const managed = repackage && isPackagedApp();
+  let installedBase: string | undefined;
   let releaseHead: string | undefined;
   const packagedMessage = '소스 폴더 없이 설치된 앱 → 앱 안에서 업데이트 불가 (저장소에서 만든 앱만 가능)';
   let child: ChildProcess | undefined;
@@ -210,7 +211,7 @@ export function installPreferences(context: FeatureContext, options: Preferences
     if (managed && !releaseHead) {
       const { base } = JSON.parse(await readFile(path.join(installed, 'source.json'), 'utf8'));
       if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)) throw new Error('앱의 업데이트 기준 커밋을 확인할 수 없습니다.');
-      releaseHead = base;
+      installedBase = releaseHead = base;
     }
     if (options.run) return devChannel(directory, { fetch, run: options.run });
     return checkChannel(directory, fetch, AbortSignal.any([shutdown.signal, AbortSignal.timeout(120_000)]), { base: releaseHead });
@@ -255,9 +256,11 @@ export function installPreferences(context: FeatureContext, options: Preferences
     let buildFingerprint: string | undefined;
     try { buildFingerprint = await fingerprint(true); } catch { /* Missing build artifacts are an available local update. */ }
     if (updating.has(context)) return status;
-    const current = saved?.source === sourceFingerprint && !incoming;
+    // A dev-built package can contain work beyond its latest published tree. Only an actual
+    // release change is an update; a pulled but not yet installed release must still be retried.
+    const current = !incoming && (managed ? !!installedBase && git?.head === installedBase : saved?.source === sourceFingerprint);
     const message = incoming ? `원격 ${git?.branch}에 새 커밋 ${incoming}개가 있습니다.`
-      : current ? '실행 중인 앱이 이 소스로 빌드됐습니다.'
+      : current ? (managed ? '최신 배포 버전입니다.' : '실행 중인 앱이 이 소스로 빌드됐습니다.')
       : git?.dirty ? '커밋하지 않은 변경이 실행 중인 앱에 반영되지 않았습니다. 빌드하고 재시작하면 적용됩니다.'
       : '실행 중인 앱이 지금 소스보다 이전 빌드입니다. 빌드하고 재시작하면 적용됩니다.';
     status = { state: current ? 'current' : 'available', version, sourceFingerprint, buildFingerprint, checkedAt: new Date().toISOString(), restartRequired: false, message, ...(git ? { git } : {}) };

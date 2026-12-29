@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+const root = path.resolve(import.meta.dirname, '..');
+const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+const skip = (() => {
+  try { execFileSync(shell, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' }); return false; }
+  catch (error) { if (process.platform === 'win32') throw error; return 'PowerShell not installed'; }
+})();
+function run(script: string, env: Record<string, string> = {}) {
+  const source = `$ErrorActionPreference = 'Stop'\n. ./scripts/windows-install-start.ps1\n${script}`;
+  execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
+    cwd: root, env: { ...process.env, ...env }, stdio: 'pipe', timeout: 30_000,
+  });
+}
+function scratch(t: test.TestContext) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'My-bot 이전 설치 '));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
+
+test('packaged dev uses the equivalent main release, never the fork point or an unseen newer release', async t => {
+  const { releaseBase } = await import(new URL('../desktop/windows-install.mjs', import.meta.url).href);
+  const cwd = scratch(t);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(cwd, 'test.gitconfig') },
+  }).trim();
+  git('init', '-q', '-b', 'main');
+  mkdirSync(path.join(cwd, '.github'));
+  writeFileSync(path.join(cwd, '.github', 'allowed_signers'), 'fixture');
+  const commit = (content: string, message = content) => {
+    writeFileSync(path.join(cwd, 'version'), content);
+    git('add', '.'); git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const fork = commit('old');
+  const released = commit('current', 'publish');
+  git('update-ref', 'refs/remotes/origin/main', released);
+  assert.equal(releaseBase(cwd), released);
+  git('switch', '-q', '-c', 'dev', fork);
+  assert.equal(releaseBase(cwd), fork);
+  const dev = commit('current', 'bump version');
+  assert.notEqual(dev, released);
+  commit('local work');
+  assert.equal(releaseBase(cwd), released);
+  git('switch', '-q', 'main');
+  git('update-ref', 'refs/remotes/origin/main', commit('future'));
+  git('switch', '-q', 'dev');
+  assert.equal(releaseBase(cwd), released);
+});
+
+test('Windows install scripts parse in PowerShell and remain readable by Windows PowerShell 5.1', { skip }, () => {
+  run(`foreach ($file in Get-ChildItem scripts/*install*.ps1) {
+    $errors = $null
+    [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+    if ($errors) { throw $errors[0] }
+    if ([IO.File]::ReadAllText($file.FullName) -match '[^\\x00-\\x7F]') { throw $file.Name }
+  }`);
+});
+
+test('a prior checkout fast-forwards without losing untracked files and refuses edits, forks and local commits', { skip }, t => {
+  const dir = scratch(t);
+  const source = path.join(dir, 'remote'), repo = path.join(dir, 'my-agent');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+    cwd, stdio: 'pipe', env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'test.gitconfig') },
+  });
+  git(dir, 'init', '-b', 'main', source);
+  const commit = (cwd: string, text: string) => {
+    writeFileSync(path.join(cwd, 'version'), text);
+    git(cwd, 'add', 'version'); git(cwd, 'commit', '-m', text);
+  };
+  commit(source, 'old');
+  git(dir, 'clone', source, repo);
+  commit(source, 'new');
+  const read = () => readFileSync(path.join(repo, 'version'), 'utf8');
+  const update = (reason = '') => run(`
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/install-my-bot.ps1).Path, [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-MyBotCheckout' }, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    try { Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE }
+    catch { if ($env:REASON -and $_.Exception.Message.Contains($env:REASON)) { exit 0 }; throw }
+    if ($env:REASON) { throw 'Unexpected success' }
+  `, { TEST_REPO: repo, TEST_REMOTE: source, REASON: reason });
+  update('Unexpected origin');
+  git(repo, 'remote', 'set-url', 'origin', 'https://old-user@github.com/sj00c/my-agent.git');
+  writeFileSync(path.join(repo, 'version'), 'edited');
+  update('Local changes'); assert.equal(read(), 'edited');
+  writeFileSync(path.join(repo, 'version'), 'old');
+  writeFileSync(path.join(repo, 'local'), 'mine');
+  update(); assert.equal(read(), 'new');
+  assert.equal(readFileSync(path.join(repo, 'local'), 'utf8'), 'mine');
+  commit(repo, 'local commit');
+  update('Local commits'); assert.equal(read(), 'local commit');
+});
+
+test('repair checks running work in the original session database without changing it', { skip }, t => {
+  const dir = scratch(t);
+  const db = new DatabaseSync(path.join(dir, 'sessions.sqlite'));
+  try {
+    db.exec("CREATE TABLE sessions(status TEXT); INSERT INTO sessions VALUES ('running')");
+    run(`try { Assert-MyBotIdle $env:AGENT_DESK_DATA_DIR } catch { if ($_.Exception.Message -like '*task is running*') { exit 0 }; throw }; throw 'Busy app was not protected'`, { AGENT_DESK_DATA_DIR: dir });
+    assert.equal(db.prepare('SELECT status FROM sessions').get()?.status, 'running');
+    db.exec("UPDATE sessions SET status='idle'");
+    run('Assert-MyBotIdle $env:AGENT_DESK_DATA_DIR', { AGENT_DESK_DATA_DIR: dir });
+  } finally { db.close(); }
+});
+
+test('a stale desktop, a foreign listener, a wrong version and a failed start never count as an update', { skip }, () => {
+  run(`$report = @{ desktop=41; server=42; version='1.0.0'; ready=$true }
+    Assert-MyBotStartup $report 41 '1.0.0' @(42)
+    $rejected = 0
+    foreach ($change in @(@{ desktop=40 }, @{ server=43 }, @{ version='0.1.0' }, @{ ready=$false })) {
+      $other = $report.Clone()
+      foreach ($key in $change.Keys) { $other[$key] = $change[$key] }
+      try { Assert-MyBotStartup $other 41 '1.0.0' @(42) } catch { $rejected++; continue }
+      throw 'Stale process accepted'
+    }
+    if ($rejected -ne 4) { throw 'Missing rejection' }`);
+});
+
+test('only an exact package path or Node entry point and the same user, process and session may be stopped', { skip }, t => {
+  run(String.raw`
+    . ./scripts/windows-install-processes.ps1
+    $repo = $env:TEST_REPO
+    $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
+    $js = Join-Path $repo 'dist\server.js'
+    $node = Join-Path $repo 'node.exe'
+    $server = Join-Path (Split-Path $exe) 'resources\app\dist\server.js'
+    $item = @{ProcessId=123; CreationDate=Get-Date; SessionId=9; ExecutablePath=$exe; CommandLine='"' + $exe + '"'}
+    if ((Get-MyBotProcessKind $item $repo) -ne 'Desktop') { throw 'Missing desktop' }
+    $item.CommandLine += ' "' + $server + '"'
+    if ((Get-MyBotProcessKind $item $repo) -ne 'Server') { throw 'Missing packaged child' }
+    if (Get-MyBotProcessKind $item ($repo + '-other')) { throw 'Another installation' }
+    $item.ExecutablePath = $node
+    foreach ($cmd in @('node.exe dist/server.js', ('node.exe other.js "' + $js + '"'), ('node.exe "' + $js + '.old"'))) {
+      $item.CommandLine = $cmd
+      if (Get-MyBotProcessKind $item $repo) { throw "Not a My-bot server: $cmd" }
+    }
+    $item.CommandLine = 'node.exe "' + $js + '"'
+    if ((Get-MyBotProcessKind $item $repo) -ne 'Server') { throw 'Missing Node server' }
+    function Invoke-CimMethod { return @{ReturnValue=0; Sid='owner'} }
+    Assert-MyBotIdentity $item $item 'owner' 9 $repo
+    $checks = 0
+    foreach ($change in 'SessionId','CreationDate','ProcessId','Owner') {
+      $other = $item.Clone()
+      $sid = 'owner'
+      if ($change -eq 'Owner') { $sid = 'other' } else { $other[$change] = 0 }
+      try { Assert-MyBotIdentity $item $other $sid 9 $repo } catch { $checks++; continue }
+      throw "Incorrectly authorized $change"
+    }
+    if ($checks -ne 4) { throw 'Missing case' }
+  `, { TEST_REPO: scratch(t) });
+});
+
+test('an unrelated listener is reported by PID and retains its port', { skip }, () => {
+  run(`
+    . ./scripts/windows-install-processes.ps1
+    function Get-NetTCPConnection {
+      foreach ($address in '127.0.0.1','0.0.0.0','::','::1','192.0.2.1') {
+        [pscustomobject]@{LocalPort=$testPort; LocalAddress=$address; OwningProcess=$PID}
+      }
+    }
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try {
+      $listener.Start()
+      $testPort = $listener.LocalEndpoint.Port
+      if (@(Get-MyBotListeners $testPort).Count -ne 3) { throw 'Address filter mismatch' }
+      try { Assert-MyBotPortFree $testPort; throw 'Foreign port accepted' }
+      catch { if (!$_.Exception.Message.Contains("PID $PID ")) { throw } }
+      if (!$listener.Server.IsBound) { throw 'Listener stopped' }
+    } finally { $listener.Stop() }
+    Assert-MyBotPortFree $testPort
+  `);
+});
+
+test('Windows CIM stops only the owned server, never another checkout on the requested port', { skip: process.platform !== 'win32' && 'needs Win32_Process' }, async t => {
+  const dir = scratch(t);
+  const script = path.join(dir, 'dist', 'server.js');
+  mkdirSync(path.dirname(script));
+  writeFileSync(script, `const server = require('node:net').createServer();
+    server.listen(0, '127.0.0.1', () => process.send(server.address().port));`);
+  const child = spawn(process.execPath, [script], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const [port] = await once(child, 'message', { signal: AbortSignal.timeout(15000) });
+  const env = { TEST_PORT: String(port), TEST_PID: String(child.pid), TEST_REPO: dir, AGENT_DESK_DATA_DIR: dir };
+  run(`
+    . ./scripts/windows-install-processes.ps1
+    try { Stop-MyBotForInstall ($env:TEST_REPO + '-other') $env:TEST_PORT }
+    catch { if (!$_.Exception.Message.Contains("PID $env:TEST_PID ")) { throw }; exit 0 }
+    throw 'Foreign listener not detected'
+  `, env);
+  assert.equal(process.kill(child.pid!, 0), true);
+  const exit = once(child, 'exit', { signal: AbortSignal.timeout(45000) });
+  run('. ./scripts/windows-install-processes.ps1; Stop-MyBotForInstall $env:TEST_REPO $env:TEST_PORT', env);
+  await exit;
+});
+
+test('a damaged package cannot replace the old install; interruption recovery and successful swap preserve offline images', async t => {
+  const { recoverWindowsInstall, replaceWindowsInstall } = await import(new URL('../desktop/windows-install.mjs', import.meta.url).href);
+  const base = scratch(t);
+  const install = path.join(base, 'My-bot-win32-x64'), staged = path.join(base, 'staged');
+  const file = (folder: string, name: string, content: string) => {
+    const target = path.join(folder, name);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const expected = { version: '1.2.3', frame: 'frame', python: 'python' };
+  file(install, 'My-bot.exe', 'old');
+  file(install, 'resources/app/images/offline.tar.gz', 'archive');
+  file(`${install}.previous`, 'user-file', 'keep');
+  renameSync(install, `${install}.install-backup`);
+  await recoverWindowsInstall(install);
+  file(staged, 'My-bot.exe', 'new');
+  await assert.rejects(replaceWindowsInstall(staged, install, expected), /icudtl.dat/);
+  assert.equal(readFileSync(path.join(install, 'My-bot.exe'), 'utf8'), 'old');
+  file(staged, 'icudtl.dat', 'icu');
+  for (const name of ['dist/server.js', 'dist/desktop/main.cjs', 'dist/desktop/preload.cjs', 'dist/web/index.html', 'dist/local-build.json',
+    'source.json', 'python/python.exe', 'docker-contexts/runner/Dockerfile', 'docker-contexts/computer/Dockerfile', 'node_modules/module']) {
+    file(staged, `resources/app/${name}`, 'test');
+  }
+  file(staged, 'resources/app/package.json', JSON.stringify({ version: expected.version, main: 'dist/desktop/main.cjs' }));
+  file(staged, 'resources/app/frame.sha256', expected.frame);
+  file(staged, 'resources/app/python/my-bot-python.sha256', expected.python);
+  await assert.rejects(replaceWindowsInstall(staged, install, { ...expected, version: '0.1.0' }), /requested build/);
+  await replaceWindowsInstall(staged, install, expected);
+  assert.equal(readFileSync(path.join(install, 'My-bot.exe'), 'utf8'), 'new');
+  assert.equal(readFileSync(path.join(install, 'resources/app/images/offline.tar.gz'), 'utf8'), 'archive');
+  assert.equal(readFileSync(`${install}.previous/user-file`, 'utf8'), 'keep');
+  assert.equal(existsSync(`${install}.install-backup`), false);
+});

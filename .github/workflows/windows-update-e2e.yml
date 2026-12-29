@@ -5,6 +5,115 @@
 name: windows-update-e2e
 on: workflow_dispatch
 jobs:
+  repair:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      AGENT_DESK_DATA_DIR: 'C:\e2e\repair-data'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: '초기 설치/my-agent'
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Rebuild over a running v0.11.0 and verify the new desktop and server
+        working-directory: '초기 설치/my-agent'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $repo = [IO.Path]::GetFullPath((Get-Location).Path)
+          $top = [IO.Path]::GetFullPath((git -C $repo rev-parse --show-toplevel).Trim())
+          if ($LASTEXITCODE -ne 0 -or $top -ine $repo) { throw "Checkout path mismatch: expected $repo, got $top" }
+          $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
+          New-Item -ItemType Directory -Force $env:AGENT_DESK_DATA_DIR | Out-Null
+          $python = (python -c 'import sys; print(sys.executable)').Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $python)) { throw 'Python 3.12 was not found for the Windows package build' }
+          $env:MYBOT_BUILD_PYTHON = $python
+          $oldCommit = (git -C $repo rev-parse --verify 'refs/tags/v0.11.0^{commit}').Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $oldCommit) { throw 'Cannot resolve the v0.11.0 regression tag' }
+          git -C $repo checkout --detach $oldCommit
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out original release' }
+          $checkedOut = (git -C $repo rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $oldCommit) { throw 'The original release checkout is not v0.11.0' }
+          $oldVersion = (Get-Content -LiteralPath (Join-Path $repo 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($oldVersion -cne '0.11.0') { throw "Expected v0.11.0 package.json, got $oldVersion" }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Installing old dependencies failed' }
+          npm.cmd run desktop:package:win
+          if ($LASTEXITCODE -ne 0) { throw 'Building original release failed' }
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Original release was not packaged at $exe" }
+          $oldInstalledVersion = (Get-Content -LiteralPath (Join-Path (Split-Path -Parent $exe) 'resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($oldInstalledVersion -cne $oldVersion) { throw "Original package version $oldInstalledVersion does not match v0.11.0 ($oldVersion)" }
+          $old = Start-Process -FilePath $exe -WorkingDirectory $repo -PassThru
+          $db = Join-Path $env:AGENT_DESK_DATA_DIR 'sessions.sqlite'
+          for ($i = 0; $i -lt 120; $i++) {
+            if ($old.HasExited) { throw 'Original release exited' }
+            if ((Test-Path $db) -and (Get-NetTCPConnection -LocalPort 4318 -State Listen -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ($i -eq 120) { throw 'Original release did not start' }
+          $oldListeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 4318 -and $_.LocalAddress -eq '127.0.0.1' })
+          if ($oldListeners.Count -ne 1) { throw "Expected one original server listener on 127.0.0.1:4318, got $($oldListeners.Count)" }
+          $oldServerId = [int]$oldListeners[0].OwningProcess
+          $oldServer = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$oldServerId" -ErrorAction Stop
+          if (!$oldServer -or $oldServer.ExecutablePath -ine $exe) { throw "Original server PID $oldServerId is not from $exe" }
+          $oldServerCreated = $oldServer.CreationDate
+          $created = (Get-Item $db).CreationTimeUtc
+          # File timestamps alone do not prove that the migration retained existing sessions.
+          $probe = @'
+          const { DatabaseSync } = require('node:sqlite');
+          const [file, mode] = process.argv.slice(2);
+          const db = new DatabaseSync(file, { readOnly: mode === 'verify' });
+          const id = '3f737994-3f08-4a67-bb52-75675e9fcaef';
+          if (mode === 'seed') {
+            const now = new Date().toISOString();
+            db.prepare('INSERT INTO sessions(id, title, provider, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?)')
+              .run(id, 'Before repair', 'claude', now, now, 'idle');
+          }
+          if (db.prepare('SELECT title FROM sessions WHERE id = ?').get(id)?.title !== 'Before repair') throw Error('Original session lost');
+          db.close();
+          '@
+          $probe | node - $db seed
+          if ($LASTEXITCODE) { throw 'Creating the old session failed' }
+          git -C $repo checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out release candidate' }
+          $candidate = (git -C $repo rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $candidate -cne $env:GITHUB_SHA) { throw 'Release candidate checkout does not match GITHUB_SHA' }
+          . ./scripts/windows-install-processes.ps1
+          . ./scripts/windows-install-start.ps1
+          Stop-MyBotForInstall -Repo $repo
+          if (!$old.HasExited) { throw 'Old app still running' }
+          if (@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 4318 -and $_.LocalAddress -eq '127.0.0.1' }).Count) { throw 'Old server still listens on port 4318' }
+          npm.cmd ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Installing new dependencies failed' }
+          $env:MYBOT_INSTALL_REBUILD = '1'
+          npm.cmd run desktop:package:win
+          if ($LASTEXITCODE -ne 0) { throw 'Rebuild failed' }
+          Remove-Item Env:MYBOT_INSTALL_REBUILD
+          $newVersion = (Get-Content -LiteralPath (Join-Path $repo 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          $newInstalledVersion = (Get-Content -LiteralPath (Join-Path (Split-Path -Parent $exe) 'resources\app\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if (!$newVersion -or $newInstalledVersion -cne $newVersion) { throw "Rebuilt package version $newInstalledVersion does not match checkout version $newVersion" }
+          Start-InstalledMyBot -Exe $exe -Repo $repo
+          if ((Get-Item $db).CreationTimeUtc -ne $created) { throw 'Original database replaced' }
+          $probe | node - $db verify
+          if ($LASTEXITCODE) { throw 'Original session was not preserved' }
+          $newListeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 4318 -and $_.LocalAddress -eq '127.0.0.1' })
+          if ($newListeners.Count -ne 1) { throw "Expected one rebuilt server listener on 127.0.0.1:4318, got $($newListeners.Count)" }
+          $newServerId = [int]$newListeners[0].OwningProcess
+          $newServer = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$newServerId" -ErrorAction Stop
+          if (!$newServer -or $newServer.ExecutablePath -ine $exe -or $newServer.CommandLine -notmatch '[/\\]resources[/\\]app[/\\]dist[/\\]server\.js') {
+            throw "Rebuilt server PID $newServerId is not the bundled server from $exe"
+          }
+          if ($newServerId -eq $oldServerId -and $newServer.CreationDate -eq $oldServerCreated) { throw 'The original server process is still serving after reinstall' }
+          Write-Host "Rebuilt My-bot $newVersion is serving on port 4318 (server PID $newServerId; old PID $oldServerId)"
+          Stop-MyBotForInstall -Repo $repo
   update:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -17,7 +126,7 @@ jobs:
       - uses: actions/checkout@v5
         # The full history: setup.ps1 publishes these commits to a fresh origin, which refuses a shallow push.
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }

@@ -7,7 +7,8 @@
 param([switch]$Resume)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-Set-Location $repo
+. (Join-Path $PSScriptRoot 'windows-install-processes.ps1')
+. (Join-Path $PSScriptRoot 'windows-install-start.ps1')
 
 function Step([string]$text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
@@ -17,6 +18,12 @@ function Run([string]$what) {
   if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)." }
 }
 
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$created = $false
+$guard = [Threading.Mutex]::new($false, "Global\My-bot-install-$sid", [ref]$created)
+Push-Location -LiteralPath $repo
+try {
+if (!$created) { throw 'Another My-bot installation or update is in progress. Try again when it finishes.' }
 if (-not $Resume) {
 if (-not (Have winget)) {
   Step 'winget (Windows package manager)'
@@ -50,11 +57,17 @@ if (-not $python) {
 $env:MYBOT_BUILD_PYTHON = $python
 [Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $python, 'User')
 
+Step 'Checking port 4318 and closing the previous My-bot'
+Stop-MyBotForInstall -Repo $repo
 Step 'Packages (npm ci)'
-npm ci; Run 'npm ci'
+npm.cmd ci; Run 'npm ci'
 
 Step 'Building the app (a few minutes)'
-npm run desktop:package:win; Run 'Building the app'
+$oldMode = $env:MYBOT_INSTALL_REBUILD
+try {
+  $env:MYBOT_INSTALL_REBUILD = '1'
+  npm.cmd run desktop:package:win; Run 'Building the app'
+} finally { $env:MYBOT_INSTALL_REBUILD = $oldMode }
 }
 
 $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
@@ -63,7 +76,7 @@ Step 'Shortcuts (Desktop and Start menu)'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {
   $link = $shell.CreateShortcut((Join-Path $folder 'My-bot.lnk'))
-  $link.TargetPath = $exe; $link.WorkingDirectory = Split-Path $exe; $link.Save()
+  $link.TargetPath = $exe; $link.WorkingDirectory = $repo; $link.Save()
 }
 
 # WSL 2 (WSL and Virtual Machine Platform features, the WSL package) and Docker Desktop. Installed here, in this visible
@@ -91,7 +104,6 @@ if (-not $wslReady -or -not $dockerReady) {
   }
   Step 'Installing WSL and Docker Desktop (choose Yes in the administrator prompt)'
   $log = Join-Path $env:TEMP 'my-bot-wsl-docker.log'
-  $user = "$env:USERDOMAIN\$env:USERNAME"
   # Single-quoted literals in the elevated script: a ' in a user name or path is doubled.
   function Lit([string]$value) { "'" + $value.Replace("'", "''") + "'" }
   # Values go in as literals; the elevated process shares no variables with this one.
@@ -131,7 +143,15 @@ elseif (`$code -eq 0 -and -not `$$dockerReady) {
   if (@(0, 3010) -notcontains `$p.ExitCode) { Write-Host "Docker Desktop installer failed (exit code `$(`$p.ExitCode))."; `$code = 2 }
   # The account that runs My-bot needs the docker-users group, also when the prompt was answered with another account.
   Remove-Item -LiteralPath `$setup -ErrorAction SilentlyContinue
-  net.exe localgroup docker-users $(Lit $user) /add 2>&1 | Out-Null
+  try {
+    `$member = [Security.Principal.SecurityIdentifier]::new($(Lit $sid))
+    if (-not (Get-LocalGroupMember -Group 'docker-users' -ErrorAction Stop | Where-Object { `$_.SID -eq `$member })) {
+      Add-LocalGroupMember -Group 'docker-users' -Member `$member.Value -ErrorAction Stop
+    }
+  } catch {
+    Write-Host "Could not add the original Windows user to docker-users. Ask IT to check group membership: `$_"
+    `$code = 4
+  }
 }
 Stop-Transcript | Out-Null
 exit `$code
@@ -158,6 +178,11 @@ if ($restart) {
   Write-Host "`nAlmost done. Restart Windows now, then open My-bot from the Desktop icon. Its setup card's first button makes the bot images (10 to 30 minutes)." -ForegroundColor Green
 } else {
   Step "Starting $exe"
-  Start-Process -FilePath $exe
-  Write-Host "`nMy-bot is starting. If the setup card asks, press its first button to make the bot images (10 to 30 minutes)." -ForegroundColor Green
+  Stop-MyBotForInstall -Repo $repo
+  Start-InstalledMyBot -Exe $exe -Repo $repo
+  Write-Host "`nIf the setup card asks, press its first button to make the bot images (10 to 30 minutes)." -ForegroundColor Green
+}
+} finally {
+  Pop-Location
+  $guard.Dispose()
 }

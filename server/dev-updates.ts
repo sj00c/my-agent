@@ -51,20 +51,22 @@ export function githubSlug(url: string): string | null {
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
-interface CheckRun { status?: string; conclusion?: string | null; html_url?: string; name?: string }
-/**
- * One state for all check runs on a commit: any failure fails, anything unfinished is pending, no runs is `none`.
- * Cancelled runs say nothing about the commit: CI cancels a branch's older run when a newer push arrives, and the same
- * commit pushed to dev and then main carries both runs.
- */
+export const REQUIRED_RELEASE_JOBS = ['check', 'check-windows'] as const;
+interface CheckRun { status?: string; conclusion?: string | null; html_url?: string; name?: string; app?: { slug?: string }; check_suite?: { id: number } }
+// A PR and the subsequent main push can share the SHA. Never combine passes from different suites.
 export function ciState(all: CheckRun[]): { ci: DevCiState; url?: string } {
   const runs = all.filter(item => item.conclusion !== 'cancelled');
-  if (!runs.length) return { ci: 'none' };
   const failed = runs.find(item => item.status === 'completed' && !['success', 'skipped', 'neutral'].includes(item.conclusion ?? ''));
   if (failed) return { ci: 'failure', ...(failed.html_url ? { url: failed.html_url } : {}) };
   const open = runs.find(item => item.status !== 'completed');
   if (open) return { ci: 'pending', ...(open.html_url ? { url: open.html_url } : {}) };
-  return { ci: 'success', ...(runs[0]?.html_url ? { url: runs[0].html_url } : {}) };
+  const required = all.filter(item => item.app?.slug === 'github-actions' && item.check_suite?.id &&
+    REQUIRED_RELEASE_JOBS.some(name => name === item.name));
+  const latest = Math.max(...required.map(item => item.check_suite!.id));
+  const jobs = required.filter(item => item.check_suite!.id === latest);
+  if (!REQUIRED_RELEASE_JOBS.every(name => jobs.some(job => job.name === name))
+    || jobs.some(job => job.status !== 'completed' || job.conclusion !== 'success')) return { ci: 'none' };
+  return { ci: 'success', ...(jobs[0]?.html_url ? { url: jobs[0].html_url } : {}) };
 }
 
 const commit = (line: string): DevCommit => {
@@ -167,6 +169,7 @@ export async function devChannel(root: string, options: DevChannelOptions = {}):
   }
   if (!blocked && builtIsTarget && ci === 'failure') blocked = '이 커밋의 CI가 실패해 설치하지 않습니다.';
   if (!blocked && builtIsTarget && ci === 'pending') blocked = 'CI가 아직 돌고 있습니다. 통과하면 설치할 수 있습니다.';
+  if (!blocked && following && behind && ci === 'none') blocked = 'Linux와 Windows 검사 모두 통과해야 업데이트할 수 있습니다.';
   return {
     following, branch: branchName || null, head, remote, behind: following ? behind : 0, ahead, incoming: following ? incoming : [], dirty, target, ci,
     ...(ciUrl ? { ciUrl } : {}), ...(blocked ? { blocked } : {}), ...(errors.length ? { error: errors.join('; ') } : {}),

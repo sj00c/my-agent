@@ -2,7 +2,7 @@
 // With the installed My-bot running (started with --remote-debugging-port=9222), publishes <release> to the fake origin,
 // checks for and applies the update through the app's API (pull, build, package), presses restart to update in the real
 // window over CDP (the call the header button makes), and checks the app that comes back: it runs <release> as current,
-// was swapped the expected way, and left no .previous folder or staged build behind.
+// tracks the independent %LOCALAPPDATA% checkout/source.json, was swapped the expected way, and left no staged build.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -13,7 +13,10 @@ const E = 'C:\\e2e';
 const work = path.join(E, 'work');
 const base = 'http://127.0.0.1:4318';
 const data = path.join(E, 'data');
+if (!process.env.LOCALAPPDATA) throw new Error('LOCALAPPDATA is required for the independent release checkout');
+const sourceCheckout = path.join(process.env.LOCALAPPDATA, 'My-bot', 'updates', 'main');
 const app = path.join(checkout, 'dist', 'native', 'My-bot-win32-x64');
+const sourceFile = path.join(app, 'resources', 'app', 'source.json');
 const updateLog = path.join(data, 'desktop', 'update.log');
 const target = execFileSync('git', ['-C', work, 'rev-parse', release], { encoding: 'utf8' }).trim();
 const targetVersion = JSON.parse(execFileSync('git', ['-C', work, 'show', `${release}:package.json`], { encoding: 'utf8' })).version;
@@ -22,6 +25,22 @@ const started = Date.now();
 const log = text => console.log(`[${String(Math.round((Date.now() - started) / 1000)).padStart(4)}s] ${text}`);
 const fail = text => { log(`FAIL ${text}`); process.exit(1); };
 const logLines = () => existsSync(updateLog) ? readFileSync(updateLog, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+const normalized = value => path.resolve(value).replaceAll('\\', '/').toLowerCase();
+const assertReleaseCheckout = expected => {
+  if (normalized(sourceCheckout) === normalized(checkout)) fail('release checkout is not independent from the installed app checkout');
+  if (!existsSync(sourceFile)) fail(`installed app is missing ${sourceFile}`);
+  if (!existsSync(path.join(sourceCheckout, '.git'))) fail(`independent release checkout is missing: ${sourceCheckout}`);
+  const top = execFileSync('git', ['-C', sourceCheckout, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  if (normalized(top) !== normalized(sourceCheckout)) fail(`release checkout resolved to ${top}, expected ${sourceCheckout}`);
+  const head = execFileSync('git', ['-C', sourceCheckout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const origin = execFileSync('git', ['-C', sourceCheckout, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim().replaceAll('\\', '/').toLowerCase();
+  if (origin !== 'c:/e2e/github.com/e2e/upd.git') fail(`release checkout origin is ${origin}, expected the isolated test remote`);
+  const source = JSON.parse(readFileSync(sourceFile, 'utf8'));
+  if (source.base !== head) fail(`installed source.json base ${source.base} does not match independent HEAD ${head}`);
+  if (expected && head !== expected) fail(`independent release checkout is at ${head}, expected ${expected}`);
+  log(`independent release checkout ${head.slice(0, 7)} matches installed source.json`);
+  return head;
+};
 
 const cookie = () => `mybot_api=${readFileSync(path.join(data, 'api-secret'), 'utf8').trim()}`;
 const status = async () => (await fetch(`${base}/api/preferences/update/status`, { headers: { cookie: cookie() } })).json();
@@ -36,7 +55,10 @@ for (let i = 0; ; i++) {
   if (i >= 180) fail(`server on ${base} did not answer in 180s`);
   await sleep(1000);
 }
-const from = (await post('/api/preferences/update/check')).body?.git?.head ?? '';
+const initial = (await post('/api/preferences/update/check')).body;
+const from = initial?.git?.head ?? '';
+if (!from) fail(`initial release check did not report a HEAD: ${brief(initial)}`);
+assertReleaseCheckout(from);
 log(`running ${from.slice(0, 7)}; publishing ${release} ${target.slice(0, 7)} (version ${targetVersion}), expecting ${expected === 'layer' ? 'an app layer' : 'a whole folder'} swap`);
 const linesBefore = logLines().length;
 
@@ -57,6 +79,26 @@ for (;;) {
 }
 const buildSeconds = Math.round((Date.now() - buildStart) / 1000);
 log(`built in ${buildSeconds}s`);
+
+const stageRoot = path.join(sourceCheckout, '.local-update');
+const stages = existsSync(stageRoot)
+  ? readdirSync(stageRoot, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name.startsWith('local-update-')).map(entry => path.join(stageRoot, entry.name))
+  : [];
+if (stages.length !== 1) fail(`expected one staged build in ${stageRoot}, found ${stages.length}`);
+const stage = stages[0];
+const layer = path.join(stage, 'dist', 'native', 'My-bot-app-layer');
+const whole = path.join(stage, 'dist', 'native', 'My-bot-win32-x64');
+const stagedApp = expected === 'layer' ? layer : whole;
+if (!existsSync(stagedApp)) fail(`expected ${expected} package was not staged at ${stagedApp}`);
+if (existsSync(expected === 'layer' ? whole : layer)) fail(`unexpected alternate package was staged for ${release}`);
+const stagedSource = expected === 'layer' ? path.join(layer, 'source.json') : path.join(whole, 'resources', 'app', 'source.json');
+const stagedPackage = expected === 'layer' ? path.join(layer, 'package.json') : path.join(whole, 'resources', 'app', 'package.json');
+if (!existsSync(stagedSource) || !existsSync(stagedPackage)) fail(`staged ${expected} package is missing source.json or package.json`);
+const stagedBase = JSON.parse(readFileSync(stagedSource, 'utf8')).base;
+const stagedVersion = JSON.parse(readFileSync(stagedPackage, 'utf8')).version;
+if (stagedBase !== target || stagedVersion !== targetVersion) fail(`staged package is based on ${stagedBase} version ${stagedVersion}, expected ${target} version ${targetVersion}`);
+if (execFileSync('git', ['-C', sourceCheckout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== target) fail(`staged build checkout is not at target ${target}`);
+log(`staging verified at ${stagedApp}; source.json base ${stagedBase.slice(0, 7)}, version ${stagedVersion}`);
 
 const pages = await (await fetch('http://127.0.0.1:9222/json')).json();
 const page = pages.find(item => item.type === 'page' && item.url.startsWith(base) && !/panel|companion/i.test(item.url));
@@ -84,6 +126,7 @@ for (let i = 0; i < 240 && !after; i++) {
 log(`update.log:\n${logLines().join('\n') || '(empty)'}`);
 if (!after) fail(`${release} did not come up as current within 240s of the restart`);
 log(`back as ${brief(after)} after ${Math.round((Date.now() - restartStart) / 1000)}s`);
+assertReleaseCheckout(target);
 
 // The version Electron reports (app.getVersion()) is the installed resources/app/package.json; the server's is the checkout's.
 const installedVersion = JSON.parse(readFileSync(path.join(app, 'resources', 'app', 'package.json'), 'utf8')).version;
@@ -92,11 +135,11 @@ const helperRan = logLines().slice(linesBefore).some(line => line.endsWith('Upda
 if (expected === 'whole' && !helperRan) fail('expected the whole folder app to be replaced by the helper');
 if (expected === 'layer' && logLines().length > linesBefore) fail('the helper ran (or a failure was logged) for an app layer update');
 // The helper and the restarted app remove these shortly after the start.
-const staged = path.join(checkout, '.local-update');
-const leftovers = () => existsSync(`${app}.previous`) || (existsSync(staged) && readdirSync(staged).length > 0);
+const leftovers = () => existsSync(`${app}.previous`) || (existsSync(stageRoot) && readdirSync(stageRoot).some(name => name.startsWith('local-update-')));
 for (let i = 0; i < 60 && leftovers(); i++) await sleep(1000);
 if (existsSync(`${app}.previous`)) fail('the previous folder app was left behind');
-if (existsSync(staged) && readdirSync(staged).length) fail(`staged builds left behind: ${readdirSync(staged).join(', ')}`);
+const stagedLeftovers = existsSync(stageRoot) ? readdirSync(stageRoot).filter(name => name.startsWith('local-update-')) : [];
+if (stagedLeftovers.length) fail(`staged builds left behind in the independent release checkout: ${stagedLeftovers.join(', ')}`);
 const running = execFileSync('powershell.exe', ['-NoProfile', '-Command', '@(Get-Process My-bot -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }) -join [char]10'], { encoding: 'utf8' }).trim();
 if (!running.toLowerCase().includes(path.join(app, 'My-bot.exe').toLowerCase())) fail(`My-bot does not run from ${app}: ${running || 'not running'}`);
 log(`PASS ${release}: ${expected === 'layer' ? 'app layer' : 'whole folder'} swap, version ${targetVersion}, build ${buildSeconds}s`);

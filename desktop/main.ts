@@ -32,6 +32,24 @@ const root = path.resolve(__dirname, '../..');
 // .app instead loads this file from the repository, and so does `electron dist/desktop/main.cjs`. Every mode keeps its
 // data in the per-user app data folder; the server moves a repository's pre-redesign `<repo>/.agent-desk` there once.
 const standalone = app.isPackaged && path.relative(process.resourcesPath, root) === 'app';
+// The installer waits for this launch, not just any process listening on 4318.
+const installCheck = process.env.MYBOT_INSTALL_CHECK;
+delete process.env.MYBOT_INSTALL_CHECK;
+async function reportInstallStart(ready: boolean) {
+  if (!standalone || process.platform !== 'win32' || !installCheck || !/^[a-f0-9]{32}$/.test(installCheck)) return;
+  const file = path.join(app.getPath('temp'), `my-bot-install-${installCheck}`, 'startup.json');
+  const result = {
+    ready: ready && !!ownedServer?.pid && ownedServer.exitCode === null && !serverFailure,
+    desktop: process.pid, server: ownedServer?.pid, version: app.getVersion(),
+  };
+  try {
+    await writeFile(`${file}.tmp`, JSON.stringify(result), { flag: 'wx' });
+    await rename(`${file}.tmp`, file);
+  } catch (error) {
+    // A closed installer must never prevent the desktop from running.
+    console.warn('Could not report startup to the installer:', error);
+  }
+}
 const dataRoot = path.resolve(process.env.AGENT_DESK_DATA_DIR || path.join(app.getPath('appData'), 'My-bot', 'data'));
 const legacyDataRoot = standalone ? undefined : path.join(root, '.agent-desk');
 const cabinetRoot = path.join(app.getPath('documents'), 'My-bot');
@@ -496,9 +514,8 @@ async function restartForUpdate(): Promise<void> {
       for (const file of ['My-bot.exe', path.join('resources', 'app', 'dist', 'server.js'), path.join('resources', 'app', 'dist', 'local-build.json')]) await access(path.join(stagedApp, file));
       await mkdir(stateDirectory, { recursive: true });
       const script = path.join(stateDirectory, 'update-helper.ps1');
-      const ready = path.join(stateDirectory, 'update-helper.ready');
+      const ready = path.join(staging, `update-helper-${randomBytes(12).toString('hex')}.ready`);
       await writeFile(script, WINDOWS_SWAP_SCRIPT);
-      await rm(ready, { force: true });
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       // Its own working directory: an app opened from Explorer runs in its own folder, and a helper that inherited that
       // folder would hold it open, so the folder could never be moved aside.
@@ -507,23 +524,24 @@ async function restartForUpdate(): Promise<void> {
       // (security software) the relay fails at once; stopping or quitting anyway would leave the PC with no working app.
       const ko = preferences.locale === 'ko';
       let failure: Error | undefined;
-      const stopHelper = async () => {
-        const pid = Number((await readFile(ready, 'utf8').catch(() => '')).trim());
-        if (pid > 0) try { process.kill(pid); } catch { /* Already exited. */ }
-      };
       relay.once('error', error => { failure = error; });
       relay.once('exit', code => { if (code !== 0) failure = new Error(ko ? `업데이트 도우미(PowerShell) 실행 실패 · 앱은 그대로 유지 (종료 코드 ${code})\n이 PC에서 PowerShell 스크립트 실행이 막혀 있는지 확인` : `The update helper (PowerShell) did not run · the app was left as it is (exit code ${code})\nCheck whether this PC blocks PowerShell scripts`); });
       for (let waited = 0; !failure && !await access(ready).then(() => true, () => false); waited += 200) {
         if (waited >= 30_000) failure = new Error(ko ? '업데이트 도우미(PowerShell)가 30초 안에 시작되지 않음 · 앱은 그대로 유지' : 'The update helper (PowerShell) did not start within 30 seconds · the app was left as it is');
         else await delay(200);
       }
-      if (failure) { await stopHelper(); throw failure; }
       try {
+        if (failure) throw failure;
         await persistState();
         await stopOwnedServer();
         await installStagedModules(staging, sourceDirectory, moved);
         await recordUpdate(path.join(stagedApp, 'resources', 'app', 'dist', 'local-build.json'));
-      } catch (error) { await stopHelper(); throw error; }
+        await writeFile(`${ready}.apply`, '', { flag: 'wx' });
+      } catch (error) {
+        // Never kill a PID read from disk. Without explicit approval this helper cannot swap, even after a late start.
+        await rm(ready, { force: true }).catch(() => undefined);
+        throw error;
+      }
       app.quit();
       return;
     }
@@ -1733,6 +1751,9 @@ if (!app.requestSingleInstanceLock()) {
     showStartupWindow();
     await ensureServer();
     if (quitting) return;
+    if (installCheck && standalone && process.platform === 'win32' && !ownedServer) {
+      throw new StartupError('port', 'Another server started on port 4318 during installation.');
+    }
     initialized = true;
     tray = new DesktopTray({
       openMain: showMain,
@@ -1749,6 +1770,7 @@ if (!app.requestSingleInstanceLock()) {
     closeStartupWindow();
     await restoreState();
     await refreshPreferences();
+    await reportInstallStart(true);
     void consumeActivity();
     void drainDeepLinks();
     void claude.start();
@@ -1761,8 +1783,9 @@ if (!app.requestSingleInstanceLock()) {
     screen.on('display-metrics-changed', displayChanged);
     if (process.argv.includes(UPDATE_FAILED_FLAG)) await reportFailedUpdate();
     else await checkUpdateRecord();
-  }).catch(error => {
+  }).catch(async error => {
     if (quitting) return;
+    await reportInstallStart(false);
     closeStartupWindow();
     showStartupFailure(error);
     app.quit();

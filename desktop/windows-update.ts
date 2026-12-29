@@ -24,6 +24,16 @@ export const WINDOWS_SWAP_SCRIPT = String.raw`param(
   [int]$WaitSeconds = 120
 )
 $ErrorActionPreference = 'Stop'
+# A one-line repair install and the in-app swap must never replace the same folder at once.
+# If the install owns this guard, do not signal Ready: the running app should not quit for this swap.
+$guard = $null
+try {
+if ($env:OS -eq 'Windows_NT') {
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $created = $false
+  $guard = [Threading.Mutex]::new($false, "Global\My-bot-install-$sid", [ref]$created)
+  if (!$created) { throw 'My-bot installation already in progress.' }
+}
 # My-bot quits only after this file appears: a PC that does not run the helper keeps the app it has.
 Set-Content -LiteralPath $Ready -Value $PID
 # UTF-8, which the app reads back (Korean folder names and Windows messages). A log that cannot be written must not stop the swap.
@@ -37,18 +47,25 @@ $exe = Join-Path $Install 'My-bot.exe'
 $backup = "$Install.previous"
 # Starts the app that is still in place and has it tell the user the update did not happen.
 function Fail([string]$text, [string]$app = $exe) { Note $text; Start-Process -FilePath $app -ArgumentList '${UPDATE_FAILED_FLAG}'; exit 1 }
-try { Wait-Process -Id $WaitPid -Timeout $WaitSeconds -ErrorAction SilentlyContinue } catch {}
+for ($i = 0; $i -lt $WaitSeconds -and (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue); $i++) {
+  if (!(Test-Path -LiteralPath $Ready)) { exit 1 }
+  Wait-Process -Id $WaitPid -Timeout 1 -ErrorAction SilentlyContinue
+}
+if (!(Test-Path -LiteralPath "$Ready.apply")) { exit 1 }
 Note "Installing $Staged into $Install after My-bot ($WaitPid)"
 # Its folder cannot be moved while it runs; the running app shows this when the second start reaches it.
 if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) { Fail "My-bot did not quit within $WaitSeconds seconds, so nothing was changed." }
-# Anything else started from the folder holds it open: Electron's crash reporter and helpers can outlive My-bot, and so
-# can a server or a second copy that lost track of it. They get a moment to exit, then are stopped; the app is being replaced.
-$inside = [IO.Path]::Combine($Install, '')
-if (-not $inside.EndsWith([IO.Path]::DirectorySeparatorChar)) { $inside += [IO.Path]::DirectorySeparatorChar }
-# Path is read once: a process that exits between two reads returns null the second time, which would stop this script.
-function Holders { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $null; try { $p = $_.Path } catch {}; $_.Id -ne $PID -and $p -and $p.StartsWith($inside, [StringComparison]::OrdinalIgnoreCase) }) }
-for ($i = 0; $i -lt 20 -and (Holders).Count; $i++) { Start-Sleep -Milliseconds 500 }
-$left = Holders
+# Electron children can outlive the parent. A path merely inside the installation is not proof of ownership.
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$helpers = @($exe, (Join-Path $Install 'crashpad_handler.exe'), (Join-Path $Install 'crashpad_handler'))
+function Holders {
+  Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    # A Windows session identifies the logged-in desktop. POSIX session IDs instead change on detach.
+    try { $_.Id -ne $PID -and ($env:OS -ne 'Windows_NT' -or $_.SessionId -eq $session) -and $_.Path -in $helpers } catch { $false }
+  }
+}
+for ($i = 0; $i -lt 20 -and @(Holders).Count; $i++) { Start-Sleep -Milliseconds 500 }
+$left = @(Holders)
 if ($left.Count) {
   Note "Stopping processes still running from the app folder: $(($left | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', ')"
   $left | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -86,6 +103,7 @@ try {
   if ($link -and ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $link.Delete() }
   Remove-Item -LiteralPath $Staging -Recurse -Force
 } catch { Note "Left the staged build $Staging in place: $($_.Exception.Message)" }
+} finally { if ($guard) { $guard.Dispose() } }
 `;
 
 export interface WindowsSwap { waitPid: number; install: string; staged: string; staging: string; log: string; ready: string; script: string; waitSeconds?: number }

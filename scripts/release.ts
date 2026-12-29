@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { run } from '../server/dev-updates.js';
+import { REQUIRED_RELEASE_JOBS, run } from '../server/dev-updates.js';
 import { verifyCommitSignature } from '../server/commit-signature.js';
 
 const repo = 'sj00c/my-agent';
@@ -31,7 +31,7 @@ async function checkCI(branch: string, sha: string, event: 'push' | 'pull_reques
     const id = String(latest.databaseId);
     execFileSync('gh', ['run', 'watch', id, '--repo', repo, '--interval', '15', '--exit-status'], { stdio: 'inherit' });
     const checks = JSON.parse(gh('run', 'view', id, '--json', 'jobs')).jobs;
-    for (const name of ['check', 'check-windows']) {
+    for (const name of REQUIRED_RELEASE_JOBS) {
       requireState(checks.some((job: {name: string; conclusion: string}) => job.name === name && job.conclusion === 'success'), `${name} 미통과`);
     }
     return;
