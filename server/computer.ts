@@ -60,7 +60,8 @@ const liveInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('paste'), text: z.string().min(1).max(100000) }),
 ]);
 type LiveInput = z.infer<typeof liveInput>;
-const savedTabs = z.array(z.object({ url: z.string().max(8192), active: z.boolean() })).max(20);
+const tabLimit = 20;
+const savedTabs = z.array(z.object({ url: z.string().max(8192), active: z.boolean() })).max(tabLimit);
 const bridgeMessage = z.object({ type: z.enum(['get', 'create', 'cancel']), id: z.string().uuid(), options: z.unknown().optional() });
 
 interface Viewer { res: Response; owner: string; busy: boolean; heartbeat: NodeJS.Timeout }
@@ -68,7 +69,7 @@ interface Bridge { contexts: Map<number, { origin: string; frameId?: string; isD
 interface State {
   id: string; name: string; csrf: string; cdpToken: string; owner: string | null; humanOwned: boolean;
   browser?: Browser; pages: Map<string, Page>; active: string | null;
-  queue: Promise<unknown>; error: string | null; recording: BrowserRecording | null;
+  queue: Promise<unknown>; pending: number; error: string | null; recording: BrowserRecording | null;
   clients: Map<string, Promise<CDPSession>>; bridges: Map<string, Bridge>;
   viewers: Set<Viewer>; cast: { pageId: string; client: CDPSession; listener: (event: Protocol.Page.ScreencastFrameEvent) => void } | null;
   lastFrame: string | null; liveSync: Promise<void>; stateTimer: NodeJS.Timeout | null;
@@ -120,7 +121,7 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
       db.prepare('INSERT INTO computer_sessions(session_id,cdp_token) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET cdp_token=excluded.cdp_token').run(id, cdpToken);
       current = {
         id, name: resources.name(id), csrf: token(), cdpToken, owner: null, humanOwned: !!row?.human_owned,
-        pages: new Map(), active: null, queue: Promise.resolve(), error: null, recording: null, clients: new Map(), bridges: new Map(),
+        pages: new Map(), active: null, queue: Promise.resolve(), pending: 0, error: null, recording: null, clients: new Map(), bridges: new Map(),
         viewers: new Set(), cast: null, lastFrame: null, liveSync: Promise.resolve(), stateTimer: null, press: null, lastUsed: Date.now(),
       };
       const latest = db.prepare('SELECT data FROM computer_recordings WHERE session_id=? ORDER BY started_at DESC LIMIT 1').get(id) as { data: string } | undefined;
@@ -143,7 +144,8 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
   /** `use: false` for read-only polling (status) so it does not keep an idle browser awake. */
   const serial = <T>(s: State, work: () => Promise<T>, use = true): Promise<T> => {
     if (use) s.lastUsed = Date.now();
-    const next = s.queue.catch(() => {}).then(work);
+    s.pending++;
+    const next = s.queue.then(work).finally(() => { s.pending--; });
     s.queue = next.catch(() => {});
     return next;
   };
@@ -324,7 +326,6 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
   const restoreTabs = async (s: State): Promise<void> => {
     const row = db.prepare('SELECT tabs FROM computer_sessions WHERE session_id=?').get(s.id) as { tabs: string | null } | undefined;
     if (!row?.tabs || !s.browser) return;
-    db.prepare('UPDATE computer_sessions SET tabs=NULL WHERE session_id=?').run(s.id);
     const parsed = savedTabs.safeParse(JSON.parse(row.tabs));
     if (!parsed.success || !parsed.data.length) return;
     const browser = s.browser;
@@ -349,15 +350,20 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
       if (tab.active) activeId = entry[0];
     }
     await Promise.all(navigations);
-    // The saved list is authoritative: tabs Chromium restored on its own that were not saved are closed too.
-    for (const [id, page] of [...s.pages]) if (!claimed.has(id)) await page.close().catch(() => {});
+    // At the snapshot limit the list may be partial. Keep Chromium's other restored tabs.
+    if (parsed.data.length < tabLimit) {
+      for (const [id, page] of [...s.pages]) if (!claimed.has(id)) await page.close().catch(() => {});
+    }
     const activePage = activeId ? s.pages.get(activeId) : undefined;
     if (activeId && activePage) { s.active = activeId; await activePage.bringToFront().catch(() => {}); }
+    if (browser.connected && !closed) db.prepare('UPDATE computer_sessions SET tabs=NULL WHERE session_id=?').run(s.id);
     notifyState(s); syncLive(s);
   };
   const saveTabs = (s: State, activeOnly = false) => {
     if (!s.browser?.connected) return;
-    const tabs = [...s.pages].filter(([id, page]) => !page.isClosed() && /^https?:/.test(page.url()) && (!activeOnly || id === s.active)).map(([id, page]) => ({ url: page.url(), active: id === s.active })).slice(0, 20);
+    const tabs = [...s.pages].filter(([id, page]) => !page.isClosed() && /^https?:/.test(page.url()) && page.url().length <= 8192 && (!activeOnly || id === s.active))
+      .map(([id, page]) => ({ url: page.url(), active: id === s.active }));
+    if (tabs.length > tabLimit) tabs.sort((a, b) => Number(b.active) - Number(a.active)).splice(tabLimit);
     db.prepare('UPDATE computer_sessions SET tabs=? WHERE session_id=?').run(tabs.length ? JSON.stringify(tabs) : null, s.id);
   };
   // The CDP token reaches the container as a read-only bind-mounted file: `--env` would put it in Config.Env, visible to `docker inspect`.
@@ -366,6 +372,7 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
   const cdpTokenFile = (s: State) => path.join(cdpTokenDir, s.name);
   const removeCdpToken = (s: State) => rm(cdpTokenFile(s), { force: true });
   const launch = async (s: State): Promise<void> => {
+    if (closed) throw new FeatureError(503, '컴퓨터 서비스가 종료 중입니다.');
     const existing = await inspect(s);
     await mkdir(cdpTokenDir, { recursive: true, mode: 0o700 });
     await removeCdpToken(s);
@@ -383,11 +390,15 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
    * SIGTERM alone loses Chromium's unflushed cookie store; Browser.close shuts down cleanly and persists logins.
    * `activeOnly` (idle sleep) saves just the active tab so the relaunch does not reopen every old tab.
    */
-  const stopContainer = async (s: State, activeOnly = false): Promise<void> => {
+  const stopContainer = async (s: State, activeOnly = false, snapshotSaved = false): Promise<void> => {
     const existing = await inspect(s);
     if (!existing) return;
     if (existing.running) {
-      try { if (!s.browser?.connected) await connect(s, 4); saveTabs(s, activeOnly); await s.browser?.close(); } catch { /* Unreachable browser: fall back to docker stop. */ }
+      try {
+        if (!s.browser?.connected) await connect(s, 4);
+        if (!snapshotSaved) saveTabs(s, activeOnly);
+        await s.browser?.close();
+      } catch { /* Unreachable browser: fall back to docker stop. */ }
       disconnect(s);
       try { await docker(['wait', existing.id], 5000); } catch { /* Stop only the inspected container below. */ }
       if ((await inspect(s))?.running) await docker(['stop', '--time', '5', existing.id]);
@@ -534,7 +545,7 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
     res.json({ candidates, lanes });
   }));
   context.app.post('/api/computer/storage/remove', route(async (req, res) => {
-    const input = z.object({ ids: z.array(z.string().max(32)).min(1).max(100), confirm: z.literal(true) }).safeParse(req.body);
+    const input = z.object({ ids: z.array(z.string().regex(/^[a-f0-9]{20}-(profile|workspace):[a-f0-9]{64}$/)).min(1).max(100), confirm: z.literal(true) }).safeParse(req.body);
     if (!input.success) throw new FeatureError(400, '삭제할 브라우저 데이터를 선택하고 확인하세요.');
     const ids = [...new Set(input.data.ids)];
     await resources.removeSelected(ids);
@@ -770,7 +781,18 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
     clearInterval(idleTimer);
     closed = true; context.beforeDeleteSession.delete(removeSession); pageRunners.delete(context);
     for (const definition of tools) context.tools.delete(definition.name);
-    for (const s of states.values()) { for (const viewer of [...s.viewers]) endViewer(s, viewer, 'closed'); clearTimeout(s.stateTimer ?? undefined); }
+    const saved = new Set<State>();
+    for (const s of states.values()) {
+      for (const viewer of [...s.viewers]) endViewer(s, viewer, 'closed');
+      clearTimeout(s.stateTimer ?? undefined);
+      // A pending CDP navigation can outlive the desktop shutdown deadline.
+      // Snapshot and interrupt it now; stopContainer reconnects to flush Chromium.
+      if (s.browser?.connected) {
+        saveTabs(s);
+        saved.add(s);
+        if (s.pending) disconnect(s);
+      }
+    }
     await webauthn.close();
     // Full server shutdown only (not minimize-to-tray). Preserve both volumes.
     const names = await resources.names().catch(() => null);
@@ -779,9 +801,8 @@ export function installComputer(context: FeatureContext, run?: DockerRun): Featu
     }
     await Promise.all([...states.values()].map(s => serial(s, async () => {
       if (s.recording && !s.recording.stoppedAt) { s.recording.stoppedAt = Date.now(); saveRecording(s); }
-      saveTabs(s);
       try {
-        if (names?.has(s.name) || s.browser?.connected) await stopContainer(s);
+        if (names?.has(s.name) || s.browser?.connected || saved.has(s)) await stopContainer(s, false, saved.has(s));
       } catch { console.warn('브라우저 종료를 확인하지 못했습니다. 다음 실행 시 다시 확인합니다.'); }
       finally { disconnect(s); }
     })));

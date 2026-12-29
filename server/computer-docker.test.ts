@@ -43,11 +43,11 @@ async function fixture(t: test.TestContext, run?: DockerRun) {
 function absent(kind: string, name: string) {
   return Object.assign(new Error('missing'), { code: 1, stderr: `Error response from daemon: No such ${kind}: ${name}\n` });
 }
-const localVolume = (name: string) => JSON.stringify({ name, driver: 'local', labels: null, options: null });
+const localVolume = (name: string, created = '2026-01-01T00:00:00Z') => JSON.stringify({ name, created, driver: 'local', labels: null, options: null });
 
 test('browser cleanup fails closed on outage, timeout or invalid inspect; partial deletion retries safely', async t => {
   const removed: string[] = [];
-  let failure: 'offline' | 'timeout' | 'invalid' | 'partial' | null = 'offline';
+  let failure: 'offline' | 'timeout' | 'invalid' | 'missingMetadata' | 'invalidMetadata' | 'partial' | null = 'offline';
   const f = await fixture(t, async args => {
     const [kind, op] = args, name = args.at(-1)!;
     if (kind === 'ps') return '';
@@ -55,6 +55,8 @@ test('browser cleanup fails closed on outage, timeout or invalid inspect; partia
     if (failure === 'invalid') return '{}';
     if (kind === 'container') throw absent(kind, name);
     if (op === 'inspect') {
+      if (failure === 'missingMetadata') return JSON.stringify({ name, driver: 'local', created: '2026-01-01T00:00:00Z' });
+      if (failure === 'invalidMetadata') return JSON.stringify({ ...JSON.parse(localVolume(name)), options: [] });
       if (removed.includes(name)) throw absent(kind, name);
       if (failure === 'timeout' || (failure === 'partial' && name.endsWith('workspace'))) throw Object.assign(absent(kind, name), { killed: true });
       return localVolume(name);
@@ -64,7 +66,7 @@ test('browser cleanup fails closed on outage, timeout or invalid inspect; partia
   f.store.db.prepare('INSERT INTO computer_sessions(session_id) VALUES(?)').run(f.id);
   const request = await f.api();
   const remove = () => request(`product/bots/${f.id}`, 'DELETE', { confirm: f.id });
-  for (const mode of ['offline', 'timeout', 'invalid', 'partial'] as const) {
+  for (const mode of ['offline', 'timeout', 'invalid', 'missingMetadata', 'invalidMetadata', 'partial'] as const) {
     failure = mode;
     const response = await remove();
     assert.equal(response.status, 503);
@@ -79,14 +81,14 @@ test('browser cleanup fails closed on outage, timeout or invalid inspect; partia
 });
 
 test('storage scan protects dormant sessions, other namespaces, referenced and running volumes, and rechecks selection', async t => {
-  let rows: object[] = [], active = '';
+  let rows: object[] = [], active = '', created = '2026-01-01T00:00:00Z';
   const removed: string[] = [];
   const f = await fixture(t, async args => {
     const name = args.at(-1)!;
     if (args[0] === 'system') return JSON.stringify(rows);
     if (args[0] === 'ps') return active;
     if (args[0] === 'container') throw absent('container', name);
-    if (args[1] === 'inspect') return localVolume(name);
+    if (args[1] === 'inspect') return localVolume(name, created);
     assert.deepEqual(args, ['volume', 'rm', name]); removed.push(name); return name;
   });
   const { name, candidates, removeSelected } = f.resources;
@@ -94,16 +96,25 @@ test('storage scan protects dormant sessions, other namespaces, referenced and r
   active = name('running');
   const old = name('old');
   rows = [row(old), row(name(f.id)), row(active), row(name('stopped'), '1'), row('another-' + old), row(old + '-other')];
-  const id = old.slice(-20) + '-profile';
-  assert.deepEqual(await candidates(), [{ id, size: '2MB', kind: 'profile' }]);
+  const scan = await candidates();
+  const id = scan[0].id;
+  assert.ok(id.startsWith(old.slice(-20) + '-profile:'));
+  assert.deepEqual(scan, [{ id, size: '2MB', kind: 'profile' }]);
   const api = await f.api();
   assert.equal((await api('computer/storage/remove', 'POST', { ids: [id] })).status, 400);
   await assert.rejects(removeSelected([id, 'foreign']), /변경/);
   active = old; await assert.rejects(removeSelected([id]), /변경/);
   assert.deepEqual(removed, []);
   active = '';
-  const response = await api('computer/storage/remove', 'POST', { ids: [id], confirm: true });
-  assert.deepEqual(await response.json(), { removed: [id] });
+  rows[0] = { ...row(old), Size: '1GB' };
+  await assert.rejects(removeSelected([id]), /변경/);
+  rows[0] = row(old);
+  created = '2026-01-02T00:00:00Z';
+  assert.equal((await api('computer/storage/remove', 'POST', { ids: [id], confirm: true })).status, 409);
+  assert.deepEqual(removed, []);
+  const replacement = (await candidates())[0].id;
+  const response = await api('computer/storage/remove', 'POST', { ids: [replacement], confirm: true });
+  assert.deepEqual(await response.json(), { removed: [replacement] });
   assert.deepEqual(removed, [old + '-profile']);
 });
 
@@ -142,11 +153,34 @@ test('Docker: browser profile and tabs survive shutdown; only selected unlinked 
       assert.equal(await resources.container(name), null);
       await withComputerPage(context, id, signal, async page => { assert.equal(page.url(), url); });
     }
+    // Related same-origin tabs can share a renderer under the real 256-PID cap.
+    await withComputerPage(context, id, signal, async page => {
+      for (let i = 2; i <= 20; i++) {
+        const targetUrl = `${url}#${i}`;
+        await page.evaluate(href => { window.open(href); }, targetUrl);
+        await page.browser().waitForTarget(target => target.url() === targetUrl, { timeout: 3000 });
+      }
+    });
+    const call = { sessionId: id, turnId: randomUUID(), signal };
+    await context.tools.get('browser_tabs')!.execute({ operation: 'new' }, call);
+    const last = `${url}#21`;
+    await context.tools.get('browser_navigate')!.execute({ url: last }, call);
+    const blocked = Promise.withResolvers<void>();
+    const navigation = withComputerPage(context, id, signal, async page => {
+      await page.setRequestInterception(true);
+      page.once('request', () => blocked.resolve());
+      await page.goto(`${url}pending`, { timeout: 30_000 });
+    });
+    const interrupted = assert.rejects(navigation);
+    await Promise.race([blocked.promise, navigation]);
+    const closing = Date.now();
     await f.restart();
+    await interrupted;
+    assert.ok(Date.now() - closing < 20_000, 'shutdown must not wait for the navigation timeout');
     assert.equal(await resources.container(name), null);
     await withComputerPage(context, id, signal, async page => {
       assert.ok((await page.browser().cookies()).some(cookie => cookie.name === 'fixture' && cookie.value === 'saved'));
-      assert.equal(page.url(), url);
+      assert.equal(page.url(), last, 'active tab must survive the 20-tab snapshot cap');
     });
     await f.restart();
     store.deleteIdle(id); // simulate a previous release losing the DB association

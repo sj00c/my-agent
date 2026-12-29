@@ -179,13 +179,14 @@ function BrowserStoragePanel({ t }: { t: Translate }) {
     {error && <p className="setup-panel-error" role="alert">{error}</p>}
     {notice && <p className="setup-storage-notice" role="status">{notice}</p>}
     {checking && <p role="status">{t('저장 공간을 검사하는 중…', 'Checking storage…')}</p>}
+    {selected.length >= 100 && <p role="status">{t('한 번에 100개까지 선택할 수 있습니다.', 'Select up to 100 at a time.')}</p>}
     {inventory && <>
       {inventory.candidates.length === 0
         ? <p>{t('삭제할 미연결 저장 공간이 없습니다.', 'No unmatched storage to remove.')}</p>
         : <div className="setup-storage-list">
           {inventory.candidates.map(candidate => {
             return <label className="setup-storage-item" key={candidate.id}>
-              <input type="checkbox" checked={selected.includes(candidate.id)} disabled={removing} onChange={() => toggle(candidate.id)} />
+              <input type="checkbox" checked={selected.includes(candidate.id)} disabled={removing || (selected.length >= 100 && !selected.includes(candidate.id))} onChange={() => toggle(candidate.id)} />
               <span>{candidate.kind === 'profile' ? t('프로필', 'Profile') : t('작업 공간', 'Workspace')} <code>{candidate.id.slice(0, 12)}</code></span>
               <small>{candidate.size}</small>
             </label>;

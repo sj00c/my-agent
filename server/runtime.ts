@@ -16,6 +16,7 @@ import { bridgeRequestSchema, mountValue, type ToolBridge } from './tool-bridge.
 import { safeToolValue } from './approvals.js';
 import { probeImage, type ImageKind, type ImageProbe } from './setup.js';
 import { laneKey, dockerLabels } from './docker-identity.js';
+import type { DatabaseSync } from 'node:sqlite';
 
 const exec = promisify(execFile);
 export const runnerImage = process.env.AGENT_DESK_RUNNER_IMAGE || 'agent-desk-runner:local';
@@ -331,9 +332,6 @@ export async function runIndependentModel(auth: AuthManager, input: { sessionId:
 
 const dockerExec = async (args: string[], timeout: number): Promise<string> => (await exec('docker', args, { timeout, maxBuffer: 8192 })).stdout;
 
-/** Containers of interrupted turns that could not be removed at boot (Docker down); cleaned again once Docker answers. */
-export const leftoverContainers = new Set<string>();
-
 type DockerExec = (args: string[], timeout: number) => Promise<string>;
 
 /** Removes one agent-desk container if it exists; false when Docker could not be asked. */
@@ -345,19 +343,21 @@ async function removeContainer(name: string, run: DockerExec): Promise<boolean> 
   } catch { return false; }
 }
 
-/** Removes the containers of interrupted turns. A Docker failure must not block boot, so it returns the names it could not clean. */
-export async function removeInterruptedContainers(sessions: Session[], run: DockerExec = dockerExec): Promise<string[]> {
-  const leftover: string[] = [];
+/** A failed status clears activeTurnId. Persist cleanup first, even across another offline restart. */
+export async function removeInterruptedContainers(db: DatabaseSync, sessions: Session[], run: DockerExec = dockerExec): Promise<string[]> {
+  db.exec('CREATE TABLE IF NOT EXISTS interrupted_containers (name TEXT PRIMARY KEY)');
+  const save = db.prepare('INSERT OR IGNORE INTO interrupted_containers(name) VALUES (?)');
   for (const session of sessions) {
     if (!session.activeTurnId) continue;
-    const name = runnerContainerName(session.id, session.activeTurnId, 'runner');
-    const names = [name, `agent-desk-${session.id}-${session.activeTurnId}`];
-    for (const candidate of names) if (!await removeContainer(candidate, run)) leftover.push(candidate);
+    save.run(runnerContainerName(session.id, session.activeTurnId, 'runner'));
+    save.run(`agent-desk-${session.id}-${session.activeTurnId}`);
+  }
+  const leftover: string[] = [];
+  const forget = db.prepare('DELETE FROM interrupted_containers WHERE name=?');
+  for (const { name } of db.prepare('SELECT name FROM interrupted_containers ORDER BY rowid').all() as { name: string }[]) {
+    // Docker interprets the name filter as a regular expression.
+    if (/^(?:ad-runner|agent-desk)-[a-zA-Z0-9_-]+$/.test(name) && await removeContainer(name, run)) forget.run(name);
+    else leftover.push(name);
   }
   return leftover;
-}
-
-/** Docker answers again: removes the containers `leftoverContainers` kept; those it still cannot reach stay for the next time. */
-export async function cleanLeftoverContainers(run: DockerExec = dockerExec): Promise<void> {
-  for (const name of [...leftoverContainers]) if (await removeContainer(name, run)) leftoverContainers.delete(name);
 }

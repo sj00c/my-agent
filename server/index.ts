@@ -13,7 +13,7 @@ import { DataRootError, migrateDataRoot, writeServerLock, type DataRootReport } 
 import { fileLegacy, moveWorkspaces, type LegacyReport, type WorkspaceMoveReport } from './storage-migration.js';
 import { installCabinet } from './cabinet-service.js';
 import { cabinetRoot, defaultDataRoot, icloudDocumentsStatus, legacyDataRoot } from './paths.js';
-import { cleanLeftoverContainers, health, imageProblem, leftoverContainers, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage, runnerTrigger } from './runtime.js';
+import { health, imageProblem, removeInterruptedContainers, startContainer, createActionReviewer, runIndependentModel, runnerImage, runnerTrigger } from './runtime.js';
 import { taskRegistry } from './tasks.js';
 import { listFiles, openWorkspaceFileSync, uploadFile } from './files.js';
 import { AuthManager } from './auth.js';
@@ -465,7 +465,7 @@ const goals = installGoalGuard(context, {
 const setup = installSetup(context, { accounts: () => auth.readiness(), images: { runner: runnerImage, computer: computerImage }, autoPrepare: true,
   // Docker answers: containers left from an interrupted run are removed now, and mail held for the missing images is handed over.
   // A docker/images/computer setup job that ended 'done' hands held mail over too: the image may be built while the engine was already up.
-  onDockerReady: () => { void cleanLeftoverContainers().catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); imap.retryInbox(); },
+  onDockerReady: () => { void removeInterruptedContainers(store.db, []).catch(error => console.error('Docker 정리 실패', error)); dooray.retryInbox(); google.retryInbox(); imap.retryInbox(); },
   onImagesReady: () => { dooray.retryInbox(); google.retryInbox(); imap.retryInbox(); },
   cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
@@ -497,12 +497,9 @@ server.listen(port, '127.0.0.1', () => {
   let stage = 'interrupted-containers';
   void (async () => {
     const interrupted = store.list().filter(session => session.status === 'running');
-    if (interrupted.length) {
-      const leftover = await removeInterruptedContainers(interrupted);
-      for (const name of leftover) leftoverContainers.add(name);
-      if (leftover.length) console.error('이전 실행 컨테이너를 정리하지 못했습니다. Docker가 준비되면 다시 시도합니다.');
-      for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
-    }
+    const leftover = await removeInterruptedContainers(store.db, interrupted);
+    if (leftover.length) console.error('이전 실행 컨테이너를 정리하지 못했습니다. Docker가 준비되면 다시 시도합니다.');
+    for (const session of interrupted) publish(session.id, session.activeTurnId || randomUUID(), { type: 'status', status: 'failed', message: '서버가 재시작되어 이전 실행이 종료되었습니다.' });
     // Phase B and the cabinet check run before ready, so no turn or routine sees a half-filed workspace.
     stage = 'legacy-migration';
     startup.phase = 'migrating';

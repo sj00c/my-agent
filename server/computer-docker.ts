@@ -42,12 +42,18 @@ export function computerDocker(store: Pick<Store, 'instanceKey' | 'list'>, run: 
     if (binding && binding.HostIp !== '127.0.0.1') throw new FeatureError(409, '컴퓨터 포트는 루프백에만 연결되어야 합니다.');
     return { id: String(info.id), running: Boolean(info.running), port: binding ? Number(binding.HostPort) : undefined };
   }
-  async function volume(resource: string) {
-    const info = await inspect('volume', resource, '{"name":{{json .Name}},"driver":{{json .Driver}},"labels":{{json .Labels}},"options":{{json .Options}}}');
+  async function volume(resource: string): Promise<string | false | null> {
+    const info = await inspect('volume', resource, '{"name":{{json .Name}},"created":{{json .CreatedAt}},"driver":{{json .Driver}},"labels":{{json .Labels}},"options":{{json .Options}}}');
     if (!info) return null;
     // My-bot creates plain named local volumes, never Compose or bind-backed volumes.
-    if (info.driver !== 'local' || Object.keys(info.labels ?? {}).length || Object.keys(info.options ?? {}).length) return false;
-    return true;
+    if (typeof info.created !== 'string' || !Number.isFinite(Date.parse(info.created))) throw failed();
+    for (const field of [info.labels, info.options]) {
+      if (field === null) continue;
+      if (typeof field !== 'object' || Array.isArray(field)) throw failed();
+      if (Object.keys(field).length) return false;
+    }
+    if (info.driver !== 'local') return false;
+    return info.created;
   }
   async function removeVolume(resource: string) {
     const owned = await volume(resource);
@@ -55,7 +61,10 @@ export function computerDocker(store: Pick<Store, 'instanceKey' | 'list'>, run: 
     if (owned) await docker(['volume', 'rm', resource]);
   }
   const names = async () => new Set((await docker(['ps', '-a', '--filter', `name=^/${prefix}`, '--format', '{{.Names}}'], 5000)).split(/\r?\n/).filter(Boolean));
-  async function candidates() {
+  // A confirmation is for the inspected volume, not a reusable Docker name.
+  const selectionId = (resource: string, created: string, size: string) =>
+    resource.slice(prefix.length) + ':' + createHash('sha256').update(JSON.stringify([resource, created, size])).digest('hex');
+  async function inventory() {
     let rows: { Name: string; Links: string; Size: string; Driver: string; Scope: string }[];
     try {
       rows = JSON.parse(await docker(['system', 'df', '-v', '--format', '{{json .Volumes}}'], 60000)) ?? [];
@@ -68,20 +77,25 @@ export function computerDocker(store: Pick<Store, 'instanceKey' | 'list'>, run: 
       if (row.Links !== '0' || row.Scope !== 'local' || row.Driver !== 'local' || !row.Name.startsWith(prefix)) continue;
       const id = row.Name.slice(prefix.length);
       const match = suffix.exec(id);
-      if (!match || protectedNames.has(prefix + match[1]) || !await volume(row.Name)) continue;
-      result.push({ id, kind: match[2], size: row.Size });
+      if (!match || protectedNames.has(prefix + match[1])) continue;
+      const created = await volume(row.Name);
+      if (!created) continue;
+      result.push({ resource: row.Name, base: prefix + match[1], id: selectionId(row.Name, created, row.Size), kind: match[2], size: row.Size });
     }
     return result;
   }
+  const candidates = async () => (await inventory()).map(({ id, kind, size }) => ({ id, kind, size }));
   async function removeSelected(ids: string[]) {
-    const available = new Set((await candidates()).map(item => item.id));
+    const available = new Map((await inventory()).map(item => [item.id, item]));
     const changed = () => new FeatureError(409, '정리 대상이 변경되었습니다. 목록을 다시 확인하세요.');
     if (ids.some(id => !available.has(id))) throw changed();
     for (const id of ids) {
-      const base = prefix + id.slice(0, 20);
-      if (await container(base) || !await volume(prefix + id) || store.list().some(session => name(session.id) === base)) throw changed();
+      const { base, resource, size } = available.get(id)!;
+      if (await container(base)) throw changed();
+      const created = await volume(resource);
+      if (!created || selectionId(resource, created, size) !== id || store.list().some(session => name(session.id) === base)) throw changed();
       // Non-forced rm is also guarded by Docker against references acquired after the scan.
-      await docker(['volume', 'rm', prefix + id]);
+      await docker(['volume', 'rm', resource]);
     }
   }
   return { namespace, name, docker, container, removeVolume, names, candidates, removeSelected };
