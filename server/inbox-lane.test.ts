@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inboxItems } from '../web/src/inbox-lane.js';
+import { inboxItems, inboxView } from '../web/src/inbox-lane.js';
 import type { ChatMessage } from '../web/src/session-state.js';
 
 function mail(turnId: string, text = '[두레이 메일] 새 메일\n\n보낸 사람\n제목: 회의'): ChatMessage {
@@ -18,6 +18,26 @@ test('DM chatter and optional follow-ups do not bury decisions or suppress a fol
   ];
   const items = inboxItems({ messages, quietTurns: {}, turnStatuses: { thanks: 'completed', past: 'completed', question: 'completed', decision: 'completed' } });
   assert.deepEqual(items.map(item => item.group), ['review', 'action', 'quiet', 'quiet']);
+});
+
+test('mail is not displayed until classified unless approval or error needs attention', () => {
+  const running = { messages: [mail('ad'), reply('ad', 'NO_')], quietTurns: {}, turnStatuses: { ad: 'running' as const }, pendingApprovals: [] };
+  assert.deepEqual(inboxView(running), { items: [], muted: new Set(['ad']), hiddenMessages: new Set() });
+  assert.equal(inboxView({ ...running, pendingApprovals: ['confirm'] }).muted.size, 0);
+  assert.equal(inboxView({ ...running, turnStatuses: { ad: 'failed' } }).muted.size, 0);
+});
+
+test('old duplicate markers disappear from chat without hiding mixed reports or failed turns', () => {
+  const { items, hiddenMessages, muted } = inboxView({ pendingApprovals: [], messages: [
+    mail('ad'), reply('ad', 'NO_REPORT'), reply('ad', 'NO_REPORT'),
+    mail('mixed'), reply('mixed', '- 요청: 초안 제출\n- 할 일: 제출'), { ...reply('mixed', 'NO_REPORT'), key: 'marker' },
+    mail('failed'), reply('failed', 'NO_REPORT'),
+  ], quietTurns: {}, turnStatuses: { ad: 'completed', mixed: 'completed', failed: 'failed' } });
+  assert.deepEqual(muted, new Set(['ad']));
+  assert.deepEqual(hiddenMessages, new Set(['ad', 'marker']));
+  assert.deepEqual(items.map(item => [item.group, item.hidden, item.report]), [
+    ['review', false, ''], ['action', false, ''], ['quiet', true, ''],
+  ]);
 });
 
 test('inbox separates quiet turns and explicit reports from requests, newest first', () => {

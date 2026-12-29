@@ -174,6 +174,28 @@ test('a routine shows its name, and a quiet reply ends the turn quietly only whe
   assert.equal(quietOf(typed.turnId), undefined);
 });
 
+test('only explicit outstanding mail requests notify; review stays open and repeated markers stay quiet', async t => {
+  const f = await fixture(t); const id = f.create();
+  for (const [parts, expected] of [
+    [['NO_REPORT', ' NO_REPORT\n'], 'quiet'],
+    [['NO_REPORTNO_REPORT'], 'quiet'],
+    [['- 요청: 일정 확인\n- 할 일: 없음'], 'silent'],
+    [['- 할 일: 사진을 열어보세요'], 'silent'],
+    [['- 요청: 단순 공유\n- 할 일: 변경 권고'], 'silent'],
+    [['NO_REPORT', '- 요청: 일정 확인\n- 할 일: 참석 여부 회신'], 'action'],
+  ] as const) {
+    const { turnId } = await f.dispatcher.submit(id, '수신', { source: 'mail', quietable: true });
+    const run = await f.next();
+    parts.forEach((text, i) => run.emit({ type: 'text', messageId: String(i), text, mode: 'delta' }));
+    run.finish({ success: true, cancelled: false });
+    const completed = () => f.store.events(id).find(e => e.turnId === turnId && e.type === 'status' && e.status === 'completed');
+    for (let i = 0; i < 50 && !completed(); i++) await nextTick();
+    const event = completed();
+    assert.ok(event?.type === 'status');
+    assert.deepEqual([event.quiet, event.silent], [expected === 'quiet' || undefined, expected === 'silent' || undefined]);
+  }
+});
+
 test('a queued routine turn starts its runner (and its time limit) only when the earlier turn of the bot ends', { timeout: 5000 }, async t => {
   const f = await fixture(t); const id = f.create();
   await f.dispatcher.submit(id, 'Long routine', { source: 'routine' });

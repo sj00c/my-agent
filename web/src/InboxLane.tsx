@@ -41,13 +41,16 @@ export function InboxLane({ sessionId, items, t, onJump, children }: { sessionId
   };
   const groups = useMemo(() => {
     const done = new Set(status?.done);
-    return Object.groupBy(items, item => done.has(item.message.order) ? 'done' : item.group);
+    return Object.groupBy(items, item => item.group === 'quiet' ? 'quiet' : done.has(item.message.order) ? 'done' : item.group);
   }, [items, status]);
   const labels = { action: t('할 일', 'To do'), review: t('검토', 'Review'), done: t('완료', 'Done'), quiet: t('참고', 'FYI') };
   const current = selected ?? (groups.action ? 'action' : groups.review ? 'review' : 'action');
   const visible = groups[current] ?? [];
   return <aside className="inbox-lane" aria-label={t('받은 요청 분류', 'Inbox triage')}>
-    {children}
+    <header className="inbox-lane-header">
+      <h2>{t('받은 요청', 'Inbox')}</h2>
+      {children}
+    </header>
     <div className="inbox-groups">
       {(['action', 'review', 'done', 'quiet'] as const).map(group => <button type="button" key={group} aria-pressed={current === group} onClick={() => setSelected(group)}>{labels[group]} <strong>{groups[group]?.length ?? 0}</strong></button>)}
     </div>

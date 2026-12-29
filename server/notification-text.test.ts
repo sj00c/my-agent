@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, updateNotice } from '../desktop/notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, updateNotice } from '../desktop/notification-text.js';
 
 const due = (deadline: string) => `D(${deadline})`;
 
@@ -34,16 +34,6 @@ test('update notifications show the release once and keep commit text out of the
   assert.equal(updateNotice('My-bot 0.13.0 릴리즈: 개인 스킬 파일 관리', false).title, 'My-bot 0.13.0 update available');
   assert.deepEqual(updateNotice('양식 채우기: 그림 넣기', true), updateNotice('', true));
   assert.equal(updateNotice(' ', false).title, 'My-bot update available');
-});
-
-test('a sweep lists up to three closed requests with reasons, then the count of the rest', () => {
-  const closed = (n: number) => Array.from({ length: n }, (_, i) => ({ title: `요청${i + 1}`, reason: `사유${i + 1}` }));
-  assert.equal(sweepNotice({ at: 'a', closed: [] }, true), null);
-  assert.deepEqual(sweepNotice({ at: 'a', closed: closed(2) }, true), { title: '받은 요청 2건 자동 정리', groupId: 'cabinet-sweep', body: '- 요청1 (사유1)\n- 요청2 (사유2)' });
-  assert.equal(sweepNotice({ at: 'a', closed: closed(3) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)');
-  assert.equal(sweepNotice({ at: 'a', closed: closed(5) }, true)?.body, '- 요청1 (사유1)\n- 요청2 (사유2)\n- 요청3 (사유3)\n외 2건');
-  assert.equal(sweepNotice({ at: 'a', closed: closed(4) }, false)?.body.split('\n').pop(), '+1 more');
-  assert.equal(sweepNotice({ at: 'a', closed: closed(1) }, false)?.title, '1 request closed automatically');
 });
 
 test('a routine event notice is titled with the bot and replaces the bot\'s older one', () => {

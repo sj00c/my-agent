@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { DoorayAccountInfo, DoorayStreamStatus, DoorayStatus } from '../../shared/dooray';
 import type { GoogleAccountInfo, GoogleStatus } from '../../shared/google';
 import type { ImapAccountInfo, ImapStatus } from '../../shared/imap';
 import { watchFeatures } from './activity';
+import { Icon } from './Icon';
 import type { Translate } from './shell-locale';
 import { api, errorMessage } from './use-session';
 import './inbox-sources.css';
@@ -192,6 +193,9 @@ export type InboxSourceState = ReturnType<typeof useInboxSources>;
 
 export function InboxSources({ sources, sessionId, t, children }: { sources: InboxSourceState; sessionId: string; t: Translate; children: React.ReactNode }) {
   const { dooray, gmail, imap, readErrors, loaded, busy, actionError, act } = sources;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsId = `inbox-source-settings-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const toggleId = `${settingsId}-toggle`;
   const current = (targetId: string | null) => targetId === sessionId;
   const accountTarget = (account: GoogleAccountInfo | ImapAccountInfo) => account.routeSessionId ?? sessionId;
   const doorayAccount = dooray?.account ?? null;
@@ -212,28 +216,43 @@ export function InboxSources({ sources, sessionId, t, children }: { sources: Inb
   ];
   const hasReadError = !!(readErrors.dooray || readErrors.gmail || readErrors.imap);
   const nothingToSummarize = loaded && summaryLines.length === 0;
+  const hasSourceError = !!(
+    doorayAccount && dooraySources.length > 0 && (
+      doorayAccount.status === 'auth_failed' || doorayAccount.error ||
+      dooraySources.some(source => source.stream.state === 'error' || source.stream.error)
+    )
+  ) || googleAccounts.some(account => !account.gmail || account.status !== 'connected' || !!account.error)
+    || imapAccounts.some(account => account.status !== 'connected' || !!account.error);
+  const hasError = hasReadError || !!actionError || hasSourceError;
+  const settingsLabel = hasError
+    ? t('받은 요청 수신 설정 · 오류 있음', 'Inbox receiving settings · errors present')
+    : t('받은 요청 수신 설정', 'Inbox receiving settings');
 
-  return <details className="inbox-sources">
-    <summary>
-      <strong>{t('수신 설정', 'Receiving settings')}</strong>
-      <span className="inbox-sources-summary-lines" aria-live="polite">
-        {!loaded && t('불러오는 중…', 'Loading…')}
-        {loaded && summaryLines.map((line, index) => <span key={index}>{line}</span>)}
-        {nothingToSummarize && hasReadError && t('수신 상태 확인 실패', 'Could not load source status')}
-        {nothingToSummarize && !hasReadError && t('켜진 수신 출처 없음', 'No enabled sources')}
-      </span>
-    </summary>
-    <div className="inbox-sources-detail-body">
-      <p className="inbox-sources-detail-label">{t('끄면 새 요청만 중단돼요. 기존 기록과 별도 자동화는 유지됩니다.', 'Turning a source off stops new deliveries, not existing history or separate automations.')}</p>
-      {actionError && <p className="inbox-sources-error" role="alert">{t('설정 변경 실패', 'Could not update delivery')}: {actionError}</p>}
-      {readErrors.dooray && <p className="inbox-sources-error" role="alert">{t('두레이 상태 확인 실패', 'Could not load Dooray status')}: {readErrors.dooray}</p>}
-      {doorayAccount && dooraySources.length > 0 && <DoorayDetails account={doorayAccount} sources={dooraySources} busy={busy} act={act} t={t} />}
-      {readErrors.gmail && <p className="inbox-sources-error" role="alert">{t('Gmail 상태 확인 실패', 'Could not load Gmail status')}: {readErrors.gmail}</p>}
-      {googleAccounts.length > 0 && <GoogleDetails accounts={googleAccounts} busy={busy} act={act} t={t} />}
-      {readErrors.imap && <p className="inbox-sources-error" role="alert">{t('기타 메일 상태 확인 실패', 'Could not load other mail status')}: {readErrors.imap}</p>}
-      {imapAccounts.length > 0 && <OtherMailDetails accounts={imapAccounts} busy={busy} act={act} t={t} />}
-      {loaded && !dooraySources.length && !googleAccounts.length && !imapAccounts.length && !hasReadError && <p className="inbox-sources-empty">{t('이 봇으로 전달되는 수신 출처가 없습니다.', 'No sources are routed to this bot.')}</p>}
-      {children}
+  return <>
+    <button id={toggleId} type="button" className="inbox-sources-toggle" aria-label={settingsLabel} title={settingsLabel}
+      aria-expanded={settingsOpen} aria-controls={settingsId} onClick={() => setSettingsOpen(open => !open)}>
+      <Icon name="settings-gear" size={18} />
+      {hasError && <span className="inbox-sources-error-indicator" aria-hidden="true">!</span>}
+    </button>
+    <div id={settingsId} className="inbox-sources-panel" role="region" aria-labelledby={toggleId} hidden={!settingsOpen}>
+      <div className="inbox-sources-detail-body">
+        <div className="inbox-sources-summary-lines" aria-live="polite">
+          {!loaded && t('불러오는 중…', 'Loading…')}
+          {loaded && summaryLines.map((line, index) => <span key={index}>{line}</span>)}
+          {nothingToSummarize && hasReadError && t('수신 상태 확인 실패', 'Could not load source status')}
+          {nothingToSummarize && !hasReadError && t('켜진 수신 출처 없음', 'No enabled sources')}
+        </div>
+        <p className="inbox-sources-detail-label">{t('끄면 새 요청만 중단돼요. 기존 기록과 별도 자동화는 유지됩니다.', 'Turning a source off stops new deliveries, not existing history or separate automations.')}</p>
+        {actionError && <p className="inbox-sources-error" role="alert">{t('설정 변경 실패', 'Could not update delivery')}: {actionError}</p>}
+        {readErrors.dooray && <p className="inbox-sources-error" role="alert">{t('두레이 상태 확인 실패', 'Could not load Dooray status')}: {readErrors.dooray}</p>}
+        {doorayAccount && dooraySources.length > 0 && <DoorayDetails account={doorayAccount} sources={dooraySources} busy={busy} act={act} t={t} />}
+        {readErrors.gmail && <p className="inbox-sources-error" role="alert">{t('Gmail 상태 확인 실패', 'Could not load Gmail status')}: {readErrors.gmail}</p>}
+        {googleAccounts.length > 0 && <GoogleDetails accounts={googleAccounts} busy={busy} act={act} t={t} />}
+        {readErrors.imap && <p className="inbox-sources-error" role="alert">{t('기타 메일 상태 확인 실패', 'Could not load other mail status')}: {readErrors.imap}</p>}
+        {imapAccounts.length > 0 && <OtherMailDetails accounts={imapAccounts} busy={busy} act={act} t={t} />}
+        {loaded && !dooraySources.length && !googleAccounts.length && !imapAccounts.length && !hasReadError && <p className="inbox-sources-empty">{t('이 봇으로 전달되는 수신 출처가 없습니다.', 'No sources are routed to this bot.')}</p>}
+        {children}
+      </div>
     </div>
-  </details>;
+  </>;
 }

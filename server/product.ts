@@ -121,9 +121,9 @@ export function installProduct(context: FeatureContext, options: ProductOptions 
   const changed = (id?: string) => context.changed('product', id);
   const sections = () => db.prepare('SELECT id,name,position FROM product_sections ORDER BY position,name').all() as unknown as BotSection[];
   const profileRow = db.prepare('SELECT * FROM product_profiles WHERE session_id=?');
-  /** Turns with text after the read mark, minus the quiet ones (a turn with any quiet event); the quiet lookup runs once over just those turns. */
+  /** Review-only reports stay visible without raising the unread badge. */
   const unreadTurns = db.prepare(`WITH candidates AS MATERIALIZED (SELECT DISTINCT turn_id FROM events WHERE session_id=? AND id>? AND json_extract(payload,'$.type')='text'),
-      quiet AS (SELECT DISTINCT turn_id FROM events WHERE turn_id IN (SELECT turn_id FROM candidates) AND json_extract(payload,'$.quiet')=1)
+      quiet AS (SELECT DISTINCT turn_id FROM events WHERE turn_id IN (SELECT turn_id FROM candidates) AND (json_extract(payload,'$.quiet')=1 OR json_extract(payload,'$.silent')=1))
     SELECT COUNT(*) AS count FROM candidates WHERE turn_id NOT IN (SELECT turn_id FROM quiet)`);
   const notificationRow = db.prepare('SELECT enabled FROM preferences_notifications WHERE session_id=?');
   function profile(id: string): BotProfile {
