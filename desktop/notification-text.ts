@@ -82,8 +82,13 @@ export function suggestionNotice(sessionId: string, titles: string[], ko: boolea
   return { title: ko ? `새 제안 ${titles.length}건` : `${titles.length} new ${titles.length === 1 ? 'suggestion' : 'suggestions'}`, body: lines.join('\n'), groupId: sessionId, id: `${sessionId}:initiative` };
 }
 
-/** A new release this app can install (one per commit; a newer one replaces the older): what it changes, and how to install it. */
+/** Show the target version, not a raw Git subject or the currently installed version. */
 export function updateNotice(subject: string, ko: boolean): Notice {
-  const what = subject.trim() || (ko ? '새 버전' : 'A new version');
-  return { title: ko ? 'My-bot 업데이트' : 'My-bot update', body: `${what}\n${ko ? '머리글의 업데이트 버튼으로 설치' : 'Install it with the update button in the header'}`, groupId: 'my-bot', id: 'my-bot:update' };
+  const version = /^My-bot v?(\d+\.\d+\.\d+)(?:\s|$)/i.exec(subject.trim())?.[1];
+  const product = version ? `My-bot ${version}` : 'My-bot';
+  return {
+    title: ko ? `${product} 업데이트` : `${product} update available`,
+    body: ko ? '앱 상단의 ‘업데이트’를 눌러 설치하세요.' : 'Select Update at the top of the app to install.',
+    groupId: 'my-bot', id: 'my-bot:update',
+  };
 }

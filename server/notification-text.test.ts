@@ -27,9 +27,13 @@ test('approval is its own kind, always notifies and names the tool it waits for'
   assert.equal(activityNotice('s1', 'approval', { bot: 'A' }, true, due)?.body, '승인 대기');
 });
 
-test('an update names what it brings and how to install it, replacing the older one', () => {
-  assert.deepEqual(updateNotice('양식 채우기: 그림 넣기', true), { title: 'My-bot 업데이트', body: '양식 채우기: 그림 넣기\n머리글의 업데이트 버튼으로 설치', groupId: 'my-bot', id: 'my-bot:update' });
-  assert.equal(updateNotice(' ', false).body.split('\n')[0], 'A new version');
+test('update notifications show the release once and keep commit text out of the installation hint', () => {
+  assert.deepEqual(updateNotice('My-bot 0.14.3 릴리즈', true), {
+    title: 'My-bot 0.14.3 업데이트', body: '앱 상단의 ‘업데이트’를 눌러 설치하세요.', groupId: 'my-bot', id: 'my-bot:update',
+  });
+  assert.equal(updateNotice('My-bot 0.13.0 릴리즈: 개인 스킬 파일 관리', false).title, 'My-bot 0.13.0 update available');
+  assert.deepEqual(updateNotice('양식 채우기: 그림 넣기', true), updateNotice('', true));
+  assert.equal(updateNotice(' ', false).title, 'My-bot update available');
 });
 
 test('a sweep lists up to three closed requests with reasons, then the count of the rest', () => {
