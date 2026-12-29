@@ -78,7 +78,8 @@ test('bootstrap keeps Git failure details and exit code while masking the home p
     }
   `, { TEST_MISSING: missing, MYBOT_VERBOSE: '' });
   assert.match(output, /git clone failed \(exit code 128\)/);
-  assert.match(output, /does not exist|not exist/);
+  // Git for Windows delegates a missing drive-letter path to upload-pack.
+  assert.match(output, /fatal: .* (?:does not exist|does not appear to be a git repository)/i);
   assert.ok(output.replaceAll('\\', '/').includes('~/' + missing), output);
 });
 
