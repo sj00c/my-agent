@@ -9,10 +9,9 @@
   function Protect-MyBotText([string]$Text) {
     $homePath = ([string]$HOME).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
     if (!$homePath) { return $Text }
-    foreach ($path in @($homePath, ($homePath -replace '\\', '/'))) {
-      $Text = $Text -replace [regex]::Escape($path), '~'
-    }
-    return $Text
+    # Git for Windows can mix slash styles within a single path.
+    $pattern = ($homePath -split '[\\/]' | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]'
+    return $Text -replace $pattern, '~'
   }
   function Test-MyBotVerbose { return ($env:MYBOT_VERBOSE -match '^(1|true|yes)$') }
   function Invoke-MyBotGit([string[]]$Arguments, [string]$Operation, [int[]]$AllowedExitCodes = @(0), [switch]$Capture) {
@@ -28,7 +27,7 @@
     }
     $exitCode = $LASTEXITCODE
     if ($AllowedExitCodes -notcontains $exitCode) {
-      $detail = Protect-MyBotText ($output -join [Environment]::NewLine)
+      $detail = Protect-MyBotText (($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine)
       throw "$Operation failed (exit code $exitCode). $detail"
     }
     if ($Capture) { return [pscustomobject]@{ ExitCode = $exitCode; Output = @($output | Where-Object { $_ -is [string] }) } }

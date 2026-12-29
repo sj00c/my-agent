@@ -73,15 +73,13 @@ test('bootstrap keeps Git failure details and exit code while masking the home p
     try { Update-MyBotCheckout $repo main $remote; throw 'Missing remote unexpectedly cloned' }
     catch {
       $message = $_.Exception.Message
-      if ($message -notmatch 'git clone failed \\(exit code 128\\)') { throw "Git exit code missing: $message" }
-      if ($message -notmatch 'does not exist|not exist') { throw "Git failure details missing: $message" }
-      if ($message -match [regex]::Escape([string]$HOME)) { throw 'The home path leaked' }
-      if ($message -notmatch ('~[\\\\/]' + [regex]::Escape($env:TEST_MISSING))) { throw "Masked path missing: $message" }
+      if ($message.Replace('\\','/') -match [regex]::Escape($HOME.Replace('\\','/'))) { Write-Output 'The home path leaked'; return }
       Write-Output $message
     }
   `, { TEST_MISSING: missing, MYBOT_VERBOSE: '' });
   assert.match(output, /git clone failed \(exit code 128\)/);
-  assert.match(output, new RegExp(missing));
+  assert.match(output, /does not exist|not exist/);
+  assert.ok(output.replaceAll('\\', '/').includes('~/' + missing), output);
 });
 
 test('winget setup remains inside the Git-missing condition', { skip }, () => {
