@@ -58,10 +58,10 @@ if (-not $python) {
   $python = (& py -3.12 -c 'import sys; print(sys.executable)'); Run 'Finding Python 3.12'
 }
 $env:MYBOT_BUILD_PYTHON = $python
-[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $python, 'User')
 
 Step 'Checking port 4318 and closing the previous My-bot'
 Stop-MyBotForInstall -Repo $repo
+[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $python, 'User')
 Step 'Packages (npm ci)'
 npm.cmd ci --no-audit --no-fund; Run 'npm ci'
 

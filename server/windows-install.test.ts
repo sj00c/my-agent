@@ -64,6 +64,93 @@ test('Windows install scripts parse in PowerShell and remain readable by Windows
   }`);
 });
 
+test('the Windows installer retries after a port refusal without persisting settings or entering npm', { skip }, t => {
+  const dir = scratch(t);
+  const scripts = path.join(dir, 'scripts');
+  const installer = path.join(scripts, 'install-windows.ps1');
+  const persistentSetting = "[Environment]::SetEnvironmentVariable('MYBOT_BUILD_PYTHON', $python, 'User')";
+  let source = readFileSync(path.join(root, 'scripts', 'install-windows.ps1'), 'utf8');
+  assert.equal(source.split(persistentSetting).length - 1, 1);
+  source = source.replace(persistentSetting, '$global:userSettingWrites++');
+  if (process.platform !== 'win32') {
+    source = source.replace('[Security.Principal.WindowsIdentity]::GetCurrent().User.Value', '$PID')
+      .replaceAll(/\[Environment\]::GetFolderPath\('(Desktop|Programs)'\)/g, '$repo');
+  }
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(installer, source, 'ascii');
+  writeFileSync(path.join(scripts, 'windows-install-processes.ps1'), `function Stop-MyBotForInstall {
+  param([string]$Repo)
+  $global:stopCalls++
+  if ($env:TEST_PORT_FAIL -eq '1') { throw 'Port 4318 is still occupied' }
+}
+function Assert-MyBotPortFree { $global:finalPortChecks++ }
+`, 'ascii');
+  writeFileSync(path.join(scripts, 'windows-install-start.ps1'), `function Start-InstalledMyBot {
+  param([string]$Exe, [string]$Repo)
+  $global:startCalls++
+}
+`, 'ascii');
+  const exe = path.join(dir, 'dist', 'native', 'My-bot-win32-x64', 'My-bot.exe');
+  const programFiles = path.join(dir, 'Program Files');
+  const docker = path.join(programFiles, 'Docker', 'Docker', 'Docker Desktop.exe');
+  mkdirSync(path.dirname(exe), { recursive: true });
+  mkdirSync(path.dirname(docker), { recursive: true });
+  writeFileSync(exe, 'mock');
+  writeFileSync(docker, 'mock');
+
+  const script = String.raw`$ErrorActionPreference = 'Stop'
+$global:LASTEXITCODE = 0
+$global:stopCalls = 0
+$global:userSettingWrites = 0
+$global:npmCalls = @()
+$global:startCalls = 0
+$global:finalPortChecks = 0
+function node { 'v24.11.0' }
+function py { 'C:\Python312\python.exe' }
+function wsl { 'WSL is ready' }
+Set-Alias -Name 'wsl.exe' -Value wsl -Scope Global
+function Invoke-TestNpm {
+  $global:npmCalls += ($args -join ' ')
+  $global:LASTEXITCODE = 0
+}
+Set-Alias -Name 'npm.cmd' -Value Invoke-TestNpm -Scope Global
+function New-TestShortcut {
+  $link = [pscustomobject]@{ TargetPath = ''; WorkingDirectory = '' }
+  $link | Add-Member -MemberType ScriptMethod -Name Save -Value { $global:shortcutSaves++ }
+  return $link
+}
+$global:shortcutSaves = 0
+function New-TestShell {
+  $shell = [pscustomobject]@{}
+  $shell | Add-Member -MemberType ScriptMethod -Name CreateShortcut -Value { param($Path) New-TestShortcut }
+  return $shell
+}
+function New-Object {
+  param([string]$ComObject)
+  if ($ComObject -ne 'WScript.Shell') { throw "Unexpected COM object: $ComObject" }
+  New-TestShell
+}
+$env:ProgramFiles = $env:TEST_PROGRAM_FILES
+$env:TEST_PORT_FAIL = '1'
+$firstError = ''
+try { & $env:TEST_INSTALLER } catch { $firstError = $_.Exception.Message }
+$firstNpm = $global:npmCalls.Count
+$firstSettingWrites = $global:userSettingWrites
+$env:TEST_PORT_FAIL = '0'
+& $env:TEST_INSTALLER
+Write-Output "first-error=$firstError"
+Write-Output "first-npm=$firstNpm; first-user-settings=$firstSettingWrites"
+Write-Output "retry-npm=$($global:npmCalls -join ';'); retry-user-settings=$global:userSettingWrites; starts=$global:startCalls; final-port-checks=$global:finalPortChecks"`;
+  const output = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    cwd: root,
+    env: { ...process.env, TEST_INSTALLER: installer, TEST_PROGRAM_FILES: programFiles },
+    encoding: 'utf8', stdio: 'pipe', timeout: 30_000,
+  });
+  assert.match(output, /first-error=.*Port 4318 is still occupied/);
+  assert.match(output, /first-npm=0; first-user-settings=0/);
+  assert.match(output, /retry-npm=ci --no-audit --no-fund;run desktop:package:win; retry-user-settings=1; starts=1; final-port-checks=1/);
+});
+
 test('a prior checkout fast-forwards without losing untracked files and refuses edits, forks and local commits', { skip }, t => {
   const dir = scratch(t);
   const source = path.join(dir, 'remote'), repo = path.join(dir, 'my-agent');
