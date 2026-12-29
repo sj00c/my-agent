@@ -31,6 +31,14 @@ export interface HealthItem { fingerprint: string; title: string; reason: string
 export interface HealthSource { id: string; probe(): HealthItem[] }
 
 const sources = new WeakMap<FeatureContext, Map<string, HealthSource>>();
+const probes = new WeakMap<FeatureContext, (sourceId: string) => void>();
+
+export function refreshHealthSource(context: FeatureContext, sourceId: string): void {
+  // A card update must not turn a successful sign-in into a failed one.
+  try { probes.get(context)?.(sourceId); }
+  catch (error) { console.error(`연결 카드 갱신 실패 (${sourceId})`, error); }
+}
+
 /** Sources register from their own install, in any order relative to installInitiative. */
 export function registerHealthSource(context: FeatureContext, source: HealthSource): () => void {
   const registered = sources.get(context) ?? new Map<string, HealthSource>();
@@ -137,10 +145,11 @@ export function installInitiative(context: FeatureContext, options: InitiativeOp
     record({ id, title: data.title }, actor, '', 'pending', data.reason);
   };
 
-  const probe = () => {
+  const probe = (sourceId?: string) => {
     if (closed) return;
     let touched = false;
     for (const source of sources.get(context)?.values() ?? []) {
+      if (sourceId !== undefined && source.id !== sourceId) continue;
       let items: HealthItem[];
       // A source that cannot answer leaves its cards as they are: only a working probe resolves anything.
       try { items = source.probe(); } catch (error) { console.error(`연결 상태 확인 실패 (${source.id})`, error); continue; }
@@ -359,6 +368,7 @@ ${digestText}
     const slot = preferences.initiative.times.find(time => minutes >= slotMinutes(time) && minutes < slotMinutes(time) + SLOT_GRACE_MINUTES && !db.prepare("SELECT 1 FROM initiative_checkins WHERE day=? AND slot=? AND NOT (outcome='skipped' AND reason=?)").get(day, time, OFFLINE));
     if (slot) await checkIn(slot, day, preferences);
   };
+  probes.set(context, probe);
   const first = setTimeout(probe, options.firstProbeMs ?? FIRST_PROBE_MS); first.unref();
   const timer = setInterval(probe, options.probeMs ?? PROBE_MS); timer.unref();
   const ticker = setInterval(() => { void tick().catch(error => console.error('제안 확인 실패', error)); }, options.tickMs ?? TICK_MS); ticker.unref();
@@ -444,6 +454,9 @@ ${digestText}
 
   return {
     probe, tick,
-    close() { closed = true; stop.abort(); clearTimeout(first); clearInterval(timer); clearInterval(ticker); context.beforeDeleteSession.delete(beforeDelete); },
+    close() {
+      if (probes.get(context) === probe) probes.delete(context);
+      closed = true; stop.abort(); clearTimeout(first); clearInterval(timer); clearInterval(ticker); context.beforeDeleteSession.delete(beforeDelete);
+    },
   };
 }

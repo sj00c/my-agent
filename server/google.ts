@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
-import { registerHealthSource } from './initiative.js';
+import { refreshHealthSource, registerHealthSource } from './initiative.js';
 import { FeatureError, requireSession, route, type FeatureContext, type FeatureService } from './feature-context.js';
 import { platformSecrets, redactSecrets, type SecretStorage } from './secrets.js';
 import { maskToolText } from './approvals.js';
@@ -754,6 +754,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     try {
       const outcome = await completeLogin(attempt, code);
       attempt.accountId = outcome.accountId;
+      refreshHealthSource(context, 'google');
       finish('connected', null);
     } catch (error) {
       if (attempt.status === 'waiting') finish('failed', error instanceof FeatureError ? error.message : '로그인 마무리 실패. 다시 시도합니다.');
@@ -765,6 +766,7 @@ export function installGoogle(context: FeatureContext, options: GoogleOptions = 
     const id = String(req.params.id);
     if (!accountRow(id) || removing.has(id)) throw new FeatureError(404, 'Google 계정 없음');
     await removeAccount(id);
+    refreshHealthSource(context, 'google');
     context.changed('google');
     res.json(await status(req));
   }));
