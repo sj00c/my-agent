@@ -59,7 +59,8 @@ function Start-InstalledMyBot([string]$Exe, [string]$Repo) {
     } | ForEach-Object { $_.OwningProcess })
     Assert-MyBotStartup $report $desktop.Id $version $listeners
     if ($desktop.HasExited) { throw 'My-bot exited during startup.' }
-    Write-Host "My-bot $version is ready (desktop PID $($desktop.Id), server PID $($report.server), port 4318)." -ForegroundColor Green
+    Write-Host "My-bot v$version is ready." -ForegroundColor Green
+    if ($env:MYBOT_VERBOSE -eq '1') { Write-Host "Desktop PID $($desktop.Id), server PID $($report.server), port 4318." }
   } finally {
     foreach ($name in 'startup.json', 'startup.json.tmp') {
       Remove-Item -LiteralPath (Join-Path $folder $name) -Force -ErrorAction SilentlyContinue

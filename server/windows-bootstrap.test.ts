@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -27,7 +27,7 @@ function scratch(t: test.TestContext) {
   return dir;
 }
 
-test('bootstrap keeps Git output concise by default and reports install version and changed-file count', { skip }, t => {
+test('bootstrap keeps source status concise, skips Git changes for the same HEAD, and shows details only in verbose mode', { skip }, t => {
   const dir = scratch(t), remote = path.join(dir, 'remote'), repo = path.join(dir, 'my-agent');
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'test.gitconfig') };
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd, env: gitEnv, stdio: 'pipe' });
@@ -41,21 +41,28 @@ test('bootstrap keeps Git output concise by default and reports install version 
   commit('1.0.0', 'first');
   const env = { TEST_REPO: repo, TEST_REMOTE: remote, MYBOT_VERBOSE: '' };
   const install = run('Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE', env);
-  assert.match(install, /Downloading My-bot/);
-  assert.match(install, /Downloaded My-bot v1\.0\.0/);
+  assert.match(install, /Downloading My-bot source/);
+  assert.equal(install.trim().split(/\r?\n/).length, 1);
+  assert.doesNotMatch(install, /v1\.0\.0|[0-9a-f]{7,40}|files changed/);
   assert.doesNotMatch(install, /Cloning into|Receiving objects|Resolving deltas/);
 
   git(repo, 'remote', 'set-url', 'origin', 'https://github.com/sj00c/my-agent.git');
+  const trace = path.join(dir, 'git-trace.log');
+  const upToDate = run('Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE', { ...env, GIT_TRACE: trace });
+  assert.equal(upToDate.trim(), 'Checking for My-bot updates...');
+  assert.doesNotMatch(upToDate, /source (?:downloaded|updated)|v1\.0\.0|files changed/);
+  assert.doesNotMatch(readFileSync(trace, 'utf8'), /\b(?:switch|merge|diff)(?:\s|$)/);
+
   commit('1.1.0', 'second');
   const update = run('Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE', env);
-  assert.match(update, /Updated My-bot v1\.1\.0/);
-  assert.match(update, /2 files changed/);
-  assert.doesNotMatch(update, /notes\.txt|package\.json|Fast-forward/);
+  assert.match(update, /Update downloaded \(2 files changed\)/);
+  assert.doesNotMatch(update, /v1\.1\.0|[0-9a-f]{7,40}|notes\.txt|package\.json|Fast-forward/);
 
   commit('1.2.0', 'third');
   const verbose = run('Update-MyBotCheckout $env:TEST_REPO main $env:TEST_REMOTE', { ...env, MYBOT_VERBOSE: '1' });
   assert.match(verbose, /notes\.txt/);
-  assert.match(verbose, /Updated My-bot v1\.2\.0/);
+  assert.match(verbose, /My-bot source updated: v1\.2\.0/);
+  assert.match(verbose, /2 files changed/);
 });
 
 test('bootstrap keeps Git failure details and exit code while masking the home path', { skip }, () => {

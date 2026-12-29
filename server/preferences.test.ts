@@ -273,6 +273,9 @@ test('an installed dev package is current until the published release advances, 
   })();
   const check = async () => (await fetch(`${app.base}/api/preferences/update/check`, { method: 'POST' })).json();
   assert.equal((await check()).state, 'current');
+  const repeated = await fetch(`${app.base}/api/preferences/update/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) });
+  assert.equal(repeated.status, 409);
+  assert.match(await repeated.text(), /이미 최신/);
   head = 'b'.repeat(40);
   assert.equal((await check()).state, 'available');
 });

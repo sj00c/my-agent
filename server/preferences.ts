@@ -296,6 +296,9 @@ export function installPreferences(context: FeatureContext, options: Preferences
       git = await inspectChannel(root, true);
       if (git?.blocked) throw new FeatureError(409, git.blocked);
       if (managed && git?.error) throw new FeatureError(409, git.error);
+      if (managed && installedBase && git?.head === installedBase && !git.behind) {
+        throw new FeatureError(409, '이미 최신 배포 버전입니다.');
+      }
       if ((managed || (git?.following && git.behind)) && git?.ci !== 'success') {
         throw new FeatureError(409, `원격 main의 CI 결과를 확인하지 못했습니다(${git?.ci ?? 'unknown'}). 통과한 커밋만 받습니다.`);
       }

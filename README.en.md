@@ -95,6 +95,8 @@ You can also ask “Use Horizon to research robotics trends in Korea.” When th
 
 When a new version is out, an **업데이트** (Update) button appears at the top of the app. Press it to get the update and restart; conversations and settings stay.
 
+Rerunning the Windows install command skips the build when the installed files match the source. `already running` means the existing app stays open. Otherwise the installer starts it. A completed Git download alone does not confirm installation.
+
 | When | Do |
 |---|---|
 | The button has never appeared (an older install) | Finish running tasks and run the install line above **once** more. On Windows, use normal PowerShell. The installer closes the previous app in the same folder. |

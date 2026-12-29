@@ -78,6 +78,25 @@ function Assert-MyBotPortFree([int]$Port = 4318, [ValidateRange(0,5)][int]$Retry
   throw "Cannot use 127.0.0.1:${Port}: SocketErrorCode=$code; before: $before; now: $current. Recheck Get-NetTCPConnection -LocalPort $Port -State Listen and Task Manager. Do not terminate an unverified PID."
 }
 
+# A listener alone is not proof that the installed desktop is running.
+function Test-InstalledMyBotRunning([string]$Repo, [string]$Sid) {
+  $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+  $apps = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='My-bot.exe'" -ErrorAction Stop)
+  $desktops = @($apps | Where-Object { (Get-MyBotProcessKind $_ $Repo) -eq 'Desktop' })
+  if (!$desktops.Count) { return $false }
+  $listeners = @(Get-MyBotListeners)
+  foreach ($server in $apps) {
+    if ($server.ProcessId -notin $listeners.OwningProcess -or (Get-MyBotProcessKind $server $Repo) -ne 'Server') { continue }
+    foreach ($desktop in $desktops) {
+      if ($server.ParentProcessId -ne $desktop.ProcessId) { continue }
+      Assert-MyBotIdentity $desktop $desktop $Sid $session $Repo
+      Assert-MyBotIdentity $server $server $Sid $session $Repo
+      return $true
+    }
+  }
+  throw 'My-bot is open but its server is not ready. Wait for startup or quit from the tray, then retry.'
+}
+
 function Stop-MyBotForInstall([string]$Repo, [int]$Port = 4318) {
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $session = [Diagnostics.Process]::GetCurrentProcess().SessionId

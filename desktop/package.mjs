@@ -317,9 +317,9 @@ async function packageWindows(arch) {
     // The server only extracts PDF text (server/source-check.ts); pdf.js's optional canvas binary is for rendering.
     await rm(path.join(appDirectory, 'node_modules', '@napi-rs'), { recursive: true, force: true });
     for (const resource of ['legacy/build/pdf.mjs', 'cmaps', 'standard_fonts']) await access(path.join(appDirectory, 'node_modules', 'pdfjs-dist', resource));
-    // An in-app update reuses the installed Python when its pins are unchanged.
-    if (installed && await readFile(path.join(installed, 'python', PYTHON_KEY_FILE), 'utf8').catch(() => '') === pythonKey()) {
-      await cp(path.join(installed, 'python'), path.join(appDirectory, 'python'), { recursive: true });
+    const priorApp = installed || (installRebuild && process.env.MYBOT_REPAIR !== '1' && path.join(outFolder, 'resources/app'));
+    if (priorApp && await reusablePython(path.join(priorApp, 'python'))) {
+      await cp(path.join(priorApp, 'python'), path.join(appDirectory, 'python'), { recursive: true });
     } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
     await writeFile(path.join(appDirectory, FRAME_FILE), frame);
@@ -574,6 +574,25 @@ async function bundleWindowsPython(target, cache) {
       return data[1] === 'data' ? data[2] : undefined;
     });
   }
+  await checkPython(target);
+  await writeFile(path.join(target, PYTHON_KEY_FILE), pythonKey());
+}
+
+async function reusablePython(target) {
+  try {
+    if (await readFile(path.join(target, PYTHON_KEY_FILE), 'utf8') !== pythonKey()) return false;
+    await checkPython(target);
+    return true;
+  } catch { return false; }
+}
+
+async function checkPython(target) {
+  const stem = `python${WINDOWS_PYTHON.version.split('.').slice(0, 2).join('')}`;
+  for (const file of ['python.exe', `${stem}.zip`, `${stem}.dll`, `${stem}._pth`]) {
+    const info = await stat(path.join(target, file));
+    if (!info.isFile() || !info.size) throw new Error(`Missing Python runtime file: ${file}`);
+  }
+  const sitePackages = path.join('Lib', 'site-packages');
   const installed = new Set(await readdir(path.join(target, sitePackages)));
   const missing = [];
   for (const name of WINDOWS_IMPORTS) {
@@ -582,7 +601,6 @@ async function bundleWindowsPython(target, cache) {
     missing.push(name);
   }
   if (missing.length) throw new Error(`The bundled Python lacks ${missing.join(', ')} in site-packages.`);
-  await writeFile(path.join(target, PYTHON_KEY_FILE), pythonKey());
 }
 
 /**

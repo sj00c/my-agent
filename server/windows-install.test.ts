@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { fingerprint, lockHash, SOURCE_DIRECTORIES, writeStamp } from './build-fingerprint.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
@@ -64,6 +65,42 @@ test('Windows install scripts parse in PowerShell and remain readable by Windows
   }`);
 });
 
+test('reinstall checks installed bundles, runtime files and source rather than trusting the checkout or version', async t => {
+  const dir = scratch(t);
+  const state = () => execFileSync(process.execPath, [path.join(root, 'scripts/windows-install-state.mjs')], { cwd: dir, encoding: 'utf8' }).trim();
+  const file = (base: string, name: string, data = 'fixture') => {
+    const target = path.join(base, name);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, data);
+  };
+  for (const folder of [...SOURCE_DIRECTORIES, 'node_modules', 'dist']) mkdirSync(path.join(dir, folder));
+  file(dir, 'package.json', '{"version":"1.0.0"}');
+  file(dir, 'package-lock.json', '{"packages":{}}');
+  file(dir, 'tsconfig.json', '{}');
+  file(dir, 'vite.config.ts');
+  assert.equal(state(), 'install');
+  const install = path.join(dir, 'dist/native/My-bot-win32-x64');
+  const app = path.join(install, 'resources/app');
+  for (const entry of ['My-bot.exe', 'icudtl.dat', 'resources.pak']) file(install, entry);
+  for (const entry of ['frame.sha256', 'python/python.exe', 'python/my-bot-python.sha256', 'docker-contexts/runner/Dockerfile',
+    'docker-contexts/computer/Dockerfile', 'server/office-form/engine.py', 'server/hwp-report/kist-report.hwpx',
+    'node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe', 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
+    'node_modules/example/package.json', 'dist/desktop/main.cjs', 'dist/server.js', 'dist/web/index.html']) file(app, entry);
+  file(app, 'source.json', JSON.stringify({ base: 'b'.repeat(40) }));
+  file(app, 'package.json', JSON.stringify({ version: '1.0.0', dependencies: { example: '1' }, main: 'dist/desktop/main.cjs' }));
+  const stamp = { source: await fingerprint(dir, false), build: await fingerprint(app, true), lock: await lockHash(dir) };
+  await writeStamp(app, stamp);
+  await writeStamp(dir, stamp);
+  assert.equal(state(), 'current');
+  for (const [base, entry] of [[app, 'dist/server.js'], [install, 'icudtl.dat'], [dir, 'vite.config.ts']]) {
+    file(base, entry, '');
+    assert.equal(state(), 'check-packages');
+    file(base, entry);
+  }
+  file(dir, 'package-lock.json', '{"packages":{"example":{"version":"2"}}}');
+  assert.equal(state(), 'install');
+});
+
 test('the Windows installer retries after a port refusal without persisting settings or entering npm', { skip }, t => {
   const dir = scratch(t);
   const scripts = path.join(dir, 'scripts');
@@ -77,6 +114,7 @@ test('the Windows installer retries after a port refusal without persisting sett
       .replaceAll(/\[Environment\]::GetFolderPath\('(Desktop|Programs)'\)/g, '$repo');
   }
   mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(dir, 'package.json'), '{"version":"1.0.0"}');
   writeFileSync(installer, source, 'ascii');
   writeFileSync(path.join(scripts, 'windows-install-processes.ps1'), `function Stop-MyBotForInstall {
   param([string]$Repo)
@@ -84,6 +122,7 @@ test('the Windows installer retries after a port refusal without persisting sett
   if ($env:TEST_PORT_FAIL -eq '1') { throw 'Port 4318 is still occupied' }
 }
 function Assert-MyBotPortFree { $global:finalPortChecks++ }
+function Test-InstalledMyBotRunning { $env:TEST_IS_RUNNING -eq '1' }
 `, 'ascii');
   writeFileSync(path.join(scripts, 'windows-install-start.ps1'), `function Start-InstalledMyBot {
   param([string]$Exe, [string]$Repo)
@@ -105,12 +144,17 @@ $global:userSettingWrites = 0
 $global:npmCalls = @()
 $global:startCalls = 0
 $global:finalPortChecks = 0
-function node { 'v24.11.0' }
+function node { if ($args[0] -eq '-v') { 'v24.11.0' } else { $env:TEST_INSTALL_STATE } }
 function py { 'C:\Python312\python.exe' }
 function wsl { 'WSL is ready' }
 Set-Alias -Name 'wsl.exe' -Value wsl -Scope Global
 function Invoke-TestNpm {
   $global:npmCalls += ($args -join ' ')
+  if ($args[0] -eq 'ls') { $global:LASTEXITCODE = [int]$env:TEST_INVALID; return }
+  if ($env:TEST_NPM_FAILURE -eq '1') { Write-Output 'npm error EACCES'; $global:LASTEXITCODE = 17; return }
+  Write-Output '> my-bot@1.0.0 build'
+  Write-Output "warning: $HOME/dependency"
+  Write-Output 'Electron: 1 MiB (1%)'
   $global:LASTEXITCODE = 0
 }
 Set-Alias -Name 'npm.cmd' -Value Invoke-TestNpm -Scope Global
@@ -131,6 +175,9 @@ function New-Object {
   New-TestShell
 }
 $env:ProgramFiles = $env:TEST_PROGRAM_FILES
+$env:MYBOT_REPAIR = '0'
+$env:MYBOT_VERBOSE = '0'
+$env:TEST_INSTALL_STATE = 'install'
 $env:TEST_PORT_FAIL = '1'
 $env:MYBOT_BUILD_PYTHON = 'previous'
 $firstError = ''
@@ -142,7 +189,28 @@ $env:TEST_PORT_FAIL = '0'
 & $env:TEST_INSTALLER
 Write-Output "first-error=$firstError"
 Write-Output "first-npm=$firstNpm; first-user-settings=$firstSettingWrites"
-Write-Output "retry-npm=$($global:npmCalls -join ';'); retry-user-settings=$global:userSettingWrites; starts=$global:startCalls; final-port-checks=$global:finalPortChecks"`;
+Write-Output "retry-npm=$($global:npmCalls -join ';'); retry-user-settings=$global:userSettingWrites; starts=$global:startCalls; final-port-checks=$global:finalPortChecks"
+$env:TEST_INSTALL_STATE = 'current'
+$env:TEST_IS_RUNNING = '1'
+& $env:TEST_INSTALLER
+if ($global:npmCalls.Count -ne 2 -or $global:startCalls -ne 1 -or $global:stopCalls -ne 2 -or $global:userSettingWrites -ne 1) { throw 'Repeated install changed running app' }
+$env:TEST_IS_RUNNING = '0'
+& $env:TEST_INSTALLER
+if ($global:npmCalls.Count -ne 2 -or $global:startCalls -ne 2 -or $global:stopCalls -ne 2) { throw 'Closed current app must start without rebuilding' }
+$env:MYBOT_REPAIR = '1'
+& $env:TEST_INSTALLER
+if ($global:npmCalls.Count -ne 4 -or $global:startCalls -ne 3 -or $global:stopCalls -ne 3) { throw 'Explicit repair was skipped' }
+$env:MYBOT_REPAIR = '0'
+$env:TEST_INSTALL_STATE = 'check-packages'
+$global:npmCalls = @()
+& $env:TEST_INSTALLER
+if ($global:npmCalls.Count -ne 2 -or $global:npmCalls[1] -ne 'run desktop:package:win') { throw 'Packages were installed twice' }
+$env:TEST_INVALID = '1'
+$env:TEST_NPM_FAILURE = '1'
+try { & $env:TEST_INSTALLER; throw 'Failure was ignored' }
+catch { if ($_.Exception.Message -notlike '*Installing build dependencies failed (exit code 17)*') { throw } }
+if ($global:startCalls -ne 4) { throw 'Started after failure' }
+Write-Output "failure-code=$LASTEXITCODE"`;
   const output = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
     cwd: root,
     env: { ...process.env, TEST_INSTALLER: installer, TEST_PROGRAM_FILES: programFiles },
@@ -150,7 +218,13 @@ Write-Output "retry-npm=$($global:npmCalls -join ';'); retry-user-settings=$glob
   });
   assert.match(output, /first-error=.*Port 4318 is still occupied/);
   assert.match(output, /first-npm=0; first-user-settings=0/);
-  assert.match(output, /retry-npm=ci --no-audit --no-fund;run desktop:package:win; retry-user-settings=1; starts=1; final-port-checks=1/);
+  assert.match(output, /retry-npm=ci --include=dev --no-audit --no-fund;run desktop:package:win; retry-user-settings=1; starts=1; final-port-checks=1/);
+  assert.match(output, /already running/);
+  assert.match(output, /warning: ~\/dependency/);
+  assert.match(output, /Electron: 1 MiB/);
+  assert.match(output, /npm error EACCES/);
+  assert.match(output, /failure-code=17/);
+  assert.doesNotMatch(output, /> my-bot@/);
 });
 
 test('a prior checkout fast-forwards without losing untracked files and refuses edits, forks and local commits', { skip }, t => {
@@ -245,6 +319,31 @@ test('only an exact package path or Node entry point and the same user, process 
       throw "Incorrectly authorized $change"
     }
     if ($checks -ne 4) { throw 'Missing case' }
+  `, { TEST_REPO: scratch(t) });
+});
+
+test('a current install recognizes only its own desktop and listening child', { skip }, t => {
+  run(String.raw`
+    . ./scripts/windows-install-processes.ps1
+    $repo = $env:TEST_REPO
+    $exe = Join-Path $repo 'dist\native\My-bot-win32-x64\My-bot.exe'
+    $parent = [pscustomobject]@{ProcessId=10; CreationDate=Get-Date; SessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId; ExecutablePath=$exe; CommandLine='"' + $exe + '"'}
+    $child = [pscustomobject]@{ProcessId=11; ParentProcessId=10; CreationDate=Get-Date; SessionId=$parent.SessionId; ExecutablePath=$exe; CommandLine='"' + $exe + '" "' + (Join-Path (Split-Path $exe) 'resources\app\dist\server.js') + '"'}
+    function Get-CimInstance { $parent; $child }
+    function Invoke-CimMethod { @{ReturnValue=0; Sid='owner'} }
+    function Get-MyBotListeners { [pscustomobject]@{ OwningProcess = $listenerId } }
+    $listenerId = 11
+    if (!(Test-InstalledMyBotRunning $repo 'owner')) { throw 'Running pair missed' }
+    if (Test-InstalledMyBotRunning ($repo + '-other') 'owner') { throw 'Other checkout accepted' }
+    $listenerId = 12
+    try { Test-InstalledMyBotRunning $repo 'owner'; throw 'Wrong listener accepted' }
+    catch { if ($_.Exception.Message -notlike '*server is not ready*') { throw } }
+    $listenerId = 11
+    $child.ParentProcessId = 42
+    try { Test-InstalledMyBotRunning $repo 'owner'; throw 'Unrelated server accepted' }
+    catch { if ($_.Exception.Message -notlike '*server is not ready*') { throw } }
+    $child.ParentProcessId = 10
+    if (!(Test-InstalledMyBotRunning $repo 'owner')) { throw 'Matching pair should be recognized after recovery' }
   `, { TEST_REPO: scratch(t) });
 });
 

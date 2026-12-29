@@ -115,6 +115,11 @@ jobs:
             throw "Rebuilt server PID $newServerId is not the bundled server from $exe"
           }
           if ($newServerId -eq $oldServerId -and $newServer.CreationDate -eq $oldServerCreated) { throw 'The original server process is still serving after reinstall' }
+          $state = node scripts/windows-install-state.mjs
+          if ($LASTEXITCODE -ne 0 -or $state -ne 'current') { throw "Repeated install would rebuild a healthy app: $state" }
+          if (!(Test-InstalledMyBotRunning -Repo $repo -Sid ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))) {
+            throw 'Repeated install failed to recognize the verified desktop and server'
+          }
           Write-Host "Rebuilt My-bot $newVersion is serving on port 4318 (server PID $newServerId; old PID $oldServerId)"
           Stop-MyBotForInstall -Repo $repo
   update:
