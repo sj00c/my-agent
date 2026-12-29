@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,16 @@ test('Windows packager bounds stalled transfers, rejects bad ZIPs and reuses a v
     requests++;
     if (requests === 1) { res.write('partial'); return; }
     if (requests === 2) return; // No headers.
+    if (requests === 4 || requests === 5) {
+      let offset = 0;
+      const timer = setInterval(() => {
+        res.write(zip.subarray(offset, offset + 12));
+        offset += 12;
+        if (offset >= zip.length) res.end();
+      }, 150);
+      res.once('close', () => clearInterval(timer));
+      return;
+    }
     res.end(zip);
   });
   t.after(async () => {
@@ -51,7 +61,13 @@ test('Windows packager bounds stalled transfers, rejects bad ZIPs and reuses a v
   await assert.rejects(packageWithElectron(options, 5000, 1000), /Electron download exceeded/);
   await assert.rejects(packageWithElectron(options), /checksum|SHA256/i);
   hashes[file] = createHash('sha256').update(zip).digest('hex');
+  await assert.rejects(packageWithElectron(options, 900, 1100), /Electron download exceeded/);
+  await assert.rejects(packageWithElectron(options, 900, 5000), /fixture extracted/);
   await assert.rejects(packageWithElectron(options), /fixture extracted/);
+  assert.equal(requests, 5);
+  const cached = (await readdir(process.env.electron_config_cache, { recursive: true })).find(entry => path.basename(entry) === file);
+  assert.ok(cached);
+  await writeFile(path.join(process.env.electron_config_cache, cached), 'corrupted');
   await assert.rejects(packageWithElectron(options), /fixture extracted/);
-  assert.equal(requests, 4);
+  assert.equal(requests, 6);
 });

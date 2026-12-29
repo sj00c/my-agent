@@ -323,7 +323,7 @@ async function packageWindows(arch) {
     } else await bundleWindowsPython(path.join(appDirectory, 'python'), path.join(buildCacheDir(), 'python'));
     await bundleDockerImages(appDirectory, staging);
     await writeFile(path.join(appDirectory, FRAME_FILE), frame);
-    const icon = await windowsIcon(staging);
+    const icon = path.join(root, 'desktop/my-bot.ico');
     const packageOutput = installRebuild ? path.join(staging, 'package') : path.join(root, 'dist/native');
     if (!installRebuild) {
       // Existing behavior for non-installer full builds; the installer mode never kills processes here.
@@ -400,7 +400,7 @@ async function frameKey(arch, dependencies) {
   const { lock } = JSON.parse(await readFile(path.join(root, 'dist/local-build.json'), 'utf8'));
   if (!lock) throw new Error('dist/local-build.json has no lock hash; run npm run build first.');
   const hash = createHash('sha256').update(JSON.stringify([require('electron/package.json').version, arch, dependencies, pythonKey(), lock]));
-  for (const file of ['desktop/package.mjs', 'web/public/my-bot.png']) hash.update(await readFile(path.join(root, file)));
+  for (const file of ['desktop/package.mjs', 'desktop/my-bot.ico']) hash.update(await readFile(path.join(root, file)));
   return hash.digest('hex');
 }
 
@@ -666,43 +666,4 @@ function serverDependencies(source, metadata) {
     }
   }
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-/** A PNG-entry .ico of web/public/my-bot.png, resized by Electron's nativeImage so any build host can produce it. */
-async function windowsIcon(staging) {
-  const sizes = [16, 24, 32, 48, 64, 128, 256];
-  const script = path.join(staging, 'icon-sizes.cjs');
-  await writeFile(script, [
-    "const { app, nativeImage } = require('electron');",
-    "const { writeFileSync } = require('node:fs');",
-    'app.whenReady().then(() => {',
-    `  const image = nativeImage.createFromPath(${JSON.stringify(path.join(root, 'web/public/my-bot.png'))});`,
-    "  if (image.isEmpty()) { console.error('web/public/my-bot.png could not be decoded.'); app.exit(1); return; }",
-    `  for (const size of ${JSON.stringify(sizes)}) writeFileSync(${JSON.stringify(staging)} + '/icon-' + size + '.png', image.resize({ width: size, height: size, quality: 'best' }).toPNG());`,
-    '  app.exit(0);',
-    '});',
-    '',
-  ].join('\n'));
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  execFileSync(require('electron'), [script], { env, stdio: 'inherit' });
-  const images = [];
-  for (const size of sizes) images.push({ size, png: await readFile(path.join(staging, `icon-${size}.png`)) });
-  const header = Buffer.alloc(6 + 16 * images.length);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(images.length, 4);
-  let offset = header.length;
-  images.forEach(({ size, png }, index) => {
-    const entry = 6 + 16 * index;
-    header.writeUInt8(size % 256, entry);
-    header.writeUInt8(size % 256, entry + 1);
-    header.writeUInt16LE(1, entry + 4);
-    header.writeUInt16LE(32, entry + 6);
-    header.writeUInt32LE(png.length, entry + 8);
-    header.writeUInt32LE(offset, entry + 12);
-    offset += png.length;
-  });
-  const icon = path.join(staging, 'my-bot.ico');
-  await writeFile(icon, Buffer.concat([header, ...images.map(image => image.png)]));
-  return icon;
 }

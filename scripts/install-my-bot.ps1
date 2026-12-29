@@ -19,14 +19,19 @@
     $verbose = $env:MYBOT_VERBOSE -match '^(1|true|yes)$'
     # Windows PowerShell treats redirected native stderr as errors. Git's exit code
     # decides success; never rewrite output used for checkout safety checks.
-    $output = & { $ErrorActionPreference = 'Continue'; git @Arguments 2>&1 }
+    $output = & {
+      $ErrorActionPreference = 'Continue'
+      git @Arguments 2>&1 | ForEach-Object {
+        if ($verbose -and !$Capture) { Write-Host (Protect-MyBotText ([string]$_)) }
+        $_
+      }
+    }
     $exitCode = $LASTEXITCODE
     if ($AllowedExitCodes -notcontains $exitCode) {
       $detail = Protect-MyBotText ($output -join [Environment]::NewLine)
       throw "$Operation failed (exit code $exitCode). $detail"
     }
     if ($Capture) { return [pscustomobject]@{ ExitCode = $exitCode; Output = @($output | Where-Object { $_ -is [string] }) } }
-    if ($verbose) { Write-Host (Protect-MyBotText ($output -join [Environment]::NewLine)) }
   }
   function Write-MyBotCheckoutSummary([string]$Repo, [string]$Before, [string]$Action) {
     $after = (Invoke-MyBotGit @('-C', $Repo, 'rev-parse', '--short', 'HEAD') 'git rev-parse' -Capture).Output[0].Trim()
@@ -51,6 +56,7 @@
   function Update-MyBotCheckout([string]$Repo, [string]$Branch, [string]$Url) {
     if ($branch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') { throw 'Invalid MYBOT_BRANCH.' }
     $quiet = @(if ($env:MYBOT_VERBOSE -notmatch '^(1|true|yes)$') { '--quiet' })
+    $progress = if ($quiet.Count) { '--quiet' } else { '--progress' }
     if (Test-Path -LiteralPath (Join-Path $repo '.git') -PathType Container) {
       Write-Host "== Updating My-bot ($branch)" -ForegroundColor Cyan
       $remoteResult = Invoke-MyBotGit @('-C', $Repo, 'remote', 'get-url', 'origin') 'git remote get-url' -Capture
@@ -65,7 +71,7 @@
       # Early installers embedded a GitHub user name. Fetch the public release without prompting for that account.
       $refs = @('refs/heads/main:refs/remotes/origin/main')
       if ($branch -cne 'main') { $refs += "refs/heads/${branch}:refs/remotes/origin/${branch}" }
-      Invoke-MyBotGit (@('-C', $Repo, 'fetch') + $quiet + @($Url) + $refs) 'git fetch'
+      Invoke-MyBotGit (@('-C', $Repo, 'fetch', $progress, $Url) + $refs) 'git fetch'
       if ($before) {
         $ancestorResult = Invoke-MyBotGit @('-C', $Repo, 'merge-base', '--is-ancestor', "refs/heads/$Branch", "refs/remotes/origin/$Branch") 'git merge-base' @(0, 1) -Capture
         if ($ancestorResult.ExitCode -ne 0) { throw "Local commits on $branch cannot be updated safely. No changes were discarded." }
@@ -78,7 +84,7 @@
         throw 'The install folder is not a standalone My-bot checkout. Preserve it at another location before installing.'
       }
       Write-Host '== Downloading My-bot' -ForegroundColor Cyan
-      Invoke-MyBotGit (@('clone') + $quiet + @('-b', $Branch, $Url, $Repo)) 'git clone'
+      Invoke-MyBotGit @('clone', $progress, '-b', $Branch, $Url, $Repo) 'git clone'
       Write-MyBotCheckoutSummary $Repo $null 'Downloaded'
     }
   }

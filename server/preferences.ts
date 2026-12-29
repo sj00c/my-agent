@@ -25,7 +25,7 @@ const WEB_INPUTS = ['web', 'shared', 'vite.config.ts', 'package.json', 'package-
  * macOS and Windows (Windows breaks without SystemRoot/APPDATA/USERPROFILE), proxies and CA settings, and the
  * packaging knobs. Never the server's own settings (PORT, data folder, MYBOT_*, ELECTRON_RUN_AS_NODE).
  */
-const BUILD_ENV = /^(PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|SystemDrive|windir|ComSpec|APPDATA|LOCALAPPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|npm_config_\w+|ELECTRON_MIRROR|ELECTRON_GET_USE_PROXY|MYBOT_BUILD_PYTHON|MYBOT_BUILD_CACHE|AGENT_DESK_APT_MIRROR)$/i;
+const BUILD_ENV = /^(PATH|PATHEXT|HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TMPDIR|TEMP|TMP|SystemRoot|SystemDrive|windir|ComSpec|APPDATA|LOCALAPPDATA|USERPROFILE|HOMEDRIVE|HOMEPATH|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|npm_config_\w+|ELECTRON_MIRROR|ELECTRON_CONFIG_CACHE|ELECTRON_GET_USE_PROXY|MYBOT_BUILD_PYTHON|MYBOT_BUILD_CACHE|AGENT_DESK_APT_MIRROR)$/i;
 export function buildEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && BUILD_ENV.test(key)));
 }

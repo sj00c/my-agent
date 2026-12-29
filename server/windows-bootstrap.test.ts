@@ -65,7 +65,7 @@ test('bootstrap keeps Git failure details and exit code while masking the home p
     $repo = Join-Path ([IO.Path]::GetTempPath()) ($env:TEST_MISSING + '-checkout')
     try { Update-MyBotCheckout $repo main $remote; throw 'Missing remote unexpectedly cloned' }
     catch {
-      $message = Protect-MyBotText $_.Exception.Message
+      $message = $_.Exception.Message
       if ($message -notmatch 'git clone failed \\(exit code 128\\)') { throw "Git exit code missing: $message" }
       if ($message -notmatch 'does not exist|not exist') { throw "Git failure details missing: $message" }
       if ($message -match [regex]::Escape([string]$HOME)) { throw 'The home path leaked' }

@@ -132,8 +132,10 @@ function New-Object {
 }
 $env:ProgramFiles = $env:TEST_PROGRAM_FILES
 $env:TEST_PORT_FAIL = '1'
+$env:MYBOT_BUILD_PYTHON = 'previous'
 $firstError = ''
 try { & $env:TEST_INSTALLER } catch { $firstError = $_.Exception.Message }
+if ($env:MYBOT_BUILD_PYTHON -ne 'previous') { throw 'Port failure changed the current shell' }
 $firstNpm = $global:npmCalls.Count
 $firstSettingWrites = $global:userSettingWrites
 $env:TEST_PORT_FAIL = '0'
@@ -270,6 +272,7 @@ test('an unrelated listener is reported by PID and retains its port', { skip }, 
 test('a port released just after shutdown gets only a short bind retry', { skip }, () => {
   run(`
     . ./scripts/windows-install-processes.ps1
+    function Get-MyBotListeners { @() }
     $script:bindAttempts = 0
     function Test-MyBotPortBind {
       $script:bindAttempts++
@@ -293,7 +296,7 @@ test('a persistent external listener reports its socket error and unverified own
     }
     try { Assert-MyBotPortFree -Port 4318 -RetryCount 2; throw 'Occupied port was accepted' }
     catch { $message = $_.Exception.GetBaseException().Message; if ($message -notlike '*SocketErrorCode=AddressAlreadyInUse*' -or $message -notlike '*PID 702 (127.0.0.1; unverified)*') { throw } }
-    if ($script:bindAttempts -ne 3) { throw 'Persistent owner retry was not bounded' }
+    if ($script:bindAttempts -ne 1) { throw 'Unexpected owner must stop installation immediately' }
   `);
 });
 
@@ -301,7 +304,10 @@ test('a replacement listener is reported as unverified, distinct from the prior 
   run(`
     . ./scripts/windows-install-processes.ps1
     $script:bindAttempts = 0
-    function Test-MyBotPortBind { $script:bindAttempts++; throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AddressAlreadyInUse) }
+    function Test-MyBotPortBind {
+      $script:bindAttempts++
+      if ($script:bindAttempts -le 2) { throw [Net.Sockets.SocketException]::new([Net.Sockets.SocketError]::AddressAlreadyInUse) }
+    }
     function Get-NetTCPConnection {
       [CmdletBinding()]
       param([string]$State)
@@ -315,7 +321,7 @@ test('a replacement listener is reported as unverified, distinct from the prior 
       $message = $_.Exception.GetBaseException().Message
       if ($message -notlike '*before: PID 701 (127.0.0.1; verified before shutdown)*now: PID 702 (127.0.0.1; unverified)*') { throw }
     }
-    if ($script:bindAttempts -ne 3) { throw 'Replacement owner retry was not bounded' }
+    if ($script:bindAttempts -ne 2) { throw 'Replacement owner must stop installation even if it releases the port' }
   `);
 });
 

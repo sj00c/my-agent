@@ -377,6 +377,7 @@ test('a release version bump does not count as a package change, a dependency ch
 });
 
 test('the staged build sees the OS basics npm needs on macOS and Windows, never the server settings', () => {
+  assert.deepEqual(buildEnvironment({ electron_config_cache: 'cache', ELECTRON_RUN_AS_NODE: '1' }), { electron_config_cache: 'cache' });
   const env = buildEnvironment({ PATH: '/bin', Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', APPDATA: 'a', USERPROFILE: 'u', HTTPS_PROXY: 'p', PORT: '4318', AGENT_DESK_DATA_DIR: 'd', MYBOT_RESOURCES_DIR: 'r', ELECTRON_RUN_AS_NODE: '1', ANTHROPIC_API_KEY: 'secret' });
   assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'HTTPS_PROXY', 'PATH', 'Path', 'SystemRoot', 'USERPROFILE']);
 });

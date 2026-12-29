@@ -93,6 +93,9 @@ jobs:
           if (@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq 4318 -and $_.LocalAddress -eq '127.0.0.1' }).Count) { throw 'Old server still listens on port 4318' }
           npm.cmd ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Installing new dependencies failed' }
+          # The package must only need Electron metadata and the target ZIP. Detect
+          # a lazy host install even on a runner with a warm Electron cache.
+          Set-Content -LiteralPath (Join-Path $repo 'node_modules\electron\index.js') -Encoding ascii -Value "throw new Error('Unexpected host Electron load during Windows packaging')"
           $env:MYBOT_INSTALL_REBUILD = '1'
           npm.cmd run desktop:package:win
           if ($LASTEXITCODE -ne 0) { throw 'Rebuild failed' }
