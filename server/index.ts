@@ -429,6 +429,9 @@ app.get('/api/sessions/:id/file', idleWorkspace, asyncRoute(async (req, res) => 
   } catch (error) { if (!streaming) closeSync(file); throw error; }
 }));
 
+// Deletion hooks run in registration order. Docker can be offline; fail before
+// deleting a surviving bot's routines, skill scopes or mailbox routes.
+const computer = installComputer(context);
 const approvals = installApprovals(context, { review: createActionReviewer(context, auth) });
 // A received-message turn that set a goal saves its reply only after the final goal check (goals is installed below).
 const bridge = createToolBridge(context, { replyPrecondition: call => goals.finalRequired(call.sessionId, call.turnId) });
@@ -470,7 +473,7 @@ const setup = installSetup(context, { accounts: () => auth.readiness(), images: 
   cabinet: () => ({ root: store.cabinetRoot, writable: cabinetCheck?.writable }) });
 const services: FeatureService[] = [
   bridge,
-  approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), installComputer(context),
+  approvals, installPreferences(context, { updateIntervalMs: 5 * 60_000 }), installSecrets(context), computer,
   connectors, installProduct(context, { providerConfigured: async provider => (await auth.readiness()).some(item => item.id === provider && item.configured) }), automation,
   events, watch, mailOwners, installListeners(context, { githubAccounts: () => connectors.githubAccounts() }), installHostTools(context), installFolderTools(context), installArtifacts(context), installPages(context), installThreads(context), installIssueReports(context), installWebLogins(context), google, imap, dooray, installWebSearch(context, auth, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), installChatImages(context),
   installSourceCheck(context), installDeepSearch(context, { precondition: call => goals.planRequired(call.sessionId, call.turnId) }), goals, installHwpReport(context, { verify: verifySource, resolver: documentPython }),

@@ -177,6 +177,8 @@ test('a routine shows its name, and a quiet reply ends the turn quietly only whe
 test('only explicit outstanding mail requests notify; review stays open and repeated markers stay quiet', async t => {
   const f = await fixture(t); const id = f.create();
   for (const [parts, expected] of [
+    [[], 'silent'],
+    [['  \n'], 'silent'],
     [['NO_REPORT', ' NO_REPORT\n'], 'quiet'],
     [['NO_REPORTNO_REPORT'], 'quiet'],
     [['- 요청: 일정 확인\n- 할 일: 없음'], 'silent'],

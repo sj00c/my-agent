@@ -194,7 +194,9 @@ export class TurnDispatcher {
       let attention: 'quiet' | 'silent' | undefined;
       if (job.options.quietable && result.success && !result.cancelled) {
         const report = [...replies.values()].reverse().find(text => !isQuietReply(text));
-        if (!report) attention = 'quiet';
+        // Silence is not a decision that the sender needs nothing. Only an
+        // explicit no-report marker may close an incoming request.
+        if (!report) attention = job.options.source === 'mail' && ![...replies.values()].some(text => text.trim()) ? 'silent' : 'quiet';
         else if (job.options.source === 'mail' && inboxReport(job.text, report.trim()).group !== 'action') attention = 'silent';
       }
       this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error && offlineNotice(result.error), attention);

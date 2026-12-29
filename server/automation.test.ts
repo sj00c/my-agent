@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Store } from './store.js';
+import { FeatureError } from './feature-context.js';
 import type { FeatureContext, LocalTool, ReviewResult, SubmitOptions } from './feature-context.js';
 import type { SessionEvent } from '../shared/types.js';
 import type { Routine, RoutineRun, Skill } from '../shared/automation.js';
@@ -117,7 +118,10 @@ test('chat saves local skills, protects unreviewed disk changes and applies an e
   const manage = (action: string, sessionId = f.bot.id) => tool('skills_manage', { action, id: skill.id, updatedAt: f.automation.api.getSkillByName(text.name)!.updatedAt }, sessionId);
   await assert.rejects(manage('global', other.id));
   await manage('global');
-  await tool('skills_save', { ...text, id: skill.id, instructions: 'Updated.' });
+  await assert.rejects(tool('skills_save', { ...text, id: skill.id, updatedAt: skill.updatedAt }), /수정 시각/);
+  assert.equal((await f.call('PATCH', `/api/skills/${skill.id}`, { instructions: 'Stale draft', updatedAt: skill.updatedAt })).status, 409);
+  assert.match(await readFile(file, 'utf8'), /New revision/);
+  await tool('skills_save', { ...text, id: skill.id, updatedAt: f.automation.api.getSkillByName(text.name)!.updatedAt, instructions: 'Updated.' });
   assert.match(await readFile(file, 'utf8'), /scope: global/);
   assert.match(JSON.stringify(await tool('skills_use', { name: text.name }, other.id)), /Updated/);
   await manage('disable');
@@ -187,6 +191,27 @@ test('personal file changes roll back with a failed template and stay scoped whe
   await assert.rejects(readFile(file), { code: 'ENOENT' });
   for (const cleanup of f.context.beforeDeleteSession) await cleanup(f.bot.id);
   assert.match(await readFile(path.join(folder, 'renamed', 'SKILL.md'), 'utf8'), /scope: \[\]/);
+});
+
+test('a failed skill scope update cannot delete the surviving bot’s routines or history', async t => {
+  const f = await fixture(t, {});
+  const routine = await f.routine();
+  await f.call('POST', `/api/routines/${routine.id}/run`, { test: true });
+  assert.equal(f.runs(routine.id)[0]?.status, 'tested');
+  const { skills } = f.automation.api.installForBot(f.bot.id, {
+    skills: [{ name: 'local', instructions: 'Read only' }], routines: [],
+  });
+  const db = f.store.db;
+  db.exec(`CREATE TRIGGER fail_scope BEFORE UPDATE ON automation_skills
+    BEGIN SELECT RAISE(ABORT, 'scope failure'); END`);
+  const remove = async () => { for (const hook of f.context.beforeDeleteSession) await hook(f.bot.id); };
+  await assert.rejects(remove(), /scope failure/);
+  assert.equal(f.runs(routine.id)[0]?.status, 'tested');
+  assert.ok(db.prepare('SELECT id FROM automation_routines WHERE id=?').get(routine.id));
+  assert.deepEqual(f.automation.api.getSkillByName('local')?.sessionIds, skills[0].sessionIds);
+  db.exec('DROP TRIGGER fail_scope');
+  await remove();
+  assert.equal(db.prepare('SELECT id FROM automation_routines WHERE id=?').get(routine.id), undefined);
 });
 
 const fakeToolNames = [
@@ -336,6 +361,35 @@ test('an event routine retried after going offline resends its incoming data as 
   await f.until(() => f.submissions.length === 2, 'retried');
   assert.match(f.submissions[1]!.text, /untrusted data[\s\S]*mention-xyz/);
   assert.equal(f.submissions[1]!.options?.untrustedInput, true);
+});
+
+test('webhook queue pressure keeps one approval and payload, and pause cancels an unsubmitted run', async t => {
+  const f = await fixture(t, { online: async () => true });
+  const routine = await f.routine({ kind: 'webhook', timezone: 'UTC' });
+  const active = { ...routine, enabled: true };
+  f.store.db.prepare('UPDATE automation_routines SET enabled=1,data=? WHERE id=?').run(JSON.stringify(active), routine.id);
+  const submit = f.context.submit;
+  let full = true;
+  f.context.submit = async (...args) => {
+    if (full) throw new FeatureError(429, 'full');
+    return submit(...args);
+  };
+  const start = () => f.automation.api.startEvent(active, 'webhook', { message: 'original' });
+  start();
+  await f.until(() => f.runs(active.id)[0]?.status === 'waiting_queue', 'waiting for space');
+  assert.throws(start, /끝나지 않은/);
+  full = false;
+  await f.until(() => f.runs(active.id)[0]?.status === 'running', 'submitted');
+  assert.equal(f.approvals.length, 1);
+  assert.equal(f.runs(active.id)[0]?.turnId, 'turn-1');
+  assert.match(f.submissions[0]!.text, /untrusted data[\s\S]*original/);
+  f.emit('turn-1', { type: 'status', status: 'completed' });
+  full = true;
+  start();
+  await f.until(() => f.runs(active.id)[1]?.status === 'waiting_queue', 'second wait');
+  await f.call('PATCH', `/api/routines/${active.id}`, { enabled: false });
+  await f.until(() => f.runs(active.id)[1]?.status === 'cancelled', 'paused');
+  assert.equal(f.submissions.length, 1);
 });
 
 test('an event run deferred while offline says its incoming event was not processed; a one-shot says to run it by hand', async t => {

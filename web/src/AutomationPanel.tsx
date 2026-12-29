@@ -46,7 +46,7 @@ interface JudgingMail { subject: string; from: string; parkedAt: string }
 /** Automations of one bot, laid out for the bot detail pane: a list, or one automation's editor. `initialRoutineId` opens an automation (or 'new'). */
 export function AutomationPanel({ sessionId, initialRoutineId, botName, t, onGitHub }: { sessionId: string | null; initialRoutineId?: string | null; botName?: string; t: Translate; onGitHub: () => void }) {
   const none = t('없음', 'None');
-  const runStatus: Record<RoutineRun['status'], string> = { awaiting_approval: t('승인 대기', 'Awaiting approval'), waiting_network: t('네트워크 대기', 'Waiting for network'), queued: t('대기열', 'Queued'), running: t('실행 중', 'Running'), succeeded: t('성공', 'Succeeded'), failed: t('실패', 'Failed'), cancelled: t('취소됨', 'Cancelled'), interrupted: t('중단됨', 'Interrupted'), deferred: t('연기됨 (오프라인)', 'Deferred (offline)'), tested: t('테스트됨', 'Tested') };
+  const runStatus: Record<RoutineRun['status'], string> = { awaiting_approval: t('승인 대기', 'Awaiting approval'), waiting_network: t('네트워크 대기', 'Waiting for network'), waiting_queue: t('대기열 자리 대기', 'Waiting for queue space'), queued: t('대기열', 'Queued'), running: t('실행 중', 'Running'), succeeded: t('성공', 'Succeeded'), failed: t('실패', 'Failed'), cancelled: t('취소됨', 'Cancelled'), interrupted: t('중단됨', 'Interrupted'), deferred: t('연기됨 (오프라인)', 'Deferred (offline)'), tested: t('테스트됨', 'Tested') };
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(initialRoutineId === 'new');

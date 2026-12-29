@@ -39,7 +39,7 @@ export interface Routine {
 export interface RoutineRun {
   id: string; routineId: string; sessionId: string; trigger: 'schedule' | 'manual' | 'webhook' | 'test' | 'event';
   /** `waiting_network`: offline or just woke up, waiting for the AI server before dispatch. `deferred`: still offline when the wait ran out, so this occurrence was put off (not a failure). */
-  status: 'awaiting_approval' | 'waiting_network' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'deferred' | 'tested';
+  status: 'awaiting_approval' | 'waiting_network' | 'waiting_queue' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'deferred' | 'tested';
   turnId: string | null; startedAt: string; completedAt: string | null; error: string | null;
 }
 export interface AutomationPreview { preview: string; requirements?: string; approvalBoundaries?: string; notice: string; run?: RoutineRun }
