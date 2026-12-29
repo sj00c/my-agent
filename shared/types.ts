@@ -36,8 +36,8 @@ export type EventPayload = RunnerEvent
   | { type: 'model-selection'; model: string | null; effort?: Effort | null }
   /** The next turn starts a fresh SDK conversation; earlier events stay visible but the model no longer sees them. */
   | { type: 'context-reset' }
-  /** `quiet`: an automatic run that found nothing to report; the chat hides the turn and nothing notifies. */
-  | { type: 'status'; status: SessionStatus; message?: string; quiet?: true };
+  /** `quiet` hides a no-work turn. `silent` leaves it open for review. Neither raises a notification. */
+  | { type: 'status'; status: SessionStatus; message?: string; quiet?: true; silent?: true };
 /** The whole reply of an automatic run that has nothing to report. */
 export const QUIET_REPLY = 'NO_REPORT';
 export type SessionEvent = EventPayload & { id: number; turnId: string; at: string };

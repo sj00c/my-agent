@@ -18,7 +18,6 @@ const sections: { role: CabinetRole; title: string }[] = [
 ];
 
 const formatSize = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
-const sweepSeenKey = 'mybot.cabinetSweepSeen';
 /** `12/9 18:00` in the user's time zone. */
 const formatMoment = (iso: string, timeZone: string) => {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso));
@@ -251,7 +250,6 @@ export function CabinetPanel() {
   const [query, setQuery] = useState('');
   const [botFilter, setBotFilter] = useState('');
   const [sweep, setSweep] = useState<CabinetSweep | null>(null);
-  const [sweepSeen, setSweepSeen] = useState(() => window.localStorage.getItem(sweepSeenKey) ?? '');
   const [timeZone, setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const load = useCallback(() => api<{ cabinetRoot: string; tasks: CabinetTask[] }>('/api/cabinet/tasks').then(result => { setRoot(result.cabinetRoot); setTasks(result.tasks); setError(''); setLoaded(true); }).catch(reason => { setError(errorMessage(reason)); setLoaded(true); }), []);
   const loadSweep = useCallback(() => api<{ sweep: CabinetSweep | null }>('/api/cabinet/sweeps/latest').then(result => setSweep(result.sweep)).catch(() => undefined), []);
@@ -291,11 +289,10 @@ export function CabinetPanel() {
       </div>
     </header>
     {error && <p className="connector-error" role="alert">{error}</p>}
-    {sweep && sweep.at > sweepSeen && <div className="connector-card" role="status">
-      <h3>자동 정리 {sweep.closed.length}건 · {formatMoment(sweep.at, timeZone)}</h3>
+    {sweep && <details className="connector-card">
+      <summary>{t('최근 자동 정리', 'Latest cleanup')} · {formatMoment(sweep.at, timeZone)}</summary>
       <ul className="cabinet-sweep">{sweep.closed.map(item => <li key={item.taskId}>- {item.title} ({item.reason})</li>)}</ul>
-      <div className="connector-actions"><button type="button" onClick={() => { window.localStorage.setItem(sweepSeenKey, sweep.at); setSweepSeen(sweep.at); }}>확인</button></div>
-    </div>}
+    </details>}
     <PagesSection t={t} locale={locale} />
     <div className="cabinet-controls">
       <label className="cabinet-filter">

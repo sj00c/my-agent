@@ -29,7 +29,7 @@ import { Transcript, type TranscriptEntry } from './Transcript';
 import { InboxMailNotice } from './InboxMailNotice';
 import { InboxSources, useInboxSources } from './InboxSources';
 import { InboxLane } from './InboxLane';
-import { inboxItems } from './inbox-lane';
+import { inboxView } from './inbox-lane';
 import { AttachmentChips, ComposerPickers, FailedSendCards, FormatToolbar, InlineApprovals, QueueStatus, ReferenceChips, useConversationFeatures, type AttachmentRef, type ComposerPicker, type FailedSend } from './ConversationFeatures';
 import { ConnectorChatCards } from './ConnectorChatCards';
 import { InitiativeCards } from './InitiativeCards';
@@ -801,13 +801,13 @@ export default function App() {
   const providerName = currentBot?.provider === 'codex' ? 'Codex' : 'Claude Agent';
   // Automatic runs that found nothing to report leave no trace in the chat.
   const sources = useInboxSources(!!summary?.profile.inbox);
-  const inbox = useMemo(() => summary?.profile.inbox ? inboxItems(state) : [], [summary?.profile.inbox, state.messages, state.quietTurns, state.turnStatuses]);
-  const muted = useMemo(() => new Set(inbox.filter(item => item.group === 'quiet').map(item => item.message.turnId)), [inbox]);
+  const { items: inbox, muted, hiddenMessages } = useMemo(() => summary?.profile.inbox ? inboxView(state) : { items: [], muted: new Set<string>(), hiddenMessages: new Set<string>() },
+    [summary?.profile.inbox, state.messages, state.quietTurns, state.turnStatuses, state.pendingApprovals]);
   const transcript = useMemo(() => [
-    ...state.messages.filter(message => !state.quietTurns[message.turnId] && !muted.has(message.turnId)).map(message => ({ kind: 'message' as const, value: message })),
+    ...state.messages.filter(message => !state.quietTurns[message.turnId] && !muted.has(message.turnId) && !hiddenMessages.has(message.key)).map(message => ({ kind: 'message' as const, value: message })),
     ...state.tools.filter(tool => !state.quietTurns[tool.turnId] && !muted.has(tool.turnId)).map(tool => ({ kind: 'tool' as const, value: tool })),
     ...state.contextResets.map(reset => ({ kind: 'reset' as const, value: reset })),
-  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets, state.quietTurns, muted]);
+  ].sort((a, b) => a.value.order - b.value.order), [state.messages, state.tools, state.contextResets, state.quietTurns, muted, hiddenMessages]);
   const lastMessage = state.messages.at(-1);
   const streamingKey = running && lastMessage?.role === 'assistant' && lastMessage.turnId === session?.activeTurnId ? lastMessage.key : null;
   // Consecutive tool calls (internal ToolSearch lookups hidden) render as one collapsible step group.

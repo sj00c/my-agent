@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
-import { QUIET_REPLY, type EventPayload, type SessionEvent } from '../shared/types.js';
+import type { EventPayload, SessionEvent } from '../shared/types.js';
+import { inboxReport, isQuietReply } from '../shared/inbox-report.js';
 import type { RunningTurn } from './runtime.js';
 import { FeatureError, type SubmitOptions } from './feature-context.js';
 import { isOfflineError, offlineNotice } from './network.js';
@@ -190,8 +191,13 @@ export class TurnDispatcher {
       // The chat shows the plain version; the original stays in the server log.
       if (isOfflineError(result.error)) console.error(`[dispatcher] turn ${job.turnId} offline:`, result.error!.slice(-2000));
       if (result.error && result.error !== reportedError) this.options.publish(job.sessionId, job.turnId, { type: 'error', message: offlineNotice(result.error) });
-      const quiet = Boolean(job.options.quietable && result.success && !result.cancelled && ['', QUIET_REPLY].includes([...replies.values()].join('').trim()));
-      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error && offlineNotice(result.error), quiet);
+      let attention: 'quiet' | 'silent' | undefined;
+      if (job.options.quietable && result.success && !result.cancelled) {
+        const report = [...replies.values()].reverse().find(text => !isQuietReply(text));
+        if (!report) attention = 'quiet';
+        else if (job.options.source === 'mail' && inboxReport(job.text, report.trim()).group !== 'action') attention = 'silent';
+      }
+      this.finish(job, result.cancelled && !result.error ? 'cancelled' : result.success ? 'completed' : 'failed', result.error && offlineNotice(result.error), attention);
     } catch (error) {
       const raw = error instanceof Error ? error.message : '작업을 시작하지 못했습니다.';
       if (isOfflineError(raw)) console.error(`[dispatcher] turn ${job.turnId} offline before start:`, raw.slice(-2000));
@@ -201,9 +207,9 @@ export class TurnDispatcher {
     }
   }
 
-  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message = status === 'cancelled' && this.closed ? this.closeReason : undefined, quiet = false): void {
+  private finish(job: QueuedJob, status: 'completed' | 'failed' | 'cancelled', message = status === 'cancelled' && this.closed ? this.closeReason : undefined, attention?: 'quiet' | 'silent'): void {
     this.options.store.db.prepare('UPDATE task_queue SET status=?,prompt=\'\',finished_at=? WHERE turn_id=?').run(status, new Date().toISOString(), job.turnId);
-    this.options.publish(job.sessionId, job.turnId, { type: 'status', status, ...(message ? { message } : {}), ...(quiet ? { quiet: true as const } : {}) });
+    this.options.publish(job.sessionId, job.turnId, { type: 'status', status, ...(message ? { message } : {}), ...(attention ? { [attention]: true } : {}) });
   }
 
   /** `reason` is shown on the turns this stops ("stopped · reason"); without it a shutdown looks like the user pressed stop. */

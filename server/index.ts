@@ -161,9 +161,9 @@ app.use((req, res, next) => {
  * what to notify (status completed + quiet + turnId, approval pending). Text, tool and usage deltas never reach it.
  */
 const ACTIVITY_TYPES = ['user', 'status', 'done', 'error', 'queue', 'approval'];
-const activityFrame = (sessionId: string, event: { id: number; turnId: string; at: string; type: string; status?: unknown; quiet?: unknown }): string =>
-  `id: ${event.id}\ndata: ${JSON.stringify({ sessionId, event: { id: event.id, turnId: event.turnId, at: event.at, type: event.type, ...(typeof event.status === 'string' ? { status: event.status } : {}), ...(event.quiet ? { quiet: true } : {}) } })}\n\n`;
-const activityReplay = store.db.prepare(`SELECT id, session_id, turn_id, at, json_extract(payload,'$.type') AS type, json_extract(payload,'$.status') AS status, json_extract(payload,'$.quiet') AS quiet
+const activityFrame = (sessionId: string, event: { id: number; turnId: string; at: string; type: string; status?: unknown; quiet?: unknown; silent?: unknown }): string =>
+  `id: ${event.id}\ndata: ${JSON.stringify({ sessionId, event: { id: event.id, turnId: event.turnId, at: event.at, type: event.type, ...(typeof event.status === 'string' ? { status: event.status } : {}), ...(event.quiet ? { quiet: true } : {}), ...(event.silent ? { silent: true } : {}) } })}\n\n`;
+const activityReplay = store.db.prepare(`SELECT id, session_id, turn_id, at, json_extract(payload,'$.type') AS type, json_extract(payload,'$.status') AS status, json_extract(payload,'$.quiet') AS quiet, json_extract(payload,'$.silent') AS silent
   FROM events WHERE id > ? AND json_extract(payload,'$.type') IN (${ACTIVITY_TYPES.map(type => `'${type}'`).join(',')}) ORDER BY id`);
 
 function broadcast(id: string, event: SessionEvent): void {
@@ -283,7 +283,7 @@ app.get('/api/activity', (req, res) => {
   sseOpen(res);
   if (cursor !== undefined) {
     for (const row of activityReplay.iterate(cursor)) {
-      if (!res.write(activityFrame(String(row.session_id), { id: Number(row.id), turnId: String(row.turn_id), at: String(row.at), type: String(row.type), status: row.status, quiet: row.quiet }))) { res.end(); return; }
+      if (!res.write(activityFrame(String(row.session_id), { id: Number(row.id), turnId: String(row.turn_id), at: String(row.at), type: String(row.type), status: row.status, quiet: row.quiet, silent: row.silent }))) { res.end(); return; }
     }
   } else {
     const row = store.db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM events').get();

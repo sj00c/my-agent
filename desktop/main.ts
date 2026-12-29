@@ -20,7 +20,7 @@ import type { DesktopState, DesktopCommand, DesktopCaptureResult, DesktopLayoutR
 import { defaultPreferences, resolveTimezone, shortcutKey, upstreamUpdate, UPDATE_BUSY_MESSAGE, type Preferences, type LocalUpdateStatus } from '../shared/preferences.js';
 import { loginNotification, setupNotification, type SetupStatus } from '../shared/setup.js';
 import type { OAuthStatus } from '../shared/types.js';
-import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, sweepNotice, updateNotice, type CabinetSweepNotice, type Notice, type NotificationSetting } from './notification-text.js';
+import { activityNotice, initiativeNotice, mailOwnerNotice, routineEventNotice, suggestionNotice, updateNotice, type Notice, type NotificationSetting } from './notification-text.js';
 import { CaptureError, captureScreen, registerCaptureIPC, screenPermission } from './capture.js';
 import { DesktopTray, type TrayBot } from './tray.js';
 import { UPDATE_FAILED_FLAG, WINDOWS_SWAP_SCRIPT, lastSwapNotes, startWindowsSwap } from './windows-update.js';
@@ -307,28 +307,10 @@ async function notifyActivity(sessionId: string, kind: 'completed' | 'approval',
   if (notice) showNotification({ ...notice, onClick: () => { markRead(sessionId); handoffSession(sessionId); } });
 }
 
-let notifiedSweep = '';
-/**
- * One notification per auto-cleanup of 받은 요청 (`cabinet-sweep` feature event): what was closed and why. The server
- * sweeps at start-up, before this app's activity stream is connected, so every (re)connect also checks the latest sweep;
- * the last notified sweep is kept in the app state so a restart does not repeat it.
- */
-async function notifySweep(): Promise<void> {
-  const response = await serverFetch(`${origin}/api/cabinet/sweeps/latest`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
-  if (!response.ok) return;
-  const { sweep } = await response.json() as { sweep: CabinetSweepNotice | null };
-  if (!sweep || sweep.at === notifiedSweep) return;
-  notifiedSweep = sweep.at;
-  await persistState();
-  if (!preferences.notifications.enabled || !Notification.isSupported()) return;
-  const notice = sweepNotice(sweep, preferences.locale === 'ko');
-  if (notice) showNotification({ ...notice, onClick: () => showMain() });
-}
-
 let notifiedEventNotice = 0;
 /**
  * Events a routine did not run (`routine-event-notices` feature event; the server already keeps it to one an hour per
- * routine). The last notified id is kept in the app state, and every (re)connect checks, like the sweep.
+ * routine). The last notified id is kept in the app state, and every (re)connect checks for new notices.
  */
 async function notifyRoutineEvents(): Promise<void> {
   const response = await serverFetch(`${origin}/api/routine-event-notices?after=${notifiedEventNotice}`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
@@ -427,7 +409,6 @@ async function consumeActivity(): Promise<void> {
     try {
       const response = await serverFetch(`${origin}/api/activity`, { headers: activityCursor ? { 'Last-Event-ID': activityCursor } : {}, signal: activityController.signal, redirect: 'error' });
       if (!response.ok || !response.body) throw new Error('Activity stream unavailable.');
-      void notifySweep().catch(() => undefined);
       void notifyRoutineEvents().catch(() => undefined);
       void notifyInitiative().catch(() => undefined);
       void notifyMailOwners().catch(() => undefined);
@@ -455,7 +436,6 @@ async function consumeActivity(): Promise<void> {
                 if (payload.topic === 'preferences') await refreshPreferences();
                 if (payload.topic === 'local-update') await notifyUpdate().catch(() => undefined);
                 if (payload.topic === 'setup-run') await notifySetup().catch(() => undefined);
-                if (payload.topic === 'cabinet-sweep') await notifySweep().catch(() => undefined);
                 if (payload.topic === 'routine-event-notices') await notifyRoutineEvents().catch(() => undefined);
                 if (payload.topic === 'initiative') await notifyInitiative().catch(() => undefined);
                 if (payload.topic === 'mail-owners') await notifyMailOwners().catch(() => undefined);
@@ -464,7 +444,7 @@ async function consumeActivity(): Promise<void> {
               } else if (typeof payload.sessionId === 'string' && payload.event) {
                 const event = payload.event;
                 if (event.type === 'status') scheduleTray();
-                if (event.type === 'status' && event.status === 'completed' && !event.quiet) await notifyActivity(payload.sessionId, 'completed', typeof event.turnId === 'string' ? event.turnId : undefined);
+                if (event.type === 'status' && event.status === 'completed' && !event.quiet && !event.silent) await notifyActivity(payload.sessionId, 'completed', typeof event.turnId === 'string' ? event.turnId : undefined);
                 if (event.type === 'approval' && event.status === 'pending') await notifyActivity(payload.sessionId, 'approval', undefined, typeof event.tool === 'string' ? event.tool : undefined);
               }
             } catch { /* An individual malformed frame must not terminate native activity. */ }
@@ -777,7 +757,7 @@ function persistState(): Promise<void> {
   // migration is about to replace (or in the folder of a different, older server).
   if (!storageResolved) return persistedWrites;
   const orb = { display: orbDisplayId, anchors: Object.fromEntries(orbAnchors) };
-  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedSweep, notifiedEventNotice, notifiedInitiative, notifiedMailOwners, zoom });
+  const content = JSON.stringify({ sessionId: lastSession, mounted: state.sessionId !== null, orb, unread: Object.fromEntries(unread), activityCursor, notifiedEventNotice, notifiedInitiative, notifiedMailOwners, zoom });
   persistedWrites = persistedWrites.catch(() => undefined).then(async () => {
     await mkdir(stateDirectory, { recursive: true });
     await writeFile(`${stateFile}.tmp`, content, { mode: 0o600 });
@@ -1632,7 +1612,7 @@ function registerIPC(): void {
 }
 
 async function restoreState(): Promise<void> {
-  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedSweep?: unknown; notifiedEventNotice?: unknown; notifiedInitiative?: unknown; notifiedMailOwners?: unknown; zoom?: unknown };
+  let saved: { sessionId?: unknown; mounted?: unknown; orb?: { display?: unknown; anchors?: Record<string, unknown> }; avatar?: { x?: unknown; y?: unknown }; unread?: Record<string, unknown>; activityCursor?: unknown; notifiedEventNotice?: unknown; notifiedInitiative?: unknown; notifiedMailOwners?: unknown; zoom?: unknown };
   try { saved = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch { return; }
   if (!saved || typeof saved !== 'object') return;
@@ -1640,7 +1620,6 @@ async function restoreState(): Promise<void> {
     if (/^[a-zA-Z0-9_-]{1,128}$/.test(id) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) unread.set(id, count);
   }
   if (typeof saved.activityCursor === 'string' && /^\d{1,20}$/.test(saved.activityCursor)) activityCursor = saved.activityCursor;
-  if (typeof saved.notifiedSweep === 'string') notifiedSweep = saved.notifiedSweep;
   if (Number.isSafeInteger(saved.notifiedEventNotice)) notifiedEventNotice = saved.notifiedEventNotice as number;
   if (Number.isSafeInteger(saved.notifiedInitiative)) notifiedInitiative = saved.notifiedInitiative as number;
   if (Number.isSafeInteger(saved.notifiedMailOwners)) notifiedMailOwners = saved.notifiedMailOwners as number;
