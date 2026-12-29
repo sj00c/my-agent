@@ -1,36 +1,12 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import type { DoorayStatus } from '../../shared/dooray';
-import type { GoogleStatus } from '../../shared/google';
-import type { ImapStatus } from '../../shared/imap';
+import { Fragment } from 'react';
 import type { MailResults } from '../../shared/mail-results';
-import { openActivity } from './activity';
+import type { InboxSourceState } from './InboxSources';
 import { Icon } from './Icon';
 import type { Translate } from './shell-locale';
-import { api } from './use-session';
 
-const INBOX_TOPICS = ['dooray', 'google', 'imap', 'web-logins'];
-
-/** On top of the request bot: what keeps mail from reaching it or from being finished (server-reported reasons and counts), with the panel that fixes it. */
-export function InboxMailNotice({ t, onOpen }: { t: Translate; onOpen(page: 'dooray' | 'google' | 'imap'): void }) {
-  const [dooray, setDooray] = useState<DoorayStatus['account']>(null);
-  const [google, setGoogle] = useState<GoogleStatus | null>(null);
-  const [imap, setImap] = useState<ImapStatus | null>(null);
-  const alive = useRef(true);
-  const refresh = useCallback(() => {
-    void api<DoorayStatus>('/api/dooray/status').then(next => { if (alive.current) setDooray(next.account); }).catch(() => undefined);
-    void api<GoogleStatus>('/api/google/status').then(next => { if (alive.current) setGoogle(next); }).catch(() => undefined);
-    void api<ImapStatus>('/api/imap/accounts').then(next => { if (alive.current) setImap(next); }).catch(() => undefined);
-  }, []);
-  useEffect(() => {
-    alive.current = true;
-    refresh();
-    const events = openActivity();
-    events.onopen = refresh;
-    events.addEventListener('feature', event => {
-      try { const data: unknown = JSON.parse(event.data); if (data && typeof data === 'object' && 'topic' in data && typeof data.topic === 'string' && INBOX_TOPICS.includes(data.topic)) refresh(); } catch { /* Ignore malformed frames. */ }
-    });
-    return () => { alive.current = false; events.close(); };
-  }, [refresh]);
+export function InboxMailNotice({ sources, t, onOpen }: { sources: InboxSourceState; t: Translate; onOpen(page: 'dooray' | 'google' | 'imap'): void }) {
+  const { gmail: google, imap } = sources;
+  const dooray = sources.dooray?.account;
   const lines: string[] = [];
   let dooraySide = false;
   if (dooray?.status === 'auth_failed' && dooray.error) { lines.push(dooray.error); dooraySide = true; }

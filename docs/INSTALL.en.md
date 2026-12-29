@@ -126,6 +126,9 @@ Packages built on `dev` use the latest `main` release whose file tree appears in
 | Secrets | Keychain | Windows Credential Manager |
 
 - The cabinet gets one `YYYY-MM/MM-DD title/` folder per request. It is kept when a bot is deleted.
+- **Output folder** opens `output/` for daily chat results. Find request-specific files by title or bot in **Cabinet**. Opening Finder or Explorer does not fetch new mail.
+- In **Inbox**, disabling a source stops future delivery without deleting history. **Done** clears just that message from the active list. It does not send replies or close external tasks.
+- **Save attachments automatically** is off by default. When enabled, the inbox bot saves attachments when reading individual incoming Dooray, Gmail or other email messages. It does not mirror mailboxes or messenger channels. The bot can still explicitly save files for a task when off.
 - An old in-repo `.agent-desk` folder is moved into app data on first start.
 - To move or recover data by hand, see "동작 및 저장" (Behavior and storage) in [TECHNICAL.md](TECHNICAL.md).
 

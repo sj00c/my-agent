@@ -4,6 +4,7 @@ import { FeatureError, requireSession, type FeatureContext, type LocalTool, type
 import { sanitizeMailText } from './mail-text.js';
 import { taskRegistry } from './tasks.js';
 import { MAX_SEND_FILES, buildMimeMessage, outgoingAttachments, recipients, safeFilename } from './mime.js';
+import { shouldSaveMailAttachments } from './mail-storage.js';
 
 const MAX_TEXT = 50_000;
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
@@ -201,6 +202,7 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
   const requirePinnedAccount = (account: GoogleAccountRef, tool: ToolContext, messageId: string) => {
     const pinned = host.accountForMessage(tool.sessionId, tool.turnId, messageId);
     if (pinned && pinned !== account.id) throw new FeatureError(409, '이 Gmail 메일은 이 턴에서 다른 Google 계정이 고정되어 있습니다. 같은 계정으로 계속하세요.');
+    return pinned;
   };
   const summary = (message: GmailMessage, names: Map<string, string>) => ({
     id: message.id, threadId: message.threadId,
@@ -308,18 +310,22 @@ export function createGoogleTools(host: GoogleToolHost): GoogleTools {
     }),
     define({
       name: 'gmail_read', risk: 'read',
-      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Reading one message fixes its account for this turn and message: goal_set and a reply draft must use that same account, and will stop rather than switch if it is disconnected or needs sign-in. Attachments are listed; with saveAttachments: true they are filed in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call). ${UNTRUSTED}`,
-      properties: { messageId: { type: 'string' }, threadId: { type: 'string' }, saveAttachments: { type: 'boolean', default: false } },
+      description: `Read one Gmail message (messageId) or a whole thread (threadId, last 20 messages) as sanitized plain text, at most 50,000 characters in total. Reading one message fixes its account for this turn and message: goal_set and a reply draft must use that same account, and will stop rather than switch if it is disconnected or needs sign-in. saveAttachments:true files attachments in the user's 서류함 request folder (15 MB per file, 25 MB per call); false opts out. When the global auto-save option is on, an omitted value saves only the exact incoming message for the received-request bot and matching Gmail account. Threads are never auto-saved; explicit true keeps the existing thread-save behavior. ${UNTRUSTED}`,
+      properties: { messageId: { type: 'string' }, threadId: { type: 'string' }, saveAttachments: { type: 'boolean', description: 'true saves (also for threads), false opts out; omit to follow the global auto-save setting for this exact inbox message.' } },
       async run(input, account, tool) {
         if ((input.messageId === undefined) === (input.threadId === undefined)) throw new FeatureError(400, 'messageId 또는 threadId 중 하나만 지정하세요.');
-        const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
+        const requestedSave = flag(input.saveAttachments, 'saveAttachments');
         if (input.messageId !== undefined) {
           const [id] = apiIds(input.messageId, 'messageId', 1);
-          requirePinnedAccount(account, tool, id!);
+          const receivedAccount = requirePinnedAccount(account, tool, id!);
+          const saveAttachments = shouldSaveMailAttachments(context.store, tool.sessionId, context.submission(tool.turnId), `gmail:${id}`, requestedSave, { selected: account.id, received: receivedAccount });
+          const save = saveAttachments ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
           const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
           const message = await readMessage(account, id!, MAX_TEXT, save, names, tool.signal, () => host.pinMessageAccount(tool.sessionId, tool.turnId, id!, account.id));
           return result({ untrusted: true, account: account.email, message });
         }
+        // A whole thread is intentionally never auto-saved; explicit saveAttachments:true keeps its existing behavior.
+        const save = requestedSave === true ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
         const names = new Map((await labels(account, tool.signal)).map(item => [item.id, item.name]));
         const [threadId] = apiIds(input.threadId, 'threadId', 1);
         const thread = await call<{ id: string; messages?: GmailMessage[] }>(account, gmail(`/threads/${encodeURIComponent(threadId!)}`), { query: { format: 'minimal' } }, tool.signal);

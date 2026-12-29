@@ -6,6 +6,7 @@ import { sanitizeMailText } from './mail-text.js';
 import { taskRegistry } from './tasks.js';
 import { MAX_SEND_FILES, buildMimeMessage, outgoingAttachments, recipients, safeFilename } from './mime.js';
 import { flag, oneLine, result, text } from './google-tools.js';
+import { shouldSaveMailAttachments } from './mail-storage.js';
 
 const MAX_TEXT = 50_000;
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
@@ -131,10 +132,10 @@ export function createImapTools(host: ImapToolHost): { tools: LocalTool[]; readT
     name: 'imap_read', risk: 'read',
     get description() {
       const users = host.accounts().map(item => item.user);
-      return `Read one IMAP mail by its mail key (imap:<account>:<uidValidity>:<uid>, as given in the notification) as sanitized plain text, at most 50,000 characters. The mail is not marked as read. Attachments are listed; with saveAttachments: true they are filed in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call). ${UNTRUSTED}${users.length ? ` Connected mailbox${users.length > 1 ? 'es' : ''}: ${users.join(', ')}.` : ''}`;
+      return `Read one IMAP mail by its mail key (imap:<account>:<uidValidity>:<uid>, as given in the notification) as sanitized plain text, at most 50,000 characters. The mail is not marked as read. saveAttachments:true files attachments in the user's 서류함 request folder with a read-only copy at in/<request folder>/<name> (15 MB per file, 25 MB per call); false opts out. When the global auto-save option is on, an omitted value automatically saves only the exact incoming mail in the received-request bot. ${UNTRUSTED}${users.length ? ` Connected mailbox${users.length > 1 ? 'es' : ''}: ${users.join(', ')}.` : ''}`;
     },
     get inputSchema() {
-      return { type: 'object', additionalProperties: false, required: ['mailKey'], properties: { mailKey: { type: 'string', maxLength: 200 }, saveAttachments: { type: 'boolean', default: false } } };
+      return { type: 'object', additionalProperties: false, required: ['mailKey'], properties: { mailKey: { type: 'string', maxLength: 200 }, saveAttachments: { type: 'boolean', description: 'true saves, false opts out; omit to follow the global auto-save setting for this exact incoming mail in the received-request bot.' } } };
     },
     available: () => !host.isClosed() && host.accounts().length > 0,
     async execute(input, tool: ToolContext): Promise<ToolResult> {
@@ -142,7 +143,8 @@ export function createImapTools(host: ImapToolHost): { tools: LocalTool[]; readT
       const key = parseImapMailKey(input.mailKey);
       const mailKey = imapMailKey(key.accountId, key.uidValidity, key.uid);
       const account = byId(key.accountId);
-      const save = flag(input.saveAttachments, 'saveAttachments') ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
+      const saveAttachments = shouldSaveMailAttachments(context.store, tool.sessionId, context.submission(tool.turnId), mailKey, flag(input.saveAttachments, 'saveAttachments'));
+      const save = saveAttachments ? { sessionId: tool.sessionId, turnId: tool.turnId, remaining: MAX_SAVE_BYTES } : null;
       const read = await readMessage(account, key, tool.signal, save);
       const parsed = read.headers;
       const registry = taskRegistry(context.store);

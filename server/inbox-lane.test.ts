@@ -8,6 +8,18 @@ function mail(turnId: string, text = '[두레이 메일] 새 메일\n\n보낸 �
 }
 const reply = (turnId: string, text: string): ChatMessage => ({ ...mail(turnId, text), role: 'assistant', source: undefined });
 
+test('DM chatter and optional follow-ups do not bury decisions or suppress a follow-up question', () => {
+  const dm = '[두레이 메신저 · DM: 김민수]\n\n김민수 · 오전 10:00\n';
+  const messages = [
+    mail('thanks', dm + '감사합니다!'), reply('thanks', '- 할 일: 인사에 답변하세요.'),
+    mail('past', dm + '담당자는 팀장님입니다.'), reply('past', '- 요청: 요청은 없습니다. 이전 문의에 대한 답변입니다.\n- 할 일: 필요하면 전화하세요.'),
+    mail('question', dm + '감사합니다!\n금요일까지 가능하세요?'), reply('question', '- 요청: 일정 확인\n- 할 일: 참석 가능 여부 회신'),
+    mail('decision', dm + '어떤 일정이 좋으세요?'), reply('decision', '- 요청: 일정 선택\n- 할 일: 없음'),
+  ];
+  const items = inboxItems({ messages, quietTurns: {}, turnStatuses: { thanks: 'completed', past: 'completed', question: 'completed', decision: 'completed' } });
+  assert.deepEqual(items.map(item => item.group), ['review', 'action', 'quiet', 'quiet']);
+});
+
 test('inbox separates quiet turns and explicit reports from requests, newest first', () => {
   const items = inboxItems({ messages: [
     { ...mail('manual'), source: undefined }, { ...mail('routine'), source: 'routine' },
@@ -19,6 +31,7 @@ test('inbox separates quiet turns and explicit reports from requests, newest fir
     ['내용 검토', 'action', false], ['Notice', 'quiet', true], ['회의', 'quiet', false],
   ]);
   assert.equal(items[0].context, '제출');
+  assert.match(items[2].report, /처리할 일이 없습니다/);
   assert.equal(items[0].origin, 'sender · Gmail');
 });
 
