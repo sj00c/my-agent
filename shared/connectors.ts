@@ -65,7 +65,7 @@ export const connectorErrorMessages: Record<ConnectorErrorKind, string> = {
   'rate-limit': '요청이 너무 많습니다. 잠시 후 다시 시도하세요.',
   server: '서비스에 일시적인 문제가 있습니다. 잠시 후 다시 시도하세요.',
   container: '컨테이너를 시작하지 못했습니다. Docker가 실행 중인지, 이미지가 MCP stdio를 지원하는지 확인하세요.',
-  host: '이 Mac에서 MCP 서버를 시작하지 못했습니다. 명령·인자·작업 폴더가 맞는지, 서버가 MCP stdio를 지원하는지 확인하세요.',
+  host: '이 컴퓨터에서 MCP 서버를 시작하지 못했습니다. 명령·인자·작업 폴더가 맞는지, 서버가 MCP stdio를 지원하는지 확인하세요.',
   secret: '연결에 필요한 비밀 값이 없습니다. 설정 › 계정에 다시 입력한 뒤 연결하세요.',
   duplicate: '이미 연결된 계정입니다.',
   unknown: '연결하지 못했습니다. 잠시 후 다시 시도하세요.',

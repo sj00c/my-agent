@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -19,8 +19,7 @@ import { sha256 } from './cabinet.js';
 import { zipSync } from 'fflate';
 
 const SECRET = 'synthetic-host-secret-value-never-shown';
-/** Host (stdio) connectors run programs on this computer and are macOS/Linux-only by design. */
-const hostOnly = { skip: process.platform === 'win32' && 'host connectors are not supported on Windows' };
+const hostOnly = { skip: process.platform === 'win32' && 'only the Horizon host template runs on Windows' };
 
 function textOf(result: ToolResult): string {
   const block = result.content[0];
@@ -563,18 +562,21 @@ test('the kordoc template adds a pinned, workspace-confined connector for every 
   await assert.rejects(f.prepare('connectors_add', { template: 'kordoc' }, 'turn-mail'), /자동 실행/);
 });
 
-test('Horizon chat approval launches the selected project and exposes collection but not delivery', hostOnly, async t => {
-  const cwd = await mkdtemp(path.join(tmpdir(), 'my-bot-horizon-'));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
+test('Horizon chat approval launches the selected project and exposes collection but not delivery', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'my-bot Horizon-'));
   const f = await fixture(t, { hostPath: async () => cwd });
+  t.after(() => rm(cwd, { recursive: true, force: true }));
   const catalog = await f.call<{ localTemplates: { template: string }[] }>('connectors_catalog', { query: 'Horizon 연결' });
   assert.deepEqual(catalog.value.localTemplates.map(t => t.template), ['horizon']);
   await writeFile(path.join(cwd, 'pyproject.toml'), '[project]\nname = "horizon"\n');
-  await writeFile(path.join(cwd, 'uv'), `#!${process.execPath}
+  // Windows has no shebang support: let node.exe act as uv.exe and load "run" as its script.
+  const windows = process.platform === 'win32';
+  if (windows) await copyFile(process.execPath, path.join(cwd, 'uv.exe'));
+  await writeFile(path.join(cwd, windows ? 'run' : 'uv'), `#!${process.execPath}
 import { McpServer } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/mcp.js'))};
 import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))};
 import { existsSync } from 'node:fs';
-if (!existsSync('pyproject.toml') || process.argv.slice(2).join(' ') !== 'run horizon-mcp') process.exit(1);
+if (!existsSync('pyproject.toml') || process.argv.slice(2).join(' ') !== '${windows ? 'horizon-mcp' : 'run horizon-mcp'}') process.exit(1);
 const server = new McpServer({ name: 'test-horizon', version: '1.0.0' });
 for (const name of ['hz_fetch_items', 'hz_get_run_stage', 'hz_send_webhook', 'hz_run_pipeline']) {
   server.registerTool(name, { description: name }, async () => ({ content: [{ type: 'text', text: name }] }));
@@ -592,7 +594,7 @@ await server.connect(new StdioServerTransport());
   assert.ok(tools.every(tool => tool.available?.(f.bot.id) && !tool.available?.(f.other.id)));
 });
 
-test('Horizon uses a trusted project cwd and explicit host consent, never a shell or a global installation', hostOnly, async t => {
+test('Horizon uses a trusted project cwd and explicit host consent, never a shell or a global installation', async t => {
   const f = await fixture(t);
   const cwd = path.join(f.store.root, 'My Horizon');
   await mkdir(cwd);
@@ -611,6 +613,11 @@ test('Horizon uses a trusted project cwd and explicit host consent, never a shel
   const add = (patch: Record<string, unknown>) => f.request('/api/connectors', 'POST', { ...body, ...patch });
   assert.equal((await add({})).status, 400);
   assert.equal((await add({ hostConsent: true, args: ['run', 'another'] })).status, 400);
+  if (process.platform === 'win32') {
+    assert.equal((await add({ hostConsent: true, command: 'cmd.exe' })).status, 400);
+    assert.equal((await add({ hostConsent: true, env: { UV_PROJECT: cwd } })).status, 400);
+    assert.equal((await add({ hostConsent: true, templateId: '' })).status, 501);
+  }
   const created = await add({ hostConsent: true });
   assert.equal(created.status, 201, created.text);
   const info: ConnectorInfo = JSON.parse(created.text);

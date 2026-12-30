@@ -381,11 +381,11 @@ function Catalog({ connectors, callbackUrl, sessionId, scope, busy, act, onReloa
           <span className={`gk-pill${connected ? ' added' : ''}`} aria-hidden>{connected ? '연결됨' : installed ? '로그인 필요' : '연결'}</span>
         </button></li>;
       })}
-      {!isWindows && <li><button type="button" className="gk-provider" onClick={() => horizon ? onInstalled() : setSelected('horizon')} aria-label={horizon ? 'Horizon 연결 관리' : 'Horizon 연결'}>
+      <li><button type="button" className="gk-provider" onClick={() => horizon ? onInstalled() : setSelected('horizon')} aria-label={horizon ? 'Horizon 연결 관리' : 'Horizon 연결'}>
         <ServiceTile name={horizonTemplate.name} />
         <span className="gk-provider-text"><strong>Horizon</strong><span>{horizonTemplate.description}</span></span>
         <span className={`gk-pill${horizon?.status === 'connected' ? ' added' : ''}`} aria-hidden>{horizon?.status === 'connected' ? '연결됨' : horizon ? '관리' : '연결'}</span>
-      </button></li>}
+      </button></li>
       <li><button type="button" className="gk-provider" onClick={() => setObsidian(true)} aria-label="Obsidian 볼트 연결">
         <span className="gk-tile connector-logo" style={{ background: '#7c3aed', color: '#fff' }} aria-hidden>O</span>
         <span className="gk-provider-text"><strong>Obsidian</strong><span>{obsidianTemplate.description}</span></span>
@@ -414,7 +414,7 @@ function HorizonSetup({ sessionId, busy, act, onBack, onDone }: {
     <h3>Horizon</h3>
     <p className="connector-help">연결 후 <code>/horizon 국내 Physical AI 동향</code>처럼 조사할 주제를 입력하세요.<br />
       {template.cwdHint} <a href={template.docsUrl} target="_blank" rel="noopener noreferrer">연결 안내</a></p>
-    <label>Horizon 프로젝트 폴더 (절대 경로)<input required value={cwd} onChange={event => { setCwd(event.target.value); setConsent(false); }} placeholder="/Users/이름/Horizon" spellCheck={false} /></label>
+    <label>Horizon 프로젝트 폴더 (절대 경로)<input required value={cwd} onChange={event => { setCwd(event.target.value); setConsent(false); }} placeholder={isWindows ? 'C:\\Users\\이름\\Horizon' : '/Users/이름/Horizon'} spellCheck={false} /></label>
     <p className="connector-note"><code>{formatCommandLine(template.command, template.args)}</code> · 샌드박스 없이 파일·네트워크에 접근합니다. 수집 결과는 Horizon에 저장됩니다.</p>
     <label className="connector-check"><input required type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />이 폴더에서 내 권한으로 실행하는 것에 동의함</label>
     <button disabled={busy || !cwd.trim() || !consent} type="submit">Horizon 연결</button>

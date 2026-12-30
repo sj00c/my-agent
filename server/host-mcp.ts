@@ -7,6 +7,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { FeatureError } from './feature-context.js';
 import { maskToolText } from './approvals.js';
+import { findWindowsExecutable, killWindowsTree } from './windows-process.js';
 
 /** Validated launch of an MCP server on this Mac: one program and literal arguments, never a shell. */
 export interface HostCommandSpec { executable: string; args: string[]; env: Record<string, string>; secretEnv: Record<string, string>; cwd: string }
@@ -37,9 +38,8 @@ function stringMap(value: unknown, label: string): Record<string, string> {
 
 /** Validates a host MCP launch. Values are literal: nothing is interpreted by a shell. Secrets are referenced by ID only. */
 export function hostCommandInput(body: Record<string, unknown>): HostCommandSpec {
-  // Launch resolution (login-shell PATH, X_OK, process groups) is POSIX; Windows would also need PATHEXT and a safe
-  // way to run .cmd shims (npx.cmd) without cmd.exe parsing the arguments.
-  if (process.platform === 'win32') throw new FeatureError(501, '이 컴퓨터의 프로그램을 실행하는 호스트 연결은 아직 macOS에서만 지원합니다. Windows에서는 컨테이너(stdio) 또는 HTTP 연결을 사용하세요.');
+  // Only the fixed Horizon template can launch a native executable. Never interpret .cmd shims.
+  if (process.platform === 'win32' && body.templateId !== 'horizon') throw new FeatureError(501, 'Windows에서는 Horizon 플러그인만 로컬 실행을 지원합니다. 다른 서버는 컨테이너(stdio) 또는 HTTP 연결을 사용하세요.');
   const raw = body.command;
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 4096 || /[\0-\x1f\x7f]/.test(raw)) throw new FeatureError(400, '실행할 프로그램(command)을 입력하세요.');
   let executable = raw.trim();
@@ -54,6 +54,9 @@ export function hostCommandInput(body: Record<string, unknown>): HostCommandSpec
     if (isSecretEnv(name, value)) throw new FeatureError(400, `env ${name}: 비밀 값은 env에 넣지 말고 설정 › 계정에 저장한 뒤 secretEnv로 연결하세요.`);
   }
   const secretEnv = stringMap(body.secretEnv, 'secretEnv');
+  if (process.platform === 'win32' && (Object.keys(env).length || Object.keys(secretEnv).length || body.workspaceFiles === true)) {
+    throw new FeatureError(400, 'Windows Horizon 연결은 환경 변수나 작업 파일 공유를 지원하지 않습니다.');
+  }
   for (const [name, id] of Object.entries(secretEnv)) {
     if (!/^[A-Za-z0-9-]{1,100}$/.test(id)) throw new FeatureError(400, `secretEnv ${name}: 설정 › 계정의 비밀 ID를 넣으세요.`);
     if (Object.hasOwn(env, name)) throw new FeatureError(400, `${name}이(가) env와 secretEnv에 모두 있습니다.`);
@@ -75,6 +78,7 @@ let loginPath: Promise<string> | undefined;
  * only, and retried by the next launch.
  */
 export function loginShellPath(): Promise<string> {
+  if (process.platform === 'win32') return Promise.resolve(process.env.PATH ?? '');
   if (loginPath) return loginPath;
   const { promise, resolve } = Promise.withResolvers<string>();
   loginPath = promise;
@@ -94,6 +98,11 @@ export function loginShellPath(): Promise<string> {
 
 /** Absolute path of an executable file, looking a bare name up on `searchPath`. */
 export async function resolveExecutable(executable: string, searchPath: string): Promise<string> {
+  if (process.platform === 'win32') {
+    const file = findWindowsExecutable(executable, { PATH: searchPath, PATHEXT: '.exe', USERPROFILE: homedir(), LOCALAPPDATA: process.env.LOCALAPPDATA });
+    if (file) return file;
+    throw new FeatureError(400, `${executable}.exe를 찾지 못했습니다. uv를 설치하고 PATH에 추가한 뒤 앱을 다시 시작하세요.`);
+  }
   const candidates = path.isAbsolute(executable) ? [executable] : searchPath.split(':').filter(Boolean).map(folder => path.join(folder, executable));
   for (const candidate of candidates) {
     try {
@@ -123,7 +132,7 @@ export class HostProcessTransport implements Transport {
   start(): Promise<void> {
     if (this.child) throw new Error('Host MCP server already started.');
     const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const child = spawn(this.options.command, this.options.args, { cwd: this.options.cwd, env: this.options.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true, shell: false });
+    const child = spawn(this.options.command, this.options.args, { cwd: this.options.cwd, env: this.options.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true, shell: false });
     this.child = child;
     child.once('error', error => { reject(error); this.onerror?.(error); });
     child.once('spawn', () => resolve());
@@ -166,6 +175,10 @@ export class HostProcessTransport implements Transport {
     };
     try { child.stdin.end(); } catch { /* Already closed. */ }
     await wait(500);
+    if (process.platform === 'win32') {
+      if (child.exitCode === null && child.signalCode === null) await killWindowsTree(pid);
+      return;
+    }
     signalGroup('SIGTERM');
     await wait(2000);
     // Descendants that ignored SIGTERM or outlived the leader still share the group.
