@@ -317,6 +317,23 @@ test('skill candidate generations stay bot-scoped and SkillsPanel preserves an u
     assert.deepEqual(pageErrors, []);
   });
 
+  await t.test('saving an older draft preserves both the current revision and the editor contents', async () => {
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.automation-list button')].find(button => button.textContent?.includes('/daily'))!.click());
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form input[pattern]')?.value === 'daily');
+    await page.type('form textarea', 'draft');
+    const skill = f.automation.api.getSkillByName('daily')!;
+    const response = await fetch(`${f.url}/api/skills/${skill.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updatedAt: skill.updatedAt, instructions: 'New revision' }),
+    });
+    assert.equal(response.status, 200);
+    await page.click('form button[type=submit]');
+    await page.waitForFunction(() => document.body.textContent?.includes('편집 중 스킬이 변경'));
+    assert.match(await page.$eval('form textarea', node => (node as HTMLTextAreaElement).value), /draft/);
+    assert.equal(f.automation.api.getSkillByName('daily')?.instructions, 'New revision');
+  });
+
   await t.test('ComposerPickers distinguishes an unknown command from an unavailable skill and clears its SSE hint after recovery', async () => {
     await page.goto(`${f.url}/?composer`);
     await page.waitForFunction(() => document.querySelector('#composer-skills')?.textContent?.includes('dooray'));

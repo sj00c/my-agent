@@ -4,7 +4,7 @@ import { FeatureError, type FeatureContext, type FeatureService, type LocalTool,
 
 const MAX_CANDIDATES = 20;
 const CHECK_CONCURRENCY = 4;
-const RECOMMENDATION_INTENT = /\b(?:recommend(?:ations|ation|ed)?|recommendation_links|suggest|alternatives?|compare)\b|\b(?:best|top)\b.{0,60}\b(?:software|tools?|apps?|packages?|libraries|services|repositories)\b|추천|대안|대체|비교|골라|선정|필수\s*(?:툴|앱|도구|프로그램)|(?:툴|앱|도구|오픈소스|프로그램)\s*\d+\s*선/iu;
+const RECOMMENDATION_INTENT = /\b(?:recommend(?:ations|ation|ed)?|recommendation_links|suggest|alternatives?|compare)\b|\b(?:best|top)\b.{0,60}\b(?:software|tools?|apps?|packages?|libraries|services|repositories)\b|추천|대안|대체|비교|골라|선정|필수\s*(?:툴|앱|도구|프로그램)|(?:툴|앱|도구|오픈소스|프로그램)\s*\d+\s*선|(?:어떤|무슨)\s*(?:오픈\s*소스\s*)?(?:툴|앱|도구|프로그램|소프트웨어|라이브러리|서비스|패키지)|(?:좋은|괜찮은|쓸\s*만한|유용한|적합한|쓸\s*수\s*있는|활용할\s*수\s*있는)\s*(?:오픈\s*소스\s*)?(?:툴|앱|도구|프로그램|소프트웨어|라이브러리|서비스|패키지)/iu;
 
 const RECOMMENDATION_GUIDANCE = [
   '<recommendation-guidance>',

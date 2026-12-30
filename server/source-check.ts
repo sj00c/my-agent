@@ -774,9 +774,8 @@ function judge(input: SourceInput, outcome: Outcome): SourceCheck {
     const candidates = page.titles.length ? page.titles : page.title ? [page.title] : [];
     const best = Math.max(0, ...candidates.map(candidate => titleSimilarity(title, candidate)));
     const inText = findQuote(page.text.slice(0, 5000), title)?.kind === 'exact';
-    if (!candidates.length && !inText) notes.push('the page has no title; title not checked');
-    else if (best < 0.5 && !inText) {
-      notes.push(`the page title is "${(page.title ?? candidates[0] ?? '').slice(0, 160)}"`);
+    if (best < 0.5 && !inText) {
+      notes.push(candidates.length ? `the page title is "${(page.title ?? candidates[0] ?? '').slice(0, 160)}"` : 'no title metadata and the requested title was not found in the opening text');
       return result('title_mismatch', evidence ? { evidence } : {});
     }
   }

@@ -1,7 +1,7 @@
 {
   "name": "my-bot",
   "productName": "My-bot",
-  "version": "0.14.7",
+  "version": "0.14.8",
   "private": true,
   "type": "module",
   "engines": {

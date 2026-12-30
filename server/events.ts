@@ -258,7 +258,7 @@ export function installEvents(context: FeatureContext, options: EventsOptions): 
     for (const table of ['automation_event_log', 'automation_event_deliveries', 'automation_event_notices']) db.prepare(`DELETE FROM ${table} WHERE routine_id NOT IN (SELECT id FROM automation_routines)`).run();
     // A run that ended without a settle event (cut off by a restart: interrupted) frees its row, unless the dispatcher will
     // still run its queued turn. A reserved mail learns whether the run had used a tool.
-    const ended = db.prepare("SELECT q.routine_id AS routineId, q.event_key AS eventKey, q.received_mail AS mail, r.id AS runId, r.acted FROM automation_event_queue q LEFT JOIN automation_runs r ON r.id=q.run_id WHERE q.run_id IS NOT NULL AND (r.id IS NULL OR r.status NOT IN ('awaiting_approval','waiting_network','queued','running'))").all() as { routineId: string; eventKey: string; mail: string | null; runId: string | null; acted: number | null }[];
+    const ended = db.prepare("SELECT q.routine_id AS routineId, q.event_key AS eventKey, q.received_mail AS mail, r.id AS runId, r.acted FROM automation_event_queue q LEFT JOIN automation_runs r ON r.id=q.run_id WHERE q.run_id IS NOT NULL AND (r.id IS NULL OR r.status NOT IN ('awaiting_approval','waiting_network','waiting_queue','queued','running'))").all() as { routineId: string; eventKey: string; mail: string | null; runId: string | null; acted: number | null }[];
     for (const item of ended) {
       if (item.runId && automation.revivable(item.runId)) continue;
       remove(item);

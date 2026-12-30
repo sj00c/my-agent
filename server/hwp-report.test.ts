@@ -50,6 +50,18 @@ const report = (references: { title: string; url: string }[], extra: Record<stri
   filename: 'report', title: '보고서', blocks: [{ type: 'paragraph', text: references.map((_, index) => `근거[${index + 1}]`).join(' ') || '본문' }], references, ...extra,
 });
 
+test('hwp_report checks supplied quote evidence even with hidden citations', async t => {
+  const reference = { title: 'Study', url: 'https://example.gov/study', quote: 'Unsubstantiated statement' };
+  const f = await fixture(t, async input => {
+    assert.deepEqual(input, reference);
+    return check(input.url, 'quote_not_found');
+  });
+  const result = await f.call(report([reference]));
+  assert.equal(result.isError, true);
+  assert.match(JSON.stringify(body(result).failed), /quote_not_found/);
+  assert.deepEqual(await readdir(f.cabinet).catch(() => []), []);
+});
+
 test('refuses references that do not exist and writes nothing', async t => {
   const calls: string[] = [];
   const f = await fixture(t, fakeVerify(calls), '/nonexistent/python3');
@@ -123,6 +135,19 @@ test('input parsing: filename sanitizing, KST date, citation forms, validation',
 });
 
 const hwpPython = await findHwpPython(DEFAULT_PYTHONS);
+test('a second format save failure reports the first usable deliverable', { skip: !hwpPython }, async t => {
+  const f = await fixture(t, fakeVerify(), hwpPython);
+  const save = t.mock.method(f.registry, 'saveDeliverable');
+  save.mock.mockImplementationOnce(async () => { throw new Error('disk full'); }, 1);
+  const result = await f.call(report([]));
+  assert.equal(result.isError, true);
+  const data = body(result);
+  assert.match(String(data.error), /hwp: disk full/);
+  const files = data.deliverables as { ref: string }[];
+  assert.equal(files.length, 1);
+  assert.equal((await f.registry.resolveOutgoing(f.bot.id, files[0]!.ref, 10_000_000)).filename, 'report.hwpx');
+  assert.equal(f.changed.at(-1), 'artifacts');
+});
 const run = (python: string, code: string, ...args: string[]) => {
   const result = spawnSync(python, ['-c', code, ...args], { encoding: 'utf8', env: { ...process.env, PYTHONWARNINGS: 'ignore' } });
   assert.equal(result.status, 0, result.stderr);

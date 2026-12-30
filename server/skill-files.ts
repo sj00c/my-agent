@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseDocument, stringify } from 'yaml';
 import { z } from 'zod';
@@ -58,10 +58,38 @@ function location(root: string, name: string) {
   return path.join(folder, 'SKILL.md');
 }
 function read(file: string) {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return;
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw new FeatureError(400, '일반 파일만 읽을 수 있습니다(최대 1 MiB, 링크 제외).');
-  return readFileSync(file, 'utf8');
+  const unsafe = () => new FeatureError(400, '일반 파일만 읽을 수 있습니다(최대 1 MiB, 링크 제외).');
+  const before = lstatSync(file, { throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.nlink !== 1 || before.size > limit) throw unsafe();
+  let descriptor: number;
+  try {
+    const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW ?? 0;
+    const nonBlock = process.platform === 'win32' ? 0 : constants.O_NONBLOCK ?? 0;
+    descriptor = openSync(file, constants.O_RDONLY | noFollow | nonBlock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw unsafe();
+  }
+  try {
+    const stat = fstatSync(descriptor);
+    const current = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit || !current?.isFile() || current.nlink !== 1 || current.dev !== stat.dev || current.ino !== stat.ino) throw unsafe();
+    if (before.dev !== stat.dev || before.ino !== stat.ino) throw unsafe();
+    const bytes = Buffer.alloc(stat.size + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(descriptor, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    const after = fstatSync(descriptor);
+    if (size !== stat.size || after.nlink !== 1 || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) throw unsafe();
+    return bytes.toString('utf8', 0, size);
+  } catch (error) {
+    if (error instanceof FeatureError) throw error;
+    throw unsafe();
+  } finally { closeSync(descriptor); }
 }
 function write(file: string, content: string) {
   const folder = path.dirname(file);

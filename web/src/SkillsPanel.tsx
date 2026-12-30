@@ -14,7 +14,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown, signal?:
   return data as T;
 }
 interface SkillInventory { skills: Skill[]; builtinIds: string[] }
-type Draft = Pick<Skill, 'name' | 'instructions' | 'requirements' | 'approvalBoundaries' | 'enabled' | 'sessionIds' | 'steps'>;
+type Draft = Pick<Skill, 'name' | 'instructions' | 'requirements' | 'approvalBoundaries' | 'enabled' | 'sessionIds' | 'steps'> & { updatedAt?: string };
 const blank = (t: Translate): Draft => ({ name: '', instructions: '', requirements: '', approvalBoundaries: t('외부 메시지 발송·구매·삭제 등 되돌릴 수 없는 변경·컴퓨터 작업 전에는 승인 요청', 'Ask for approval before external messages, purchases, destructive changes, or host actions.'), enabled: true, sessionIds: null, steps: [] });
 interface SkillFileItem {
   name: string;
@@ -31,7 +31,7 @@ interface SkillFileItem {
 interface SkillFilesScan { directory: string; items: SkillFileItem[]; errors: string[] }
 type ImportScope = 'source' | 'global' | 'current';
 const isAbsoluteDirectory = (value: string) => value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\');
-const draftFromSkill = (skill: Skill): Draft => ({ name: skill.name, instructions: skill.instructions, requirements: skill.requirements, approvalBoundaries: skill.approvalBoundaries, enabled: skill.enabled, sessionIds: skill.sessionIds, steps: skill.steps.map(step => ({ ...step })) });
+const draftFromSkill = (skill: Skill): Draft => ({ updatedAt: skill.updatedAt, name: skill.name, instructions: skill.instructions, requirements: skill.requirements, approvalBoundaries: skill.approvalBoundaries, enabled: skill.enabled, sessionIds: skill.sessionIds, steps: skill.steps.map(step => ({ ...step })) });
 type SkillTab = 'builtin' | 'personal';
 
 export function SkillsPanel({ sessionId, t }: { sessionId: string | null; t: Translate }) {

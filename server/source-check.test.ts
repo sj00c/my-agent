@@ -88,6 +88,7 @@ before(async () => {
       case '/broken.pdf': res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end('%PDF-1.7\nthis is not a PDF body\n%%EOF\n');
       case '/js': return html(200, '<script>\nlocation.href = "/article";\n</script>');
       case '/empty': return html(200, '<html><body><p>ok</p></body></html>');
+      case '/untitled': return html(200, `<article><p>Solar power survey</p><p>${'The teams recorded solar output over six months. '.repeat(10)}</p></article>`);
       default: return html(500, 'error');
     }
   });
@@ -170,6 +171,8 @@ test('verifySource verdicts against a local server', async () => {
   assert.equal(missingQuote.verdict, 'quote_not_found', 'page chrome (aside) is not article text');
 
   assert.equal((await verifySource({ url: `${base}/article`, title: 'Football transfer rumours' }, allow)).verdict, 'title_mismatch');
+  assert.equal((await verifySource({ url: `${base}/untitled`, title: 'Football transfer rumours' }, allow)).verdict, 'title_mismatch');
+  assert.equal((await verifySource({ url: `${base}/untitled`, title: 'Solar power survey' }, allow)).verdict, 'verified');
 
   const redirected = await verifySource({ url: `${base}/old`, quote: '5년간 1조원을 투자한다고 밝혔다' }, allow);
   assert.equal(redirected.verdict, 'verified');

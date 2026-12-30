@@ -13,7 +13,7 @@ import { isPackagedApp, resourcePath } from './resources.js';
 import { HWP_BUILDER_SCRIPT } from './hwp-report/builder.js';
 import type { SourceCheck, SourceTier } from './source-check.js';
 
-export type ReferenceVerifier = (input: { url: string; title?: string }, options?: { signal?: AbortSignal }) => Promise<SourceCheck>;
+export type ReferenceVerifier = (input: { url: string; title?: string; quote?: string }, options?: { signal?: AbortSignal }) => Promise<SourceCheck>;
 export interface HwpReportOptions {
   verify: ReferenceVerifier;
   resolver?: PythonResolver;
@@ -91,7 +91,7 @@ export type ReportBlock =
   | { type: 'quote'; text: string }
   | { type: 'summary_box'; title?: string; items: string[] }
   | { type: 'page_break' };
-export interface ReportReference { title: string; url: string; publisher?: string; date?: string }
+export interface ReportReference { title: string; url: string; publisher?: string; date?: string; quote?: string }
 export interface HwpReportInput {
   filename: string;
   title: string;
@@ -200,7 +200,8 @@ function reference(value: unknown, index: number): ReportReference {
   if (parsed.username || parsed.password) return bad(`${field}.url must not contain credentials.`);
   const publisher = optionalLine(value.publisher, `${field}.publisher`, 200);
   const date = optionalLine(value.date, `${field}.date`, 50);
-  return { title: line(value.title, `${field}.title`), url: parsed.href, ...(publisher ? { publisher } : {}), ...(date ? { date } : {}) };
+  const quote = optionalLine(value.quote, `${field}.quote`, 1000);
+  return { title: line(value.title, `${field}.title`), url: parsed.href, ...(publisher ? { publisher } : {}), ...(date ? { date } : {}), ...(quote ? { quote } : {}) };
 }
 
 /** Validates raw tool input; throws FeatureError(400) on bad input. */
@@ -259,7 +260,7 @@ export async function verifyReferences(references: readonly ReportReference[], v
       const ref = references[index]!;
       signal?.throwIfAborted();
       let check: SourceCheck;
-      try { check = await verify({ url: ref.url, title: ref.title }, { signal }); } catch (error) {
+      try { check = await verify({ url: ref.url, title: ref.title, quote: ref.quote }, { signal }); } catch (error) {
         signal?.throwIfAborted();
         check = { url: ref.url, finalUrl: null, status: null, verdict: 'unreachable', title: null, siteName: null, publishedAt: null, tier: 'other', tierLabel: '기타', note: `verifier failed: ${error instanceof Error ? error.message : String(error)}` };
       }
@@ -360,7 +361,7 @@ export function builderSpec(report: HwpReportInput, verdicts: readonly Reference
   return {
     title: report.title, subtitle: report.subtitle, organization: report.organization, author: report.author, date: report.date,
     blocks: report.blocks, printReferences: report.printReferences,
-    references: report.references.map((ref, index) => ({ n: index + 1, ...ref, ...(verdicts[index]?.tag ? { tag: verdicts[index]!.tag } : {}) })),
+    references: report.references.map(({ quote, ...ref }, index) => ({ n: index + 1, ...ref, ...(verdicts[index]?.tag ? { tag: verdicts[index]!.tag } : {}) })),
   };
 }
 
@@ -432,6 +433,7 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
           items: { type: 'object', required: ['title', 'url'], additionalProperties: false, properties: {
             title: { type: 'string', description: 'The page/document title as published.' },
             url: { type: 'string', description: 'The exact URL you opened.' },
+            quote: { type: 'string', maxLength: 1000, description: 'For attributed facts and quotes, pass the exact original-language evidence from verify_sources. Checked again before writing, not printed.' },
             publisher: { type: 'string', description: 'Publishing organization or outlet.' },
             date: { type: 'string', description: 'Publication date.' },
           } },
@@ -450,7 +452,7 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
       const failed = verdicts.filter(item => FAILING_VERDICTS.has(item.verdict));
       if (failed.length && !report.allowUnverified) {
         return json({
-          error: `Refused: ${failed.length} reference(s) could not be verified — fix the URL/title from the page you actually read, or drop them (and their [n] markers). Nothing was written.`,
+          error: `Refused: ${failed.length} reference(s) could not be verified — fix the URL/title/quote from the page you actually read, or drop them (and their [n] markers). Nothing was written.`,
           failed: failed.map(item => `[${item.n}] ${item.url} — ${item.verdict}${item.note ? ` (${item.note})` : ''}${item.pageTitle ? ` · page title: ${item.pageTitle}` : ''}`),
           references: verdicts,
         }, true);
@@ -466,7 +468,17 @@ export function installHwpReport(context: FeatureContext, options: HwpReportOpti
         const registry = taskRegistry(context.store);
         const saved: { fileId: string; ref: string; name: string; format: string; size: number; folder: string; workFolderPath?: string; workFolderError?: string }[] = [];
         for (const file of files) {
-          const entry = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${report.filename}.${file.format}`, bytes: file.bytes, tool: 'hwp_report', source: 'hwp_report' });
+          let entry;
+          try {
+            entry = await registry.saveDeliverable(call.sessionId, { turnId: call.turnId, name: `${report.filename}.${file.format}`, bytes: file.bytes, tool: 'hwp_report', source: 'hwp_report' });
+          } catch (error) {
+            if (!saved.length) throw error;
+            context.changed('artifacts', call.sessionId);
+            return json({
+              error: `Failed to save ${file.format}: ${error instanceof Error ? error.message : String(error)}. Only the listed files were saved.`,
+              deliverables: saved, references: verdicts,
+            }, true);
+          }
           saved.push({ fileId: entry.id, ref: `${DELIVERABLE_REF}${entry.id}`, name: entry.name, format: file.format, size: entry.size, folder: entry.path ? path.dirname(entry.path) : '', ...(entry.workFolderPath ? { workFolderPath: entry.workFolderPath } : {}), ...(entry.workFolderError ? { workFolderError: entry.workFolderError } : {}) });
         }
         context.changed('artifacts', call.sessionId);

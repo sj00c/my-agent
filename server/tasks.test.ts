@@ -594,11 +594,16 @@ test('sweep: delivered requests close after 3 idle days, open ones after 14; exa
   };
   const d3 = make('mail:d3', 'mail', 'delivered', 3), d4 = make('mail:d4', 'mail', 'delivered', 3.01);
   const o14 = make('turn:o14', 'message', 'in_progress', 14), o15 = make('turn:o15', 'message', 'in_progress', 14.01);
+  const future = make('mail:future', 'mail', 'received', 30);
+  stamp(store, future, { deadline: ago(-5) });
+  const active = make('mail:active', 'mail', 'in_progress', 30);
+  registry.updateTask(active, { goalId: 'active-goal' });
+  stamp(store, active, { updated: ago(30) });
   const imap = make('imap:1', 'imap', 'received', 20), done = make('mail:done', 'mail', 'done', 40), legacy = make('legacy', 'legacy', 'received', 90);
   const record = registry.sweep(NOW)!;
   const reasons = Object.fromEntries(record.closed.map(item => [item.taskId, item.reason]));
   assert.deepEqual(reasons, { [d4]: '회신 전달 후 3일 동안 변화 없음', [o15]: '14일 동안 변화 없음', [imap]: '14일 동안 변화 없음' });
-  for (const id of [d3, o14]) assert.notEqual(registry.task(id)!.status, 'done', id);
+  for (const id of [d3, o14, future, active]) assert.notEqual(registry.task(id)!.status, 'done', id);
   assert.equal(registry.task(done)!.status, 'done');
   assert.equal(registry.task(legacy)!.status, 'received');
   assert.equal(registry.detail(done)!.history.length, 1, 'a request already done is not touched');
@@ -614,6 +619,9 @@ test('sweep merges later duplicates (RE:/전달: prefixes, spaces) into the earl
   const unrelated = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:5', title: '다른 메일' });
   const msg = registry.ensureTask(bot.id, { kind: 'message', key: 'turn:6', title: '2차 평가 일정 안내' });
   const file = await registry.saveDeliverable(bot.id, { task: second, name: 'r.txt', bytes: Buffer.from('r'), tool: 'deliver', source: 'deliver' });
+  for (const task of [first, third, late]) await registry.fileReceived(bot.id, { task, name: 'notice.pdf', bytes: Buffer.from('same'), source: '두레이 메일', tool: 'dooray_mail_read' });
+  const distinct = registry.ensureTask(bot.id, { kind: 'mail', key: 'mail:7', title: first.title });
+  stamp(store, distinct.id, { created: ago(2), updated: ago(1) });
   stamp(store, first.id, { created: ago(6), updated: ago(1) });
   stamp(store, second.id, { created: ago(4), updated: ago(1) });
   stamp(store, third.id, { created: ago(0.5), updated: ago(1) });
@@ -622,15 +630,17 @@ test('sweep merges later duplicates (RE:/전달: prefixes, spaces) into the earl
   stamp(store, msg.id, { created: ago(1), updated: ago(1) });
   stamp(store, second.id, { status: 'in_progress' });
   const record = registry.sweep(NOW)!;
-  assert.deepEqual(record.closed.map(item => item.taskId), [second.id, third.id]);
+  assert.deepEqual(record.closed.map(item => item.taskId), [third.id]);
+  assert.equal(registry.task(second.id)!.status, 'in_progress');
+  assert.equal(registry.task(distinct.id)!.status, 'received', 'same subject without matching evidence');
   assert.ok(record.closed.every(item => item.reason === '같은 요청과 중복: 2차 평가 일정 안내 (12/9)'), record.closed.map(item => item.reason).join());
   assert.equal(registry.task(first.id)!.status, 'received');
   assert.equal(registry.task(late.id)!.status, 'received', 'created more than 7 days after the earliest: its own request');
   assert.equal(registry.task(unrelated.id)!.status, 'received');
   assert.equal(registry.task(msg.id)!.status, 'received', 'message requests are not merged by title');
-  const entry = registry.detail(second.id)!.history.at(-1)!;
-  assert.deepEqual([entry.action, entry.actor, entry.from, entry.to], ['merged', 'auto', 'in_progress', 'done']);
-  assert.ok(existsSync(path.join(cabinet, file.path!)), 'merged requests keep their files');
+  const entry = registry.detail(third.id)!.history.at(-1)!;
+  assert.deepEqual([entry.action, entry.actor, entry.from, entry.to], ['merged', 'auto', 'received', 'done']);
+  assert.ok(existsSync(path.join(cabinet, file.path!)), 'active requests keep their files');
 });
 
 test('sweep keeps a same-titled later request that brings a new received file or has its own goal; a resend of the same file is merged', async t => {
